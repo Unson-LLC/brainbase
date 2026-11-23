@@ -41,7 +41,9 @@
 
    `login:status`に、サーバーとtokenの期限が出れば成功です。tokenそのものは表示されません。
 
-4. Claude Codeにフックを登録する。
+4. Claude Codeをすべて終了してから、ターミナルのシェルでフックを登録する。
+
+   Claude Codeが同時に `settings.json` を保存すると、権限やフックの変更が失われることがあります。コマンドが終わるまでClaude Codeを起動しないでください。
 
    ```sh
    brainbase judgment:install --target claude-code --origin <MCP> --server <API>
@@ -95,6 +97,8 @@ Claude Codeの画面に`⚠️ Brainbase判断フック:`で始まる警告が�
 - `judgment_hook_http_503_judgment_turn_resolution_binding_invalid`（理由に`judgment_binding_turn_ref_mismatch`）が出て、終わりに「監査は未完了のまま終了」と出る: 手元のbrainbaseの判断フックも動いている。「前提」の確かめ方で2つ入っていないかを見て、手元のフックを外してから新しい依頼を送る。
 
 ## やめるとき
+
+Claude Codeをすべて終了してから、ターミナルのシェルで次のコマンドを実行します。
 
 ```sh
 brainbase judgment:install --target claude-code --remove
