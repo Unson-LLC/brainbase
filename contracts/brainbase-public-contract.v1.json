@@ -262,6 +262,7 @@
       "doctor",
       "graph:bundles",
       "graph:upgrade",
+      "judgment:antigravity-hook",
       "judgment:claude-code-hook",
       "judgment:hook",
       "judgment:install",
@@ -290,7 +291,8 @@
       "ontology:audit",
       "ontology:migrate",
       "ontology:show",
-      "web:serve"
+      "web:serve",
+      "world-model:revalidation-queue"
     ],
     "aliases": {
       "review:serve": "web:serve"

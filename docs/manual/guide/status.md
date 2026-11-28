@@ -4,6 +4,70 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.51.8（npm公開前）
+
+`0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補です。公開 subpath `@unson/brainbase-mcp/run-receipt` で、Orca の5分スナップショットと任意のコスト・鮮度・停滞情報を検証できます。npm 公開と利用ホストへの配備は別途確認します。詳細は `docs/releases/0.51.8.md` を参照してください。
+
+## Candidate — v0.51.7（npm公開前）
+
+`0.51.6`（`e249e7f92`）以降 `main` に既収録の `#1068`（`29973bff0`、`UNS-4244`：端末ログイン応答途切れ時の期限内再試行・Claude Code 判断フック再登録時の進行中ターン後続送信停止）を含む `main`（`29973bff0`）へ、`#1109`（`7d633cb45`、Item #172 / #330）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。Antigravity CLI 判断フックの `stripOrcaInjectedPreambles` に線形時間の厳密な ISO-8601 暦・時刻・閏年・タイムゾーン検証と 0 件剥離 no-op 時の先頭・末尾空白無改変保持を導入し（Fix 2 / `UNS-7129` 修正）、あわせて `splitConcatenatedJsonTextBlocks` で Antigravity 連結テキスト末尾の既知 MCP トレーラー最大 2 行（`connection_scope`・`brainbase-knowledge-owner-audit`）を偽装拒否付きで決定的に分離・復元します（Bug B Trap 2）。破壊的変更はありません（詳細は `docs/releases/0.51.7.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.6（npm公開前）
+
+0.51.5（`main` / `efabe4cce`）に `#1107`（`e4fd852b0`、Item #266 / #267）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。`src/judgment-task-progress.ts` から `zod` 依存を除去してゼロ外部依存の厳格バリデータへ置き換え、`dist/judgment-host.js` の外部依存ゼロ不変条件と `node_modules` 非存在の隔離 tarball 環境でのロード互換を回復しました。あわせて `tests/judgment-task-progress.test.ts` と `tests/judgment-host-zero-external-deps.test.ts` に Zod 4 `strict()` 互換および隔離ロード回帰テストを追加します。破壊的変更はありません（詳細は `docs/releases/0.51.6.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.5（npm公開前）
+
+0.51.4（`main` / `e743dbcbc`）に `#1105`（`8a6ae6b38`、URS-048 v4 案 C＋A / Item #220 `e4388`・Item #221）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。`@unson/brainbase-mcp/knowledge-promotion` の `buildOrganizationKnowledgeEvent` で `personal_share` かつ `kind: 'decision'` の組織グラフ登録時の `decision_authority.decider_id` を申請者 `owner_person_id` から組織審査承認者 `approverPersonId` へ統一し、下流の `buildNormalizedGraphMutation` および `reconcileGraphProjection`（`decision_owner_person_id`）まで承認者へ整合させます。申請者・所有者の来歴（`owner_person_id`・`owner_consent_receipt_id`・`lineage`）および `withdrawPersonalShares` による本人撤回権限はそのまま維持します。破壊的変更はありません（詳細は `docs/releases/0.51.5.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.4（npm公開前）
+
+0.51.3（`main` / `862b25ea7`）に `#1094`（`5e902a369`、Item #184）・`#1095`（`ffa57f8c5`、Item #236）・`#1103`（`e67b2d2dc`、Item #172 / PR-A1）の 3 件のみを順番に cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。Antigravity CLI判断フックで `mcp__brainbase__*` ツール入力から Antigravity 合成 UI キー `toolSummary` をストリップし、MCP ツールスキーマの Gemini プロファイル（`BRAINBASE_MCP_SCHEMA_PROFILE=gemini`）で `nullable: true` なプロパティを `required` から除外して省略可能注記を付与します（`standard` プロファイルは無変更）。あわせて `judgment-node-evidence` で `previous_result_tool_use_id` の空文字・省略・`undefined` を `null` へ正規化し、世界モデル再検証キューの公開 subpath `world-model-revalidation-queue` と読み取り専用 CLI `brainbase world-model:revalidation-queue` を追加します。破壊的変更はありません（詳細は `docs/releases/0.51.4.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.3（npm公開前）
+
+0.51.2（`main` / `4a7abf68a`）に `#1092`（`c8374b248`、Item #165）のみを単独 cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで `buildSystemMessageStep()` から `metadata.user_markdown` を削除して `hookcaller.go:56` の protojson panic を解消し、`systemMessage`（監査サマリ行）と `additionalContext` をモデル文脈へ統合します。あわせて `PostToolUse` 発火時に `transcript.jsonl` が未 flush でも `transcript_full.jsonl` および `steps/<stepIdx>/output.txt` から既存の安全境界（`openat2`・no-symlink・512 KiB 上限・`[stepIdx]` 厳密限定・非 `ENOENT` 即 `null`・`toolUseId` 整合）を通して fail-closed にツール結果を回収し、並列ツール実行時の隣接ステップ誤回収を防止します。破壊的変更はありません（詳細は `docs/releases/0.51.3.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.2（npm公開前）
+
+0.51.1（`main` / `1a653d52`）に `#1090`（`543991814`、Item #165）およびテスト専用の実行時間閾値安定化（`6580029ef`）のみを cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで複数 JSON ブロックが連結された MCP ツール応答を O(n) で分割して `isTruncatedToolResult`・`extractToolResultTextBlocksFromTranscript`・`handlePostToolUse` で複数 text block として復元し、JSON 文字列値内の `<truncated N bytes>` による誤判定を防ぎます。あわせて 500k+ 文字線形時間テストの上限を 5,000ms に調整し、共有 CI ランナー負荷時のフレークを防止します。破壊的変更はありません（詳細は `docs/releases/0.51.2.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.1（npm公開前）
+
+0.51.0（`8b9acad36`）に `#1088`（`8796d79e7`、Item #165）のみを cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで切り詰められたツール結果を `transcript_full.jsonl` および `.system_generated/steps/<n>/output.txt` から復元する処理を追加し、`systemMessage` のみ返却時の `buildSystemMessageStep` 空文字不具合を修正し、切り詰めマーカー・バナーURLパースの正規表現ReDoS要因を解消します。破壊的変更はありません（詳細は `docs/releases/0.51.1.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.0（npm公開前）
+
+0.50.31に `develop`（`8271da54`）を統合するminor更新候補です。`main` に先行出荷済みの `0.50.25`〜`0.50.31` の全機能・セキュリティ修正を保持しつつ、組織固有機能3件をOSSから削除します：予約（`./resource-reservations`・`./resource-reservation-http`、#1027、移設先 `brainbase-organization#1428`）、メンバー招待（`./organization-member-invite`・`./organization-member-invite-http`、#1037、移設先 `brainbase-organization#1473`）、実行の意図（`./execution-authority`・`./execution-authority-http`、#1040、移設先 `brainbase-organization#1476`）。併せて `judgment-event-outbox`（#1084、RFC-002 PR-3b）で `JudgmentOutboxPostAck['candidate_id']` / `JudgmentOutboxReadback['candidate_id']` を `string | null` へ拡張し、`episode` イベントに限り整合した `candidate_id: null` を受理します（非 `episode` は従来どおり非空文字列必須で fail-closed）。新規公開subpathとして世界モデルの逆引き影響インデックス `world-model-impact-index`（#1044）を追加し、Canonical Task の nullable `start_at`（#1010）、MCPツール定義のポータビリティ適用（#1046・#1063）、`judgment-host` の有効Git作業ツリー探索と再計画ゲート（#970・#973・#976）、状態遷移整合・UI通知改善（#960・#961・#996・#1015・#1034・#1035・#1036）を含みます。破壊的変更の移行手順は `docs/releases/0.51.0.md` を参照してください。npm公開と利用ホストへの配備は別途確認します。
+
+## Released — v0.50.31
+
+0.50.30に、持ち込んだ記録の一覧をホストが組み立てる場合に、共通の右詳細だけを開ける明示選択を追加したpatch更新です（#1081、#1082）。手順の帯と押して選ぶ候補を共通部品に加え、同じ取り込みのID・照合用コードを確認して詳細を表示します。古い応答や閲覧できなくなった記録が詳細に残ることを防ぎます。個人版の既定の一覧・詳細と取得・認可・保存の契約は維持し、持込記録に関する表示語をそろえます。npmには2026-11-25 08:20:16 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.30
+
+0.50.29に、Antigravity CLIの判断フック対応（公開subpath `antigravity-judgment-hook`・CLI `judgment:antigravity-hook` / `judgment:install --target antigravity`・`'antigravity'` ホスト対応、#1077）と本人JWTのホスト側project解決（#1032）、`judgment-event-adapter` の `project_code` ハードコード解消と outbox の `projectCodes` スコーピング整合（RFC-002 PR-1、#1070）、および RFC-001 v2.0 の推論品質基盤（既定OFFのライブ推論ゲート v3.1・セッション内ミニ世界モデル v2 と非digestテレメトリ・公開subpath `judgment-reasoning-audit` とオフライン7項目二値監査 / PoLL 2-of-3 審査、#1045・#1047・#1061・#1062・#1069）を加えたpatch更新です（#1083）。TypeScriptの公開型で `JudgmentKnowledgeEvent['applicability_scope']['project_code']` を `'brainbase'` から `string` へ拡張し、`RemoteJudgmentHookHost`・`JudgmentExecutionHostType`・`JudgmentRuntimeRuntimeContext['host']`・`JudgmentRuntimeRuntimeContext['entrypoint']` に `'antigravity'` を追加するため、厳格な型検査を使う呼び出し側は移行が必要です（詳細は `docs/releases/0.50.30.md` を参照）。また、本人JWT認証の `claude-code` 呼び出しで `project` を省略した場合の挙動は、従来の `invalid_project_code` からHost側での自動解決（`resolveProjectCode` または本人の単一project）または新規エラー（`judgment_project_unresolved` / `judgment_project_lookup_failed`）へ変わります（#1032）。Antigravity CLI判断フックの `transcriptPath` 読み取り（`last_assistant_message` / 非システム `USER_INPUT` 補完）は、カーネル強制のルート境界・シンボリックリンク禁止保証のため Linux 5.6+（`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`・対応アーキテクチャ `platform.machine()` 許可リスト: `x86_64` / `amd64` / `aarch64` / `arm64` / `i386` / `i686` / `armv7l` / `armv6l` / `riscv64` / `s390x` / `ppc64le` / `ppc64` / `loongarch64`・`/proc/self/fd`・固定パス `python3`）および OS `flock` 環境を対象とし、macOS / Windows や未対応アーキテクチャ等の非対応環境（または `openat2` が制限されたコンテナ環境）ではフォールバックせず安全側（fail-closed）で transcript 読み取りを拒否（空扱い）し、フック本体は fail-open 応答（`{}` / `{"decision":""}`）を維持します。それ以外の既存のランタイム既定動作・MCPツール・認証・権限の境界は維持します。npmには2026-11-25 07:25:23 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.29
+
+0.50.28に、Gemini / OpenAI / Claude / Codex 間でMCPツールの `inputSchema` を正規化・検証する公開subpath `mcp-tool-schema-portability`（#1046、#1063）を最小差分で加えたpatch更新です（#1076）。既存の公開API、MCPツール、既定の振る舞い、認証・権限の契約は変更しません。npmには2026-11-25 03:48:12 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.28
+
+議事録の共通UIが、対象の会議・文書ごとの編集可否と、編集できない理由をホストから受け取れるようにしたpatch更新です（#1073）。プロジェクトを1つ選ぶ必要がある場合と権限不足の案内を分けます。従来のbooleanを返す呼び出しとの互換性を保ち、認証・権限の判定は変更しません。npmには2026-11-24 23:45:53 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.27
+
+プロジェクト詳細をホスト追加タブ・概要・記録探索・その場の設定編集で組み立てる共通UIを加えたpatch更新です（#1071、#1072）。ID未取得の資料と未確認・部分取得・失敗の区別を保ち、背景更新中のfocusや保存結果の確認を維持します。個人版の既定2タブと取得・認可経路は変えません。編集操作は「編集」「キャンセル」「変更履歴」にそろえます。判断そのものの訂正・取り消しは変更しません。npmには2026-11-24 16:23:45 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.26
+
+0.50.25のClaude Codeの判断フックで、`brainbase_resolve_turn`が通ったターンの記録を、組織版の判断の履歴に出せるようにしたpatch更新です（#1065）。これまでは、ターンの記録に最初の受け取りを付けて送っていたため、履歴の読み口が受け取りの食い違いとして捨てていました。最後に成功したresolve_turnの契約を付けて送り、別の人・別のテナントの契約には付けません。既存の公開API、MCPツール、認証・権限の契約は変更しません。npmには2026-11-24 12:56:28 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.25
+
+0.50.24に、本人が端末から `brainbase login` でログインし、tokenを手元に保存して自動で更新する公開subpath `brainbase-login`（#1041）と、Claude Codeの判断フックを公開パッケージに入れて `judgment:install --target claude-code` で登録する公開subpath `claude-code-judgment-hook`（#1042）を加えるpatch更新候補です。既存の公開API、MCPツール、認証・権限の契約は変更しません。npmには2026-11-24 02:40:55 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
 ## Released — v0.50.24
 
 0.50.20のあとに公開した0.50.21〜0.50.23の共通UIの追加に、判断の依頼のプロジェクトを決める順序を公開subpath `judgment-project-binding` として加えたpatch更新です（#1048）。Claude Codeのターンで明示したプロジェクトを、公開relayのrepoの紐づけより優先します。0.50.21では、共通ヘッダーにタブを渡したときもページ名を1行目に残します（#1026）。0.50.22と0.50.23では、行の小さな操作・選択の帯・状態の札・空の一覧の案内などを、明示して選ぶ共通部品として加えます（#1028、#1029）。既存の既定の見た目、公開API、MCPツール、認証・権限の契約は変更しません。npmには2026-11-23 08:44:58 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。

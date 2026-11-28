@@ -101,6 +101,8 @@ interface TurnState {
   checkout?: string | null;
   /** Where the turn's events go; a config that changes mid-turn stops them. */
   destination?: string;
+  /** The hook registration that opened the turn. Older state cannot verify it. */
+  registration_id?: string;
   /**
    * The saved login (its login_id, kept across renewals) the turn's first
    * event was sent with. A login as someone else mid-turn stops the turn.
@@ -345,7 +347,7 @@ export function repositoryIdentity(repoRoot: string, env: NodeJS.ProcessEnv = pr
   return origin.status === 'found' ? repositoryIdentityFromUrl(origin.url) : null;
 }
 
-interface RepositoryScope {
+export interface RepositoryScope {
   /** A git checkout was found. */
   inGit: boolean;
   repository: string | null;
@@ -361,8 +363,7 @@ interface RepositoryScope {
   unidentified?: boolean;
 }
 
-function eventRepository(payload: ClaudeCodeHookPayload, env: NodeJS.ProcessEnv): RepositoryScope {
-  const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+export function resolveRepositoryScope(cwd: string, env: NodeJS.ProcessEnv = process.env): RepositoryScope {
   const root = findGitRoot(cwd);
   if (!root) return { inGit: false, repository: null, checkout: null };
   const commonDir = gitCommonDir(root);
@@ -379,6 +380,11 @@ function eventRepository(payload: ClaudeCodeHookPayload, env: NodeJS.ProcessEnv)
   return repository === null
     ? { inGit: true, repository: null, checkout, unidentified: true }
     : { inGit: true, repository, checkout };
+}
+
+function eventRepository(payload: ClaudeCodeHookPayload, env: NodeJS.ProcessEnv): RepositoryScope {
+  const cwd = typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
+  return resolveRepositoryScope(cwd, env);
 }
 
 function isAuditedRepository(scope: RepositoryScope, config: ClaudeCodeHookConfig): boolean {
@@ -406,8 +412,8 @@ function destinationOf(context: Context): string {
   return JSON.stringify([context.configPath, context.config.origin, context.config.project_code ?? null]);
 }
 
-function sameDestination(state: TurnState, context: Context): boolean {
-  return state.destination === destinationOf(context);
+function sameDestinationAndRegistration(state: TurnState, context: Context): boolean {
+  return state.destination === destinationOf(context) && state.registration_id === context.config.registration.id;
 }
 
 // ---- Turn state ----
@@ -482,7 +488,7 @@ function promptIdOf(payload: ClaudeCodeHookPayload): string | null {
 
 // ---- Transport ----
 
-function bearerTransportSafe(url: URL): boolean {
+export function bearerTransportSafe(url: URL): boolean {
   return url.protocol === 'https:'
     || (url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname));
 }
@@ -629,7 +635,7 @@ function isBrainbaseTool(payload: ClaudeCodeHookPayload): boolean {
   return typeof payload.tool_name === 'string' && payload.tool_name.startsWith('mcp__brainbase__');
 }
 
-function digestSummary(value: unknown): { digest: string; bytes: number } {
+export function digestSummary(value: unknown): { digest: string; bytes: number } {
   const text = JSON.stringify(value) ?? 'null';
   return { digest: `sha256:${sha256(text)}`, bytes: Buffer.byteLength(text) };
 }
@@ -767,6 +773,7 @@ async function handleUserPromptSubmit(payload: ClaudeCodeHookPayload, context: C
     repository: context.scope.repository,
     checkout: context.scope.checkout,
     destination: destinationOf(context),
+    registration_id: context.config.registration.id,
   };
   if (!isAuditedRepository(context.scope, context.config)) {
     writeState(env, sessionId, { ...state, start_status: 'out_of_scope' });
@@ -802,7 +809,7 @@ function turnLogin(state: TurnState): LoginPin {
 async function handlePostToolUse(payload: ClaudeCodeHookPayload, context: Context, eventName: string): Promise<ClaudeCodeHookOutput> {
   const state = currentTurn(payload, context);
   if (!state) return unannouncedTurn(payload, context);
-  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestination(state, context)
+  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestinationAndRegistration(state, context)
     || !isAuditedRepository(context.scope, context.config)) return {};
   try {
     return documentedOutput(
@@ -836,7 +843,7 @@ async function handlePreToolUse(payload: ClaudeCodeHookPayload, context: Context
   if (typeof payload.tool_name !== 'string' || !PRE_TOOL_USE_TOOLS.has(payload.tool_name)) return {};
   const state = currentTurn(payload, context);
   if (!state) return unannouncedTurn(payload, context);
-  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestination(state, context)
+  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestinationAndRegistration(state, context)
     || !isAuditedRepository(context.scope, context.config)) return {};
   try {
     return preToolUseOutput(await forward({ ...payload, turn_id: state.turn_id }, context, state.repository ?? null, turnLogin(state)));
@@ -852,8 +859,8 @@ async function handleStop(payload: ClaudeCodeHookPayload, context: Context): Pro
   if (!sameScope(state, context.scope)) {
     return warning('ターンの途中で別のリポジトリに移ったため、回答を送らずに監査未完了のまま終了します（judgment_turn_repository_changed）。');
   }
-  if (!sameDestination(state, context)) {
-    return warning('ターンの途中で判断フックの送り先が変わったため、回答を送らずに監査未完了のまま終了します（judgment_turn_destination_changed）。');
+  if (!sameDestinationAndRegistration(state, context)) {
+    return warning('ターンの途中で判断フックの登録または送り先が変わったため、回答を送らずに監査未完了のまま終了します（judgment_turn_destination_changed）。');
   }
   // The config is read again for every event: a repository taken off the list
   // mid-turn sends nothing more, though the destination stays the same.
@@ -947,7 +954,7 @@ export function claudeCodeHookCommand(nodePath: string, cliPath: string, configP
 }
 
 /** The arguments of a command made only of single-quoted words, or null. */
-function singleQuotedWords(command: string): string[] | null {
+export function singleQuotedWords(command: string): string[] | null {
   const words: string[] = [];
   let index = 0;
   while (index < command.length) {
