@@ -61,6 +61,45 @@ async function frame(overrides: Record<string, unknown> = {}): Promise<Record<st
 }
 
 describe('判断の枠組みのMCPツール', () => {
+  it('昇格した両 Tier 1 制約の違反・緊張を記録結果に返す', async () => {
+    const ids = ['fnd_unson_philosophy_long_term_v1', 'phi_people_as_partners'];
+    const deps = dependencies({
+      ...RECORDS,
+      philosophy: ids.map((id) => ({
+        id, entity_type: 'philosophy', lifecycle_status: 'active',
+        payload: { statement: 'Tier 1 constraint fixture', tier: 1, priority: 'core', status: 'active' },
+      })),
+    });
+    const catalogResult = await handleJudgmentFrameToolCall('brainbase_judgment_frame_catalog', {}, deps);
+    const digest = (catalogResult as { data: { catalog_digest: string } }).data.catalog_digest;
+    for (const [violated, tension] of [ids, [...ids].reverse()]) {
+      const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', await frame({
+        catalog_digest: digest,
+        selections: [
+          ...ids.map((ref) => ({ ref, kind: 'philosophy', why: '選択肢を制約するため' })),
+          { ref: 'fnd_objective_fewer_waits', kind: 'objective', why: '承認待ちを減らすため' },
+        ],
+        none: { model: 'モデルを使わない制約の比較' },
+        options: [{
+          label: 'A',
+          uses: [
+            { ref: violated, role: 'constraint', verdict: 'violated', note: '制約に反する' },
+            { ref: tension, role: 'constraint', verdict: 'tension', note: '制約と緊張関係にある' },
+            { ref: 'fnd_objective_fewer_waits', role: 'criterion', note: '待ち時間を短縮する' },
+          ],
+        }],
+        chosen_option: 'A',
+      }), deps);
+      expect(result).toMatchObject({
+        status: 'ok',
+        data: { escalations: [
+          { code: 'chosen_violates_philosophy', refs: [violated] },
+          { code: 'chosen_philosophy_tension', refs: [tension] },
+        ] },
+      });
+    }
+  });
+
   it('2つのツールを読み取りとして公開し、記録の入力定義にoneOfを使わない', () => {
     expect(judgmentFrameTools.map((tool) => tool.name)).toEqual(['brainbase_judgment_frame_catalog', 'brainbase_judgment_frame_record']);
     expect(judgmentFrameTools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
