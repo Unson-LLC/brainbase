@@ -525,6 +525,20 @@ describe('judgment:install --target claude-code', () => {
     await expect(readFile(`${real}.brainbase-install-previous`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  // UNS-5603: on POSIX `\` is part of a name, so a directory `new\..` that does
+  // not exist yet is an ordinary name, not a `..` step.
+  it.skipIf(process.platform === 'win32')('installs under a directory not yet made whose name holds a backslash and .. on POSIX', async () => {
+    const dir = await tempDir();
+    const settings = join(dir, 'new\\..', 'settings.json');
+    const out = capture();
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', settings, '--config', join(dir, 'hook.json'),
+    ], out.io)).toBe(0);
+    expect(out.stderr()).not.toContain('まだ無いディレクトリと ..');
+    expect(JSON.parse(await readFile(settings, 'utf8')).hooks).toBeDefined();
+  });
+
   it('stops on a --settings path that ends with a slash', async () => {
     const dir = await tempDir();
     const other = join(dir, 'other.json');

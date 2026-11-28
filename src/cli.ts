@@ -433,13 +433,20 @@ function assertClaudeCodeInstallOptions(parsed: ParsedArgs): void {
 // so the install stops instead of guessing.
 function settingsPathAsOpened(path: string): string {
   // `file.json/` names a directory; dropping the slash would edit file.json.
-  // Only the system's separators count: on POSIX `settings.json\` is a file name.
-  if (process.platform === 'win32' ? /[\\/]$/u.test(path) : path.endsWith('/')) {
+  if (endsWithSeparator(path)) {
     throw new Error(`--settings ${path} は末尾が / で、ファイルを指していないため止めました。settings.json のパスを指定してください。何も変えていません。`);
   }
   return pathAsOpened(isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`, () => new Error(
     `--settings ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`,
   ));
+}
+
+// Only the system's separators count: on POSIX `settings.json\` and `a\..`
+// are plain names (UNS-5603).
+const PATH_SEPARATORS = process.platform === 'win32' ? /[\\/]/u : /\//u;
+
+function endsWithSeparator(path: string): boolean {
+  return path.length > 0 && PATH_SEPARATORS.test(path.at(-1)!);
 }
 
 function pathAsOpened(absolute: string, ambiguous: () => Error): string {
@@ -449,7 +456,7 @@ function pathAsOpened(absolute: string, ambiguous: () => Error): string {
     return join(realpathSync.native(dirname(absolute)), name);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    if (absolute.split(/[\\/]/u).includes('..')) throw ambiguous();
+    if (absolute.split(PATH_SEPARATORS).includes('..')) throw ambiguous();
     return resolve(absolute);
   }
 }
@@ -600,6 +607,11 @@ async function installSettingsTarget(path: string): Promise<string> {
       throw error;
     });
     if (destination === null) return target;
+    // A link to `real.json/` cannot be opened as a file. Recovery would move the
+    // backup to real.json and still leave the settings unreadable (UNS-5603).
+    if (endsWithSeparator(destination)) {
+      throw new Error(`${path} のリンクの先 ${destination} は末尾が / で、ファイルを指していないため止めました。リンクの先を settings.json のファイルにしてください。何も変えていません。`);
+    }
     target = canonicalFilePath(pathAsOpened(
       isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`,
       () => new Error(`${path} のリンクの先 ${destination} の途中に、まだ無いディレクトリと .. があり、どのファイルかを決められないため止めました。何も変えていません。`),
