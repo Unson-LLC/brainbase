@@ -97,6 +97,23 @@ export interface AccessTokenOptions {
   now?: () => number;
   /** Renew when the token expires within this many milliseconds. */
   refreshSkewMs?: number;
+  /**
+   * A point in time (Date.now() milliseconds) by which the token must be in
+   * hand, for a caller that is stopped from outside after a fixed time (a
+   * Claude Code hook). The lock wait and each request end by then, and the
+   * refresh request is only sent when its whole timeout and the write-back
+   * fit before it, so the caller is never stopped between the server rotating
+   * the refresh token and this machine saving the new one. A token that has
+   * not expired yet is used as it is when the lock is busy or the renewal
+   * cannot finish in time. Without it, the waits stay as they are.
+   */
+  deadline?: number;
+  /**
+   * When the lock wait and the CSRF request must end (Date.now() milliseconds),
+   * earlier than `deadline` to keep time for what the caller does with the
+   * token. Defaults to `deadline`. Only used with `deadline`.
+   */
+  waitDeadline?: number;
 }
 
 export class BrainbaseLoginError extends Error {
@@ -113,6 +130,35 @@ const DEFAULT_REFRESH_SKEW_MS = 60_000;
 // API instance refuses the CSRF token, so up to four requests.
 const RENEWAL_MAX_REQUESTS = 4;
 const LOCK_WAIT_MS = RENEWAL_MAX_REQUESTS * REQUEST_TIMEOUT_MS + 5_000;
+// Time kept after the refresh request for saving the new token under the lock.
+const RENEWAL_WRITE_MS = 2_000;
+
+/** What is thrown when a renewal cannot finish before AccessTokenOptions.deadline. */
+function deadlineReached(): BrainbaseLoginError {
+  return new BrainbaseLoginError('login_deadline', 'There was no time left to renew the saved login. Try again.');
+}
+
+/** Milliseconds left before the deadline; Infinity without one. */
+function timeLeft(deadline: number | undefined): number {
+  return deadline === undefined ? Infinity : deadline - Date.now();
+}
+
+/** The timeout of a request that may be cut short by the deadline (it changes nothing on the server). */
+function readTimeout(deadline: number | undefined): number {
+  const left = timeLeft(deadline);
+  if (left <= 0) throw deadlineReached();
+  return Math.min(REQUEST_TIMEOUT_MS, left);
+}
+
+/**
+ * The timeout of the refresh request. The server may rotate the refresh token
+ * as it answers, so this request is never cut short by the deadline: it is
+ * only sent when its whole timeout and the write-back fit before it.
+ */
+function refreshTimeout(deadline: number | undefined): number {
+  if (timeLeft(deadline) < REQUEST_TIMEOUT_MS + RENEWAL_WRITE_MS) throw deadlineReached();
+  return REQUEST_TIMEOUT_MS;
+}
 
 export function defaultCredentialsPath(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.BRAINBASE_CREDENTIALS_FILE?.trim();
@@ -376,13 +422,14 @@ async function postJson(
   url: string,
   body: Record<string, unknown>,
   headers: Record<string, string> = {},
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<JsonResult> {
   const response = await fetchImpl(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: JSON.stringify(body),
     redirect: 'error',
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return readJson(response);
 }
@@ -392,13 +439,14 @@ async function postForm(
   url: string,
   params: Record<string, string>,
   headers: Record<string, string> = {},
+  timeoutMs = REQUEST_TIMEOUT_MS,
 ): Promise<JsonResult> {
   const response = await fetchImpl(url, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
     body: new URLSearchParams(params).toString(),
     redirect: 'error',
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return readJson(response);
 }
@@ -410,17 +458,19 @@ async function postForm(
  * back as `x-session-id` and `x-csrf-token` (the same steps as the
  * organization client). A server without that endpoint (404) gets no headers.
  */
-async function csrfHeaders(fetchImpl: FetchLike, serverUrl: string): Promise<Record<string, string>> {
+async function csrfHeaders(fetchImpl: FetchLike, serverUrl: string, deadline?: number): Promise<Record<string, string>> {
   const sessionId = `brainbase-login-${randomUUID()}`;
+  const timeoutMs = readTimeout(deadline);
   let result: JsonResult;
   try {
     result = await readJson(await fetchImpl(`${serverUrl}/api/csrf-token`, {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
       redirect: 'error',
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     }));
   } catch {
+    if (timeLeft(deadline) <= 0) throw deadlineReached();
     throw new BrainbaseLoginError('login_refresh_unreachable', `Cannot reach ${serverUrl} to renew the login.`);
   }
   if (result.status === 404) return {};
@@ -1771,14 +1821,16 @@ async function requestMcpOAuthRenewal(
   credentials: BrainbaseCredentials & { refresh_token: string },
   fetchImpl: FetchLike,
   now: () => number,
+  deadline?: number,
 ): Promise<BrainbaseCredentials> {
+  const timeoutMs = refreshTimeout(deadline);
   let result: JsonResult;
   try {
     result = await postForm(fetchImpl, `${credentials.server_url}/api/auth/mcp/token`, {
       grant_type: 'refresh_token',
       client_id: MCP_DEVICE_FLOW_CLIENT_ID,
       refresh_token: credentials.refresh_token,
-    });
+    }, {}, timeoutMs);
   } catch {
     throw new BrainbaseLoginError('login_refresh_unreachable', `Cannot reach ${credentials.server_url} to renew the login.`);
   }
@@ -1811,16 +1863,19 @@ async function requestRenewal(
   credentials: BrainbaseCredentials & { refresh_token: string },
   fetchImpl: FetchLike,
   now: () => number,
+  deadline?: number,
+  waitDeadline = deadline,
 ): Promise<BrainbaseCredentials> {
   if (credentials.token_kind === 'mcp_oauth') {
-    return requestMcpOAuthRenewal(credentials, fetchImpl, now);
+    return requestMcpOAuthRenewal(credentials, fetchImpl, now, deadline);
   }
   const refresh = async () => {
-    const headers = await csrfHeaders(fetchImpl, credentials.server_url);
+    const headers = await csrfHeaders(fetchImpl, credentials.server_url, waitDeadline);
+    const timeoutMs = refreshTimeout(deadline);
     try {
       return await postJson(fetchImpl, `${credentials.server_url}/api/auth/refresh`, {
         refresh_token: credentials.refresh_token,
-      }, headers);
+      }, headers, timeoutMs);
     } catch {
       throw new BrainbaseLoginError('login_refresh_unreachable', `Cannot reach ${credentials.server_url} to renew the login.`);
     }
@@ -1895,6 +1950,39 @@ export async function getAccessTokenOfLogin(options: AccessTokenOptions = {}): P
     return { token: credentials.access_token, serverUrl: credentials.server_url, loginId: credentials.login_id };
   }
   if (!credentials.refresh_token) return usableWithoutRenewal(credentials, now());
+  const { deadline } = options;
+  if (deadline === undefined) return renewUnderLock(credentialsPath, credentials, fetchImpl, now, skew);
+  // A token that has not expired yet is sent as it is rather than waited for:
+  // only a free lock is taken, and a renewal that cannot finish in time (or
+  // that the server cannot do right now) leaves it to a later event.
+  const unexpired = Date.parse(credentials.expires_at) > now();
+  const waitDeadline = Math.min(options.waitDeadline ?? deadline, deadline);
+  const left = timeLeft(waitDeadline);
+  if (!unexpired && left <= 0) throw deadlineReached();
+  try {
+    return await renewUnderLock(credentialsPath, credentials, fetchImpl, now, skew, {
+      deadline, waitDeadline, waitMs: unexpired ? 0 : Math.min(LOCK_WAIT_MS, left),
+    });
+  } catch (error) {
+    if (unexpired && error instanceof BrainbaseLoginError && RENEWAL_LATER.has(error.code)
+      && Date.parse(credentials.expires_at) > now()) {
+      return { token: credentials.access_token, serverUrl: credentials.server_url, loginId: credentials.login_id };
+    }
+    throw error;
+  }
+}
+
+/** Renewal failures after which an unexpired token is still sent (see AccessTokenOptions.deadline). */
+const RENEWAL_LATER = new Set(['login_busy', 'login_deadline', 'login_refresh_unreachable', 'login_refresh_unavailable']);
+
+async function renewUnderLock(
+  credentialsPath: string,
+  credentials: BrainbaseCredentials,
+  fetchImpl: FetchLike,
+  now: () => number,
+  skew: number,
+  budget?: { deadline: number; waitDeadline: number; waitMs: number },
+): Promise<{ token: string; serverUrl: string; loginId: string }> {
   return withCredentialsLock(credentialsPath, async (lock) => {
     // Read again under the lock: another process may have renewed, logged out
     // or logged in as someone else while this one waited.
@@ -1905,9 +1993,9 @@ export async function getAccessTokenOfLogin(options: AccessTokenOptions = {}): P
     }
     if (isFresh(latest, now(), skew)) return { token: latest.access_token, serverUrl: latest.server_url, loginId: latest.login_id };
     if (!latest.refresh_token) return usableWithoutRenewal(latest, now());
-    const next = await requestRenewal(latest as BrainbaseCredentials & { refresh_token: string }, fetchImpl, now);
+    const next = await requestRenewal(latest as BrainbaseCredentials & { refresh_token: string }, fetchImpl, now, budget?.deadline, budget?.waitDeadline);
     // The login checked before the request must still be the one replaced.
     await writeCredentials(credentialsPath, next, { lock, expected: loginKeyOf(latest) });
     return { token: next.access_token, serverUrl: next.server_url, loginId: next.login_id };
-  });
+  }, budget ? { waitMs: budget.waitMs } : {});
 }

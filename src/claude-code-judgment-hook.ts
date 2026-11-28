@@ -71,6 +71,12 @@ export interface ClaudeCodeHookOptions {
   configPath?: string;
   /** The registration id the installer put in the command as `--registration`. */
   registrationId?: string;
+  /**
+   * When this run must have answered (Date.now() milliseconds; tests). By
+   * default, the event's registered timeout less HOOK_MARGIN_MS from the
+   * start of this run (see claudeCodeHookBudgetMs).
+   */
+  deadline?: number;
 }
 
 const HOOK_PATH = '/host/judgment/hook';
@@ -82,6 +88,20 @@ const TIMEOUT_MS: Record<string, number> = {
 // records it only against that reservation. No other tool waits on the Host.
 export const PRE_TOOL_USE_TOOLS = new Set(['mcp__brainbase__brainbase_knowledge_lookup']);
 const WARNING_PREFIX = '⚠️ Brainbase判断フック:';
+// Claude Code stops a hook at its registered timeout. A run answers this much
+// earlier, which covers starting node, reading the event and printing the answer.
+export const HOOK_MARGIN_MS = 5_000;
+// Kept for the send after the token is in hand: waiting for the login's lock
+// and its CSRF request take no more of the run's time than leaves this for
+// sending the event. The refresh request itself only has to end (with its
+// write-back) by the run's deadline, so it is never cut short.
+export const HOOK_SEND_RESERVE_MS = 5_000;
+
+/** How long a run of the hook for `eventName` has before it must answer. */
+export function claudeCodeHookBudgetMs(eventName: string): number {
+  const registered = REGISTRATIONS.find((registration) => registration.event === eventName)?.timeout ?? 30;
+  return registered * 1000 - HOOK_MARGIN_MS;
+}
 const TURN_SCHEMA = 'brainbase-claude-judgment-turn-v1';
 
 interface TurnState {
@@ -505,6 +525,8 @@ interface Context {
   scope: RepositoryScope;
   /** Absolute path of the hook config this run read. */
   configPath: string;
+  /** When this run must have answered (Date.now() milliseconds). */
+  deadline: number;
 }
 
 /** `id` as this registration sends it to the Host. */
@@ -533,6 +555,13 @@ export function hostCanMapRepository(repository: string | null, config: Pick<Cla
  * string or null must match the login that sends the event.
  */
 type LoginPin = { expected?: string | null; used?: string | null };
+
+/** The send's timeout: its own, cut to what is left of the run. */
+function sendTimeout(eventName: string, deadline: number): number {
+  const left = deadline - Date.now();
+  if (left <= 0) throw new Error('judgment_hook_timeout');
+  return Math.min(TIMEOUT_MS[eventName] ?? 15_000, left);
+}
 
 async function forward(
   payload: ClaudeCodeHookPayload,
@@ -572,6 +601,7 @@ async function forward(
     session_id: namespacedId(String(payload.session_id), context.config),
     turn_id: namespacedId(String(payload.turn_id), context.config),
   };
+  const timeoutMs = sendTimeout(eventName, context.deadline);
   let response: Response;
   try {
     response = await context.fetch(endpoint, {
@@ -585,7 +615,7 @@ async function forward(
       },
       body: JSON.stringify(sent),
       redirect: 'error',
-      signal: AbortSignal.timeout(TIMEOUT_MS[eventName] ?? 15_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch (error) {
     throw new Error((error as { name?: unknown })?.name === 'TimeoutError' ? 'judgment_hook_timeout' : 'judgment_hook_unreachable');
@@ -684,9 +714,17 @@ export function forwardedToolPayload(payload: ClaudeCodeHookPayload): ClaudeCode
   return summarized;
 }
 
+// What a person reads next to the codes of a run that gave up to answer in time.
+const REASON_NOTES: Record<string, string> = {
+  judgment_hook_login_busy: 'ログインの更新のロック待ちで時間切れ',
+  judgment_hook_login_deadline: 'ログインの更新が時間内に終わらない',
+  judgment_hook_timeout: '判断ハーネスの応答が時間内に来ない',
+};
+
 function safeReason(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
-  return /^judgment_[a-z0-9_]{1,120}$/u.test(message) ? message : 'judgment_hook_failed';
+  const code = /^judgment_[a-z0-9_]{1,120}$/u.test(message) ? message : 'judgment_hook_failed';
+  return REASON_NOTES[code] ? `${code}: ${REASON_NOTES[code]}` : code;
 }
 
 // ---- Event handlers ----
@@ -887,6 +925,7 @@ export async function handleClaudeCodeJudgmentHook(
   options: ClaudeCodeHookOptions = {},
 ): Promise<ClaudeCodeHookOutput> {
   const env = options.env ?? process.env;
+  const deadline = options.deadline ?? Date.now() + claudeCodeHookBudgetMs(String(payload?.hook_event_name));
   try {
     if (env.BRAINBASE_CLAUDE_JUDGMENT_HOOK === 'disabled') return {};
     const configPath = resolve(options.configPath ?? defaultClaudeCodeHookConfigPath(env));
@@ -909,7 +948,10 @@ export async function handleClaudeCodeJudgmentHook(
       config,
       fetch: options.fetch ?? fetch,
       accessToken: options.accessToken ?? (async () => {
-        const login = await getAccessTokenOfLogin({ fetch: options.fetch, ...options.credentials });
+        // Renewing the login ends within the run (see AccessTokenOptions.deadline).
+        const login = await getAccessTokenOfLogin({
+          fetch: options.fetch, deadline, waitDeadline: deadline - HOOK_SEND_RESERVE_MS, ...options.credentials,
+        });
         // A login to another environment (production instead of staging, say)
         // must not reach this Host.
         if (login.serverUrl !== config.login_server) {
@@ -919,6 +961,7 @@ export async function handleClaudeCodeJudgmentHook(
       }),
       scope: eventRepository(payload, env),
       configPath,
+      deadline,
     };
     if (eventName === 'UserPromptSubmit') return await handleUserPromptSubmit(payload, context);
     if (eventName === 'PreToolUse') return await handlePreToolUse(payload, context);
