@@ -2,9 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
-const backupRunner = "runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '\"ubuntu-latest\"' || '[\"self-hosted\",\"Linux\",\"X64\",\"unson-ci-linux\"]') }}";
 const workflowPaths = [
   '.github/workflows/adr-index.yml',
+  '.github/workflows/pr-brainbase-line.yml',
   '.github/workflows/test.yml',
   '.github/workflows/npm-publish.yml',
   '.github/workflows/docs-cloudflare-pages.yml',
@@ -16,7 +16,7 @@ async function readRepoFile(path: string): Promise<string> {
 }
 
 describe('public CI self-hosted runner policy', () => {
-  it('AC-001 runs package CI and every non-publication job on the EVO-X2 labels, with npm publish as the only hosted exception', async () => {
+  it('AC-001 runs package CI and every non-publication job on the shared Linux labels, with npm publish as the only hosted exception', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     for (const [index, workflow] of workflows.entries()) {
       const jobs = workflowPaths[index] === '.github/workflows/npm-publish.yml'
@@ -24,14 +24,14 @@ describe('public CI self-hosted runner policy', () => {
         : workflow;
       const runsOn = jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? [];
       expect(runsOn, workflowPaths[index]).not.toHaveLength(0);
-      expect(runsOn.every((line) => line.trim() === backupRunner), workflowPaths[index]).toBe(true);
+      expect(runsOn.every((line) => line.trim() === selfHostedRunner), workflowPaths[index]).toBe(true);
       expect(jobs, workflowPaths[index]).not.toMatch(/windows-latest|macos-latest/u);
     }
 
     const formalValidationJob = workflows[workflowPaths.indexOf('.github/workflows/test.yml')]
       .slice(workflows[workflowPaths.indexOf('.github/workflows/test.yml')].indexOf('  formal-release-validate-linux:'));
     expect(formalValidationJob).toMatch(/^  formal-release-validate-linux:\n/u);
-    expect(formalValidationJob).toMatch(/^    runs-on: \$\{\{ fromJSON\(vars\.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' \|\| '\["self-hosted","Linux","X64","unson-ci-linux"\]'\) \}\}$/mu);
+    expect(formalValidationJob).toContain(selfHostedRunner);
     expect(formalValidationJob).toMatch(/^    permissions:\n      contents: read$/mu);
     expect(formalValidationJob).toMatch(/github\.event\.pull_request\.head\.sha/u);
     expect(formalValidationJob).toMatch(/persist-credentials: false/u);
@@ -163,7 +163,7 @@ describe('public CI self-hosted runner policy', () => {
   it('AC-006 sets persist-credentials false on every checkout', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     const checkouts = workflows.flatMap((workflow) => checkoutSections(workflow));
-    expect(checkouts).toHaveLength(7);
+    expect(checkouts).toHaveLength(8);
     for (const section of checkouts) {
       expect(section).toMatch(/persist-credentials: false/u);
     }
