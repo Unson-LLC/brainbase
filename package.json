@@ -159,6 +159,10 @@
       "types": "./dist/canonical-task-operations.d.ts",
       "import": "./dist/canonical-task-operations.js"
     },
+    "./canonical-task-comment-tools": {
+      "types": "./dist/canonical-task-comment-tools.d.ts",
+      "import": "./dist/canonical-task-comment-tools.js"
+    },
     "./canonical-task-store-config": {
       "types": "./dist/canonical-task-store-config.d.ts",
       "import": "./dist/canonical-task-store-config.js"
