@@ -4,6 +4,38 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.51.8（npm公開前）
+
+`0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補です。公開 subpath `@unson/brainbase-mcp/run-receipt` で、Orca の5分スナップショットと任意のコスト・鮮度・停滞情報を検証できます。npm 公開と利用ホストへの配備は別途確認します。詳細は `docs/releases/0.51.8.md` を参照してください。
+
+## Candidate — v0.51.7（npm公開前）
+
+`0.51.6`（`e249e7f92`）以降 `main` に既収録の `#1068`（`29973bff0`、`UNS-4244`：端末ログイン応答途切れ時の期限内再試行・Claude Code 判断フック再登録時の進行中ターン後続送信停止）を含む `main`（`29973bff0`）へ、`#1109`（`7d633cb45`、Item #172 / #330）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。Antigravity CLI 判断フックの `stripOrcaInjectedPreambles` に線形時間の厳密な ISO-8601 暦・時刻・閏年・タイムゾーン検証と 0 件剥離 no-op 時の先頭・末尾空白無改変保持を導入し（Fix 2 / `UNS-7129` 修正）、あわせて `splitConcatenatedJsonTextBlocks` で Antigravity 連結テキスト末尾の既知 MCP トレーラー最大 2 行（`connection_scope`・`brainbase-knowledge-owner-audit`）を偽装拒否付きで決定的に分離・復元します（Bug B Trap 2）。破壊的変更はありません（詳細は `docs/releases/0.51.7.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.6（npm公開前）
+
+0.51.5（`main` / `efabe4cce`）に `#1107`（`e4fd852b0`、Item #266 / #267）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。`src/judgment-task-progress.ts` から `zod` 依存を除去してゼロ外部依存の厳格バリデータへ置き換え、`dist/judgment-host.js` の外部依存ゼロ不変条件と `node_modules` 非存在の隔離 tarball 環境でのロード互換を回復しました。あわせて `tests/judgment-task-progress.test.ts` と `tests/judgment-host-zero-external-deps.test.ts` に Zod 4 `strict()` 互換および隔離ロード回帰テストを追加します。破壊的変更はありません（詳細は `docs/releases/0.51.6.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.5（npm公開前）
+
+0.51.4（`main` / `e743dbcbc`）に `#1105`（`8a6ae6b38`、URS-048 v4 案 C＋A / Item #220 `e4388`・Item #221）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。`@unson/brainbase-mcp/knowledge-promotion` の `buildOrganizationKnowledgeEvent` で `personal_share` かつ `kind: 'decision'` の組織グラフ登録時の `decision_authority.decider_id` を申請者 `owner_person_id` から組織審査承認者 `approverPersonId` へ統一し、下流の `buildNormalizedGraphMutation` および `reconcileGraphProjection`（`decision_owner_person_id`）まで承認者へ整合させます。申請者・所有者の来歴（`owner_person_id`・`owner_consent_receipt_id`・`lineage`）および `withdrawPersonalShares` による本人撤回権限はそのまま維持します。破壊的変更はありません（詳細は `docs/releases/0.51.5.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.4（npm公開前）
+
+0.51.3（`main` / `862b25ea7`）に `#1094`（`5e902a369`、Item #184）・`#1095`（`ffa57f8c5`、Item #236）・`#1103`（`e67b2d2dc`、Item #172 / PR-A1）の 3 件のみを順番に cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。Antigravity CLI判断フックで `mcp__brainbase__*` ツール入力から Antigravity 合成 UI キー `toolSummary` をストリップし、MCP ツールスキーマの Gemini プロファイル（`BRAINBASE_MCP_SCHEMA_PROFILE=gemini`）で `nullable: true` なプロパティを `required` から除外して省略可能注記を付与します（`standard` プロファイルは無変更）。あわせて `judgment-node-evidence` で `previous_result_tool_use_id` の空文字・省略・`undefined` を `null` へ正規化し、世界モデル再検証キューの公開 subpath `world-model-revalidation-queue` と読み取り専用 CLI `brainbase world-model:revalidation-queue` を追加します。破壊的変更はありません（詳細は `docs/releases/0.51.4.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.3（npm公開前）
+
+0.51.2（`main` / `4a7abf68a`）に `#1092`（`c8374b248`、Item #165）のみを単独 cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで `buildSystemMessageStep()` から `metadata.user_markdown` を削除して `hookcaller.go:56` の protojson panic を解消し、`systemMessage`（監査サマリ行）と `additionalContext` をモデル文脈へ統合します。あわせて `PostToolUse` 発火時に `transcript.jsonl` が未 flush でも `transcript_full.jsonl` および `steps/<stepIdx>/output.txt` から既存の安全境界（`openat2`・no-symlink・512 KiB 上限・`[stepIdx]` 厳密限定・非 `ENOENT` 即 `null`・`toolUseId` 整合）を通して fail-closed にツール結果を回収し、並列ツール実行時の隣接ステップ誤回収を防止します。破壊的変更はありません（詳細は `docs/releases/0.51.3.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.2（npm公開前）
+
+0.51.1（`main` / `1a653d52`）に `#1090`（`543991814`、Item #165）およびテスト専用の実行時間閾値安定化（`6580029ef`）のみを cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで複数 JSON ブロックが連結された MCP ツール応答を O(n) で分割して `isTruncatedToolResult`・`extractToolResultTextBlocksFromTranscript`・`handlePostToolUse` で複数 text block として復元し、JSON 文字列値内の `<truncated N bytes>` による誤判定を防ぎます。あわせて 500k+ 文字線形時間テストの上限を 5,000ms に調整し、共有 CI ランナー負荷時のフレークを防止します。破壊的変更はありません（詳細は `docs/releases/0.51.2.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.1（npm公開前）
+
+0.51.0（`8b9acad36`）に `#1088`（`8796d79e7`、Item #165）のみを cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで切り詰められたツール結果を `transcript_full.jsonl` および `.system_generated/steps/<n>/output.txt` から復元する処理を追加し、`systemMessage` のみ返却時の `buildSystemMessageStep` 空文字不具合を修正し、切り詰めマーカー・バナーURLパースの正規表現ReDoS要因を解消します。破壊的変更はありません（詳細は `docs/releases/0.51.1.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
 ## Candidate — v0.51.0（npm公開前）
 
 0.50.31に `develop`（`8271da54`）を統合するminor更新候補です。`main` に先行出荷済みの `0.50.25`〜`0.50.31` の全機能・セキュリティ修正を保持しつつ、組織固有機能3件をOSSから削除します：予約（`./resource-reservations`・`./resource-reservation-http`、#1027、移設先 `brainbase-organization#1428`）、メンバー招待（`./organization-member-invite`・`./organization-member-invite-http`、#1037、移設先 `brainbase-organization#1473`）、実行の意図（`./execution-authority`・`./execution-authority-http`、#1040、移設先 `brainbase-organization#1476`）。併せて `judgment-event-outbox`（#1084、RFC-002 PR-3b）で `JudgmentOutboxPostAck['candidate_id']` / `JudgmentOutboxReadback['candidate_id']` を `string | null` へ拡張し、`episode` イベントに限り整合した `candidate_id: null` を受理します（非 `episode` は従来どおり非空文字列必須で fail-closed）。新規公開subpathとして世界モデルの逆引き影響インデックス `world-model-impact-index`（#1044）を追加し、Canonical Task の nullable `start_at`（#1010）、MCPツール定義のポータビリティ適用（#1046・#1063）、`judgment-host` の有効Git作業ツリー探索と再計画ゲート（#970・#973・#976）、状態遷移整合・UI通知改善（#960・#961・#996・#1015・#1034・#1035・#1036）を含みます。破壊的変更の移行手順は `docs/releases/0.51.0.md` を参照してください。npm公開と利用ホストへの配備は別途確認します。

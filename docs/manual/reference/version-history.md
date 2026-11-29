@@ -2,6 +2,61 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.8 candidate — npm公開前
+
+- `0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補。
+- `run_receipt.v1` に `source.type: 'orca'` を追加。Orca の5分スナップショットを受理し、任意のコスト・鮮度閾値・観測日時・停滞理由を検証する。コストの `null` と `0` は区別して保持する。
+- 詳細は `docs/releases/0.51.8.md` を参照。npm 公開と利用ホストへの配備は別途確認する。
+
+## 0.51.7 candidate — npm公開前
+
+- `0.51.6`（`e249e7f92`）に `#1068`（`29973bff0`、`UNS-4244`）が既収録の `main`（`29973bff0`）へ、`#1109`（`7d633cb45`、Item #172 / #330）のみを単独 cherry-pick したpatch更新候補（他の未リリース `develop` コミットは含まない）。
+- Antigravity CLI 判断フックの `stripOrcaInjectedPreambles`（Fix 2 / `UNS-7129` 修正）で、線形時間の厳密な ISO-8601 暦・時刻・閏年・タイムゾーン検証と 0 件剥離 no-op 時の原文無改変保持を実装し、無効日時の誤剥離と意図しない空白トリミングを解消した。
+- `splitConcatenatedJsonTextBlocks`（Bug B Trap 2）で、Antigravity CLI が `\n` 連結した Markdown 先頭ツール出力から末尾の既知 MCP トレーラー最大 2 行（`connection_scope`・`brainbase-knowledge-owner-audit`）を偽装拒否付きで決定的に分離・復元できるようにし、`tests/antigravity-judgment-hook.test.ts` に回帰テストを追加した。
+- `0.51.6` 以降 `main` に既収録の `#1068`（`29973bff0`）により、端末ログイン時の応答途切れ再試行と Claude Code 判断フック再登録時の進行中ターン後続送信停止を含む。
+- 破壊的変更はない（詳細は `docs/releases/0.51.7.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
+## 0.51.6 candidate — npm公開前
+
+- 0.51.5（`main` / `efabe4cce`）に `#1107`（`e4fd852b0`、Item #266 / #267）のみを単独 cherry-pick したpatch更新候補（他の未リリース `develop` コミットは含まない）。
+- `src/judgment-task-progress.ts` の `zod` ランタイム依存を除去し、トリミング・文字数境界・own / 継承列挙キー厳格拒否を備えたゼロ外部依存バリデータへ置き換えることで、`dist/judgment-host.js` の外部依存ゼロと `node_modules` 非存在の隔離 tarball ロード互換を回復した。
+- `tests/judgment-task-progress.test.ts`（Zod 4 `strict()` 互換境界テスト）および `tests/judgment-host-zero-external-deps.test.ts`（モジュールグラフ検査・隔離環境 import 回帰テスト）を追加した。
+- 破壊的変更はない（詳細は `docs/releases/0.51.6.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
+## 0.51.5 candidate — npm公開前
+
+- 0.51.4（`main` / `e743dbcbc`）に `#1105`（`8a6ae6b38`、URS-048 v4 案 C＋A / Item #220 `e4388`・Item #221）のみを単独 cherry-pick したpatch更新候補（他の未リリース `develop` コミットは含まない）。
+- `@unson/brainbase-mcp/knowledge-promotion` の `buildOrganizationKnowledgeEvent` で `personal_share` + `decision` の `decision_authority.decider_id` を組織審査承認者 `approverPersonId` へ統一し、Graph mutation および `reconcileGraphProjection` の `decision_owner_person_id` も承認者へ整合させた。
+- 申請者・所有者来歴（`owner_person_id`・`owner_consent_receipt_id`・`lineage`）および `withdrawPersonalShares` / `withdrawPromotedEntity` による本人撤回権限は引き続き `request.owner_person_id` に維持した。
+- 破壊的変更はない（詳細は `docs/releases/0.51.5.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
+## 0.51.4 candidate — npm公開前
+
+- 0.51.3（`main` / `862b25ea7`）に `#1094`（`5e902a369`、Item #184）・`#1095`（`ffa57f8c5`、Item #236）・`#1103`（`e67b2d2dc`、Item #172 / PR-A1）の 3 件のみを順番に cherry-pick したpatch更新候補（他の未リリース `develop` コミットは含まない）。
+- Antigravity CLI判断フックで `mcp__brainbase__*` ツール入力から Antigravity 合成 UI キー `toolSummary` をストリップし、`mcp-tool-schema-portability` の Gemini プロファイルで `nullable: true` プロパティを `required` から除外して `Omit or pass null when unset.` 注記を付与した（`standard` プロファイルは無損失・無変更を維持）。
+- `judgment-node-evidence` で `previous_result_tool_use_id` の空文字・省略・`undefined` を `null` へ正規化し、未知キー・不正型・シークレット混入文字列の fail-closed 拒否を維持した。
+- 世界モデル再検証キューを公開 subpath `world-model-revalidation-queue` と読み取り専用 CLI `brainbase world-model:revalidation-queue` として追加し、公開契約 fixture へ登録した。
+- 破壊的変更はない（詳細は `docs/releases/0.51.4.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
+## 0.51.3 candidate — npm公開前
+
+- 0.51.2（`main` / `4a7abf68a`）に `#1092`（`c8374b248`、Item #165）のみを単独 cherry-pick したpatch更新候補（他の `develop` コミットは含まない）。
+- Antigravity CLI判断フックで、`buildSystemMessageStep()` の `metadata.user_markdown` を削除して `hookcaller.go:56` の protojson panic を解消し、`systemMessage` と `additionalContext` をモデル文脈（`systemMessage.systemMessage`）へ統合した（従来のユーザー表示専用チャネルからモデル文脈統合への仕様変更を含む）。
+- `PostToolUse` 発火時の `transcript.jsonl` 未 flush 時に `transcript_full.jsonl` および `steps/<stepIdx>/output.txt` から fail-closed でツール結果を回収できるようにし、候補の `[stepIdx]` 厳密限定・非 `ENOENT` 拒否時の即 `null`・`findToolEntryInTranscript()` の `toolUseId` 整合厳格化により並列ツール実行時の隣接ステップ誤回収を防止した。
+- 破壊的変更はない（詳細は `docs/releases/0.51.3.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
+## 0.51.2 candidate — npm公開前
+
+- 0.51.1（`main` / `1a653d52`）に `#1090`（`543991814`、Item #165）およびテスト専用の実行時間閾値安定化（`6580029ef`）のみを cherry-pick したpatch更新候補（他の `develop` コミットは含まない）。
+- Antigravity CLI判断フックで、複数 JSON ブロックが連結された MCP ツール応答を O(n) で分割する `splitConcatenatedJsonTextBlocks` を追加し、`isTruncatedToolResult`・`extractToolResultTextBlocksFromTranscript`・`handlePostToolUse` で複数 text block として復元するよう更新した。あわせて 500k+ 文字線形時間回帰テストの経過時間上限を 5,000ms へ調整し共有ランナー負荷時の安定性を高めた。
+- 破壊的変更はない（詳細は `docs/releases/0.51.2.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
+## 0.51.1 candidate — npm公開前
+
+- 0.51.0（`main` / `8b9acad36`）に `#1088`（`8796d79e7`、Item #165）のみを cherry-pick したpatch更新候補（他の `develop` コミットは含まない）。
+- Antigravity CLI判断フックで、`transcript_full.jsonl` および `.system_generated/steps/<n>/output.txt` から切り詰められたツール結果を復元する処理を追加し、`systemMessage` のみ返却時に `buildSystemMessageStep` が空文字列を返していた不具合を修正し、切り詰めマーカー・バナーURLパースの正規表現ReDoS要因を解消した。
+- 破壊的変更はない（詳細は `docs/releases/0.51.1.md` を参照）。npm公開と利用ホストへの配備は別途確認する。
+
 ## 0.51.0 candidate — npm公開前
 
 - 0.50.31に `develop`（`8271da54`）を統合するminor更新候補。0.50.25〜0.50.31で `main` に先行出荷した機能・セキュリティ修正はすべて保持する。

@@ -18,7 +18,7 @@
 // 5. Base URLs with path prefixes (e.g. `https://bb.unson.jp/runtime-mcp`) preserve their
 //    path when resolving `host/judgment/hook`.
 // 6. Strict fail-open outputs with short HTTP timeouts:
-//    - PreInvocation: `{}` (or `{ injectSteps: [{ systemMessage: { systemMessage, metadata? } }], terminationBehavior: '' }`)
+//    - PreInvocation: `{}` (or `{ injectSteps: [{ systemMessage: { systemMessage } }], terminationBehavior: '' }`)
 //    - PreToolUse: `{ decision: 'allow' }` (or `{ decision: 'deny', reason }`)
 //    - PostToolUse: ALWAYS `{}` (any follow-up context is queued with `turn_id` for next PreInvocation)
 //    - Stop: ALWAYS `{ decision: '' }` (never `"continue"`)
@@ -41,7 +41,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BrainbaseLoginError, getAccessTokenOfLogin, type AccessTokenOptions } from './brainbase-login.js';
 import {
   PRE_TOOL_USE_TOOLS,
@@ -134,6 +135,8 @@ export interface TranscriptReadOptions {
   conversationId: string;
   allowedTranscriptRoots?: readonly string[];
   env?: NodeJS.ProcessEnv;
+  /** Optional tool_use_id / tool_call_id hint when resolving truncated or shifted tool results. */
+  toolUseId?: string;
   /** Override for the Linux `openat2` helper executable path (strictly for tests). */
   openatHelperBinary?: string;
   /** Override runtime platform check (strictly for tests). */
@@ -143,6 +146,8 @@ export interface TranscriptReadOptions {
 const TURN_SCHEMA = 'brainbase-antigravity-judgment-turn-v1';
 const PROJECT_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 const TRANSCRIPT_TAIL_MAX_BYTES = 256 * 1024;
+const TRANSCRIPT_FULL_TAIL_MAX_BYTES = 1024 * 1024;
+const TRANSCRIPT_TOOL_RESULT_MAX_BYTES = 512 * 1024;
 const TRANSCRIPT_OPENAT_TIMEOUT_MS = 1_500;
 const MAX_PENDING_MESSAGES = 8;
 const DEFAULT_STALE_TURN_MS = 30 * 60 * 1000;
@@ -424,14 +429,33 @@ export function normalizeAntigravityToolName(name: string, args?: unknown): stri
   return trimmed;
 }
 
+function isPlainToolRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Strips Antigravity's synthetic UI metadata key (`toolSummary`) from
+ * Brainbase MCP tool inputs while leaving all other keys intact so
+ * Host-side strict validation continues to enforce exact tool schemas.
+ */
+function stripAntigravitySyntheticToolKeys(value: unknown): unknown {
+  if (!isPlainToolRecord(value)) return value;
+  if (!Object.hasOwn(value, 'toolSummary')) return value;
+  const copy: Record<string, unknown> = { ...value };
+  delete copy.toolSummary;
+  return copy;
+}
+
 function normalizedToolInput(rawName: string, normalizedName: string, args: unknown): unknown {
-  if (rawName === 'call_mcp_tool' && normalizedName.startsWith('mcp__brainbase__')
-    && args && typeof args === 'object' && !Array.isArray(args)) {
-    const record = args as Record<string, unknown>;
-    if ('Arguments' in record) return record.Arguments;
-    if ('arguments' in record) return record.arguments;
+  let unwrapped: unknown = args ?? {};
+  if (rawName === 'call_mcp_tool' && normalizedName.startsWith('mcp__brainbase__') && isPlainToolRecord(args)) {
+    if ('Arguments' in args) unwrapped = args.Arguments;
+    else if ('arguments' in args) unwrapped = args.arguments;
   }
-  return args ?? {};
+  if (normalizedName.startsWith('mcp__brainbase__')) {
+    return stripAntigravitySyntheticToolKeys(unwrapped);
+  }
+  return unwrapped;
 }
 
 // ---- Scope resolution (git + non-git + cwd_prefixes) ----
@@ -709,9 +733,12 @@ async function resolveCurrentLoginId(
 
 interface TranscriptEntry {
   step_index?: unknown;
+  tool_use_id?: unknown;
+  tool_call_id?: unknown;
   source?: unknown;
   type?: unknown;
   content?: unknown;
+  truncated_fields?: unknown;
 }
 
 const ALLOWED_TRANSCRIPT_FILENAMES = new Set(['transcript.jsonl', 'transcript_full.jsonl']);
@@ -906,7 +933,121 @@ function resolveAuthorizedTranscriptPath(
   return resolveAuthorizedTranscriptTarget(transcriptPath, options)?.canonicalPath ?? null;
 }
 
-function buildPythonOpenatTailReader(faults?: TranscriptOpenatTestFaults): string {
+function isEnoentError(error: unknown): boolean {
+  return !!error && typeof error === 'object' && (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+/**
+ * Resolves an authorized transcript location ONLY when the transcript file itself
+ * does not exist yet (`ENOENT`), e.g. on the first tool call before Antigravity
+ * flushes `logs/transcript.jsonl` while `steps/<n>/output.txt` already exists.
+ *
+ * Strictly enforces the same canonical root, conversation structure, and
+ * no-symlink ancestor invariants; fails closed if the file exists (and was
+ * already rejected by `resolveAuthorizedTranscriptTarget`), contains `.`/`..`,
+ * or traverses any symlink inside the authorized root.
+ */
+function resolveAuthorizedMissingTranscriptTarget(
+  transcriptPath: unknown,
+  options?: TranscriptReadOptions,
+): AuthorizedTranscriptTarget | null {
+  if (typeof transcriptPath !== 'string' || !transcriptPath.trim() || transcriptPath.includes('\0')) {
+    return null;
+  }
+  const conversationId = options?.conversationId?.trim() ?? '';
+  if (!isSafeConversationIdSegment(conversationId)) return null;
+
+  const rawPath = transcriptPath.trim();
+  if (!isAbsolute(rawPath)) return null;
+  const rawSegments = rawPath.split(/[/\\]/u);
+  if (rawSegments.includes('..') || rawSegments.includes('.')) {
+    return null;
+  }
+
+  try {
+    lstatSync(rawPath);
+    return null;
+  } catch (error) {
+    if (!isEnoentError(error)) return null;
+  }
+
+  const fileName = basename(rawPath);
+  if (!ALLOWED_TRANSCRIPT_FILENAMES.has(fileName) || !isSafePathSegment(fileName)) {
+    return null;
+  }
+
+  let candidateCanonical: string | null = null;
+  const parentDir = dirname(rawPath);
+  try {
+    const parentStat = lstatSync(parentDir);
+    if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
+    candidateCanonical = join(realpathSync(parentDir), fileName);
+  } catch (error) {
+    if (!isEnoentError(error)) return null;
+    const parentName = basename(parentDir);
+    if (parentName !== 'logs' || !isSafePathSegment(parentName)) return null;
+    const grandParentDir = dirname(parentDir);
+    try {
+      const grandStat = lstatSync(grandParentDir);
+      if (grandStat.isSymbolicLink() || !grandStat.isDirectory()) return null;
+      candidateCanonical = join(realpathSync(grandParentDir), parentName, fileName);
+    } catch {
+      return null;
+    }
+  }
+
+  if (!candidateCanonical) return null;
+
+  const roots = canonicalTranscriptRoots(options!);
+  if (roots.length === 0) return null;
+  const matchedRoot = roots.find((root) => (
+    root !== sep
+    && root !== '/'
+    && matchesConversationTranscriptStructure(root, candidateCanonical, conversationId)
+  ));
+  if (!matchedRoot) return null;
+
+  try {
+    const rootStat = lstatSync(matchedRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return null;
+    if (realpathSync(matchedRoot) !== matchedRoot) return null;
+  } catch {
+    return null;
+  }
+
+  const segments = relative(matchedRoot, candidateCanonical).split(sep);
+  if (segments.length === 0 || !segments.every(isSafePathSegment)) return null;
+
+  let current = matchedRoot;
+  let sawMissingDir = false;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    current = join(current, segments[i]);
+    if (sawMissingDir) return null;
+    try {
+      const dirStat = lstatSync(current);
+      if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null;
+    } catch (error) {
+      if (!isEnoentError(error) || i !== segments.length - 2 || segments[i] !== 'logs') {
+        return null;
+      }
+      sawMissingDir = true;
+    }
+  }
+
+  try {
+    lstatSync(candidateCanonical);
+    return null;
+  } catch (error) {
+    if (!isEnoentError(error)) return null;
+  }
+
+  return { canonicalRoot: matchedRoot, canonicalPath: candidateCanonical, segments };
+}
+
+function buildPythonOpenatReader(
+  faults?: TranscriptOpenatTestFaults,
+  mode: 'tail' | 'full' = 'tail',
+): string {
   const forceOpenat2Errno = faults?.forceOpenat2Errno;
   const renameAfterRead = faults?.renameAfterTailRead;
 
@@ -990,8 +1131,16 @@ function buildPythonOpenatTailReader(faults?: TranscriptOpenatTestFaults): strin
     '    verify_fd_exact_path(file_fd, expected_exact_path)',
     '    size = st.st_size',
     '    if size <= 0: sys.exit(0)',
-    '    read_size = min(size, max_bytes)',
-    '    offset = size - read_size',
+    ...(mode === 'full'
+      ? [
+        '    if size > max_bytes: fail()',
+        '    read_size = size',
+        '    offset = 0',
+      ]
+      : [
+        '    read_size = min(size, max_bytes)',
+        '    offset = size - read_size',
+      ]),
     '    chunks = []',
     '    remaining = read_size',
     '    pos = offset',
@@ -1008,12 +1157,22 @@ function buildPythonOpenatTailReader(faults?: TranscriptOpenatTestFaults): strin
       ? [`    os.rename(${JSON.stringify(renameAfterRead.from)}, ${JSON.stringify(renameAfterRead.to)})`]
       : []),
     '    verify_fd_exact_path(file_fd, expected_exact_path)',
-    '    if not stat.S_ISREG(os.fstat(file_fd).st_mode): fail()',
+    '    post_st = os.fstat(file_fd)',
+    '    if not stat.S_ISREG(post_st.st_mode): fail()',
+    ...(mode === 'full'
+      ? ['    if post_st.st_size > max_bytes: fail()']
+      : []),
     '    data = b"".join(chunks)',
-    '    if offset > 0:',
-    '        nl = data.find(b"\\n")',
-    '        if nl < 0: sys.exit(0)',
-    '        data = data[nl + 1:]',
+    ...(mode === 'tail'
+      ? [
+        '    if offset > 0:',
+        '        nl = data.find(b"\\n")',
+        '        if nl < 0: sys.exit(0)',
+        '        data = data[nl + 1:]',
+      ]
+      : [
+        '    if len(data) > max_bytes: fail()',
+      ]),
     '    if data:',
     '        sys.stdout.buffer.write(data)',
     '        sys.stdout.buffer.flush()',
@@ -1030,7 +1189,8 @@ function buildPythonOpenatTailReader(faults?: TranscriptOpenatTestFaults): strin
   return lines.join('\n');
 }
 
-const PYTHON_OPENAT_TAIL_READER = buildPythonOpenatTailReader();
+const PYTHON_OPENAT_TAIL_READER = buildPythonOpenatReader(undefined, 'tail');
+const PYTHON_OPENAT_FULL_READER = buildPythonOpenatReader(undefined, 'full');
 
 const DEFAULT_OPENAT_HELPER_CANDIDATES: readonly string[] = [
   '/usr/bin/python3',
@@ -1093,6 +1253,7 @@ function readTailViaKernelOpenat(
     helperTimeoutMs?: number;
     platform?: NodeJS.Platform;
     openatTestFaults?: TranscriptOpenatTestFaults;
+    mode?: 'tail' | 'full';
   },
 ): Buffer | null {
   const effectivePlatform = options?.platform ?? process.platform;
@@ -1114,9 +1275,10 @@ function readTailViaKernelOpenat(
     return null;
   }
   const timeoutMs = options?.helperTimeoutMs ?? TRANSCRIPT_OPENAT_TIMEOUT_MS;
+  const mode = options?.mode ?? 'tail';
   const helperScript = options?.openatTestFaults
-    ? buildPythonOpenatTailReader(options.openatTestFaults)
-    : PYTHON_OPENAT_TAIL_READER;
+    ? buildPythonOpenatReader(options.openatTestFaults, mode)
+    : (mode === 'full' ? PYTHON_OPENAT_FULL_READER : PYTHON_OPENAT_TAIL_READER);
   try {
     const result = spawnSync(
       helperBin,
@@ -1141,25 +1303,25 @@ function readTailViaKernelOpenat(
   }
 }
 
-function readTranscriptTailEntries(
-  transcriptPath: unknown,
-  options?: TranscriptReadOptions,
+function readTranscriptEntriesFromTarget(
+  target: AuthorizedTranscriptTarget,
+  options: TranscriptReadOptions,
+  maxBytes: number,
   testHooks?: TranscriptOpenTestHooks,
 ): TranscriptEntry[] {
-  const target = resolveAuthorizedTranscriptTarget(transcriptPath, options);
-  if (!target || !options) return [];
   try {
     testHooks?.onBeforeOpen?.(target.canonicalPath);
     const rawTail = readTailViaKernelOpenat(
       target.canonicalRoot,
       target.segments,
-      TRANSCRIPT_TAIL_MAX_BYTES,
+      maxBytes,
       {
         openatHelperBinary: testHooks?.openatHelperBinary ?? options.openatHelperBinary,
         openatHelperCandidates: testHooks?.openatHelperCandidates,
         helperTimeoutMs: testHooks?.helperTimeoutMs,
         platform: testHooks?.platform ?? options.platform,
         openatTestFaults: testHooks?.openatTestFaults,
+        mode: 'tail',
       },
     );
     if (rawTail === null || rawTail.length === 0) return [];
@@ -1183,11 +1345,416 @@ function readTranscriptTailEntries(
   }
 }
 
+function readTranscriptTailEntries(
+  transcriptPath: unknown,
+  options?: TranscriptReadOptions,
+  testHooks?: TranscriptOpenTestHooks,
+): TranscriptEntry[] {
+  const target = resolveAuthorizedTranscriptTarget(transcriptPath, options);
+  if (!target || !options) return [];
+  return readTranscriptEntriesFromTarget(target, options, TRANSCRIPT_TAIL_MAX_BYTES, testHooks);
+}
+
 function stripUserRequestWrapper(text: string): string {
   const trimmed = text.trim();
   const match = /^<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/u.exec(trimmed);
   if (match) return match[1].trim();
   return trimmed;
+}
+
+const ORCA_PREAMBLE_PREFIX = '[Orca:';
+const FENCED_ORCA_SYSTEM_PREAMBLE_PREFIXES = [
+  '[Orca: your other chats active in the last ',
+  '[Orca: your live work now, ',
+  '[Orca: your MEMORY.md, as notes to consult, ',
+] as const;
+const ORCA_UNANSWERED_QUESTION_PREAMBLE =
+  '[Orca: if you asked your owner something in this chat that they\'ve clearly left unanswered and that still matters, put it on an item as Needs you ("${ORCA_CLI_COMMAND:-orca}" bot item set <n> --status needs-you --comment "<context>" --ask "<question>", adding --option "..." per choice when it has choices), or add an item for it. Skip anything already on an item, and items your owner snoozed.]';
+const ORCA_SCHEDULED_TIME_PREFIX = '[Orca: it is ';
+const ORCA_SCHEDULED_TIME_SUFFIX = ', the time you were asked to act at.';
+const ORCA_SCHEDULED_TIME_ONLY_RUN_TAIL = ' This is the only run.';
+const MEMORY_CHANGED_PREAMBLE_PREFIX = '[Your MEMORY.md changed outside this chat ';
+const SOUL_UPDATED_PREAMBLE_PREFIX = '[Your SOUL.md was updated; ';
+
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 0x30 /* '0' */ && code <= 0x39 /* '9' */;
+}
+
+function parseAsciiUint(text: string, pos: number, count: number): number | null {
+  if (pos + count > text.length) return null;
+  let value = 0;
+  for (let i = 0; i < count; i += 1) {
+    const code = text.charCodeAt(pos + i);
+    if (!isAsciiDigitCode(code)) return null;
+    value = value * 10 + (code - 0x30);
+  }
+  return value;
+}
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    return (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28;
+  }
+  if (month === 4 || month === 6 || month === 9 || month === 11) {
+    return 30;
+  }
+  return 31;
+}
+
+function skipAsciiWhitespace(text: string, pos: number): number {
+  let cursor = pos;
+  while (cursor < text.length && isAsciiWhitespaceCode(text.charCodeAt(cursor))) {
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function consumeBracketHeader(text: string, pos: number): number | null {
+  if (text.charCodeAt(pos) !== 0x5b /* '[' */) return null;
+  let depth = 0;
+  for (let index = pos; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 0x0a /* '\n' */ || code === 0x0d /* '\r' */) {
+      return null;
+    }
+    if (code === 0x5b /* '[' */) {
+      depth += 1;
+    } else if (code === 0x5d /* ']' */) {
+      depth -= 1;
+      if (depth === 0) return index + 1;
+    }
+  }
+  return null;
+}
+
+function findLastValidOrcaFenceClose(text: string, minPos: number): number {
+  let searchFrom = text.length;
+  while (searchFrom >= minPos) {
+    const closeIdx = text.lastIndexOf('>>>', searchFrom);
+    if (closeIdx === -1 || closeIdx < minPos) return -1;
+    const atLineStart = closeIdx === 0 || text[closeIdx - 1] === '\n';
+    const afterClose = closeIdx + 3;
+    const atLineEnd =
+      afterClose === text.length
+      || text[afterClose] === '\n'
+      || (text[afterClose] === '\r' && text[afterClose + 1] === '\n');
+    if (atLineStart && atLineEnd) return closeIdx;
+    searchFrom = closeIdx - 1;
+  }
+  return -1;
+}
+
+function consumeOrcaFenceBlock(text: string, pos: number, maxFenceClose?: number): number | null {
+  const start = skipAsciiWhitespace(text, pos);
+  if (!text.startsWith('<<<', start)) return null;
+  let afterOpen = start + 3;
+  if (text[afterOpen] === '\r' && text[afterOpen + 1] === '\n') {
+    afterOpen += 2;
+  } else if (text[afterOpen] === '\n') {
+    afterOpen += 1;
+  } else {
+    return null;
+  }
+  if (maxFenceClose !== undefined && (maxFenceClose === -1 || afterOpen > maxFenceClose)) {
+    return null;
+  }
+  let searchFrom = afterOpen;
+  while (searchFrom <= text.length) {
+    const closeIdx = text.indexOf('>>>', searchFrom);
+    if (closeIdx === -1) return null;
+    const atLineStart = closeIdx === afterOpen || text[closeIdx - 1] === '\n';
+    const afterClose = closeIdx + 3;
+    const atLineEnd =
+      afterClose === text.length
+      || text[afterClose] === '\n'
+      || (text[afterClose] === '\r' && text[afterClose + 1] === '\n');
+    if (atLineStart && atLineEnd) {
+      if (text[afterClose] === '\r' && text[afterClose + 1] === '\n') return afterClose + 2;
+      if (text[afterClose] === '\n') return afterClose + 1;
+      return afterClose;
+    }
+    searchFrom = closeIdx + 3;
+  }
+  return null;
+}
+
+/**
+ * Matches only the exact Orca scheduled-time header format:
+ * `[Orca: it is YYYY-MM-DDTHH:MM:SS(.fff)?(Z|+HH:MM|-HH:MM), the time you were asked to act at.( This is the only run.)?]`
+ * with strict calendar, clock, leap-year, and timezone offset validation in linear time without regex backtracking.
+ */
+function isOrcaScheduledTimePreamble(text: string, pos: number, afterHeader: number): boolean {
+  if (!text.startsWith(ORCA_SCHEDULED_TIME_PREFIX, pos)) return false;
+  const headerClose = afterHeader - 1;
+  let cursor = pos + ORCA_SCHEDULED_TIME_PREFIX.length;
+
+  // YYYY-MM-DDTHH:MM:SS (19 ASCII chars)
+  if (cursor + 19 > headerClose) return false;
+  const year = parseAsciiUint(text, cursor, 4);
+  const month = parseAsciiUint(text, cursor + 5, 2);
+  const day = parseAsciiUint(text, cursor + 8, 2);
+  const hour = parseAsciiUint(text, cursor + 11, 2);
+  const minute = parseAsciiUint(text, cursor + 14, 2);
+  const second = parseAsciiUint(text, cursor + 17, 2);
+  if (
+    year === null
+    || text.charCodeAt(cursor + 4) !== 0x2d /* '-' */
+    || month === null
+    || month < 1
+    || month > 12
+    || text.charCodeAt(cursor + 7) !== 0x2d /* '-' */
+    || day === null
+    || day < 1
+    || day > daysInMonth(year, month)
+    || text.charCodeAt(cursor + 10) !== 0x54 /* 'T' */
+    || hour === null
+    || hour > 23
+    || text.charCodeAt(cursor + 13) !== 0x3a /* ':' */
+    || minute === null
+    || minute > 59
+    || text.charCodeAt(cursor + 16) !== 0x3a /* ':' */
+    || second === null
+    || second > 59
+  ) {
+    return false;
+  }
+  cursor += 19;
+
+  // Optional fractional seconds: (?:\.\d+)?
+  if (cursor < headerClose && text.charCodeAt(cursor) === 0x2e /* '.' */) {
+    cursor += 1;
+    const fracStart = cursor;
+    while (cursor < headerClose && isAsciiDigitCode(text.charCodeAt(cursor))) {
+      cursor += 1;
+    }
+    if (cursor === fracStart) return false;
+  }
+
+  // Timezone: (?:Z|[+-]HH:MM) with strict tzHour 0..23 and tzMinute 0..59
+  if (cursor >= headerClose) return false;
+  const tzCode = text.charCodeAt(cursor);
+  if (tzCode === 0x5a /* 'Z' */) {
+    cursor += 1;
+  } else if (tzCode === 0x2b /* '+' */ || tzCode === 0x2d /* '-' */) {
+    if (cursor + 6 > headerClose) return false;
+    const tzHour = parseAsciiUint(text, cursor + 1, 2);
+    const tzMinute = parseAsciiUint(text, cursor + 4, 2);
+    if (
+      tzHour === null
+      || tzHour > 23
+      || text.charCodeAt(cursor + 3) !== 0x3a /* ':' */
+      || tzMinute === null
+      || tzMinute > 59
+    ) {
+      return false;
+    }
+    cursor += 6;
+  } else {
+    return false;
+  }
+
+  if (cursor + ORCA_SCHEDULED_TIME_SUFFIX.length > headerClose) return false;
+  if (!text.startsWith(ORCA_SCHEDULED_TIME_SUFFIX, cursor)) return false;
+  cursor += ORCA_SCHEDULED_TIME_SUFFIX.length;
+  return (
+    cursor === headerClose
+    || (
+      headerClose - cursor === ORCA_SCHEDULED_TIME_ONLY_RUN_TAIL.length
+      && text.startsWith(ORCA_SCHEDULED_TIME_ONLY_RUN_TAIL, cursor)
+    )
+  );
+}
+
+function isFencedOrcaSystemPreambleHeader(text: string, pos: number, afterHeader: number): boolean {
+  const headerClose = afterHeader - 1;
+  for (const prefix of FENCED_ORCA_SYSTEM_PREAMBLE_PREFIXES) {
+    if (pos + prefix.length <= headerClose && text.startsWith(prefix, pos)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isOrcaUnansweredQuestionPreamble(text: string, pos: number, afterHeader: number): boolean {
+  return (
+    afterHeader - pos === ORCA_UNANSWERED_QUESTION_PREAMBLE.length
+    && text.startsWith(ORCA_UNANSWERED_QUESTION_PREAMBLE, pos)
+  );
+}
+
+function consumeKnownOrcaSystemPreamble(
+  text: string,
+  pos: number,
+  maxFenceClose?: number,
+): number | null {
+  if (!text.startsWith(ORCA_PREAMBLE_PREFIX, pos)) return null;
+  const afterHeader = consumeBracketHeader(text, pos);
+  if (afterHeader === null) return null;
+  if (isFencedOrcaSystemPreambleHeader(text, pos, afterHeader)) {
+    return consumeOrcaFenceBlock(text, afterHeader, maxFenceClose);
+  }
+  if (
+    isOrcaUnansweredQuestionPreamble(text, pos, afterHeader)
+    || isOrcaScheduledTimePreamble(text, pos, afterHeader)
+  ) {
+    // Standalone system preambles never carry a fence block; keep any user-authored
+    // `<<<\n...\n>>>` block immediately following them intact.
+    return afterHeader;
+  }
+  return null;
+}
+
+function consumeMemoryChangedPreamble(
+  text: string,
+  pos: number,
+  maxFenceClose?: number,
+): number | null {
+  if (!text.startsWith(MEMORY_CHANGED_PREAMBLE_PREFIX, pos)) return null;
+  const afterHeader = consumeBracketHeader(text, pos);
+  if (afterHeader === null) return null;
+  let nextPos = afterHeader;
+  let consumedFences = 0;
+  while (nextPos < text.length) {
+    const probe = skipAsciiWhitespace(text, nextPos);
+    if (text.startsWith('Added:', probe)) {
+      const afterFence = consumeOrcaFenceBlock(text, probe + 'Added:'.length, maxFenceClose);
+      if (afterFence === null) break;
+      nextPos = afterFence;
+      consumedFences += 1;
+      continue;
+    }
+    if (text.startsWith('Removed:', probe)) {
+      const afterFence = consumeOrcaFenceBlock(text, probe + 'Removed:'.length, maxFenceClose);
+      if (afterFence === null) break;
+      nextPos = afterFence;
+      consumedFences += 1;
+      continue;
+    }
+    const bareFence = consumeOrcaFenceBlock(text, probe, maxFenceClose);
+    if (bareFence !== null) {
+      nextPos = bareFence;
+      consumedFences += 1;
+      continue;
+    }
+    break;
+  }
+  return consumedFences > 0 ? nextPos : null;
+}
+
+function findNextKnownOrcaPreambleStart(text: string, from: number): number {
+  const lastFenceClose = findLastValidOrcaFenceClose(text, from);
+  let earliest = -1;
+
+  let searchFrom = from;
+  while (searchFrom < text.length) {
+    const idx = text.indexOf(MEMORY_CHANGED_PREAMBLE_PREFIX, searchFrom);
+    if (idx === -1) break;
+    if (
+      (idx === from || text[idx - 1] === '\n')
+      && consumeMemoryChangedPreamble(text, idx, lastFenceClose) !== null
+    ) {
+      earliest = idx;
+      break;
+    }
+    searchFrom = idx + MEMORY_CHANGED_PREAMBLE_PREFIX.length;
+  }
+
+  searchFrom = from;
+  while (searchFrom < text.length) {
+    const idx = text.indexOf(ORCA_PREAMBLE_PREFIX, searchFrom);
+    if (idx === -1 || (earliest !== -1 && idx >= earliest)) break;
+    if (
+      (idx === from || text[idx - 1] === '\n')
+      && consumeKnownOrcaSystemPreamble(text, idx, lastFenceClose) !== null
+    ) {
+      earliest = idx;
+      break;
+    }
+    searchFrom = idx + ORCA_PREAMBLE_PREFIX.length;
+  }
+
+  return earliest;
+}
+
+/**
+ * Deterministically strips only exact Orca-injected leading system preamble
+ * blocks in linear time without regex backtracking:
+ * - `[Your SOUL.md was updated; ...]` (with an accompanying `<<<\n...\n>>>` fence
+ *   or bounded by a subsequent valid known Orca / MEMORY.md preamble)
+ * - `[Your MEMORY.md changed outside this chat ...]` ONLY when followed by at least
+ *   one `Added:` / `Removed:` / bare `<<<\n...\n>>>` fence block
+ * - Fenced Orca `[Orca: ...]` preambles (`your other chats active in the last `,
+ *   `your live work now, `, `your MEMORY.md, as notes to consult, `) ONLY when
+ *   immediately followed by a `<<<\n...\n>>>` fence block
+ * - Exact full-string `[Orca: if you asked your owner something in this chat ...]`
+ *   system reminder (standalone; never consumes a following `<<<\n...\n>>>` block)
+ * - Strict ISO-8601 `[Orca: it is <ISO-8601>, the time you were asked to act at.( This is the only run.)?]`
+ *   scheduled-time header with strict calendar/clock/timezone validation
+ *   (standalone; never consumes a following `<<<\n...\n>>>` block)
+ *
+ * Any utterance that does not match one of these exact system formats — including
+ * invalid ISO-8601 timestamps, fenceless known prefixes, shortened unanswered-question
+ * headers, unknown `[Orca: ...]` headers (with or without fences), and ordinary prompts
+ * with leading/trailing whitespace — is returned 100% byte-for-byte untouched.
+ *
+ * Fail-safe: when 0 preambles are consumed or stripping would yield an empty/whitespace-only
+ * string, returns the original `text` untouched. Never alters ordinary user utterances or
+ * bot-to-bot `──── From: ORCA_SESSION_ID:...` message bodies.
+ */
+export function stripOrcaInjectedPreambles(text: string): string {
+  if (!text) return text;
+
+  let cursor = 0;
+  let strippedCount = 0;
+  while (cursor < text.length) {
+    cursor = skipAsciiWhitespace(text, cursor);
+    if (cursor >= text.length) break;
+
+    if (text.startsWith(ORCA_PREAMBLE_PREFIX, cursor)) {
+      const nextPos = consumeKnownOrcaSystemPreamble(text, cursor);
+      if (nextPos === null) break;
+      cursor = nextPos;
+      strippedCount += 1;
+      continue;
+    }
+
+    if (text.startsWith(MEMORY_CHANGED_PREAMBLE_PREFIX, cursor)) {
+      const nextPos = consumeMemoryChangedPreamble(text, cursor);
+      if (nextPos === null) break;
+      cursor = nextPos;
+      strippedCount += 1;
+      continue;
+    }
+
+    if (text.startsWith(SOUL_UPDATED_PREAMBLE_PREFIX, cursor)) {
+      const afterHeader = consumeBracketHeader(text, cursor);
+      if (afterHeader === null) break;
+      const directFence = consumeOrcaFenceBlock(text, afterHeader);
+      if (directFence !== null) {
+        cursor = directFence;
+        strippedCount += 1;
+        continue;
+      }
+      const nextKnown = findNextKnownOrcaPreambleStart(text, afterHeader);
+      if (nextKnown !== -1) {
+        cursor = nextKnown;
+        strippedCount += 1;
+        continue;
+      }
+      // Fail-safe: no subsequent known preamble marks the end of SOUL.md body.
+      break;
+    }
+
+    break;
+  }
+
+  if (strippedCount === 0) return text;
+  const stripped = text.slice(cursor).trim();
+  return stripped || text;
 }
 
 const SYSTEM_INJECTED_PROMPT_PREFIXES = [
@@ -1215,7 +1782,8 @@ export function extractLatestNonSystemUserInput(
     const entry = entries[index];
     if (entry.type !== 'USER_INPUT' || typeof entry.content !== 'string') continue;
     if (isSystemInjectedUserInput(entry.content, entry.source)) continue;
-    const content = stripUserRequestWrapper(entry.content);
+    const unwrapped = stripUserRequestWrapper(entry.content);
+    const content = stripOrcaInjectedPreambles(unwrapped);
     if (!content) continue;
     const stepIndex = typeof entry.step_index === 'number' && Number.isSafeInteger(entry.step_index)
       ? entry.step_index
@@ -1249,24 +1817,676 @@ function stripToolTimestampHeader(text: string): string {
   return body || text.trim();
 }
 
+const TOOL_OUTPUT_TRUNCATION_BANNER_PATTERN = /^The tool's output was truncated due to being too long\./u;
+const INLINE_TRUNCATION_MARKER_PATTERN = /<truncated\s+\d+(?:\s+of\s+\d+)?\s+bytes(?:\s[^><\r\n]{0,256})?>/iu;
+const TRUNCATED_OUTPUT_FILE_URL_PATTERN = /^The tool's output was truncated due to being too long\.\s+You can find the full output in (?:a )?file at (file:\/\/[^\s"'<>]+)/u;
+
+function entryToolUseId(entry: TranscriptEntry): string | null {
+  if (typeof entry.tool_use_id === 'string' && entry.tool_use_id.trim()) {
+    return entry.tool_use_id.trim();
+  }
+  if (typeof entry.tool_call_id === 'string' && entry.tool_call_id.trim()) {
+    return entry.tool_call_id.trim();
+  }
+  return null;
+}
+
+function hasTruncatedContentField(entry: TranscriptEntry): boolean {
+  return Array.isArray(entry.truncated_fields) && entry.truncated_fields.includes('content');
+}
+
+function isJsonWhitespaceCode(code: number): boolean {
+  return code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d;
+}
+
+function isValidJsonText(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const OWNER_AUDIT_TRAILER_PREFIX = '<!-- brainbase-knowledge-owner-audit:';
+const OWNER_AUDIT_TRAILER_SUFFIX = ' -->';
+const OWNER_AUDIT_SCHEMA_VERSION = 'brainbase-knowledge-owner-audit-v1';
+
+function isConnectionScopeTrailerLine(line: string): boolean {
+  if (line.length < 2 || !line.startsWith('{') || !line.endsWith('}')) {
+    return false;
+  }
+  if (line.includes('\r') || line.includes('\n')) {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+  const keys = Object.keys(parsed);
+  if (keys.length !== 1 || keys[0] !== 'connection_scope') {
+    return false;
+  }
+  const scope = (parsed as Record<string, unknown>).connection_scope;
+  return Boolean(scope) && typeof scope === 'object' && !Array.isArray(scope);
+}
+
+function isOwnerAuditTrailerLine(line: string): boolean {
+  if (
+    !line.startsWith(OWNER_AUDIT_TRAILER_PREFIX)
+    || !line.endsWith(OWNER_AUDIT_TRAILER_SUFFIX)
+  ) {
+    return false;
+  }
+  const jsonText = line.slice(
+    OWNER_AUDIT_TRAILER_PREFIX.length,
+    line.length - OWNER_AUDIT_TRAILER_SUFFIX.length,
+  );
+  if (jsonText.length < 2 || !jsonText.startsWith('{') || !jsonText.endsWith('}')) {
+    return false;
+  }
+  if (jsonText.includes('\r') || jsonText.includes('\n')) {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+  return (parsed as Record<string, unknown>).schema_version === OWNER_AUDIT_SCHEMA_VERSION;
+}
+
+function popLastLine(text: string, end: number): { nextEnd: number; line: string } | null {
+  if (end <= 0) return null;
+  const lastNl = text.lastIndexOf('\n', end - 1);
+  const lineStart = lastNl === -1 ? 0 : lastNl + 1;
+  const lineEnd = end > lineStart && text.charCodeAt(end - 1) === 0x0d /* '\r' */ ? end - 1 : end;
+  const line = text.slice(lineStart, lineEnd);
+  const nextEnd = lastNl === -1
+    ? 0
+    : (lastNl > 0 && text.charCodeAt(lastNl - 1) === 0x0d /* '\r' */ ? lastNl - 1 : lastNl);
+  return { nextEnd, line };
+}
+
+/**
+ * Extracts at most 2 known MCP trailer lines from the very end of a concatenated tool output:
+ * 1. At most one trailing single-line `{"connection_scope":{...}}` JSON object line.
+ * 2. At most one single-line `<!-- brainbase-knowledge-owner-audit:{...} -->` line
+ *    immediately preceding `connection_scope` (or at the very end if absent).
+ *
+ * Strictly ignores any `owner-audit` or `connection_scope` markers embedded in the middle
+ * of the body, on the same line as body text, or behind duplicate `connection_scope` lines.
+ */
+function extractTrailingMcpBlocks(text: string): { body: string; trailers: string[] } {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x0a /* '\n' */) {
+    end -= 1;
+    if (end > 0 && text.charCodeAt(end - 1) === 0x0d /* '\r' */) {
+      end -= 1;
+    }
+  }
+
+  let scopeBlock: string | null = null;
+  let auditBlock: string | null = null;
+
+  const last = popLastLine(text, end);
+  if (last && isConnectionScopeTrailerLine(last.line)) {
+    scopeBlock = last.line;
+    end = last.nextEnd;
+  }
+
+  const prev = popLastLine(text, end);
+  if (prev && isOwnerAuditTrailerLine(prev.line)) {
+    auditBlock = prev.line;
+    end = prev.nextEnd;
+  }
+
+  const trailers: string[] = [];
+  if (auditBlock !== null) trailers.push(auditBlock);
+  if (scopeBlock !== null) trailers.push(scopeBlock);
+  return { body: text.slice(0, end), trailers };
+}
+
+function splitPureConcatenatedJsonBlocks(text: string): string[] {
+  const length = text.length;
+  if (length === 0) return [text];
+
+  let i = 0;
+  while (i < length && isJsonWhitespaceCode(text.charCodeAt(i))) {
+    i += 1;
+  }
+  if (i >= length) return [text];
+
+  const firstCode = text.charCodeAt(i);
+  if (firstCode !== 0x7b && firstCode !== 0x5b) {
+    return [text];
+  }
+
+  const candidates: string[] = [];
+  const closeStack: number[] = [];
+
+  while (i < length) {
+    const start = i;
+    const openCode = text.charCodeAt(i);
+    if (openCode === 0x7b) {
+      closeStack.push(0x7d);
+    } else if (openCode === 0x5b) {
+      closeStack.push(0x5d);
+    } else {
+      return [text];
+    }
+
+    i += 1;
+    let inString = false;
+    let escaped = false;
+
+    while (i < length && closeStack.length > 0) {
+      const code = text.charCodeAt(i);
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (code === 0x5c) {
+          escaped = true;
+        } else if (code === 0x22) {
+          inString = false;
+        }
+      } else if (code === 0x22) {
+        inString = true;
+      } else if (code === 0x7b) {
+        closeStack.push(0x7d);
+      } else if (code === 0x5b) {
+        closeStack.push(0x5d);
+      } else if (code === 0x7d || code === 0x5d) {
+        if (closeStack[closeStack.length - 1] !== code) {
+          return [text];
+        }
+        closeStack.pop();
+      }
+      i += 1;
+    }
+
+    if (closeStack.length !== 0 || inString) {
+      return [text];
+    }
+
+    candidates.push(text.slice(start, i));
+
+    const wsStart = i;
+    while (i < length && isJsonWhitespaceCode(text.charCodeAt(i))) {
+      i += 1;
+    }
+    if (i < length && i === wsStart) {
+      return [text];
+    }
+  }
+
+  if (candidates.length < 2) {
+    return [text];
+  }
+
+  for (const block of candidates) {
+    if (!isValidJsonText(block)) {
+      return [text];
+    }
+  }
+
+  return candidates;
+}
+
+/**
+ * Restores Antigravity's `\n`-concatenated MCP text content blocks into individual
+ * blocks in strictly linear O(n) time without regex backtracking:
+ * 1. When the entire text consists of 2+ whitespace/newline-separated valid top-level
+ *    JSON containers (`{...}` / `[...]`), splits them into individual JSON blocks.
+ * 2. Otherwise, inspects at most 2 known MCP trailer lines from the very end of the
+ *    output — an optional single-line `{"connection_scope":{...}}` block and an optional
+ *    immediately preceding single-line `<!-- brainbase-knowledge-owner-audit:{...} -->`
+ *    block (`schema_version === 'brainbase-knowledge-owner-audit-v1'`) — and restores
+ *    `[...bodyBlocks, ...trailers]` (applying pure JSON splitting to `body` when applicable,
+ *    or preserving non-JSON Markdown/text `body` as a single leading block).
+ *
+ * Fails open and returns `[text]` for single blocks, non-matching text, or any
+ * embedded/spoofed markers not strictly positioned as trailing MCP blocks.
+ */
+export function splitConcatenatedJsonTextBlocks(text: string): string[] {
+  if (text.length === 0) return [text];
+
+  const pureJsonBlocks = splitPureConcatenatedJsonBlocks(text);
+  if (pureJsonBlocks.length > 1) {
+    return pureJsonBlocks;
+  }
+
+  const { body, trailers } = extractTrailingMcpBlocks(text);
+  if (trailers.length === 0) {
+    return [text];
+  }
+  if (body.trim().length === 0) {
+    return trailers;
+  }
+  const bodyBlocks = splitPureConcatenatedJsonBlocks(body);
+  return [...bodyBlocks, ...trailers];
+}
+
+function isValidJsonOrConcatenatedJsonText(text: string): boolean {
+  if (isValidJsonText(text)) return true;
+  return splitPureConcatenatedJsonBlocks(text).length > 1;
+}
+
+function isTruncatedToolResult(entry: TranscriptEntry, strippedContent: string): boolean {
+  if (hasTruncatedContentField(entry)) return true;
+  if (TOOL_OUTPUT_TRUNCATION_BANNER_PATTERN.test(strippedContent)) return true;
+  if (INLINE_TRUNCATION_MARKER_PATTERN.test(strippedContent) && !isValidJsonOrConcatenatedJsonText(strippedContent)) {
+    return true;
+  }
+  return false;
+}
+
+function trimTrailingUrlPunctuation(rawUrl: string): string {
+  let end = rawUrl.length;
+  while (end > 0) {
+    const ch = rawUrl[end - 1];
+    if (ch === '.' || ch === ',' || ch === ';' || ch === ')' || ch === ']') {
+      end -= 1;
+    } else {
+      break;
+    }
+  }
+  return rawUrl.slice(0, end);
+}
+
+function extractTruncatedOutputFileUrl(text: string): string | null {
+  const match = TRUNCATED_OUTPUT_FILE_URL_PATTERN.exec(text);
+  if (!match) return null;
+  const cleaned = trimTrailingUrlPunctuation(match[1]);
+  return cleaned || null;
+}
+
+function parseLocalFileUrlPath(rawUrl: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'file:' || url.hostname || url.search || url.hash) {
+    return null;
+  }
+  try {
+    const filePath = fileURLToPath(url);
+    if (!filePath || !isAbsolute(filePath) || filePath.includes('\0')) {
+      return null;
+    }
+    return filePath;
+  } catch {
+    return null;
+  }
+}
+
+function systemGeneratedPrefixSegments(
+  target: AuthorizedTranscriptTarget,
+  conversationId: string,
+): string[] | null {
+  const segs = target.segments;
+  if (segs.length === 4
+    && segs[0] === conversationId
+    && segs[1] === '.system_generated'
+    && segs[2] === 'logs') {
+    return [conversationId, '.system_generated'];
+  }
+  if (segs.length === 5
+    && segs[0] === 'brain'
+    && segs[1] === conversationId
+    && segs[2] === '.system_generated'
+    && segs[3] === 'logs') {
+    return ['brain', conversationId, '.system_generated'];
+  }
+  return null;
+}
+
+function resolveSiblingFullTranscriptTarget(
+  baseTarget: AuthorizedTranscriptTarget,
+  options: TranscriptReadOptions,
+): AuthorizedTranscriptTarget | null {
+  if (baseTarget.segments[baseTarget.segments.length - 1] !== 'transcript.jsonl') {
+    return null;
+  }
+  const baseDir = dirname(baseTarget.canonicalPath);
+  const candidatePath = join(baseDir, 'transcript_full.jsonl');
+  const fullTarget = resolveAuthorizedTranscriptTarget(candidatePath, options);
+  if (!fullTarget) return null;
+  if (fullTarget.canonicalRoot !== baseTarget.canonicalRoot) return null;
+  if (dirname(fullTarget.canonicalPath) !== baseDir) return null;
+  return fullTarget;
+}
+
+type AuthorizedStepOutputResolution =
+  | { kind: 'ok'; target: AuthorizedTranscriptTarget }
+  | { kind: 'missing' }
+  | { kind: 'rejected' };
+
+function resolveAuthorizedStepOutputTarget(
+  baseTarget: AuthorizedTranscriptTarget,
+  conversationId: string,
+  candidatePath: string,
+): AuthorizedStepOutputResolution {
+  if (!candidatePath || !isAbsolute(candidatePath) || candidatePath.includes('\0')) {
+    return { kind: 'rejected' };
+  }
+  const sysGenSegments = systemGeneratedPrefixSegments(baseTarget, conversationId);
+  if (!sysGenSegments) return { kind: 'rejected' };
+  const stepsDirRaw = join(baseTarget.canonicalRoot, ...sysGenSegments, 'steps');
+  try {
+    let stepsDirStat: ReturnType<typeof lstatSync>;
+    try {
+      stepsDirStat = lstatSync(stepsDirRaw);
+    } catch (error) {
+      return isEnoentError(error) ? { kind: 'missing' } : { kind: 'rejected' };
+    }
+    if (stepsDirStat.isSymbolicLink() || !stepsDirStat.isDirectory()) return { kind: 'rejected' };
+    const stepsDir = realpathSync(stepsDirRaw);
+    if (stepsDir !== stepsDirRaw || !isStrictDescendantPath(baseTarget.canonicalRoot, stepsDir)) {
+      return { kind: 'rejected' };
+    }
+
+    let candidateParentStat: ReturnType<typeof lstatSync>;
+    try {
+      candidateParentStat = lstatSync(dirname(candidatePath));
+    } catch (error) {
+      return isEnoentError(error) ? { kind: 'missing' } : { kind: 'rejected' };
+    }
+    if (candidateParentStat.isSymbolicLink() || !candidateParentStat.isDirectory()) return { kind: 'rejected' };
+
+    let candidateStat: ReturnType<typeof lstatSync>;
+    try {
+      candidateStat = lstatSync(candidatePath);
+    } catch (error) {
+      return isEnoentError(error) ? { kind: 'missing' } : { kind: 'rejected' };
+    }
+    if (candidateStat.isSymbolicLink() || !candidateStat.isFile()) return { kind: 'rejected' };
+
+    const canonicalFile = realpathSync(candidatePath);
+    if (!isStrictDescendantPath(stepsDir, canonicalFile)) return { kind: 'rejected' };
+    const relFromSteps = relative(stepsDir, canonicalFile).split(sep);
+    if (relFromSteps.length !== 2 || !/^\d+$/u.test(relFromSteps[0]) || relFromSteps[1] !== 'output.txt') {
+      return { kind: 'rejected' };
+    }
+    if (!verifyNoSymlinkPathUnderRoot(baseTarget.canonicalRoot, canonicalFile).ok) {
+      return { kind: 'rejected' };
+    }
+    return {
+      kind: 'ok',
+      target: {
+        canonicalRoot: baseTarget.canonicalRoot,
+        canonicalPath: canonicalFile,
+        segments: [...sysGenSegments, 'steps', relFromSteps[0], 'output.txt'],
+      },
+    };
+  } catch {
+    return { kind: 'rejected' };
+  }
+}
+
+function isToolResultEntry(entry: TranscriptEntry): boolean {
+  if (entry.type === 'USER_INPUT' || entry.type === 'PLANNER_RESPONSE') return false;
+  return typeof entry.content === 'string' && entry.content.trim().length > 0;
+}
+
+function hasStepIndexInTranscript(entries: readonly TranscriptEntry[], stepIdx: number): boolean {
+  return entries.some((entry) => entry.step_index === stepIdx);
+}
+
+function hasConflictingToolUseIdAtStep(
+  entries: readonly TranscriptEntry[],
+  stepIdx: number,
+  toolUseId: string,
+): boolean {
+  return entries.some((entry) => {
+    if (entry.step_index !== stepIdx) return false;
+    const entryId = entryToolUseId(entry);
+    return entryId !== null && entryId !== toolUseId;
+  });
+}
+
+function findToolEntryInTranscript(
+  entries: readonly TranscriptEntry[],
+  stepCandidates: readonly number[],
+  toolUseId?: string,
+): TranscriptEntry | null {
+  const normalizedToolUseId = typeof toolUseId === 'string' && toolUseId.trim() ? toolUseId.trim() : null;
+
+  // 1. Prefer exact tool_use_id / tool_call_id match on step candidates first.
+  if (normalizedToolUseId !== null) {
+    for (const targetStep of stepCandidates) {
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        const entry = entries[index];
+        if (entry.step_index !== targetStep || !isToolResultEntry(entry)) continue;
+        if (entryToolUseId(entry) === normalizedToolUseId) return entry;
+      }
+    }
+    // 2. Fall back to exact tool_use_id / tool_call_id match anywhere in the transcript tail
+    //    (handles step_index shifts between transcript.jsonl and transcript_full.jsonl).
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      if (!isToolResultEntry(entry)) continue;
+      if (entryToolUseId(entry) === normalizedToolUseId) return entry;
+    }
+  }
+
+  // 3. Untagged step_index match is strictly restricted to the exact primary step (`stepCandidates[0]`).
+  //    Never match a neighboring step (`stepIdx + 1`) without an explicit tool_use_id match, and
+  //    never match an entry whose explicit tool_use_id disagrees with the caller's toolUseId.
+  const primaryStep = stepCandidates[0];
+  if (primaryStep !== undefined) {
+    for (let index = entries.length - 1; index >= 0; index -= 1) {
+      const entry = entries[index];
+      if (entry.step_index !== primaryStep || !isToolResultEntry(entry)) continue;
+      const entryId = entryToolUseId(entry);
+      if (normalizedToolUseId !== null && entryId !== null && entryId !== normalizedToolUseId) {
+        continue;
+      }
+      return entry;
+    }
+  }
+  return null;
+}
+
+function readStepOutputFallback(
+  baseTarget: AuthorizedTranscriptTarget,
+  conversationId: string,
+  referenceTexts: readonly string[],
+  candidateSteps: readonly number[],
+  options: TranscriptReadOptions,
+): string | null {
+  let explicitUrl: string | null = null;
+  for (const text of referenceTexts) {
+    const found = extractTruncatedOutputFileUrl(text);
+    if (found) {
+      explicitUrl = found;
+      break;
+    }
+  }
+
+  const readTarget = (stepTarget: AuthorizedTranscriptTarget): string | null => {
+    const raw = readTailViaKernelOpenat(
+      stepTarget.canonicalRoot,
+      stepTarget.segments,
+      TRANSCRIPT_TOOL_RESULT_MAX_BYTES,
+      {
+        openatHelperBinary: options.openatHelperBinary,
+        platform: options.platform,
+        mode: 'full',
+      },
+    );
+    if (raw === null || raw.length === 0) return null;
+    const decoded = raw.toString('utf8');
+    const stripped = stripToolTimestampHeader(decoded);
+    if (!stripped) return null;
+    if (Buffer.byteLength(stripped, 'utf8') > TRANSCRIPT_TOOL_RESULT_MAX_BYTES) return null;
+    if (isTruncatedToolResult({ content: decoded }, stripped)) return null;
+    return stripped;
+  };
+
+  if (explicitUrl !== null) {
+    const filePath = parseLocalFileUrlPath(explicitUrl);
+    if (!filePath) return null;
+    const resolution = resolveAuthorizedStepOutputTarget(baseTarget, conversationId, filePath);
+    if (resolution.kind !== 'ok') return null;
+    return readTarget(resolution.target);
+  }
+
+  const sysGenSegments = systemGeneratedPrefixSegments(baseTarget, conversationId);
+  if (!sysGenSegments) return null;
+  const stepsDir = join(baseTarget.canonicalRoot, ...sysGenSegments, 'steps');
+  const seenSteps = new Set<number>();
+  for (const stepNum of candidateSteps) {
+    if (!Number.isSafeInteger(stepNum) || stepNum < 0 || seenSteps.has(stepNum)) continue;
+    seenSteps.add(stepNum);
+    const candidatePath = join(stepsDir, String(stepNum), 'output.txt');
+    const resolution = resolveAuthorizedStepOutputTarget(baseTarget, conversationId, candidatePath);
+    if (resolution.kind === 'missing') continue;
+    if (resolution.kind === 'rejected') return null;
+    // Candidate file exists and passed path checks; fail closed immediately if reading fails
+    // (oversized >512 KiB, empty, truncation banner, non-Linux, or openat2 rejection) rather
+    // than falling through to another step's output.
+    return readTarget(resolution.target);
+  }
+  return null;
+}
+
 export function extractToolResultFromTranscript(
   transcriptPath: unknown,
   stepIdx: unknown,
   options?: TranscriptReadOptions,
 ): string | null {
-  if (typeof stepIdx !== 'number' || !Number.isSafeInteger(stepIdx)) return null;
-  const entries = readTranscriptTailEntries(transcriptPath, options);
-  // Prefer exact step_index match, then immediate neighbor (+1) if wrapper shifted index.
-  for (const targetStep of [stepIdx, stepIdx + 1]) {
-    for (let index = entries.length - 1; index >= 0; index -= 1) {
-      const entry = entries[index];
-      if (entry.step_index !== targetStep) continue;
-      if (entry.type === 'USER_INPUT' || entry.type === 'PLANNER_RESPONSE') continue;
-      if (typeof entry.content !== 'string' || !entry.content.trim()) continue;
-      return stripToolTimestampHeader(entry.content);
+  const hasStepIdx = typeof stepIdx === 'number' && Number.isSafeInteger(stepIdx) && stepIdx >= 0;
+  const hintToolUseId = typeof options?.toolUseId === 'string' && options.toolUseId.trim()
+    ? options.toolUseId.trim()
+    : undefined;
+  if (!hasStepIdx && !hintToolUseId) return null;
+  if (!options) return null;
+
+  const existingBaseTarget = resolveAuthorizedTranscriptTarget(transcriptPath, options);
+  const baseTarget = existingBaseTarget ?? resolveAuthorizedMissingTranscriptTarget(transcriptPath, options);
+  if (!baseTarget) return null;
+
+  const conversationId = options.conversationId.trim();
+  const stepCandidates = hasStepIdx ? [stepIdx, stepIdx + 1] : [];
+
+  let baseEntries: TranscriptEntry[] = [];
+  let matchedEntry: TranscriptEntry | null = null;
+  let baseStripped: string | null = null;
+  if (existingBaseTarget !== null) {
+    baseEntries = readTranscriptEntriesFromTarget(existingBaseTarget, options, TRANSCRIPT_TAIL_MAX_BYTES);
+    matchedEntry = findToolEntryInTranscript(baseEntries, stepCandidates, hintToolUseId);
+    if (matchedEntry && typeof matchedEntry.content === 'string') {
+      const stripped = stripToolTimestampHeader(matchedEntry.content);
+      if (stripped) {
+        if (!isTruncatedToolResult(matchedEntry, stripped)) {
+          return Buffer.byteLength(stripped, 'utf8') <= TRANSCRIPT_TOOL_RESULT_MAX_BYTES
+            ? stripped
+            : null;
+        }
+        baseStripped = stripped;
+      }
     }
   }
-  return null;
+
+  const matchedStep = matchedEntry && typeof matchedEntry.step_index === 'number' && Number.isSafeInteger(matchedEntry.step_index)
+    ? matchedEntry.step_index
+    : null;
+  const effectiveStepCandidates = [
+    ...(matchedStep !== null ? [matchedStep] : []),
+    ...stepCandidates.filter((step) => step !== matchedStep),
+  ];
+  const effectiveToolUseId = (matchedEntry ? entryToolUseId(matchedEntry) : null) ?? hintToolUseId;
+
+  // 1. Prefer sibling `transcript_full.jsonl` in the exact same authorized logs directory
+  //    (handles both truncated `transcript.jsonl` entries and steps not yet flushed to `transcript.jsonl`).
+  let fullEntries: TranscriptEntry[] = [];
+  let fullEntry: TranscriptEntry | null = null;
+  let fullStripped: string | null = null;
+  let fullMatchedStep: number | null = null;
+  const fullTarget = resolveSiblingFullTranscriptTarget(baseTarget, options);
+  if (fullTarget) {
+    fullEntries = readTranscriptEntriesFromTarget(fullTarget, options, TRANSCRIPT_FULL_TAIL_MAX_BYTES);
+    fullEntry = findToolEntryInTranscript(fullEntries, effectiveStepCandidates, effectiveToolUseId);
+    if (fullEntry && typeof fullEntry.content === 'string') {
+      if (typeof fullEntry.step_index === 'number' && Number.isSafeInteger(fullEntry.step_index)) {
+        fullMatchedStep = fullEntry.step_index;
+      }
+      const candidateStripped = stripToolTimestampHeader(fullEntry.content);
+      if (candidateStripped) {
+        if (!isTruncatedToolResult(fullEntry, candidateStripped)) {
+          return Buffer.byteLength(candidateStripped, 'utf8') <= TRANSCRIPT_TOOL_RESULT_MAX_BYTES
+            ? candidateStripped
+            : null;
+        }
+        fullStripped = candidateStripped;
+      }
+    }
+  }
+
+  // 2. Fallback to authorized `<conversation>/.system_generated/steps/<n>/output.txt`
+  //    (strictly confined by realpath + no-symlink + Linux openat2 RESOLVE_BENEATH).
+  const hasMatchedTranscriptEntry = matchedEntry !== null || fullEntry !== null;
+  let stepFallbackCandidates: number[];
+  if (hasMatchedTranscriptEntry) {
+    if (fullEntry === null && matchedStep !== null && effectiveToolUseId
+      && hasConflictingToolUseIdAtStep(fullEntries, matchedStep, effectiveToolUseId)) {
+      return null;
+    }
+    stepFallbackCandidates = [
+      ...(fullMatchedStep !== null ? [fullMatchedStep] : []),
+      ...effectiveStepCandidates.filter((step) => step !== fullMatchedStep),
+    ];
+  } else {
+    // Unflushed direct recovery: Antigravity writes `steps/<stepIdx>/output.txt` before flushing
+    // `transcript.jsonl`. Strictly limit candidates to the exact `[stepIdx]` (never `stepIdx + 1`)
+    // and fail closed if either transcript already has an entry at `stepIdx` (e.g. PLANNER_RESPONSE,
+    // USER_INPUT, non-tool entry, or conflicting tool_use_id).
+    if (!hasStepIdx) return null;
+    if (hasStepIndexInTranscript(baseEntries, stepIdx) || hasStepIndexInTranscript(fullEntries, stepIdx)) {
+      return null;
+    }
+    stepFallbackCandidates = [stepIdx];
+  }
+
+  const referenceTexts: string[] = [];
+  if (fullStripped !== null) referenceTexts.push(fullStripped);
+  if (baseStripped !== null) referenceTexts.push(baseStripped);
+  if (referenceTexts.length === 0 && stepFallbackCandidates.length === 0) {
+    return null;
+  }
+  return readStepOutputFallback(
+    baseTarget,
+    conversationId,
+    referenceTexts,
+    stepFallbackCandidates,
+    options,
+  );
+}
+
+/**
+ * Extracts a tool result from the authorized transcript / step output and restores
+ * whitespace/newline-concatenated MCP JSON text blocks into individual text block strings.
+ */
+export function extractToolResultTextBlocksFromTranscript(
+  transcriptPath: unknown,
+  stepIdx: unknown,
+  options?: TranscriptReadOptions,
+): string[] | null {
+  const extracted = extractToolResultFromTranscript(transcriptPath, stepIdx, options);
+  if (extracted === null) return null;
+  return splitConcatenatedJsonTextBlocks(extracted);
 }
 
 // ---- Turn state persistence & exclusive lock ----
@@ -1659,16 +2879,29 @@ function buildSystemMessageStep(
   additionalContext?: string,
   userMarkdown?: string,
 ): Record<string, unknown> | null {
-  if (!additionalContext && !userMarkdown) return null;
+  const normalizedContext = typeof additionalContext === 'string' && additionalContext.trim()
+    ? additionalContext.trim()
+    : undefined;
+  const normalizedMarkdown = typeof userMarkdown === 'string' && userMarkdown.trim()
+    ? userMarkdown.trim()
+    : undefined;
+  if (!normalizedContext && !normalizedMarkdown) return null;
   const guardHeader = [
     `[Brainbase Judgment Turn: ${turnId}]`,
     `※この判断契約・先頭監査行は当ターン（${turnId}）のみ有効です。過去のターンに注入された旧ターンの判断契約・先頭監査行は上書きされ無効です。`,
   ].join('\n');
-  const modelText = additionalContext ? `${guardHeader}\n\n${additionalContext}` : '';
+  const bodyParts: string[] = [];
+  if (normalizedMarkdown) {
+    bodyParts.push(normalizedMarkdown);
+  }
+  if (normalizedContext && normalizedContext !== normalizedMarkdown) {
+    bodyParts.push(normalizedContext);
+  }
+  const modelBody = bodyParts.join('\n\n');
+  const modelText = `${guardHeader}\n\n${modelBody}`;
   return {
     systemMessage: {
       systemMessage: modelText,
-      ...(userMarkdown ? { metadata: { user_markdown: userMarkdown } } : {}),
     },
   };
 }
@@ -1778,7 +3011,7 @@ async function handlePreInvocation(
   const transcriptUser = extractLatestNonSystemUserInput(payload.transcriptPath, transcriptOpts);
   const rawLastUserInput = typeof payload.lastUserInput === 'string' ? payload.lastUserInput : '';
   const prompt = rawLastUserInput && !isSystemInjectedUserInput(rawLastUserInput)
-    ? stripUserRequestWrapper(rawLastUserInput)
+    ? stripOrcaInjectedPreambles(stripUserRequestWrapper(rawLastUserInput))
     : (transcriptUser?.content ?? null);
   const currentUserStepIndex = transcriptUser?.stepIndex ?? null;
   const promptDigest = prompt ? sha256(prompt) : null;
@@ -2108,10 +3341,15 @@ async function handlePostToolUse(
 
   if (isBrainbase) {
     toolInput = normalizedToolInput(rawName, normalizedName, toolCall?.args);
-    const transcriptText = extractToolResultFromTranscript(payload.transcriptPath, payload.stepIdx, transcriptOpts);
-    if (transcriptText !== null) {
+    const toolCallId = typeof toolCall?.id === 'string' && toolCall.id.trim() ? toolCall.id.trim() : undefined;
+    const transcriptBlocks = extractToolResultTextBlocksFromTranscript(
+      payload.transcriptPath,
+      payload.stepIdx,
+      toolCallId ? { ...transcriptOpts, toolUseId: toolCallId } : transcriptOpts,
+    );
+    if (transcriptBlocks !== null) {
       toolResponse = {
-        content: [{ type: 'text', text: transcriptText }],
+        content: transcriptBlocks.map((text) => ({ type: 'text', text })),
         isError: hasError,
       };
     } else {
@@ -2440,6 +3678,8 @@ export function registerAntigravityJudgmentHooks(
 
 /** @internal Exposed strictly for deterministic concurrency and TOCTOU regression tests. */
 export const __antigravityHookTestInternals = {
+  buildSystemMessageStep,
+  normalizedToolInput,
   withTurnStateLock,
   readTranscriptTailEntries,
   resolveOpenatHelperBinary,
