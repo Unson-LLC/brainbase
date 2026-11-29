@@ -13,7 +13,7 @@ import {
 } from './personal-memory-handover.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync } from 'node:fs';
-import { access, chmod, link, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -448,18 +448,28 @@ function assertClaudeCodeInstallOptions(parsed: ParsedArgs): void {
 // The file the system opens for `path`. resolve() drops `link/..` as text, but
 // the system follows `link` first, so `alias/link/../settings.json` is a file
 // next to the link's target, not in `alias`. The parent directory is resolved
-// by the system and the last name added back; a missing parent has no links
-// left to follow, so the text form is used. realpathSync.native, because the
-// JavaScript realpathSync also normalizes the text before following links.
+// by the system and the last name added back. realpathSync.native, because
+// the JavaScript realpathSync also normalizes the text before following links.
+// When the parent does not exist yet, the text form opens the same file only
+// if the path has no `..`; with one, a link before it could lead elsewhere,
+// so the install stops instead of guessing.
 function settingsPathAsOpened(path: string): string {
+  // `file.json/` names a directory; dropping the slash would edit file.json.
+  // Only the system's separators count: on POSIX `settings.json\` is a file name.
+  if (process.platform === 'win32' ? /[\\/]$/u.test(path) : path.endsWith('/')) {
+    throw new Error(`--settings ${path} は末尾が / で、ファイルを指していないため止めました。settings.json のパスを指定してください。何も変えていません。`);
+  }
   const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
   const name = basename(absolute);
   if (name === '' || name === '.' || name === '..') return resolve(absolute);
   try {
     return join(realpathSync.native(dirname(absolute)), name);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return resolve(absolute);
-    throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (absolute.split(/[\\/]/u).includes('..')) {
+      throw new Error(`--settings ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`);
+    }
+    return resolve(absolute);
   }
 }
 
@@ -471,10 +481,13 @@ async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise
     ?? join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME || '', '.claude'), 'settings.json'));
   // Absolute, because the registered command carries it to every hook run.
   const configPath = resolve(explicitValue(parsed, 'config', '--config <path>') ?? defaultClaudeCodeHookConfigPath());
-  const settingsReal = canonicalFilePath(settingsPath);
+  const settingsReal = await installSettingsTarget(settingsPath);
   const configReal = canonicalFilePath(configPath);
   if (settingsReal === configReal) {
     throw new Error('judgment:install --settings and --config must be different files');
+  }
+  if (configReal === settingsReal + INSTALL_SETTINGS_BACKUP_SUFFIX) {
+    throw new Error('judgment:install --config must not be the settings backup file');
   }
   if (configReal === canonicalFilePath(resolve(defaultCredentialsPath()))) {
     throw new Error('judgment:install --config must not be the brainbase login file');
@@ -543,7 +556,10 @@ async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise
     }
   };
   // A preview writes nothing, so it takes no lock.
-  return dryRun ? await run() : await withInstallLocks([settingsReal, configReal], run);
+  return dryRun ? await run() : await withInstallLocks([settingsReal, configReal], async () => {
+    await recoverInstallSettings(settingsReal);
+    return await run();
+  });
 }
 
 /**
@@ -582,6 +598,64 @@ async function withInstallLocks<T>(files: string[], task: () => Promise<T>): Pro
 }
 
 const SETTINGS_CHANGED_ATTEMPTS = 3;
+const INSTALL_SETTINGS_BACKUP_SUFFIX = '.brainbase-install-previous';
+
+// A settings symlink can be dangling precisely because its target was moved aside.
+// Each link is followed the way the system does (settingsPathAsOpened), since a
+// link's text such as `sub/../settings.json` names a file next to sub's target.
+async function installSettingsTarget(path: string): Promise<string> {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const seen = new Set<string>();
+  let target = path;
+  while (!seen.has(target)) {
+    seen.add(target);
+    const destination = await readlink(target).catch((error) => {
+      if (error.code === 'ENOENT' || error.code === 'EINVAL') return null;
+      throw error;
+    });
+    if (destination === null) return canonicalFilePath(target);
+    target = settingsPathAsOpened(isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`);
+  }
+  throw new Error(`${path} has a symbolic link loop`);
+}
+
+async function recoverInstallSettings(target: string): Promise<void> {
+  const current = await lstat(target).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (current) return;
+
+  const directory = dirname(target);
+  const name = basename(target);
+  const entries = await readdir(directory).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  // Older installers added a PID and eight hex digits before the suffix.
+  const backups = entries.filter((entry) => entry === name + INSTALL_SETTINGS_BACKUP_SUFFIX
+    || (entry.startsWith(name) && /^\.\d+\.[0-9a-f]{8}\.brainbase-install-previous$/u.test(entry.slice(name.length))));
+  if (backups.length === 0) return;
+  if (backups.length !== 1) {
+    throw new Error(`${target} has multiple judgment:install backups. Restore the correct settings file before retrying.`);
+  }
+  const backup = join(directory, backups[0]);
+  if (!(await lstat(backup)).isFile()) {
+    throw new Error(`${backup} is not a regular settings backup. Check the file before retrying.`);
+  }
+  try {
+    // A save by Claude Code made during recovery takes precedence.
+    await link(backup, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return;
+    throw error;
+  }
+  await rm(backup, { force: true });
+}
 
 /**
  * Reads `path` (following links) only when it is a regular file; null when
@@ -686,7 +760,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     return 0;
   }
   if (remove) {
-    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
     // The config is deleted only when the registration it now carries was one
     // of the commands just taken out; otherwise a command elsewhere still uses it.
     const currentElsewhere = !!existingConfig && !removedIds.has(existingConfig.registration.id);
@@ -710,7 +784,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
   await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
   await replaceFileFollowingLinks(configPath, `${JSON.stringify(config, null, 2)}\n`, 0o600);
   try {
-    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
   } catch (error) {
     try {
       if (previousConfig === null) await rm(configPath, { force: true });
@@ -1155,7 +1229,7 @@ export async function readHookStdin(input: AsyncIterable<string | Uint8Array>, m
  * file is only replaced while it still holds that text (swapInIfUnchanged);
  * otherwise a save made since stays and SettingsChangedError is thrown.
  */
-async function replaceFileFollowingLinks(path: string, content: string, mode: number, expected?: string | null): Promise<void> {
+async function replaceFileFollowingLinks(path: string, content: string, mode: number, expected?: string | null, recoverableBackup = false): Promise<void> {
   let target = resolve(path);
   let targetMode = mode;
   try {
@@ -1173,7 +1247,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
     await chmod(temporary, targetMode);
     if (expected === undefined) await rename(temporary, target);
     else {
-      await swapInIfUnchanged(path, target, temporary, content, expected);
+      await swapInIfUnchanged(path, target, temporary, content, expected, recoverableBackup);
       await rm(temporary, { force: true });
     }
   } catch (error) {
@@ -1195,7 +1269,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
  * Either way SettingsChangedError is thrown and the caller starts again from
  * the saved file. Nothing here replaces a file that is not ours.
  */
-async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null): Promise<void> {
+async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null, recoverableBackup: boolean): Promise<void> {
   const changed = () => new SettingsChangedError(`${path} was saved by someone else while it was being changed; nothing was written over it`);
   const tag = `${process.pid}.${randomBytes(4).toString('hex')}`;
   // A file system without hard links fails here, before the settings are touched.
@@ -1214,7 +1288,15 @@ async function swapInIfUnchanged(path: string, target: string, temporary: string
   if (expected === null) {
     if (!(await placeOurs())) throw changed();
   } else {
-    const aside = `${target}.${tag}.brainbase-install-previous`;
+    const aside = (recoverableBackup ? target : `${target}.${tag}`) + INSTALL_SETTINGS_BACKUP_SUFFIX;
+    // rename() replaces whatever is at `aside`. A file already there is a
+    // backup from an earlier run that someone may still need; keep it.
+    if (recoverableBackup && await lstat(aside).then(() => true, (error) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+      throw error;
+    })) {
+      throw new Error(`${aside} が残っているため、上書きせずに止めました。中身を確かめて、要らなければ消してから、もう一度実行してください。${path} は変えていません。`);
+    }
     try {
       await rename(target, aside);
     } catch (error) {
