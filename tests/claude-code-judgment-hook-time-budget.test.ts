@@ -106,7 +106,7 @@ describe('the hook answers within the time Claude Code gives it', () => {
     expect(claudeCodeHookBudgetMs('PreToolUse')).toBe(30_000 - HOOK_MARGIN_MS);
     expect(claudeCodeHookBudgetMs('PostToolUse')).toBe(30_000 - HOOK_MARGIN_MS);
     // The refresh request (15 s) and its write-back still fit in a PreToolUse
-    // after a CSRF request that takes up to the time kept for the send.
+    // before the time kept for the send.
     expect(claudeCodeHookBudgetMs('PreToolUse') - HOOK_SEND_RESERVE_MS).toBeGreaterThanOrEqual(17_000);
   });
 });
@@ -183,7 +183,7 @@ describe('getAccessTokenOfLogin with a deadline', () => {
     expect(calls).toEqual([]);
   });
 
-  it('ends the CSRF request by the wait deadline, and sends the refresh when it fits before the deadline', async () => {
+  it('ends the CSRF request by the wait deadline, and sends the refresh when it fits before the wait deadline', async () => {
     const dir = await tempDir();
     const path = join(dir, 'credentials.json');
     await saveLogin(path, -1_000);
@@ -196,10 +196,34 @@ describe('getAccessTokenOfLogin with a deadline', () => {
 
     const { fetchImpl, calls } = servers();
     const login = await getAccessTokenOfLogin({
-      credentialsPath: path, fetch: fetchImpl, deadline: Date.now() + 20_000, waitDeadline: Date.now() + 3_000,
+      credentialsPath: path, fetch: fetchImpl, deadline: Date.now() + 25_000, waitDeadline: Date.now() + 20_000,
     });
     expect(login.token).toBe('fake-new-access');
     expect(calls.filter((url) => url.endsWith('/api/auth/refresh'))).toHaveLength(1);
+  });
+
+  it('never sends the refresh request when it fits before the deadline but not before the wait deadline', async () => {
+    // The time between the wait deadline and the deadline is the caller's
+    // (the hook's send): a successful renewal must not eat into it.
+    const dir = await tempDir();
+    const path = join(dir, 'credentials.json');
+    await saveLogin(path, -1_000);
+    const { fetchImpl, calls } = servers();
+    expect(await code(getAccessTokenOfLogin({
+      credentialsPath: path, fetch: fetchImpl, deadline: Date.now() + 25_000, waitDeadline: Date.now() + 15_000,
+    }))).toBe('login_deadline');
+    expect(calls.some((url) => url.endsWith('/api/auth/refresh'))).toBe(false);
+    expect((await readCredentials(path))?.refresh_token).toBe('fake-refresh-1');
+
+    await saveLogin(path, -1_000, {
+      access_token: 'bb_mcp_at_fake_old', refresh_token: 'bb_mcp_rt_fake_old', token_kind: 'mcp_oauth',
+      scope: 'brainbase.graph.read', resource: 'https://api.example.net/runtime-mcp/t/acme/mcp',
+    });
+    const mcp = servers();
+    expect(await code(getAccessTokenOfLogin({
+      credentialsPath: path, fetch: mcp.fetchImpl, deadline: Date.now() + 25_000, waitDeadline: Date.now() + 15_000,
+    }))).toBe('login_deadline');
+    expect(mcp.calls).toEqual([]);
   });
 
   it('without a deadline, an expired token still renews as before', async () => {
@@ -258,6 +282,22 @@ describe('the hook reports why it gave up', () => {
     });
     expect(Date.now() - started).toBeLessThan(600 + 1_000);
     expect(String(output.systemMessage)).toContain('judgment_hook_login_deadline: ログインの更新が時間内に終わらない');
+  });
+
+  it('keeps the send reserve after a renewal: a refresh that would end inside it is not sent', async () => {
+    const { dir, config, credentials, env } = await setup();
+    await saveLogin(credentials, -1_000);
+    const { fetchImpl, calls, bearers } = servers();
+    // The refresh (15 s) and its write-back fit before the run's deadline but
+    // not before the time kept for the send.
+    const output = await handleClaudeCodeJudgmentHook(submit(dir), {
+      env, fetch: fetchImpl, configPath: config, registrationId: REG, credentials: { credentialsPath: credentials },
+      deadline: Date.now() + 16_000 + HOOK_SEND_RESERVE_MS,
+    });
+    expect(String(output.systemMessage)).toContain('judgment_hook_login_deadline: ログインの更新が時間内に終わらない');
+    expect(calls.some((url) => url.endsWith('/api/auth/refresh'))).toBe(false);
+    expect(bearers).toEqual([]);
+    expect((await readCredentials(credentials))?.refresh_token).toBe('fake-refresh-1');
   });
 
   it('a slow Host is cut at the deadline with a warning naming the time limit', async () => {

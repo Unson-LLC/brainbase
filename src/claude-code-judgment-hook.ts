@@ -91,10 +91,10 @@ const WARNING_PREFIX = '⚠️ Brainbase判断フック:';
 // Claude Code stops a hook at its registered timeout. A run answers this much
 // earlier, which covers starting node, reading the event and printing the answer.
 export const HOOK_MARGIN_MS = 5_000;
-// Kept for the send after the token is in hand: waiting for the login's lock
-// and its CSRF request take no more of the run's time than leaves this for
-// sending the event. The refresh request itself only has to end (with its
-// write-back) by the run's deadline, so it is never cut short.
+// Kept for the send after the token is in hand: renewing the login (the lock
+// wait, the CSRF request, and the refresh with its write-back) takes no more
+// of the run's time than leaves this for sending the event. The refresh is
+// never cut short; it is only sent when it fits before then.
 export const HOOK_SEND_RESERVE_MS = 5_000;
 
 /** How long a run of the hook for `eventName` has before it must answer. */

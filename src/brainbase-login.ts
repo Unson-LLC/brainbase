@@ -98,20 +98,21 @@ export interface AccessTokenOptions {
   /** Renew when the token expires within this many milliseconds. */
   refreshSkewMs?: number;
   /**
-   * A point in time (Date.now() milliseconds) by which the token must be in
-   * hand, for a caller that is stopped from outside after a fixed time (a
-   * Claude Code hook). The lock wait and each request end by then, and the
-   * refresh request is only sent when its whole timeout and the write-back
-   * fit before it, so the caller is never stopped between the server rotating
-   * the refresh token and this machine saving the new one. A token that has
-   * not expired yet is used as it is when the lock is busy or the renewal
-   * cannot finish in time. Without it, the waits stay as they are.
+   * A point in time (Date.now() milliseconds) by which the caller is stopped
+   * from outside (a Claude Code hook). The renewal ends by `waitDeadline`, and
+   * the refresh request is only sent when its whole timeout and the
+   * write-back fit before that, so the caller is never stopped between the
+   * server rotating the refresh token and this machine saving the new one. A
+   * token that has not expired yet is used as it is when the lock is busy or
+   * the renewal cannot finish in time. Without it, the waits stay as they are.
    */
   deadline?: number;
   /**
-   * When the lock wait and the CSRF request must end (Date.now() milliseconds),
-   * earlier than `deadline` to keep time for what the caller does with the
-   * token. Defaults to `deadline`. Only used with `deadline`.
+   * When the token must be in hand (Date.now() milliseconds), earlier than
+   * `deadline` to keep time for what the caller does with the token: the lock
+   * wait and the CSRF request end by then, and the refresh request is only
+   * sent when it and the write-back also end by then. Defaults to `deadline`.
+   * Only used with `deadline`.
    */
   waitDeadline?: number;
 }
@@ -1864,13 +1865,12 @@ async function requestRenewal(
   fetchImpl: FetchLike,
   now: () => number,
   deadline?: number,
-  waitDeadline = deadline,
 ): Promise<BrainbaseCredentials> {
   if (credentials.token_kind === 'mcp_oauth') {
     return requestMcpOAuthRenewal(credentials, fetchImpl, now, deadline);
   }
   const refresh = async () => {
-    const headers = await csrfHeaders(fetchImpl, credentials.server_url, waitDeadline);
+    const headers = await csrfHeaders(fetchImpl, credentials.server_url, deadline);
     const timeoutMs = refreshTimeout(deadline);
     try {
       return await postJson(fetchImpl, `${credentials.server_url}/api/auth/refresh`, {
@@ -1961,7 +1961,7 @@ export async function getAccessTokenOfLogin(options: AccessTokenOptions = {}): P
   if (!unexpired && left <= 0) throw deadlineReached();
   try {
     return await renewUnderLock(credentialsPath, credentials, fetchImpl, now, skew, {
-      deadline, waitDeadline, waitMs: unexpired ? 0 : Math.min(LOCK_WAIT_MS, left),
+      waitDeadline, waitMs: unexpired ? 0 : Math.min(LOCK_WAIT_MS, left),
     });
   } catch (error) {
     if (unexpired && error instanceof BrainbaseLoginError && RENEWAL_LATER.has(error.code)
@@ -1981,7 +1981,7 @@ async function renewUnderLock(
   fetchImpl: FetchLike,
   now: () => number,
   skew: number,
-  budget?: { deadline: number; waitDeadline: number; waitMs: number },
+  budget?: { waitDeadline: number; waitMs: number },
 ): Promise<{ token: string; serverUrl: string; loginId: string }> {
   return withCredentialsLock(credentialsPath, async (lock) => {
     // Read again under the lock: another process may have renewed, logged out
@@ -1993,7 +1993,10 @@ async function renewUnderLock(
     }
     if (isFresh(latest, now(), skew)) return { token: latest.access_token, serverUrl: latest.server_url, loginId: latest.login_id };
     if (!latest.refresh_token) return usableWithoutRenewal(latest, now());
-    const next = await requestRenewal(latest as BrainbaseCredentials & { refresh_token: string }, fetchImpl, now, budget?.deadline, budget?.waitDeadline);
+    // The whole renewal, the refresh and its write-back included, ends by the
+    // wait deadline, so the time the caller keeps after it is still there when
+    // the renewal succeeds.
+    const next = await requestRenewal(latest as BrainbaseCredentials & { refresh_token: string }, fetchImpl, now, budget?.waitDeadline);
     // The login checked before the request must still be the one replaced.
     await writeCredentials(credentialsPath, next, { lock, expected: loginKeyOf(latest) });
     return { token: next.access_token, serverUrl: next.server_url, loginId: next.login_id };
