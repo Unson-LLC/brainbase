@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ADD_TASK_COMMENT_TOOL_NAME,
   LIST_TASK_COMMENTS_TOOL_NAME,
   TaskCommentArgumentError,
+  addTaskCommentRequest,
+  addTaskCommentTool,
   listTaskCommentsRequest,
   listTaskCommentsTool,
+  readAddTaskCommentResponse,
   readListTaskCommentsResponse,
 } from '../src/canonical-task-comment-tools.js';
 import { validateMcpToolSchemaPortability } from '../src/mcp-tool-schema-portability.js';
@@ -51,5 +55,44 @@ describe('list_task_comments contract', () => {
     const hidden = readListTaskCommentsResponse('ct1.abc', 503, { message: 'connect ECONNREFUSED 10.0.0.1' });
     expect(hidden).toMatchObject({ error: { code: 'task_comments_unavailable' } });
     expect(JSON.stringify(hidden)).not.toContain('10.0.0.1');
+  });
+});
+
+describe('add_task_comment contract', () => {
+  const args = { task_id: 'ct1.abc', body: ' 本文\n ', idempotency_key: 'first-post' };
+  const notification = { status: 'not_delivered', reason: 'notification_delivery_not_configured' };
+
+  it('publishes the portable write schema', () => {
+    expect(addTaskCommentTool.name).toBe(ADD_TASK_COMMENT_TOOL_NAME);
+    expect(validateMcpToolSchemaPortability(addTaskCommentTool)).toEqual([]);
+    expect(addTaskCommentTool.inputSchema.required).toEqual(['task_id', 'body', 'idempotency_key']);
+    expect(addTaskCommentTool.annotations).toMatchObject({ readOnlyHint: false, idempotentHint: true });
+  });
+
+  it('maps a post to the shared comment collection and keeps the body and retry key', () => {
+    expect(addTaskCommentRequest({ ...args, task_id: 'a/b', reply_to: 'c-1' })).toEqual({
+      method: 'POST', path: '/api/companion/tasks/a%2Fb/comments', taskId: 'a/b',
+      body: { body: args.body, idempotency_key: 'first-post', reply_to: 'c-1' },
+    });
+    expect(addTaskCommentRequest(args).body).not.toHaveProperty('reply_to');
+  });
+
+  it.each([
+    { task_id: '..' }, { body: '\t' }, { body: '\u0000' }, { body: '語'.repeat(20001) },
+    { idempotency_key: undefined }, { idempotency_key: 'x\n' }, { reply_to: '' }, { author: 'other' },
+  ])('refuses invalid arguments %j', (overrides) => {
+    expect(() => addTaskCommentRequest({ ...args, ...overrides })).toThrow(TaskCommentArgumentError);
+  });
+
+  it('checks the write receipt and suppresses server error details', () => {
+    const saved = { comment, replayed: false, notification };
+    expect(readAddTaskCommentResponse(201, saved)).toEqual({ status: 'ok', ...saved });
+    expect(readAddTaskCommentResponse(200, { ...saved, replayed: true })).toMatchObject({ status: 'ok', replayed: true });
+    for (const invalid of [saved, { ...saved, replayed: true, comment: null }, { ...saved, replayed: true, notification: null }]) {
+      expect(readAddTaskCommentResponse(200, invalid)).toMatchObject({ status: 'error', error: { code: 'task_contract_error' } });
+    }
+    expect(readAddTaskCommentResponse(403, { error: { code: 'bot_mcp_route_denied', reason: 'internal' } })).toEqual({
+      status: 'error', error: { code: 'bot_mcp_route_denied', message: 'Task comment could not be posted (bot_mcp_route_denied)', http_status: 403 },
+    });
   });
 });
