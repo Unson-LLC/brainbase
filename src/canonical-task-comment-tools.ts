@@ -1,22 +1,21 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 
 /**
- * Canonical Task comment MCP contract (read side).
+ * Canonical Task comment MCP contract.
  *
  * The host owns authentication, tenant binding and the HTTP client. This
  * module owns the tool schema, the request it maps to, and the check of the
- * answer, so every host lists and reads comments the same way.
- *
- * Writing comments is not part of this contract yet: the Canonical Task comment
- * API requires a ledger role for the writer, and no host defines where that
- * role comes from. Until it does, `add_task_comment` is not published.
+ * answer, so hosts handle comment requests consistently.
  */
 
+export const ADD_TASK_COMMENT_TOOL_NAME = 'add_task_comment';
 export const LIST_TASK_COMMENTS_TOOL_NAME = 'list_task_comments';
 export const LIST_TASK_COMMENTS_DEFAULT_LIMIT = 100;
 export const LIST_TASK_COMMENTS_MAX_LIMIT = 200;
 
 const TASK_ID_MAX_LENGTH = 200;
+const MAX_COMMENT_BODY_LENGTH = 20000;
+const BODY_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 export const listTaskCommentsTool: Tool = {
@@ -39,6 +38,23 @@ export const listTaskCommentsTool: Tool = {
     additionalProperties: false,
   },
   annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+};
+
+export const addTaskCommentTool: Tool = {
+  name: ADD_TASK_COMMENT_TOOL_NAME,
+  description: 'Post a comment on a Canonical Task. Reuse the same idempotency key when retrying.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      task_id: { type: 'string', minLength: 1, maxLength: TASK_ID_MAX_LENGTH },
+      body: { type: 'string', minLength: 1, maxLength: MAX_COMMENT_BODY_LENGTH },
+      reply_to: { type: 'string', minLength: 1, maxLength: TASK_ID_MAX_LENGTH },
+      idempotency_key: { type: 'string', minLength: 1, maxLength: TASK_ID_MAX_LENGTH },
+    },
+    required: ['task_id', 'body', 'idempotency_key'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
 
 export type TaskComment = {
@@ -70,6 +86,43 @@ export class TaskCommentArgumentError extends Error {
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function requiredIdentifier(value: unknown, field: string): string {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (typeof value !== 'string' || !trimmed || value.length > TASK_ID_MAX_LENGTH || CONTROL.test(value)) {
+    throw new TaskCommentArgumentError(`${field} is invalid`);
+  }
+  return trimmed;
+}
+
+export function addTaskCommentRequest(args: unknown): {
+  method: 'POST';
+  path: string;
+  taskId: string;
+  body: { body: string; idempotency_key: string; reply_to?: string };
+} {
+  const input = record(args);
+  if (!input) throw new TaskCommentArgumentError('arguments must be an object');
+  const unsupported = Object.keys(input).filter(key => !['task_id', 'body', 'reply_to', 'idempotency_key'].includes(key));
+  if (unsupported.length) throw new TaskCommentArgumentError(`unsupported argument: ${unsupported.join(', ')}`);
+  const taskId = requiredIdentifier(input.task_id, 'task_id');
+  if (taskId === '.' || taskId === '..') throw new TaskCommentArgumentError('task_id is invalid');
+  if (typeof input.body !== 'string' || !input.body.trim()
+    || input.body.length > MAX_COMMENT_BODY_LENGTH || BODY_CONTROL.test(input.body)) {
+    throw new TaskCommentArgumentError('body is invalid');
+  }
+  const idempotencyKey = requiredIdentifier(input.idempotency_key, 'idempotency_key');
+  return {
+    method: 'POST',
+    path: `/api/companion/tasks/${encodeURIComponent(taskId)}/comments`,
+    taskId,
+    body: {
+      body: input.body,
+      idempotency_key: idempotencyKey,
+      ...(input.reply_to === undefined ? {} : { reply_to: requiredIdentifier(input.reply_to, 'reply_to') }),
+    },
+  };
 }
 
 /** The HTTP request a host sends for `list_task_comments`. Throws TaskCommentArgumentError on bad input. */
@@ -110,6 +163,12 @@ function comment(value: unknown): TaskComment | null {
   };
 }
 
+function responseErrorCode(payload: Record<string, unknown> | null): string {
+  const nested = record(payload?.error);
+  return typeof payload?.code === 'string' ? payload.code
+    : typeof nested?.code === 'string' ? nested.code : 'task_comments_unavailable';
+}
+
 /**
  * Checks the API answer for the requested Task. An error answer keeps only its
  * code; any other body detail is dropped so a store message cannot reach the agent.
@@ -117,9 +176,7 @@ function comment(value: unknown): TaskComment | null {
 export function readListTaskCommentsResponse(taskId: string, httpStatus: number, body: unknown): ListTaskCommentsResult {
   const payload = record(body);
   if (httpStatus < 200 || httpStatus >= 300) {
-    const nested = record(payload?.error);
-    const code = typeof payload?.code === 'string' ? payload.code
-      : typeof nested?.code === 'string' ? nested.code : 'task_comments_unavailable';
+    const code = responseErrorCode(payload);
     return { status: 'error', error: { code, message: `Task comments could not be read (${code})`, http_status: httpStatus } };
   }
   const comments = Array.isArray(payload?.comments) ? payload.comments.map(comment) : null;
@@ -131,5 +188,34 @@ export function readListTaskCommentsResponse(taskId: string, httpStatus: number,
   return {
     status: 'ok',
     page: { task_id: taskId, comments: comments as TaskComment[], total_count: payload.total_count, truncated: payload.truncated },
+  };
+}
+
+export type AddTaskCommentResult =
+  | {
+    status: 'ok';
+    comment: TaskComment;
+    replayed: boolean;
+    notification: { status: 'not_delivered'; reason: 'notification_delivery_not_configured' };
+  }
+  | { status: 'error'; error: TaskCommentToolError };
+
+export function readAddTaskCommentResponse(httpStatus: number, body: unknown): AddTaskCommentResult {
+  const payload = record(body);
+  if (httpStatus < 200 || httpStatus >= 300) {
+    const code = responseErrorCode(payload);
+    return { status: 'error', error: { code, message: `Task comment could not be posted (${code})`, http_status: httpStatus } };
+  }
+  const saved = comment(payload?.comment);
+  const notification = record(payload?.notification);
+  if (!payload || !saved || (httpStatus !== 200 && httpStatus !== 201) || payload?.replayed !== (httpStatus === 200)
+    || notification?.status !== 'not_delivered' || notification.reason !== 'notification_delivery_not_configured') {
+    return { status: 'error', error: { code: 'task_contract_error', message: 'Task comment response is invalid' } };
+  }
+  return {
+    status: 'ok',
+    comment: saved,
+    replayed: payload.replayed,
+    notification: { status: notification.status, reason: notification.reason },
   };
 }
