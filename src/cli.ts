@@ -444,11 +444,11 @@ function assertClaudeCodeInstallOptions(parsed: ParsedArgs): void {
 // When the parent does not exist yet, the text form opens the same file only
 // if the path has no `..`; with one, a link before it could lead elsewhere,
 // so the install stops instead of guessing.
-function settingsPathAsOpened(path: string): string {
+function settingsPathAsOpened(path: string, option = '--settings'): string {
   // `file.json/` names a directory; dropping the slash would edit file.json.
   // Only the system's separators count: on POSIX `settings.json\` is a file name.
   if (process.platform === 'win32' ? /[\\/]$/u.test(path) : path.endsWith('/')) {
-    throw new Error(`--settings ${path} は末尾が / で、ファイルを指していないため止めました。settings.json のパスを指定してください。何も変えていません。`);
+    throw new Error(`${option} ${path} は末尾が / で、ファイルを指していないため止めました。ファイルのパスを指定してください。何も変えていません。`);
   }
   const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
   const name = basename(absolute);
@@ -458,7 +458,7 @@ function settingsPathAsOpened(path: string): string {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     if (absolute.split(/[\\/]/u).includes('..')) {
-      throw new Error(`--settings ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`);
+      throw new Error(`${option} ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`);
     }
     return resolve(absolute);
   }
@@ -473,7 +473,9 @@ async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise
   // Absolute, because the registered command carries it to every hook run.
   const configPath = resolve(explicitValue(parsed, 'config', '--config <path>') ?? defaultClaudeCodeHookConfigPath());
   const settingsReal = await installSettingsTarget(settingsPath);
-  const configReal = canonicalFilePath(configPath);
+  // The file the config link leads to, even after --remove deleted it: the
+  // checks below, the lock, and every read and write of the config use it.
+  const configReal = await installSettingsTarget(configPath, '--config');
   if (settingsReal === configReal) {
     throw new Error('judgment:install --settings and --config must be different files');
   }
@@ -591,10 +593,11 @@ async function withInstallLocks<T>(files: string[], task: () => Promise<T>): Pro
 const SETTINGS_CHANGED_ATTEMPTS = 3;
 const INSTALL_SETTINGS_BACKUP_SUFFIX = '.brainbase-install-previous';
 
-// A settings symlink can be dangling precisely because its target was moved aside.
+// A settings symlink can be dangling precisely because its target was moved aside,
+// and a hook config link because --remove deleted its target and left the link.
 // Each link is followed the way the system does (settingsPathAsOpened), since a
 // link's text such as `sub/../settings.json` names a file next to sub's target.
-async function installSettingsTarget(path: string): Promise<string> {
+async function installSettingsTarget(path: string, option = '--settings'): Promise<string> {
   try {
     return realpathSync.native(path);
   } catch (error) {
@@ -609,7 +612,7 @@ async function installSettingsTarget(path: string): Promise<string> {
       throw error;
     });
     if (destination === null) return canonicalFilePath(target);
-    target = settingsPathAsOpened(isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`);
+    target = settingsPathAsOpened(isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`, option);
   }
   throw new Error(`${path} has a symbolic link loop`);
 }
@@ -719,7 +722,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
   // The installer only overwrites or removes a config file it wrote itself.
   // Read once, as a regular file; the checks below use this text and do not
   // open the path again.
-  const previousConfig = await readRegularFile(configPath, '--config');
+  const previousConfig = await readRegularFile(configReal, '--config');
   const configExists = previousConfig !== null;
   const configOwned = configExists && isClaudeCodeHookConfigText(previousConfig);
   if (!remove && configExists && !configOwned) {
@@ -772,14 +775,16 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
   // old registration id) sends nothing rather than to the new destination.
   // When writing the settings fails, the earlier config is put back, so the
   // earlier registration keeps auditing where it did.
-  await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
-  await replaceFileFollowingLinks(configPath, `${JSON.stringify(config, null, 2)}\n`, 0o600);
+  // A link to a missing file (left by --remove) is kept; the file is written
+  // where it leads.
+  await mkdir(dirname(configReal), { recursive: true, mode: 0o700 });
+  await replaceFileFollowingLinks(configReal, `${JSON.stringify(config, null, 2)}\n`, 0o600);
   try {
     await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
   } catch (error) {
     try {
-      if (previousConfig === null) await rm(configPath, { force: true });
-      else await replaceFileFollowingLinks(configPath, previousConfig, 0o600);
+      if (previousConfig === null) await rm(configReal, { force: true });
+      else await replaceFileFollowingLinks(configReal, previousConfig, 0o600);
     } catch {
       throw new Error(`${error instanceof Error ? error.message : String(error)}; ${configPath} could not be put back, run judgment:install again`);
     }
