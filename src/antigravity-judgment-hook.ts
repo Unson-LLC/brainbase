@@ -43,6 +43,7 @@ import {
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { types } from 'node:util';
 import { BrainbaseLoginError, getAccessTokenOfLogin, type AccessTokenOptions } from './brainbase-login.js';
 import {
   PRE_TOOL_USE_TOOLS,
@@ -164,6 +165,12 @@ interface PendingContextMessage {
   created_at: string;
 }
 
+const START_ERRORS = [
+  'timeout', 'http_5xx', 'login_missing', 'login_expired', 'login_origin_mismatch',
+  'login_unavailable', 'transport', 'unknown',
+] as const;
+type StartError = typeof START_ERRORS[number];
+
 interface AntigravityTurnState {
   schema_version: typeof TURN_SCHEMA;
   turn_id: string;
@@ -175,6 +182,7 @@ interface AntigravityTurnState {
   last_opened_user_step_index: number | null;
   last_prompt_digest: string | null;
   start_status: 'failed' | 'started' | 'out_of_scope';
+  last_start_error?: StartError;
   in_git: boolean;
   repository: string | null;
   checkout: string | null;
@@ -2714,6 +2722,9 @@ function readState(env: NodeJS.ProcessEnv, key: string): AntigravityTurnState | 
       lastClosedUserStepIndex = maxStepIndex(lastClosedUserStepIndex, currentTurnUserStepIndex);
       currentTurnUserStepIndex = null;
     }
+    const lastStartError = parsed.start_status === 'failed'
+      ? START_ERRORS.find((code) => code === parsed.last_start_error)
+      : undefined;
     return {
       schema_version: TURN_SCHEMA,
       turn_id: parsed.turn_id,
@@ -2726,6 +2737,7 @@ function readState(env: NodeJS.ProcessEnv, key: string): AntigravityTurnState | 
       last_prompt_digest: typeof parsed.last_prompt_digest === 'string' ? parsed.last_prompt_digest : null,
       start_status: parsed.start_status === 'started' || parsed.start_status === 'out_of_scope'
         ? parsed.start_status : 'failed',
+      ...(lastStartError && { last_start_error: lastStartError }),
       in_git: parsed.in_git === true,
       repository: typeof parsed.repository === 'string' ? parsed.repository : null,
       checkout: typeof parsed.checkout === 'string' ? parsed.checkout : null,
@@ -2779,6 +2791,41 @@ interface ForwardResult {
   envelope: Record<string, unknown>;
 }
 
+// Only errors created at the forwarding boundaries carry a diagnostic. Looking
+// up their identity avoids reading properties from an arbitrary thrown value.
+const forwardErrors = new WeakMap<object, StartError>();
+
+function forwardError(code: StartError): Error {
+  const error = new Error(code);
+  forwardErrors.set(error, code);
+  return error;
+}
+
+function loginStartError(error: unknown): StartError {
+  if (!types.isNativeError(error) || !(error instanceof BrainbaseLoginError)) return 'unknown';
+  switch (Object.getOwnPropertyDescriptor(error, 'code')?.value) {
+    case 'login_missing': return 'login_missing';
+    case 'login_expired': return 'login_expired';
+    case 'login_origin_mismatch': return 'login_origin_mismatch';
+    case 'login_busy':
+    case 'login_changed':
+    case 'login_credentials_invalid':
+    case 'login_credentials_path_invalid':
+    case 'login_credentials_path_symlink':
+    case 'login_credentials_unreadable':
+    case 'login_credentials_unrecognized':
+    case 'login_deadline':
+    case 'login_lock_lost':
+    case 'login_refresh_unavailable':
+    case 'login_refresh_unreachable':
+    case 'login_storage_unsupported':
+    case 'login_token_expiry_missing':
+      return 'login_unavailable';
+    default:
+      return 'unknown';
+  }
+}
+
 async function forward(
   payload: Record<string, unknown>,
   context: Context,
@@ -2796,11 +2843,9 @@ async function forward(
     token = identity.token;
     loginId = identity.loginId;
   } catch (error) {
-    const code = (error as { code?: unknown })?.code;
-    throw new Error(typeof code === 'string' && /^login_[a-z_]{1,60}$/u.test(code)
-      ? `judgment_hook_${code}` : 'judgment_hook_login_unavailable');
+    throw forwardError(loginStartError(error));
   }
-  if (!token || loginId === null) throw new Error('judgment_hook_login_unavailable');
+  if (!token || loginId === null) throw forwardError('login_unavailable');
   if (login.expected !== undefined && login.expected !== loginId) throw new Error('judgment_turn_login_changed');
   login.used = loginId;
 
@@ -2810,7 +2855,10 @@ async function forward(
     turn_id: antigravityNamespacedId(String(payload.turn_id), context.config),
   };
 
+  const body = JSON.stringify(sent);
+  const signal = AbortSignal.timeout(timeoutForEvent(context.config, antigravityEvent));
   let response: Response;
+  let text: string;
   try {
     response = await context.fetch(endpoint, {
       method: 'POST',
@@ -2821,16 +2869,16 @@ async function forward(
         ...(context.config.project_code ? { 'x-brainbase-project-code': context.config.project_code } : {}),
         ...(repository ? { 'x-brainbase-repository': repository } : {}),
       },
-      body: JSON.stringify(sent),
+      body,
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutForEvent(context.config, antigravityEvent)),
+      signal,
     });
+    text = await response.text();
   } catch (error) {
-    throw new Error((error as { name?: unknown })?.name === 'TimeoutError'
-      ? 'judgment_hook_timeout' : 'judgment_hook_unreachable');
+    if (signal.aborted && error === signal.reason) throw forwardError('timeout');
+    if (types.isNativeError(error) && error instanceof TypeError) throw forwardError('transport');
+    throw forwardError('unknown');
   }
-
-  const text = await response.text();
   let envelope: Record<string, unknown> | null;
   try {
     envelope = JSON.parse(text) as Record<string, unknown>;
@@ -2838,9 +2886,9 @@ async function forward(
     envelope = null;
   }
   if (!response.ok) {
-    const upstream = typeof envelope?.error === 'string' && /^[a-z0-9_]{1,80}$/u.test(envelope.error)
-      ? `_${envelope.error}` : '';
-    throw new Error(`judgment_hook_http_${response.status}${upstream}`);
+    const status = response.status;
+    throw forwardError(Number.isInteger(status) && status >= 500 && status <= 599
+      ? 'http_5xx' : 'unknown');
   }
   const output = envelope?.output;
   if (!envelope || envelope.schema_version !== '1' || envelope.accepted !== true
@@ -3226,6 +3274,7 @@ async function handlePreInvocation(
         writeState(context.env, key, {
           ...latest,
           start_status: 'started',
+          last_start_error: undefined,
           login: loginId,
           effective_project_code: effectiveProjectCode,
           auth_fingerprint: authFingerprint,
@@ -3243,9 +3292,22 @@ async function handlePreInvocation(
     const { additionalContext, systemMessage } = extractHostMessages(output);
     const step = buildSystemMessageStep(openedState.turn_id, additionalContext, systemMessage);
     return step ? preInvocationOutputFromSteps([step]) : {};
-  } catch {
-    // Fail-open: keep turn_active=true with start_status='failed' so subsequent invocations
-    // in the same turn do not retry or leak orphan events.
+  } catch (error) {
+    // Keep the failed turn active so duplicate invocations do not retry.
+    // Record the diagnostic only if the lock is immediately available.
+    try {
+      await withTurnStateLock(context.env, key, () => {
+        const latest = readState(context.env, key);
+        if (latest?.turn_active && latest.start_status === 'failed'
+          && latest.turn_id === openedState.turn_id
+          && latest.turn_generation === openedState.turn_generation) {
+          writeState(context.env, key, {
+            ...latest,
+            last_start_error: forwardErrors.get(error as object) ?? 'unknown',
+          });
+        }
+      }, { ...context.turnLock, timeoutMs: 0 });
+    } catch {}
     return {};
   }
 }
@@ -3522,7 +3584,7 @@ export async function handleAntigravityJudgmentHook(
       accessToken: options.accessToken ?? (async () => {
         const login = await getAccessTokenOfLogin({ fetch: options.fetch, ...options.credentials });
         if (login.serverUrl !== config.login_server) {
-          throw Object.assign(new Error('login_origin_mismatch'), { code: 'login_origin_mismatch' });
+          throw new BrainbaseLoginError('login_origin_mismatch');
         }
         return { token: login.token, loginId: login.loginId };
       }),
