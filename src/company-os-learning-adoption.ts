@@ -432,9 +432,6 @@ export interface CompanyOsLearningAdoptionStore {
   createValidation(request: CreateLearningValidationRequest): Promise<LearningValidation>;
   readValidation(id: string, access: LearningAccessContext): Promise<LearningValidation | null>;
   adopt(request: AdoptLearningCandidateRequest): Promise<LearningAdoptionRecord>;
-  /** Adopt several candidates in one atomic commit; any rejection applies none. */
-  adoptSet(request: AdoptLearningCandidateSetRequest): Promise<LearningAdoptionSetRecord>;
-  readAdoptionSet(id: string, access: LearningAccessContext): Promise<LearningAdoptionSetRecord | null>;
   readAdoption(id: string, access: LearningAccessContext): Promise<LearningAdoptionRecord | null>;
   /** Read the stable locator after the canonical record and its target are revalidated. */
   readAdoptionLocator(id: string, access: LearningAccessContext): Promise<LearningAdoptionLocator | null>;
@@ -442,6 +439,17 @@ export interface CompanyOsLearningAdoptionStore {
   readAdoptionByLocator(locator: LearningAdoptionLocator, access: LearningAccessContext): Promise<LearningAdoptionRecord | null>;
   recordRunUse(request: RecordLearningRunUseRequest): Promise<LearningRunUseRecord>;
   readRunUse(id: string, access: LearningAccessContext): Promise<LearningRunUseRecord | null>;
+}
+
+/**
+ * Store with atomic adoption sets. It extends the existing store contract
+ * instead of adding required members to it, so existing implementations of
+ * `CompanyOsLearningAdoptionStore` keep type-checking.
+ */
+export interface CompanyOsLearningAdoptionSetStore extends CompanyOsLearningAdoptionStore {
+  /** Adopt several candidates in one atomic commit; any rejection applies none. */
+  adoptSet(request: AdoptLearningCandidateSetRequest): Promise<LearningAdoptionSetRecord>;
+  readAdoptionSet(id: string, access: LearningAccessContext): Promise<LearningAdoptionSetRecord | null>;
 }
 
 export type CompanyOsLearningAdoptionErrorCode =
@@ -511,7 +519,7 @@ export function createLocalLearningAdoptionAuthorizationPort(): LearningAdoption
   };
 }
 
-export function createCompanyOsLearningAdoptionStore(options: LearningAdoptionStoreOptions): CompanyOsLearningAdoptionStore {
+export function createCompanyOsLearningAdoptionStore(options: LearningAdoptionStoreOptions): CompanyOsLearningAdoptionSetStore {
   if (!options || !isNonEmptyString(options.dataDir)) {
     throw new CompanyOsLearningAdoptionError('invalid_input', 'dataDir is required');
   }
@@ -702,7 +710,7 @@ export function createFoundationLearningTargetPort(options: {
   };
 }
 
-class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionStore {
+class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSetStore {
   private readonly now: () => string;
   private readonly authorization: LearningAdoptionAuthorizationPort;
 
@@ -992,7 +1000,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Candidate and validation do not refer to the same evaluation');
     }
     const operation = proposedChangeOperation(candidate.proposedChange);
-    const explicit = isExplicitOperation(candidate.proposedChange);
+    const explicit = usesVersionedContract(candidate.proposedChange);
     const reviewPromiseV1 = reviewPromiseOf(candidate);
     const target = await this.options.target.readCurrent(candidate.target, access);
     if (!target) throw new CompanyOsLearningAdoptionError('revision_conflict', 'The target is not the current exact revision');
@@ -1255,7 +1263,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
   ): Promise<void> {
     const id = adoption.id;
     const operation = proposedChangeOperation(candidate.proposedChange);
-    const explicit = isExplicitOperation(candidate.proposedChange);
+    const explicit = usesVersionedContract(candidate.proposedChange);
     const v2 = adoption.operation !== undefined;
     if (!v2) {
       if (explicit || adoption.successorTarget !== undefined || adoption.subjectDigest !== undefined
@@ -1564,6 +1572,16 @@ function isExplicitOperation(change: unknown): boolean {
   return isRecord(change) && change.operation !== undefined;
 }
 
+/**
+ * A candidate uses the versioned (0.2.0) adoption contract when it names an
+ * operation or carries a review promise. Review promises did not exist
+ * before 0.2.0, so a promise without an operation is still a versioned
+ * `append_revision`: its receipt must carry and read back the promise.
+ */
+function usesVersionedContract(change: unknown): boolean {
+  return isExplicitOperation(change) || (isRecord(change) && change.reviewPromiseV1 !== undefined);
+}
+
 /** Read the operation of a proposed change; an omitted operation is a legacy append. */
 export function proposedChangeOperation(change: unknown): LearningAdoptionOperation {
   if (!isRecord(change) || change.operation === undefined) return 'append_revision';
@@ -1611,19 +1629,23 @@ function reviewPromiseOf(candidate: LearningCandidate): LearningReviewPromiseV1 
   return normalizeReviewPromise(change.reviewPromiseV1);
 }
 
-const RFC3339_WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/;
+// RFC 3339 §5.6: `T` and `Z` may be lowercase, and the year is any 4 digits.
+const RFC3339_WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))$/;
 
 export function isRfc3339WithOffset(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const match = RFC3339_WITH_OFFSET.exec(value);
   if (!match) return false;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
-  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  // Date.UTC maps years 0-99 to 1900-1999; set the full year explicitly.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, 0);
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day
     || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) {
     return false;
   }
-  if (match[8] !== 'Z' && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
+  if (match[8].toUpperCase() !== 'Z' && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
   return true;
 }
 

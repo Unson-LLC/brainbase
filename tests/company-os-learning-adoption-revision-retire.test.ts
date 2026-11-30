@@ -500,7 +500,35 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     expect(isRfc3339WithOffset('2026-12-14T24:00:00Z')).toBe(false);
     expect(isRfc3339WithOffset('2026-12-14T09:00:00+24:00')).toBe(false);
     expect(isRfc3339WithOffset('2026-12-14')).toBe(false);
+    // RFC 3339 §5.6 allows lowercase `t`/`z` and any 4-digit year.
+    expect(isRfc3339WithOffset('2027-01-15t12:00:00z')).toBe(true);
+    expect(isRfc3339WithOffset('2027-01-15t12:00:00+09:00')).toBe(true);
+    expect(isRfc3339WithOffset('0099-01-15T12:00:00+09:00')).toBe(true);
+    expect(isRfc3339WithOffset('0000-02-29T00:00:00Z')).toBe(true);
+    expect(isRfc3339WithOffset('0099-02-29T00:00:00Z')).toBe(false);
+    expect(isRfc3339WithOffset('2027-01-15 12:00:00Z')).toBe(false);
+    expect(isRfc3339WithOffset('2027-01-15T12:00:00x')).toBe(false);
   });
+
+  it('preserves an accepted review promise on a default append adoption and binds it to the subject', async () => {
+    const harness = await makeHarness();
+    const { operation: _operation, ...change } = appendChange(harness);
+    const { candidate, item } = await candidateAndValidation(harness, 'default-append', harness.appendTarget, change);
+    expect(candidate.proposedChange).toMatchObject({ reviewPromiseV1: REVIEW_PROMISE });
+    const record = await harness.store.adopt({ ...item, idempotencyKey: 'default-append', access: harness.owner });
+    expect(record).toMatchObject({ operation: 'append_revision', reviewPromiseV1: REVIEW_PROMISE });
+    expect(record.subjectDigest).toBeDefined();
+    expect(record.authorization.subjectDigest).toBe(record.subjectDigest);
+    expect(await harness.store.readAdoption(record.id, harness.owner)).toMatchObject({ reviewPromiseV1: REVIEW_PROMISE });
+    expect(await harness.store.adopt({ ...item, idempotencyKey: 'default-append', access: harness.owner })).toEqual(record);
+
+    // A review promise is a versioned subject: an unbound decision cannot adopt it.
+    const unbound = await makeHarness({ signer: () => ({}) });
+    const { operation: _op, ...unboundChange } = appendChange(unbound);
+    const pending = await candidateAndValidation(unbound, 'default-append-unbound', unbound.appendTarget, unboundChange);
+    await expect(unbound.store.adopt({ ...pending.item, idempotencyKey: 'default-append-unbound', access: unbound.owner }))
+      .rejects.toMatchObject({ code: 'authorization_denied' });
+  }, 20000);
 
   it('keeps legacy adoption unchanged and detects a rewritten receipt even with a recomputed digest', async () => {
     const harness = await makeHarness({ signer: () => ({}) });
