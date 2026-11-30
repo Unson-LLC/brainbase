@@ -2,6 +2,12 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.9 candidate — npm公開前
+
+- `0.51.8`（`main` / `db93501fc`）に #1123（`821df897ced4`、Item #561 / #172）を単独で cherry-pick したパッチ候補。
+- Antigravity CLI 判断フックが転送開始の失敗を分類し、`last_start_error` にコードを保存する。後続ターンの開始が成功するとコードを消去する。
+- 詳細は `docs/releases/0.51.9.md` を参照。npm 公開と利用ホストへの配備は別途確認する。
+
 ## 0.51.8 candidate — npm公開前
 
 - `0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補。
