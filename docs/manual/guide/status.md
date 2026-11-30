@@ -4,6 +4,10 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.51.9（npm公開前）
+
+`0.51.8`（`main` / `db93501fc`）に #1123（`821df897ced4`、Item #561 / #172）を単独で cherry-pick したパッチ候補です。Antigravity CLI 判断フックは、転送開始が失敗した場合に `last_start_error` に分類コードを記録し、後続ターンの開始が成功したらそのコードを消去します。npm 公開と利用ホストへの配備は別途確認します。詳細は `docs/releases/0.51.9.md` を参照してください。
+
 ## Candidate — v0.51.8（npm公開前）
 
 `0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補です。公開 subpath `@unson/brainbase-mcp/run-receipt` で、Orca の5分スナップショットと任意のコスト・鮮度・停滞情報を検証できます。npm 公開と利用ホストへの配備は別途確認します。詳細は `docs/releases/0.51.8.md` を参照してください。
