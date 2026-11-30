@@ -140,7 +140,7 @@ export interface LearningCandidate extends LearningCandidateInput {
    * with an operation or a review promise. Candidates written before 0.2.0
    * omit it, so their receipts stay readable after an upgrade.
    */
-  readonly contractVersion?: typeof COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
+  readonly contractVersion?: string;
   readonly digest: string;
 }
 
@@ -316,6 +316,7 @@ export interface AdoptLearningCandidateRequest {
 
 export interface LearningAdoptionRecord {
   readonly version: typeof COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION;
+  readonly contractVersion?: string;
   readonly id: string;
   readonly idempotencyKey: string;
   readonly requestDigest: string;
@@ -589,7 +590,9 @@ export function createFoundationLearningTargetPort(options: {
     prepareRevision(input) {
       const current = input.current;
       const type = foundationTypeForTarget(current.target);
-      const operation = proposedChangeOperation(input.candidate.proposedChange);
+      const versioned = input.candidate.contractVersion === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
+      const operation = versioned ? proposedChangeOperation(input.candidate.proposedChange) : 'append_revision';
+      const explicitOperation = versioned && isExplicitOperation(input.candidate.proposedChange);
       if (operation === 'retire_and_supersede') return prepareFoundationSupersession(input, type);
       if (!isRecord(input.candidate.proposedChange) || !isRecord(input.candidate.proposedChange.definition)) {
         throw new CompanyOsLearningAdoptionError('invalid_input', 'Foundation adoption requires proposedChange.definition');
@@ -611,14 +614,14 @@ export function createFoundationLearningTargetPort(options: {
         && proposed.validationState !== current.definition.validationState) {
         throw new CompanyOsLearningAdoptionError('invalid_validation', 'Adoption cannot upgrade or rewrite a Model validation state');
       }
-      if (isExplicitOperation(input.candidate.proposedChange)) {
+      if (explicitOperation) {
         // The explicit append path keeps the usage and adoption boundary of
         // the current revision; retirement has its own operation.
         assertFoundationBoundaryUnchanged(current.definition, proposed, 'Appended revision');
       }
       const digest = digestFoundationDefinition(proposed);
       return {
-        ...(isExplicitOperation(input.candidate.proposedChange) ? { operation: 'append_revision' as const } : {}),
+        ...(explicitOperation ? { operation: 'append_revision' as const } : {}),
         target: { ...current.target },
         reference: {
           kind: current.target.kind,
@@ -834,7 +837,13 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
     // digest. Versioned adoptions also bind the trusted scope of the actor.
     const legacyRequestDigest = digestJson({ id, idempotencyKey, candidateRef, validationRef, principal: access.principal });
     const scopedRequestDigest = digestJson({ id, idempotencyKey, candidateRef, validationRef, principal: access.principal, scope: access.scope ?? null });
-    const expectedRequestDigest = (record: LearningAdoptionRecord) => (record.operation === undefined ? legacyRequestDigest : scopedRequestDigest);
+    const expectedRequestDigest = (record: LearningAdoptionRecord) => {
+      // Early 0.2.0 receipts carried an operation but no version marker.
+      const versioned = record.contractVersion === undefined
+        ? record.operation !== undefined
+        : record.contractVersion === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
+      return versioned ? scopedRequestDigest : legacyRequestDigest;
+    };
 
     const existing = await this.findAdoptionByIdempotencyKey(idempotencyKey, access);
     if (existing) {
@@ -844,7 +853,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
 
     const item = await this.prepareAdoption({ id, candidateRef, validationRef }, access);
     await this.authorizeAdoption(item, access);
-    const requestDigest = item.explicit ? scopedRequestDigest : legacyRequestDigest;
+    const requestDigest = item.versioned ? scopedRequestDigest : legacyRequestDigest;
 
     let committed: LearningAdoptionRecord | undefined;
     await this.mutateLedger(async (ledger, currentAggregate) => {
@@ -1006,9 +1015,9 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
     if (!sameRefDigest(candidate.sourceEvaluationRef, validation.sourceEvaluationRef)) {
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Candidate and validation do not refer to the same evaluation');
     }
-    const operation = proposedChangeOperation(candidate.proposedChange);
-    const explicit = usesVersionedContract(candidate.proposedChange);
-    const reviewPromiseV1 = reviewPromiseOf(candidate);
+    const versioned = candidate.contractVersion === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
+    const operation = versioned ? proposedChangeOperation(candidate.proposedChange) : 'append_revision';
+    const reviewPromiseV1 = versioned ? reviewPromiseOf(candidate) : undefined;
     const target = await this.options.target.readCurrent(candidate.target, access);
     if (!target) throw new CompanyOsLearningAdoptionError('revision_conflict', 'The target is not the current exact revision');
     assertScopeAccess(target.scope, access);
@@ -1046,7 +1055,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
       target,
       prepared,
       operation,
-      explicit,
+      versioned,
       subject,
       subjectDigest: digestLearningAdoptionSubject(subject),
       decision: undefined
@@ -1065,9 +1074,8 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
     });
     assertAuthorizationDecision(decision);
     if (decision.status !== 'authorized') throw new CompanyOsLearningAdoptionError('authorization_denied', decision.reason ?? 'Adoption was denied');
-    // Only a legacy adopt of a candidate without an explicit operation may
-    // proceed without a subject-bound decision.
-    const bound = item.explicit || bundleDigest !== undefined;
+    // A standalone legacy adoption may proceed without a subject-bound decision.
+    const bound = item.versioned || bundleDigest !== undefined;
     if (decision.subjectDigest !== undefined ? decision.subjectDigest !== item.subjectDigest : bound) {
       throw new CompanyOsLearningAdoptionError('authorization_denied', 'The authorization decision is not bound to this adoption subject');
     }
@@ -1108,7 +1116,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
     } else if (result.successor !== undefined) {
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'append_revision committed an unexpected successor');
     }
-    const v2 = item.explicit || meta.adoptionSetId !== undefined;
+    const v2 = item.versioned || meta.adoptionSetId !== undefined;
     const adoption: LearningAdoptionRecord = {
       version: COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION,
       id: item.id,
@@ -1121,6 +1129,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
       authorization: cloneJson(item.decision),
       ...(isModelDefinition(result.adopted.definition) ? { targetValidationState: result.adopted.definition.validationState } : {}),
       ...(v2 ? {
+        contractVersion: COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION,
         operation: item.operation,
         subjectDigest: item.subjectDigest,
         sourceEvaluationRef: cloneJson(item.subject.sourceEvaluationRef),
@@ -1257,15 +1266,6 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
     return cloneJson(record);
   }
 
-  /**
-   * Readback of the versioned contract. Receipts written before contract
-   * 0.2.0 carry no operation. Such a receipt stays readable when its
-   * candidate was also written before 0.2.0 without an explicit operation,
-   * even if the candidate's free-form change has a `reviewPromiseV1` key:
-   * the base contract did not interpret it. Candidates created under 0.2.0
-   * carry `contractVersion` (covered by their digest), so a 0.2.0 receipt
-   * stripped of its versioned fields is still rejected.
-   */
   private async assertAdoptionContract(
     adoption: LearningAdoptionRecord,
     candidate: LearningCandidate,
@@ -1273,15 +1273,24 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
     access: LearningAccessContext
   ): Promise<void> {
     const id = adoption.id;
-    const operation = proposedChangeOperation(candidate.proposedChange);
-    const v2 = adoption.operation !== undefined;
-    if (!v2) {
-      if (candidateRequiresVersionedReceipt(candidate) || adoption.successorTarget !== undefined || adoption.subjectDigest !== undefined
-        || adoption.reviewPromiseV1 !== undefined || adoption.adoptionSetId !== undefined || adoption.bundleDigest !== undefined) {
-        throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} lacks the versioned contract fields for its candidate`);
+    const versionedCandidate = candidate.contractVersion === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
+    const requiresVersionedReceipt = versionedCandidate || adoption.adoptionSetId !== undefined;
+    // Earlier 0.2.0 writers marked candidates and linked set members, but
+    // did not put a version marker on the adoption receipt itself.
+    const versionedReceipt = adoption.contractVersion === undefined
+      ? requiresVersionedReceipt
+      : adoption.contractVersion === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
+    if (versionedReceipt !== requiresVersionedReceipt) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} contract version differs from its candidate or set`);
+    }
+    if (!versionedReceipt) {
+      if (adoption.operation !== undefined || adoption.successorTarget !== undefined || adoption.subjectDigest !== undefined
+        || adoption.reviewPromiseV1 !== undefined || adoption.bundleDigest !== undefined) {
+        throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} carries unexpected versioned contract fields`);
       }
       return;
     }
+    const operation = versionedCandidate ? proposedChangeOperation(candidate.proposedChange) : 'append_revision';
     if (adoption.operation !== operation) {
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} operation differs from its candidate`);
     }
@@ -1289,7 +1298,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
       || !sameRefDigest(adoption.sourceEvaluationRef, candidate.sourceEvaluationRef)) {
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} evaluation or actor evidence is missing`);
     }
-    const reviewPromiseV1 = reviewPromiseOf(candidate);
+    const reviewPromiseV1 = versionedCandidate ? reviewPromiseOf(candidate) : undefined;
     if (!sameJson(adoption.reviewPromiseV1 ?? null, reviewPromiseV1 ?? null)) {
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} review promise differs from its candidate`);
     }
@@ -1553,7 +1562,7 @@ interface PreparedAdoption {
   readonly target: LearningTargetVersion;
   readonly prepared: LearningTargetRevisionPreparation;
   readonly operation: LearningAdoptionOperation;
-  readonly explicit: boolean;
+  readonly versioned: boolean;
   readonly subject: LearningAdoptionSubject;
   readonly subjectDigest: string;
   decision: LearningAuthorizationDecision | undefined;
@@ -1592,13 +1601,9 @@ function usesVersionedContract(change: unknown): boolean {
   return isExplicitOperation(change) || (isRecord(change) && change.reviewPromiseV1 !== undefined);
 }
 
-/**
- * Whether a stored candidate can only be adopted with a versioned receipt.
- * The stored `contractVersion` marks candidates written under 0.2.0; an
- * explicit operation was never adopted as such before 0.2.0.
- */
-function candidateRequiresVersionedReceipt(candidate: LearningCandidate): boolean {
-  return candidate.contractVersion !== undefined || isExplicitOperation(candidate.proposedChange);
+function isStoredContractVersion(value: unknown): boolean {
+  return value === undefined || value === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION
+    || (typeof value === 'string' && /^0\.[01]\.(?:0|[1-9]\d*)$/.test(value));
 }
 
 /** Read the operation of a proposed change; an omitted operation is a legacy append. */
@@ -2042,8 +2047,8 @@ function assertLedger(value: unknown): asserts value is LearningLedger {
     if (!isRecord(candidate) || candidate.version !== 1 || !isNonEmptyString(candidate.id) || !isDigest(candidate.digest)
       || !isOptionalStringArrayShape(candidate.addressedRefutationIds)
       || !isOptionalCompetingModelsShape(candidate.competingModels)
-      || (candidate.contractVersion !== undefined
-        && (candidate.contractVersion !== COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION || !usesVersionedContract(candidate.proposedChange)))
+      || !isStoredContractVersion(candidate.contractVersion)
+      || (candidate.contractVersion === COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION && !usesVersionedContract(candidate.proposedChange))
       || digestLearningRecord({ ...candidate, digest: '' }) !== candidate.digest) throw new CompanyOsLearningAdoptionError('corrupt_record', 'Learning candidate digest or shape is invalid');
   }
   for (const validation of value.validations) {
@@ -2053,6 +2058,7 @@ function assertLedger(value: unknown): asserts value is LearningLedger {
   }
   for (const adoption of value.adoptions) {
     if (!isRecord(adoption) || adoption.version !== 1 || !isNonEmptyString(adoption.id) || !isDigest(adoption.digest)
+      || !isStoredContractVersion(adoption.contractVersion)
       || digestLearningRecord({ ...adoption, digest: '' }) !== adoption.digest) throw new CompanyOsLearningAdoptionError('corrupt_record', 'Learning adoption digest or shape is invalid');
   }
   for (const runUse of value.runUses) {

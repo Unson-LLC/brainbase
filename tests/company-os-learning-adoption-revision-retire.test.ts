@@ -525,7 +525,7 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     const { candidate, item } = await candidateAndValidation(harness, 'default-append', harness.appendTarget, change);
     expect(candidate.proposedChange).toMatchObject({ reviewPromiseV1: REVIEW_PROMISE });
     const record = await harness.store.adopt({ ...item, idempotencyKey: 'default-append', access: harness.owner });
-    expect(record).toMatchObject({ operation: 'append_revision', reviewPromiseV1: REVIEW_PROMISE });
+    expect(record).toMatchObject({ contractVersion: '0.2.0', operation: 'append_revision', reviewPromiseV1: REVIEW_PROMISE });
     expect(record.subjectDigest).toBeDefined();
     expect(record.authorization.subjectDigest).toBe(record.subjectDigest);
     expect(await harness.store.readAdoption(record.id, harness.owner)).toMatchObject({ reviewPromiseV1: REVIEW_PROMISE });
@@ -538,6 +538,59 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     await expect(unbound.store.adopt({ ...pending.item, idempotencyKey: 'default-append-unbound', access: unbound.owner }))
       .rejects.toMatchObject({ code: 'authorization_denied' });
   }, 20000);
+
+  it.each([
+    { metadata: { operation: 'append_revision' }, storedVersion: undefined, alreadyAdopted: true },
+    { metadata: { operation: 'custom-legacy-operation' }, storedVersion: '0.1.0', alreadyAdopted: true },
+    { metadata: { reviewPromiseV1: { note: 'old free-form metadata' } }, storedVersion: '0.1.0', alreadyAdopted: false }
+  ])('preserves 0.1.0 adoption semantics for $metadata', async ({ metadata, storedVersion, alreadyAdopted }) => {
+    const harness = await makeHarness({ signer: () => ({}) });
+    const change = { definition: harness.appendModel };
+    const original = await candidateAndValidation(harness, 'legacy-upgrade', harness.appendTarget, change);
+    const request = { ...original.item, idempotencyKey: 'legacy-upgrade', access: harness.owner };
+    const receipt = alreadyAdopted ? await harness.store.adopt(request) : undefined;
+    const seal = <T extends { digest: string }>(record: T): T =>
+      ({ ...record, digest: digest(canonicalize({ ...record, digest: '' })) });
+
+    // The 0.1.0 store persisted this metadata unchanged. It affected the
+    // record digests and references, without affecting the adopted revision.
+    const candidate = seal({
+      ...original.candidate,
+      proposedChange: { ...change, ...metadata },
+      ...(storedVersion ? { contractVersion: storedVersion } : {})
+    });
+    const candidateRef = { id: candidate.id, digest: candidate.digest };
+    const validation = seal({ ...original.validation, candidateRef });
+    const validationRef = { id: validation.id, digest: validation.digest };
+    const upgradedRequest = { ...request, candidateRef, validationRef };
+    const legacyReceipt = receipt && seal({
+      ...receipt,
+      ...(storedVersion ? { contractVersion: storedVersion } : {}),
+      candidateRef,
+      validationRef,
+      requestDigest: digest(canonicalize({
+        id: request.id, idempotencyKey: request.idempotencyKey, candidateRef, validationRef, principal: harness.owner.principal
+      }))
+    });
+    const ledger = await readLedger(harness);
+    await writeFile(join(harness.dataDir, COMPANY_OS_LEARNING_ADOPTION_SIDECAR), JSON.stringify({
+      ...ledger, candidates: [candidate], validations: [validation], adoptions: legacyReceipt ? [legacyReceipt] : []
+    }));
+
+    const authorizationCount = harness.authorizationCalls.length;
+    if (legacyReceipt) {
+      expect(await harness.store.readAdoption(request.id, harness.owner)).toEqual(legacyReceipt);
+    }
+    const adopted = await harness.store.adopt(upgradedRequest);
+    expect(adopted).toEqual(legacyReceipt ?? expect.objectContaining({ adoptedTarget: expect.objectContaining({ revision: '2' }) }));
+    expect(adopted.operation).toBeUndefined();
+    expect(adopted.reviewPromiseV1).toBeUndefined();
+    expect(adopted.subjectDigest).toBeUndefined();
+    expect(await harness.store.readAdoption(adopted.id, harness.owner)).toEqual(adopted);
+    expect(await harness.store.adopt(upgradedRequest)).toEqual(adopted);
+    expect(harness.authorizationCalls).toHaveLength(authorizationCount + (alreadyAdopted ? 0 : 1));
+    expect((await readLedger(harness)).adoptions).toHaveLength(1);
+  });
 
   it('reads and replays a pre-0.2.0 receipt whose candidate carries a reviewPromiseV1 key without an operation', async () => {
     // Before 0.2.0, proposedChange was free-form: a candidate could carry a
@@ -595,6 +648,13 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     const record = await current.store.adopt({ ...pending.item, idempotencyKey: 'upgrade-current', access: current.owner });
     const currentPath = join(current.dataDir, COMPANY_OS_LEARNING_ADOPTION_SIDECAR);
     const ledger = JSON.parse(await readFile(currentPath, 'utf8')) as Record<string, any>;
+    const { contractVersion: _version, ...earlyReceipt } = record;
+    ledger.adoptions[0] = seal(earlyReceipt);
+    await writeFile(currentPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+    expect(await current.store.readAdoption(record.id, current.owner)).toEqual(ledger.adoptions[0]);
+    expect(await current.store.adopt({ ...pending.item, idempotencyKey: 'upgrade-current', access: current.owner }))
+      .toEqual(ledger.adoptions[0]);
+
     const { operation: _op, subjectDigest: _sd, sourceEvaluationRef: _se, executedBy: _ex, reviewPromiseV1: _rp, ...stripped } = ledger.adoptions[0];
     ledger.adoptions[0] = seal(stripped);
     await writeFile(currentPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');

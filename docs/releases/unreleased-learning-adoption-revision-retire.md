@@ -18,6 +18,8 @@ Unreleased; publish needs separate approval. RFC-003 (#635).
   now returns the extended type, which is assignable to the old one.
 - Candidates created under 0.2.0 with an operation or a review promise store
   `contractVersion: '0.2.0'` (covered by the candidate digest).
-- Not breaking for existing consumers. Legacy receipts without an operation
-  read back and replay as before, including receipts whose pre-0.2.0
-  candidate happened to carry a `reviewPromiseV1` key without an operation.
+- Versioned adoption receipts also store `contractVersion: '0.2.0'`.
+  Earlier 0.2.0 receipts are recognized by the candidate version or adoption set.
+- Legacy candidates keep their 0.1.0 adoption behavior even when their
+  free-form data contains `operation` or `reviewPromiseV1`. Legacy receipts
+  remain readable and replayable without changing their request digest.
