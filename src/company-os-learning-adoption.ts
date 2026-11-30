@@ -32,7 +32,7 @@ import { loadPersonalOs, mutatePersonalOsWithSidecar, readPersonalOsSidecar } fr
  * mutate a running judgment.  Foundation target revisions are appended to
  * Graph v2; the ledger stores only the references and decision evidence.
  */
-export const COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION = '0.1.0' as const;
+export const COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION = '0.2.0' as const;
 export const COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION = 1 as const;
 /**
  * Stable identity for a canonical adoption record when it crosses a
@@ -46,6 +46,26 @@ export type LearningTargetKind = 'world_model' | 'judgment_method' | 'execution_
 export type LearningFindingKind = 'measurement_error' | 'execution_difference' | 'external_change' | 'other';
 export type LearningValidationConclusion = 'supported' | 'partially_supported' | 'indeterminate' | 'rejected';
 export type LearningModelDisposition = 'unchanged' | 'revise' | 'refuted' | 'indeterminate';
+/**
+ * `append_revision` appends the next revision of the same logical target.
+ * `retire_and_supersede` appends a retired revision of the current target and
+ * formally adopts a new logical successor at revision 1 in the same commit.
+ * A candidate without an explicit operation is an `append_revision`.
+ */
+export type LearningAdoptionOperation = 'append_revision' | 'retire_and_supersede';
+export const LEARNING_ADOPTION_OPERATIONS: readonly LearningAdoptionOperation[] = ['append_revision', 'retire_and_supersede'];
+
+/**
+ * Review promise carried by a candidate and copied into the adoption receipt.
+ * The adoption receipt must read back exactly the candidate's promise.
+ */
+export interface LearningReviewPromiseV1 {
+  readonly metric: string;
+  readonly threshold: string;
+  /** RFC3339 timestamp with an explicit offset, e.g. 2026-12-14T18:00:00+09:00. */
+  readonly reviewDate: string;
+  readonly onBreachAction: string;
+}
 
 export interface LearningTargetReference {
   readonly kind: LearningTargetKind;
@@ -62,6 +82,11 @@ export interface LearningTargetVersion {
   readonly definition: unknown;
   readonly acl: FoundationAcl;
   readonly scope: FoundationScope;
+  /**
+   * Optional lifecycle reported by a provider whose Graph row lifecycle is
+   * separate from the Foundation adoptionState. When present it is checked.
+   */
+  readonly graphLifecycle?: 'active' | 'retired';
 }
 
 export interface LearningCandidateReference {
@@ -140,6 +165,12 @@ export interface LearningAuthorizationRequest {
   readonly validation: LearningValidation;
   readonly target: LearningTargetVersion;
   readonly access: LearningAccessContext;
+  /** Prepared post-adoption revisions; present for every adoption made by this contract version. */
+  readonly prepared?: LearningTargetRevisionPreparation;
+  /** Digest of the complete adoption subject the decision is bound to. */
+  readonly subjectDigest?: string;
+  /** Present for adoption sets: digest of the exact set the item belongs to. */
+  readonly bundleDigest?: string;
 }
 
 export interface LearningAuthorizationDecision {
@@ -148,6 +179,14 @@ export interface LearningAuthorizationDecision {
   readonly authorizedBy: string;
   readonly reason?: string;
   readonly decidedAt: string;
+  /**
+   * When an authorization provider binds its decision to a subject, it echoes
+   * the subject digest it approved. A mismatch is rejected. It is required
+   * for candidates with an explicit operation and for adoption sets.
+   */
+  readonly subjectDigest?: string;
+  /** Required for adoption sets: the bundle digest the decision approved. */
+  readonly bundleDigest?: string;
 }
 
 export interface LearningAdoptionAuthorizationPort {
@@ -177,6 +216,17 @@ export interface LearningTargetRevisionPreparation {
   readonly definition: unknown;
   readonly acl: FoundationAcl;
   readonly scope: FoundationScope;
+  /** Omitted by legacy providers; treated as `append_revision`. */
+  readonly operation?: LearningAdoptionOperation;
+  /** Required for `retire_and_supersede`: the new logical successor at revision 1. */
+  readonly successor?: LearningTargetSuccessorPreparation;
+}
+
+export interface LearningTargetSuccessorPreparation {
+  readonly reference: LearningTargetReference;
+  readonly definition: unknown;
+  readonly acl: FoundationAcl;
+  readonly scope: FoundationScope;
 }
 
 /**
@@ -193,7 +243,12 @@ export interface LearningTargetPort {
     readonly currentAggregate: PersonalOs;
     readonly expectedCurrent: LearningTargetVersion;
     readonly prepared: LearningTargetRevisionPreparation;
-  }): { readonly nextAggregate: PersonalOs; readonly adopted: LearningTargetVersion };
+  }): {
+    readonly nextAggregate: PersonalOs;
+    readonly adopted: LearningTargetVersion;
+    /** Required when the prepared operation is `retire_and_supersede`. */
+    readonly successor?: LearningTargetVersion;
+  };
 }
 
 export interface LearningAccessContext extends FoundationStoreContext {
@@ -261,12 +316,75 @@ export interface LearningAdoptionRecord {
   readonly candidateRef: LearningCandidateReference;
   readonly validationRef: LearningCandidateReference;
   readonly previousTarget: LearningTargetReference;
+  /** For `retire_and_supersede`, the retired revision of the previous logical target. */
   readonly adoptedTarget: LearningTargetReference;
   readonly authorization: LearningAuthorizationDecision;
   /** Adoption does not change the epistemic state of the target. */
   readonly targetValidationState?: ModelDefinition['validationState'];
+  /** Omitted by records written before contract 0.2.0; read as `append_revision`. */
+  readonly operation?: LearningAdoptionOperation;
+  /**
+   * Versioned replacement reference for `retire_and_supersede`: the exact
+   * successor revision. The retired side is `adoptedTarget`; the replaced
+   * approved revision is `previousTarget`. No Graph relation edge is created.
+   */
+  readonly successorTarget?: LearningTargetReference;
+  /** Digest of the adoption subject the authorization decision is bound to. */
+  readonly subjectDigest?: string;
+  readonly sourceEvaluationRef?: LearningEvaluationReference;
+  readonly reviewPromiseV1?: LearningReviewPromiseV1;
+  readonly addressedRefutationIds?: readonly string[];
+  /** Principal that executed the commit; the approver is `authorization.authorizedBy`. */
+  readonly executedBy?: string;
+  /** Present when this adoption was committed as part of an adoption set. */
+  readonly adoptionSetId?: string;
+  readonly bundleDigest?: string;
   readonly adoptedAt: string;
   readonly digest: string;
+}
+
+/** Subject an authorization decision is bound to; see `digestLearningAdoptionSubject`. */
+export interface LearningAdoptionSubject {
+  readonly operation: LearningAdoptionOperation;
+  readonly candidateRef: LearningCandidateReference;
+  readonly validationRef: LearningCandidateReference;
+  readonly sourceEvaluationRef: LearningEvaluationReference;
+  readonly previousTarget: LearningTargetReference;
+  readonly adoptedTarget: LearningTargetReference;
+  readonly successorTarget?: LearningTargetReference;
+  readonly reviewPromiseV1?: LearningReviewPromiseV1;
+  readonly addressedRefutationIds?: readonly string[];
+}
+
+export interface AdoptLearningCandidateSetItem {
+  readonly id: string;
+  readonly candidateRef: LearningCandidateReference;
+  readonly validationRef: LearningCandidateReference;
+}
+
+export interface AdoptLearningCandidateSetRequest {
+  readonly id: string;
+  readonly idempotencyKey: string;
+  readonly items: readonly AdoptLearningCandidateSetItem[];
+  readonly access: LearningAccessContext;
+}
+
+/** One receipt for a set of adoptions committed atomically under one lock. */
+export interface LearningAdoptionSetRecord {
+  readonly version: typeof COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION;
+  readonly id: string;
+  readonly idempotencyKey: string;
+  readonly requestDigest: string;
+  /** Digest of the ordered item subject digests; every item decision echoes it. */
+  readonly bundleDigest: string;
+  readonly adoptionRefs: readonly LearningCandidateReference[];
+  readonly executedBy: string;
+  readonly committedAt: string;
+  readonly digest: string;
+}
+
+export function digestLearningAdoptionSubject(subject: LearningAdoptionSubject): string {
+  return digestJson(subject);
 }
 
 /**
@@ -314,6 +432,9 @@ export interface CompanyOsLearningAdoptionStore {
   createValidation(request: CreateLearningValidationRequest): Promise<LearningValidation>;
   readValidation(id: string, access: LearningAccessContext): Promise<LearningValidation | null>;
   adopt(request: AdoptLearningCandidateRequest): Promise<LearningAdoptionRecord>;
+  /** Adopt several candidates in one atomic commit; any rejection applies none. */
+  adoptSet(request: AdoptLearningCandidateSetRequest): Promise<LearningAdoptionSetRecord>;
+  readAdoptionSet(id: string, access: LearningAccessContext): Promise<LearningAdoptionSetRecord | null>;
   readAdoption(id: string, access: LearningAccessContext): Promise<LearningAdoptionRecord | null>;
   /** Read the stable locator after the canonical record and its target are revalidated. */
   readAdoptionLocator(id: string, access: LearningAccessContext): Promise<LearningAdoptionLocator | null>;
@@ -351,6 +472,8 @@ interface LearningLedger {
   readonly validations: readonly LearningValidation[];
   readonly adoptions: readonly LearningAdoptionRecord[];
   readonly runUses: readonly LearningRunUseRecord[];
+  /** Optional so ledgers written before contract 0.2.0 stay readable. */
+  readonly adoptionSets?: readonly LearningAdoptionSetRecord[];
 }
 
 export function createCompanyOsLearningEvaluationPort(store: Pick<CompanyOsEvaluationStore, 'read'>): LearningEvaluationPort {
@@ -452,6 +575,8 @@ export function createFoundationLearningTargetPort(options: {
     prepareRevision(input) {
       const current = input.current;
       const type = foundationTypeForTarget(current.target);
+      const operation = proposedChangeOperation(input.candidate.proposedChange);
+      if (operation === 'retire_and_supersede') return prepareFoundationSupersession(input, type);
       if (!isRecord(input.candidate.proposedChange) || !isRecord(input.candidate.proposedChange.definition)) {
         throw new CompanyOsLearningAdoptionError('invalid_input', 'Foundation adoption requires proposedChange.definition');
       }
@@ -472,8 +597,14 @@ export function createFoundationLearningTargetPort(options: {
         && proposed.validationState !== current.definition.validationState) {
         throw new CompanyOsLearningAdoptionError('invalid_validation', 'Adoption cannot upgrade or rewrite a Model validation state');
       }
+      if (isExplicitOperation(input.candidate.proposedChange)) {
+        // The explicit append path keeps the usage and adoption boundary of
+        // the current revision; retirement has its own operation.
+        assertFoundationBoundaryUnchanged(current.definition, proposed, 'Appended revision');
+      }
       const digest = digestFoundationDefinition(proposed);
       return {
+        ...(isExplicitOperation(input.candidate.proposedChange) ? { operation: 'append_revision' as const } : {}),
         target: { ...current.target },
         reference: {
           kind: current.target.kind,
@@ -510,6 +641,10 @@ export function createFoundationLearningTargetPort(options: {
       if (existing && existing.digest !== input.prepared.reference.digest) {
         throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Prepared foundation revision collides with another digest');
       }
+      const supersession = input.prepared.operation === 'retire_and_supersede';
+      if (supersession && existing) {
+        throw new CompanyOsLearningAdoptionError('revision_conflict', 'The retired revision already exists');
+      }
       const nextCatalog = cloneFoundationCatalog(catalog);
       if (!existing) {
         nextCatalog.records.push({
@@ -522,6 +657,32 @@ export function createFoundationLearningTargetPort(options: {
           revision: input.prepared.reference.revision
         };
       }
+      let successor: LearningTargetVersion | undefined;
+      if (supersession) {
+        const prepared = input.prepared.successor;
+        if (!prepared || !isFoundationDefinition(prepared.definition) || prepared.reference.foundationType !== type
+          || prepared.definition.type !== type || prepared.definition.id !== prepared.reference.id
+          || prepared.definition.revision !== '1' || prepared.reference.revision !== '1'
+          || digestFoundationDefinition(prepared.definition) !== prepared.reference.digest) {
+          throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Prepared successor revision is invalid');
+        }
+        // The successor is a new logical identity. It must not exist yet.
+        if (findLatestFoundationRecord(catalog, type, prepared.reference.id)) {
+          throw new CompanyOsLearningAdoptionError('revision_conflict', `Successor ${prepared.reference.id} already exists`);
+        }
+        const successorKey = { id: prepared.reference.id, type, revision: '1' };
+        nextCatalog.records.push({ definition: cloneFoundationDefinition(prepared.definition), digest: prepared.reference.digest });
+        nextCatalog.latest[foundationKey(successorKey)] = successorKey;
+        successor = {
+          target: cloneJson(prepared.reference),
+          reference: cloneJson(prepared.reference),
+          definition: cloneJson(prepared.definition),
+          acl: cloneJson(prepared.acl),
+          scope: cloneJson(prepared.scope)
+        };
+      } else if (input.prepared.successor !== undefined) {
+        throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Only retire_and_supersede may prepare a successor');
+      }
       assertFoundationCatalog(nextCatalog);
       return {
         nextAggregate: {
@@ -529,11 +690,13 @@ export function createFoundationLearningTargetPort(options: {
           graph: { ...input.currentAggregate.graph, foundation: nextCatalog }
         },
         adopted: {
-          ...input.prepared,
+          target: cloneJson(input.prepared.target),
+          reference: cloneJson(input.prepared.reference),
           definition: cloneJson(input.prepared.definition),
           acl: cloneJson(input.prepared.acl),
           scope: cloneJson(input.prepared.scope)
-        }
+        },
+        ...(successor ? { successor } : {})
       };
     }
   };
@@ -660,60 +823,21 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
       return existing;
     }
 
-    const candidate = await this.readCandidateByReference(candidateRef, access);
-    if (!candidate) throw new CompanyOsLearningAdoptionError('not_found', `Candidate ${candidateRef.id} was not found`);
-    const validation = await this.readValidationByReference(validationRef, access);
-    if (!validation) throw new CompanyOsLearningAdoptionError('not_found', `Validation ${validationRef.id} was not found`);
-    if (!sameRefDigest(validation.candidateRef, candidateRef)) {
-      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Validation does not belong to the selected candidate');
-    }
-    if (!sameRefDigest(candidate.sourceEvaluationRef, validation.sourceEvaluationRef)) {
-      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Candidate and validation do not refer to the same evaluation');
-    }
-    const target = await this.options.target.readCurrent(candidate.target, access);
-    if (!target) throw new CompanyOsLearningAdoptionError('revision_conflict', 'The target is not the current exact revision');
-    assertScopeAccess(target.scope, access);
-    const decision = await this.authorization.authorize({ candidate, validation, target, access });
-    assertAuthorizationDecision(decision);
-    if (decision.status !== 'authorized') throw new CompanyOsLearningAdoptionError('authorization_denied', decision.reason ?? 'Adoption was denied');
-    const prepared = await this.options.target.prepareRevision({ candidate, validation, current: target });
-    assertPreparedRevision(prepared, target);
+    const item = await this.prepareAdoption({ id, candidateRef, validationRef }, access);
+    await this.authorizeAdoption(item, access);
 
     let committed: LearningAdoptionRecord | undefined;
     await this.mutateLedger(async (ledger, currentAggregate) => {
-      const sameKey = ledger.adoptions.find((item) => item.idempotencyKey === idempotencyKey);
+      const sameKey = ledger.adoptions.find((entry) => entry.idempotencyKey === idempotencyKey);
       if (sameKey) {
         if (sameKey.requestDigest !== requestDigest) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption key ${idempotencyKey} was used with different content`);
         committed = cloneJson(sameKey);
         return { ledger, nextAggregate: currentAggregate };
       }
-      const storedCandidate = ledger.candidates.find((item) => item.id === candidate.id);
-      const storedValidation = ledger.validations.find((item) => item.id === validation.id);
-      if (!storedCandidate || storedCandidate.digest !== candidate.digest || !storedValidation || storedValidation.digest !== validation.digest) {
-        throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Candidate or validation changed before adoption commit');
-      }
-      const result = this.options.target.commitRevision({ currentAggregate, expectedCurrent: target, prepared });
-      if (!sameRefIdentity(result.adopted.reference, candidate.target)) {
-        throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Adopted target changed the candidate logical identity');
-      }
-      const adoption: LearningAdoptionRecord = {
-        version: COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION,
-        id,
-        idempotencyKey,
-        requestDigest,
-        candidateRef: { ...candidateRef },
-        validationRef: { ...validationRef },
-        previousTarget: cloneJson(target.reference),
-        adoptedTarget: cloneJson(result.adopted.reference),
-        authorization: cloneJson(decision),
-        ...(isModelDefinition(result.adopted.definition) ? { targetValidationState: result.adopted.definition.validationState } : {}),
-        adoptedAt: this.now(),
-        digest: ''
-      };
-      const complete = { ...adoption, digest: digestLearningRecord(adoption) };
-      committed = complete;
+      const result = this.commitAdoption(ledger, currentAggregate, item, { idempotencyKey, requestDigest, executedBy: access.principal });
+      committed = result.record;
       return {
-        ledger: { ...ledger, adoptions: [...ledger.adoptions, complete] },
+        ledger: { ...ledger, adoptions: [...ledger.adoptions, result.record] },
         nextAggregate: result.nextAggregate
       };
     });
@@ -721,6 +845,276 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
     const readback = await this.readAdoption(committed.id, access);
     if (!readback || readback.digest !== committed.digest) throw new CompanyOsLearningAdoptionError('readback_mismatch', `Adoption ${committed.id} was not readable after commit`);
     return readback;
+  }
+
+  async adoptSet(request: AdoptLearningCandidateSetRequest): Promise<LearningAdoptionSetRecord> {
+    const access = assertAccess(request.access);
+    const id = requireId(request.id, 'adoption set id');
+    const idempotencyKey = requireId(request.idempotencyKey, 'idempotencyKey');
+    if (!Array.isArray(request.items) || request.items.length === 0) {
+      throw new CompanyOsLearningAdoptionError('invalid_input', 'adoption set requires at least one item');
+    }
+    const items = request.items.map((item, index) => ({
+      id: requireId(item?.id, `items[${index}].id`),
+      candidateRef: normalizeRecordReference(item?.candidateRef, `items[${index}].candidateRef`),
+      validationRef: normalizeRecordReference(item?.validationRef, `items[${index}].validationRef`)
+    }));
+    uniqueIds(items, 'adoption set item');
+    if (new Set(items.map((item) => item.candidateRef.id)).size !== items.length) {
+      throw new CompanyOsLearningAdoptionError('invalid_input', 'adoption set cannot adopt the same candidate twice');
+    }
+    const requestDigest = digestJson({
+      id,
+      idempotencyKey,
+      items,
+      principal: access.principal,
+      scope: access.scope ?? null
+    });
+
+    const existing = await this.findAdoptionSetByIdempotencyKey(idempotencyKey, access);
+    if (existing) {
+      if (existing.requestDigest !== requestDigest) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption set key ${idempotencyKey} was used with different content`);
+      return existing;
+    }
+
+    const prepared: PreparedAdoption[] = [];
+    for (const item of items) prepared.push(await this.prepareAdoption(item, access));
+    const targetKeys = prepared.flatMap((item) => [
+      foundationTargetKey(item.target.reference),
+      ...(item.prepared.successor ? [foundationTargetKey(item.prepared.successor.reference)] : [])
+    ]);
+    if (new Set(targetKeys).size !== targetKeys.length) {
+      throw new CompanyOsLearningAdoptionError('revision_conflict', 'adoption set items touch the same logical target');
+    }
+    // The bundle digest binds every item decision to this exact set, so
+    // individually approved items cannot be reassembled into another set.
+    const bundleDigest = digestJson({ id, idempotencyKey, subjects: prepared.map((item) => item.subjectDigest) });
+    for (const item of prepared) await this.authorizeAdoption(item, access, bundleDigest);
+
+    let committed: LearningAdoptionSetRecord | undefined;
+    await this.mutateLedger(async (ledger, currentAggregate) => {
+      const sets = ledger.adoptionSets ?? [];
+      const sameKey = sets.find((entry) => entry.idempotencyKey === idempotencyKey);
+      if (sameKey) {
+        if (sameKey.requestDigest !== requestDigest) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption set key ${idempotencyKey} was used with different content`);
+        committed = cloneJson(sameKey);
+        return { ledger, nextAggregate: currentAggregate };
+      }
+      if (sets.some((entry) => entry.id === id)) {
+        throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption set ${id} already exists`);
+      }
+      let aggregate = currentAggregate;
+      let nextLedger = ledger;
+      const records: LearningAdoptionRecord[] = [];
+      for (const item of prepared) {
+        const result = this.commitAdoption(nextLedger, aggregate, item, {
+          idempotencyKey: `${idempotencyKey}#${item.id}`,
+          requestDigest,
+          executedBy: access.principal,
+          adoptionSetId: id,
+          bundleDigest
+        });
+        records.push(result.record);
+        aggregate = result.nextAggregate;
+        nextLedger = { ...nextLedger, adoptions: [...nextLedger.adoptions, result.record] };
+      }
+      const setRecord: LearningAdoptionSetRecord = {
+        version: COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION,
+        id,
+        idempotencyKey,
+        requestDigest,
+        bundleDigest,
+        adoptionRefs: records.map((record) => ({ id: record.id, digest: record.digest })),
+        executedBy: access.principal,
+        committedAt: this.now(),
+        digest: ''
+      };
+      const complete = { ...setRecord, digest: digestLearningRecord(setRecord) };
+      committed = complete;
+      return {
+        ledger: { ...nextLedger, adoptionSets: [...sets, complete] },
+        nextAggregate: aggregate
+      };
+    });
+    if (!committed) throw new CompanyOsLearningAdoptionError('readback_mismatch', 'Adoption set commit did not produce a record');
+    const readback = await this.readAdoptionSet(committed.id, access);
+    if (!readback || readback.digest !== committed.digest) throw new CompanyOsLearningAdoptionError('readback_mismatch', `Adoption set ${committed.id} was not readable after commit`);
+    return readback;
+  }
+
+  async readAdoptionSet(id: string, access: LearningAccessContext): Promise<LearningAdoptionSetRecord | null> {
+    const context = assertAccess(access);
+    const setId = requireId(id, 'adoption set id');
+    const ledger = await this.loadLedger();
+    const record = (ledger.adoptionSets ?? []).find((item) => item.id === setId);
+    if (!record) return null;
+    if (digestLearningRecord({ ...record, digest: '' }) !== record.digest) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption set ${setId} digest does not match`);
+    }
+    const subjects: string[] = [];
+    for (const ref of record.adoptionRefs) {
+      const adoption = await this.readAdoption(ref.id, context);
+      if (!adoption || adoption.digest !== ref.digest || adoption.adoptionSetId !== record.id
+        || adoption.bundleDigest !== record.bundleDigest || adoption.requestDigest !== record.requestDigest
+        || adoption.idempotencyKey !== `${record.idempotencyKey}#${adoption.id}` || !adoption.subjectDigest) {
+        throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption set ${setId} does not match adoption ${ref.id}`);
+      }
+      subjects.push(adoption.subjectDigest);
+    }
+    if (digestJson({ id: record.id, idempotencyKey: record.idempotencyKey, subjects }) !== record.bundleDigest) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption set ${setId} bundle digest does not match its adoptions`);
+    }
+    const members = ledger.adoptions.filter((item) => item.adoptionSetId === record.id).map((item) => item.id).sort();
+    if (members.join('\n') !== record.adoptionRefs.map((item) => item.id).sort().join('\n')) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption set ${setId} membership does not match`);
+    }
+    return cloneJson(record);
+  }
+
+  /** Reads and validates one adoption outside the lock. Nothing is written. */
+  private async prepareAdoption(
+    item: { id: string; candidateRef: LearningCandidateReference; validationRef: LearningCandidateReference },
+    access: LearningAccessContext
+  ): Promise<PreparedAdoption> {
+    const candidate = await this.readCandidateByReference(item.candidateRef, access);
+    if (!candidate) throw new CompanyOsLearningAdoptionError('not_found', `Candidate ${item.candidateRef.id} was not found`);
+    const validation = await this.readValidationByReference(item.validationRef, access);
+    if (!validation) throw new CompanyOsLearningAdoptionError('not_found', `Validation ${item.validationRef.id} was not found`);
+    if (!sameRefDigest(validation.candidateRef, item.candidateRef)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Validation does not belong to the selected candidate');
+    }
+    if (!sameRefDigest(candidate.sourceEvaluationRef, validation.sourceEvaluationRef)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Candidate and validation do not refer to the same evaluation');
+    }
+    const operation = proposedChangeOperation(candidate.proposedChange);
+    const explicit = isExplicitOperation(candidate.proposedChange);
+    const reviewPromiseV1 = reviewPromiseOf(candidate);
+    const target = await this.options.target.readCurrent(candidate.target, access);
+    if (!target) throw new CompanyOsLearningAdoptionError('revision_conflict', 'The target is not the current exact revision');
+    assertScopeAccess(target.scope, access);
+    const prepared = await this.options.target.prepareRevision({ candidate, validation, current: target });
+    assertPreparedRevision(prepared, target);
+    if ((prepared.operation ?? 'append_revision') !== operation) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Target provider prepared a different operation');
+    }
+    if (operation === 'retire_and_supersede') {
+      if (!prepared.successor || !isTargetReferenceShape(prepared.successor.reference)
+        || prepared.successor.reference.kind !== target.reference.kind
+        || prepared.successor.reference.foundationType !== target.reference.foundationType
+        || prepared.successor.reference.id === target.reference.id || prepared.successor.reference.revision !== '1') {
+        throw new CompanyOsLearningAdoptionError('unsupported_target', 'The target provider did not prepare a successor for retire_and_supersede');
+      }
+      assertScopeAccess(prepared.successor.scope, access);
+    } else if (prepared.successor !== undefined) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'append_revision cannot prepare a successor');
+    }
+    const subject: LearningAdoptionSubject = {
+      operation,
+      candidateRef: { ...item.candidateRef },
+      validationRef: { ...item.validationRef },
+      sourceEvaluationRef: cloneJson(candidate.sourceEvaluationRef),
+      previousTarget: cloneJson(target.reference),
+      adoptedTarget: cloneJson(prepared.reference),
+      ...(prepared.successor ? { successorTarget: cloneJson(prepared.successor.reference) } : {}),
+      ...(reviewPromiseV1 ? { reviewPromiseV1 } : {}),
+      ...(candidate.addressedRefutationIds !== undefined ? { addressedRefutationIds: [...candidate.addressedRefutationIds] } : {})
+    };
+    return {
+      id: item.id,
+      candidate,
+      validation,
+      target,
+      prepared,
+      operation,
+      explicit,
+      subject,
+      subjectDigest: digestLearningAdoptionSubject(subject),
+      decision: undefined
+    };
+  }
+
+  private async authorizeAdoption(item: PreparedAdoption, access: LearningAccessContext, bundleDigest?: string): Promise<void> {
+    const decision = await this.authorization.authorize({
+      candidate: item.candidate,
+      validation: item.validation,
+      target: item.target,
+      access,
+      prepared: item.prepared,
+      subjectDigest: item.subjectDigest,
+      ...(bundleDigest ? { bundleDigest } : {})
+    });
+    assertAuthorizationDecision(decision);
+    if (decision.status !== 'authorized') throw new CompanyOsLearningAdoptionError('authorization_denied', decision.reason ?? 'Adoption was denied');
+    // Only a legacy adopt of a candidate without an explicit operation may
+    // proceed without a subject-bound decision.
+    const bound = item.explicit || bundleDigest !== undefined;
+    if (decision.subjectDigest !== undefined ? decision.subjectDigest !== item.subjectDigest : bound) {
+      throw new CompanyOsLearningAdoptionError('authorization_denied', 'The authorization decision is not bound to this adoption subject');
+    }
+    if (decision.bundleDigest !== undefined ? decision.bundleDigest !== bundleDigest : bundleDigest !== undefined) {
+      throw new CompanyOsLearningAdoptionError('authorization_denied', 'The authorization decision is not bound to this adoption set');
+    }
+    item.decision = decision;
+  }
+
+  /** Synchronous commit inside the canonical lock. Any throw rolls back the whole mutation. */
+  private commitAdoption(
+    ledger: LearningLedger,
+    currentAggregate: PersonalOs,
+    item: PreparedAdoption,
+    meta: { idempotencyKey: string; requestDigest: string; executedBy: string; adoptionSetId?: string; bundleDigest?: string }
+  ): { record: LearningAdoptionRecord; nextAggregate: PersonalOs } {
+    if (!item.decision) throw new CompanyOsLearningAdoptionError('authorization_denied', 'Adoption was not authorized');
+    if (ledger.adoptions.some((entry) => entry.id === item.id)) {
+      throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption ${item.id} already exists`);
+    }
+    if (ledger.adoptions.some((entry) => entry.idempotencyKey === meta.idempotencyKey)) {
+      throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption key ${meta.idempotencyKey} already exists`);
+    }
+    const { candidate, validation, target, prepared } = item;
+    const storedCandidate = ledger.candidates.find((entry) => entry.id === candidate.id);
+    const storedValidation = ledger.validations.find((entry) => entry.id === validation.id);
+    if (!storedCandidate || storedCandidate.digest !== candidate.digest || !storedValidation || storedValidation.digest !== validation.digest) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Candidate or validation changed before adoption commit');
+    }
+    const result = this.options.target.commitRevision({ currentAggregate, expectedCurrent: target, prepared });
+    if (!sameRefIdentity(result.adopted.reference, candidate.target) || !sameRefExact(result.adopted.reference, prepared.reference)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Adopted target changed the candidate logical identity');
+    }
+    if (item.operation === 'retire_and_supersede') {
+      if (!result.successor || !prepared.successor || !sameRefExact(result.successor.reference, prepared.successor.reference)) {
+        throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'Committed successor differs from the prepared successor');
+      }
+    } else if (result.successor !== undefined) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'append_revision committed an unexpected successor');
+    }
+    const v2 = item.explicit || meta.adoptionSetId !== undefined;
+    const adoption: LearningAdoptionRecord = {
+      version: COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION,
+      id: item.id,
+      idempotencyKey: meta.idempotencyKey,
+      requestDigest: meta.requestDigest,
+      candidateRef: { id: candidate.id, digest: candidate.digest },
+      validationRef: { id: validation.id, digest: validation.digest },
+      previousTarget: cloneJson(target.reference),
+      adoptedTarget: cloneJson(result.adopted.reference),
+      authorization: cloneJson(item.decision),
+      ...(isModelDefinition(result.adopted.definition) ? { targetValidationState: result.adopted.definition.validationState } : {}),
+      ...(v2 ? {
+        operation: item.operation,
+        subjectDigest: item.subjectDigest,
+        sourceEvaluationRef: cloneJson(item.subject.sourceEvaluationRef),
+        executedBy: meta.executedBy,
+        ...(item.subject.successorTarget ? { successorTarget: cloneJson(item.subject.successorTarget) } : {}),
+        ...(item.subject.reviewPromiseV1 ? { reviewPromiseV1: cloneJson(item.subject.reviewPromiseV1) } : {}),
+        ...(item.subject.addressedRefutationIds ? { addressedRefutationIds: [...item.subject.addressedRefutationIds] } : {}),
+        ...(meta.adoptionSetId ? { adoptionSetId: meta.adoptionSetId } : {}),
+        ...(meta.bundleDigest ? { bundleDigest: meta.bundleDigest } : {})
+      } : {}),
+      adoptedAt: this.now(),
+      digest: ''
+    };
+    return { record: { ...adoption, digest: digestLearningRecord(adoption) }, nextAggregate: result.nextAggregate };
   }
 
   async readAdoption(id: string, access: LearningAccessContext): Promise<LearningAdoptionRecord | null> {
@@ -749,7 +1143,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
       || !sameRefIdentity(target.reference, candidate.target)) {
       throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adopted target for ${id} is not readable at its exact revision`);
     }
-    void candidate;
+    await this.assertAdoptionContract(adoption, candidate, target, context);
     void validation;
     return cloneJson(adoption);
   }
@@ -809,7 +1203,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
         runId,
         adoptionId,
         requestDigest,
-        adoptedTarget: cloneJson(adoption.adoptedTarget),
+        adoptedTarget: cloneJson(effectiveAdoptedTarget(adoption)),
         runPhase: request.runPhase,
         ...(receiptRef ? { receiptRef: cloneJson(receiptRef) } : {}),
         usedAt: this.now(),
@@ -833,7 +1227,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
     if (!record) return null;
     if (digestLearningRecord({ ...record, digest: '' }) !== record.digest) throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Run use ${id} digest does not match`);
     const adoption = await this.readAdoption(record.adoptionId, context);
-    if (!adoption || !sameRefExact(adoption.adoptedTarget, record.adoptedTarget)) throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Run use ${id} points to a different adoption`);
+    if (!adoption || !sameRefExact(effectiveAdoptedTarget(adoption), record.adoptedTarget)) throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Run use ${id} points to a different adoption`);
     if (record.runPhase === 'actual') {
       if (!record.receiptRef) throw new CompanyOsLearningAdoptionError('corrupt_record', `Actual run use ${id} has no receipt reference`);
       await this.readAndAssertRunReceipt(record.receiptRef, record.runId, adoption, context);
@@ -841,6 +1235,94 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
       throw new CompanyOsLearningAdoptionError('corrupt_record', `Planned run use ${id} has an unexpected receipt reference`);
     }
     return cloneJson(record);
+  }
+
+  /**
+   * Readback of the versioned contract. Records written before contract
+   * 0.2.0 carry no operation and are checked only when the candidate also
+   * had no explicit operation.
+   */
+  private async assertAdoptionContract(
+    adoption: LearningAdoptionRecord,
+    candidate: LearningCandidate,
+    adopted: LearningTargetVersion,
+    access: LearningAccessContext
+  ): Promise<void> {
+    const id = adoption.id;
+    const operation = proposedChangeOperation(candidate.proposedChange);
+    const explicit = isExplicitOperation(candidate.proposedChange);
+    const v2 = adoption.operation !== undefined;
+    if (!v2) {
+      if (explicit || adoption.successorTarget !== undefined || adoption.subjectDigest !== undefined
+        || adoption.reviewPromiseV1 !== undefined || adoption.adoptionSetId !== undefined || adoption.bundleDigest !== undefined) {
+        throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} lacks the versioned contract fields for its candidate`);
+      }
+      return;
+    }
+    if (adoption.operation !== operation) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} operation differs from its candidate`);
+    }
+    if (!isNonEmptyString(adoption.executedBy) || !adoption.sourceEvaluationRef
+      || !sameRefDigest(adoption.sourceEvaluationRef, candidate.sourceEvaluationRef)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} evaluation or actor evidence is missing`);
+    }
+    const reviewPromiseV1 = reviewPromiseOf(candidate);
+    if (!sameJson(adoption.reviewPromiseV1 ?? null, reviewPromiseV1 ?? null)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} review promise differs from its candidate`);
+    }
+    if (!sameJson(adoption.addressedRefutationIds ?? null, candidate.addressedRefutationIds ?? null)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} addressed refutations differ from its candidate`);
+    }
+    const subject: LearningAdoptionSubject = {
+      operation,
+      candidateRef: cloneJson(adoption.candidateRef),
+      validationRef: cloneJson(adoption.validationRef),
+      sourceEvaluationRef: cloneJson(adoption.sourceEvaluationRef),
+      previousTarget: cloneJson(adoption.previousTarget),
+      adoptedTarget: cloneJson(adoption.adoptedTarget),
+      ...(adoption.successorTarget ? { successorTarget: cloneJson(adoption.successorTarget) } : {}),
+      ...(reviewPromiseV1 ? { reviewPromiseV1 } : {}),
+      ...(candidate.addressedRefutationIds !== undefined ? { addressedRefutationIds: [...candidate.addressedRefutationIds] } : {})
+    };
+    const subjectDigest = digestLearningAdoptionSubject(subject);
+    if (adoption.subjectDigest !== subjectDigest || adoption.authorization.subjectDigest !== subjectDigest) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} is not bound to its authorized subject`);
+    }
+    if (adoption.adoptionSetId !== undefined
+      ? adoption.bundleDigest === undefined || adoption.authorization.bundleDigest !== adoption.bundleDigest
+      : adoption.bundleDigest !== undefined) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} is not bound to its adoption set`);
+    }
+    const adoptedDefinition = adopted.definition;
+    if (operation === 'append_revision') {
+      if (adoption.successorTarget !== undefined) {
+        throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} append_revision carries a successor`);
+      }
+      return;
+    }
+    if (!isFoundationDefinitionLike(adoptedDefinition) || adoptedDefinition.adoptionState !== 'retired'
+      || (adopted.graphLifecycle !== undefined && adopted.graphLifecycle !== 'retired')) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} retired revision is not retired on readback`);
+    }
+    if (!adoption.successorTarget || !isTargetReferenceShape(adoption.successorTarget)) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} has no versioned successor reference`);
+    }
+    const successor = await this.options.target.read(adoption.successorTarget, access);
+    if (!successor || !sameRefExact(successor.reference, adoption.successorTarget)
+      || !isFoundationDefinitionLike(successor.definition) || successor.definition.adoptionState !== 'approved'
+      || (successor.graphLifecycle !== undefined && successor.graphLifecycle !== 'active')) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} successor is not readable as approved at its exact revision`);
+    }
+    assertScopeAccess(successor.scope, access);
+    try {
+      assertFoundationBoundaryUnchanged(
+        { ...adoptedDefinition, adoptionState: 'approved' },
+        successor.definition as FoundationDefinition,
+        'Successor'
+      );
+    } catch {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} successor boundary differs from the retired model`);
+    }
   }
 
   private async readCandidateByReference(reference: LearningCandidateReference, access: LearningAccessContext): Promise<LearningCandidate | null> {
@@ -896,7 +1378,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
       || receipt.id !== reference.id || receipt.digest !== reference.digest
       || digestLearningRecord({ ...receipt, digest: '' }) !== receipt.digest
       || receipt.runId !== runId || receipt.runPhase !== 'actual'
-      || !sameRefExact(receipt.adoptedTarget, adoption.adoptedTarget)) {
+      || !sameRefExact(receipt.adoptedTarget, effectiveAdoptedTarget(adoption))) {
       throw new CompanyOsLearningAdoptionError('readback_mismatch', `Run receipt ${reference.id} does not prove exact adopted target use`);
     }
     return receipt;
@@ -907,6 +1389,13 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
     const adoption = ledger.adoptions.find((item) => item.idempotencyKey === key);
     if (!adoption) return null;
     return this.readAdoption(adoption.id, access);
+  }
+
+  private async findAdoptionSetByIdempotencyKey(key: string, access: LearningAccessContext): Promise<LearningAdoptionSetRecord | null> {
+    const ledger = await this.loadLedger();
+    const record = (ledger.adoptionSets ?? []).find((item) => item.idempotencyKey === key);
+    if (!record) return null;
+    return this.readAdoptionSet(record.id, access);
   }
 
   private async loadLedger(): Promise<LearningLedger> {
@@ -942,6 +1431,197 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
   }
 }
 
+function prepareFoundationSupersession(
+  input: LearningTargetRevisionPreparationInput,
+  type: FoundationDefinition['type']
+): LearningTargetRevisionPreparation {
+  const current = input.current;
+  const change = input.candidate.proposedChange;
+  if (!isRecord(change) || !isRecord(change.retiredDefinition) || !isRecord(change.successor)
+    || !isRecord(change.successor.definition)) {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'retire_and_supersede requires complete retiredDefinition and successor.definition');
+  }
+  if (!isFoundationDefinition(current.definition)) {
+    throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'The current target is not a complete Foundation definition');
+  }
+  if (current.definition.adoptionState !== 'approved') {
+    throw new CompanyOsLearningAdoptionError('revision_conflict', 'Only an approved current revision can be retired and superseded');
+  }
+  if (current.graphLifecycle !== undefined && current.graphLifecycle !== 'active') {
+    throw new CompanyOsLearningAdoptionError('revision_conflict', 'The current Graph lifecycle is not active');
+  }
+  const revision = nextFoundationRevision(current.reference.revision);
+  const expectedRetired = { ...cloneJson(current.definition), revision, adoptionState: 'retired' } as FoundationDefinition;
+  if (!sameJson(change.retiredDefinition, expectedRetired)) {
+    throw new CompanyOsLearningAdoptionError(
+      'revision_conflict',
+      'retiredDefinition must be the complete current definition with only the next revision and adoptionState retired'
+    );
+  }
+  const retiredResult = validateFoundationDefinition(expectedRetired, { use: 'draft' });
+  if (!retiredResult.valid) {
+    throw new CompanyOsLearningAdoptionError('invalid_input', retiredResult.issues.map((issue) => issue.message).join('; '));
+  }
+  const successor = cloneJson(change.successor.definition) as unknown as FoundationDefinition;
+  if (!isFoundationDefinition(successor) || successor.type !== type) {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'The successor must be a complete definition of the same Foundation type');
+  }
+  if (successor.id === current.reference.id) {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'The successor must use a new logical id');
+  }
+  if (successor.revision !== '1') {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'The successor must start at revision 1');
+  }
+  if (successor.adoptionState !== 'approved') {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'The successor is formally adopted only as approved within this adoption');
+  }
+  const successorResult = validateFoundationDefinition(successor, { use: 'draft' });
+  if (!successorResult.valid) {
+    throw new CompanyOsLearningAdoptionError('invalid_input', successorResult.issues.map((issue) => issue.message).join('; '));
+  }
+  assertFoundationBoundaryUnchanged(current.definition, successor, 'Successor');
+  const retiredDigest = digestFoundationDefinition(expectedRetired);
+  const successorDigest = digestFoundationDefinition(successor);
+  return {
+    operation: 'retire_and_supersede',
+    target: { ...current.target },
+    reference: { kind: current.target.kind, id: expectedRetired.id, revision, digest: retiredDigest, foundationType: type },
+    definition: cloneFoundationDefinition(expectedRetired),
+    acl: cloneJson(expectedRetired.acl),
+    scope: cloneJson(expectedRetired.scope),
+    successor: {
+      reference: { kind: current.target.kind, id: successor.id, revision: '1', digest: successorDigest, foundationType: type },
+      definition: cloneFoundationDefinition(successor),
+      acl: cloneJson(successor.acl),
+      scope: cloneJson(successor.scope)
+    }
+  };
+}
+
+/**
+ * ACL, scope, authorized uses, adoption state, and (for Models) the
+ * validation state are not changed by a learning adoption. A retirement is
+ * expressed by its own operation.
+ */
+function assertFoundationBoundaryUnchanged(current: unknown, next: FoundationDefinition, label: string): void {
+  if (!isFoundationDefinition(current)) {
+    throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'The current target is not a complete Foundation definition');
+  }
+  if (!sameJson(next.acl, current.acl) || !sameJson(next.scope, current.scope)) {
+    throw new CompanyOsLearningAdoptionError('authorization_denied', `${label} cannot change the current ACL or scope`);
+  }
+  if (!sameJson(next.authorizedUses, current.authorizedUses)) {
+    throw new CompanyOsLearningAdoptionError('authorization_denied', `${label} cannot change the current authorized uses`);
+  }
+  if (next.adoptionState !== current.adoptionState) {
+    throw new CompanyOsLearningAdoptionError('invalid_validation', `${label} cannot change the current adoption state`);
+  }
+  const currentValidation = (current as Partial<ModelDefinition>).validationState;
+  const nextValidation = (next as Partial<ModelDefinition>).validationState;
+  if (currentValidation !== nextValidation) {
+    throw new CompanyOsLearningAdoptionError('invalid_validation', `${label} cannot change the current validation state`);
+  }
+}
+
+interface PreparedAdoption {
+  readonly id: string;
+  readonly candidate: LearningCandidate;
+  readonly validation: LearningValidation;
+  readonly target: LearningTargetVersion;
+  readonly prepared: LearningTargetRevisionPreparation;
+  readonly operation: LearningAdoptionOperation;
+  readonly explicit: boolean;
+  readonly subject: LearningAdoptionSubject;
+  readonly subjectDigest: string;
+  decision: LearningAuthorizationDecision | undefined;
+}
+
+/** The version a next run uses: the successor of a supersession, otherwise the adopted revision. */
+export function effectiveAdoptedTarget(adoption: Pick<LearningAdoptionRecord, 'adoptedTarget' | 'successorTarget' | 'operation'>): LearningTargetReference {
+  if (adoption.operation === 'retire_and_supersede') {
+    if (!adoption.successorTarget) {
+      throw new CompanyOsLearningAdoptionError('integrity_mismatch', 'A supersession adoption has no successor reference');
+    }
+    return adoption.successorTarget;
+  }
+  return adoption.adoptedTarget;
+}
+
+function foundationTargetKey(reference: LearningTargetReference): string {
+  return JSON.stringify([reference.kind, reference.foundationType ?? null, reference.id]);
+}
+
+function isFoundationDefinitionLike(value: unknown): value is FoundationDefinition {
+  return isFoundationDefinition(value) && typeof (value as unknown as Record<string, unknown>).adoptionState === 'string';
+}
+
+function isExplicitOperation(change: unknown): boolean {
+  return isRecord(change) && change.operation !== undefined;
+}
+
+/** Read the operation of a proposed change; an omitted operation is a legacy append. */
+export function proposedChangeOperation(change: unknown): LearningAdoptionOperation {
+  if (!isRecord(change) || change.operation === undefined) return 'append_revision';
+  if (!LEARNING_ADOPTION_OPERATIONS.includes(change.operation)) {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'proposedChange.operation must be append_revision or retire_and_supersede');
+  }
+  return change.operation;
+}
+
+function normalizeProposedChange(change: unknown): unknown {
+  const operation = proposedChangeOperation(change);
+  if (!isRecord(change)) return cloneJson(change);
+  if (change.reviewPromiseV1 !== undefined) normalizeReviewPromise(change.reviewPromiseV1);
+  if (isExplicitOperation(change)) {
+    if (operation === 'append_revision' && !isRecord(change.definition)) {
+      throw new CompanyOsLearningAdoptionError('invalid_input', 'append_revision requires a complete proposedChange.definition');
+    }
+    if (operation === 'retire_and_supersede'
+      && (!isRecord(change.retiredDefinition) || !isRecord(change.successor) || !isRecord(change.successor.definition))) {
+      throw new CompanyOsLearningAdoptionError('invalid_input', 'retire_and_supersede requires complete retiredDefinition and successor.definition');
+    }
+  }
+  return cloneJson(change);
+}
+
+function normalizeReviewPromise(value: unknown): LearningReviewPromiseV1 {
+  if (!isRecord(value) || !isNonEmptyString(value.metric) || !isNonEmptyString(value.threshold)
+    || !isNonEmptyString(value.onBreachAction) || !isRfc3339WithOffset(value.reviewDate)) {
+    throw new CompanyOsLearningAdoptionError(
+      'invalid_input',
+      'reviewPromiseV1 requires metric, threshold, onBreachAction, and an RFC3339 reviewDate with an explicit offset'
+    );
+  }
+  const keys = Object.keys(value).sort();
+  if (keys.join(',') !== 'metric,onBreachAction,reviewDate,threshold') {
+    throw new CompanyOsLearningAdoptionError('invalid_input', 'reviewPromiseV1 has unknown fields');
+  }
+  // Stored exactly as approved; the review date is not normalized.
+  return { metric: value.metric, threshold: value.threshold, reviewDate: value.reviewDate, onBreachAction: value.onBreachAction };
+}
+
+function reviewPromiseOf(candidate: LearningCandidate): LearningReviewPromiseV1 | undefined {
+  const change = candidate.proposedChange;
+  if (!isRecord(change) || change.reviewPromiseV1 === undefined) return undefined;
+  return normalizeReviewPromise(change.reviewPromiseV1);
+}
+
+const RFC3339_WITH_OFFSET = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-](\d{2}):(\d{2}))$/;
+
+export function isRfc3339WithOffset(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const match = RFC3339_WITH_OFFSET.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day
+    || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) {
+    return false;
+  }
+  if (match[8] !== 'Z' && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
+  return true;
+}
+
 export function digestEvaluationRecord(record: CompanyOsEvaluationRecord): string {
   return digestJson(record);
 }
@@ -965,7 +1645,7 @@ function normalizeCandidateInput(request: CreateLearningCandidateRequest): Learn
     id: request.id,
     sourceEvaluationRef,
     target,
-    proposedChange: cloneJson(request.proposedChange),
+    proposedChange: normalizeProposedChange(request.proposedChange),
     grounds,
     counterexamples,
     uncertainty,
@@ -1279,6 +1959,26 @@ function assertLedger(value: unknown): asserts value is LearningLedger {
   uniqueIds(value.validations, 'validation');
   uniqueIds(value.adoptions, 'adoption');
   uniqueIds(value.runUses, 'run-use');
+  if (value.adoptionSets !== undefined) {
+    if (!Array.isArray(value.adoptionSets)) throw new CompanyOsLearningAdoptionError('corrupt_record', 'Learning adoption sets must be an array');
+    uniqueIds(value.adoptionSets, 'adoption set');
+    for (const set of value.adoptionSets) {
+      if (!isRecord(set) || set.version !== 1 || !isDigest(set.digest) || !isDigest(set.bundleDigest)
+        || !isNonEmptyString(set.idempotencyKey) || !isNonEmptyString(set.executedBy)
+        || !Array.isArray(set.adoptionRefs) || set.adoptionRefs.length === 0
+        || !set.adoptionRefs.every((ref: unknown) => isRecord(ref) && isNonEmptyString(ref.id) && isDigest(ref.digest))
+        || digestLearningRecord({ ...set, digest: '' }) !== set.digest) {
+        throw new CompanyOsLearningAdoptionError('corrupt_record', 'Learning adoption set digest or shape is invalid');
+      }
+    }
+  }
+  const adoptionKeys = new Set<string>();
+  for (const adoption of value.adoptions) {
+    if (isRecord(adoption) && isNonEmptyString(adoption.idempotencyKey)) {
+      if (adoptionKeys.has(adoption.idempotencyKey)) throw new CompanyOsLearningAdoptionError('corrupt_record', 'Duplicate adoption idempotency key');
+      adoptionKeys.add(adoption.idempotencyKey);
+    }
+  }
   for (const candidate of value.candidates) {
     if (!isRecord(candidate) || candidate.version !== 1 || !isNonEmptyString(candidate.id) || !isDigest(candidate.digest)
       || !isOptionalStringArrayShape(candidate.addressedRefutationIds)

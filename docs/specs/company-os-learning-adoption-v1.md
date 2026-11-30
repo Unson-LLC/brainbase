@@ -63,6 +63,21 @@ storage_boundary: canonical_graph_plus_learning_adoption_sidecar
 - validationの`sourceEvaluationRef`はcandidateの同じevaluation referenceと一致し、adoptionの`previousTarget`と`adoptedTarget`はcandidate targetの同じlogical identityを指す。これらを満たさない改ざんrecordはreadbackで拒否する。
 - 採用は目的・世界モデル・判断方法・実行方法の更新先を混同しない。Objective変更の権限は対象のproviderへ戻し、候補や検証の保存権限から自動的に付与しない。
 
+## 版付き改訂・引退と後継（契約 0.2.0）
+
+契約 0.2.0 は、同じ採用経路に `append_revision` と `retire_and_supersede` の2操作を足す。Graph 保守経路や初回採用経路は使わない。0.1.0 の候補・採用レコードはそのまま読める。
+
+- 候補の `proposedChange.operation` が操作を決める。`operation` を持たない既存の `{ definition }` は `append_revision` として扱う。未知の操作は候補作成時に `invalid_input` で拒否する。
+- `append_revision`：同じ logical ID の次 revision を追加する。`operation` を明示した候補では、ACL・scope・`authorizedUses`・`adoptionState`・Model `validationState` を現行版から変えられない。
+- `retire_and_supersede`：`retiredDefinition` は現行の完全な定義と一致し、違いは次 revision と `adoptionState: 'retired'` だけに限る。`successor.definition` は新しい logical ID・同じ Foundation type・revision `1`・`adoptionState: 'approved'` の完全な定義とする。後継の ACL（private を含む）・scope・`authorizedUses`・`validationState` は現行版と完全に一致させる。旧 revision の引退、後継 rev1 の追加、採用レシートは同じ canonical lock の中で一度に commit する。後継 ID がすでに存在する場合や、対象が先に進んでいた場合は、どちらも書かずに `revision_conflict` にする。
+- 置換参照は採用レシートに exact 参照として置く。`previousTarget`（置換前の承認版）、`adoptedTarget`（引退版）、`successorTarget`（後継 rev1）で、どれも kind・id・revision・digest・foundationType を持つ。Decision 専用の `supersedes` edge を流用せず、Graph relation も作らない。次回 run の利用記録は後継 rev1 を有効な target とする（`effectiveAdoptedTarget`）。
+- `proposedChange.reviewPromiseV1` には `metric`・`threshold`・`reviewDate`・`onBreachAction` の4欄が必要。`reviewDate` には明示的なオフセット（`Z` を含む）付きの有効な RFC3339 を要求し、正規化せずに保存する。採用レシートには候補と同じ `reviewPromiseV1` と `addressedRefutationIds` を写し、readback で候補と照合する。
+- 採用の主題（操作、候補・検証・Story07 評価の exact 参照、旧版・新版・後継の exact 参照、`reviewPromiseV1`、`addressedRefutationIds`）から `subjectDigest` を計算し、`prepared` と一緒に認可 port へ渡す。`operation` を明示した候補では、decision が同じ `subjectDigest` を返さない限り `authorization_denied` にする。`operation` を持たない旧候補の `adopt` に限って、従来どおり省略を許す。承認者は `authorization.authorizedBy`、実行主体は `executedBy` に別々に記録する。
+- `adoptSet` は複数の候補を一つの canonical commit で採用する。各 item の主題 digest の列から `bundleDigest` を作る。各 item の decision は自分の `subjectDigest` と同じ `bundleDigest` を返さなければならず、別の組で得た承認を寄せ集めて commit することはできない。1件でも拒否・競合・例外があれば、どれも適用しない。一括レシート `LearningAdoptionSetRecord` と各 item のレシートを両方保存する。
+- 再送の扱い：同じ idempotency key と同じ request digest（`adoptSet` は principal と trusted scope を含む）なら、現在の読取権限で readback してから元のレシートを返す。内容・actor・scope が違えば `revision_conflict` にする。
+- `LearningTargetVersion.graphLifecycle` は、Graph の行の lifecycle を別に持つ provider（組織版）が返す任意の欄とする。値が返された場合は、引退版が `retired`、後継が `active` であることを readback で確認する。
+- 組織版の責任範囲は OSS の外にある：非 owner の人間による署名、実行直前の現行テナント／プロジェクト grant の再照合、Graph の retirement lifecycle、Postgres の行ロック・atomic commit・replay・readback。いずれも `LearningAdoptionAuthorizationPort` と `LearningTargetPort` を実装する側で行う。OSS は権限を追加せず、認可を簡略化しない。
+
 ## エラー境界
 
 公開storeは`invalid_input`、`not_found`、`authorization_denied`、`scope_violation`、`revision_conflict`、`integrity_mismatch`、`invalid_validation`、`unsupported_target`、`corrupt_record`、`readback_mismatch`を返す。破損、ACL失効、scope越境、exact digest不一致、対象provider欠落時に別storeやlatestへフォールバックしない。
@@ -81,8 +96,10 @@ storage_boundary: canonical_graph_plus_learning_adoption_sidecar
 
 ```bash
 npm run build
-npx vitest run tests/company-os-learning-adoption.test.ts --reporter verbose
+npx vitest run tests/company-os-learning-adoption.test.ts tests/company-os-learning-adoption-revision-retire.test.ts --reporter verbose
 ```
+
+`tests/company-os-learning-adoption-revision-retire.test.ts` は synthetic fixture で、次の6点を確認する：一括採用の正常系と exact readback、再送・異内容・別 actor の扱い、承認後 commit 前の競合で何も適用されないこと、主題と一括への承認の束縛、境界変更の拒否、旧候補との互換と改ざんしたレシートの検出。
 
 ## 対象外
 
