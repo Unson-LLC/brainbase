@@ -517,6 +517,15 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     const { append } = await setupBundle(signed);
     const record = await signed.store.adopt({ ...append.item, idempotencyKey: 'signed-key', access: signed.owner });
     expect(record.reviewPromiseV1).toEqual(REVIEW_PROMISE);
+    // Replay returns the original receipt; another trusted scope or actor is a different request.
+    expect(await signed.store.adopt({ ...append.item, idempotencyKey: 'signed-key', access: signed.owner })).toEqual(record);
+    await expect(signed.store.adopt({
+      ...append.item, idempotencyKey: 'signed-key', access: { principal: 'owner-1', scope: { ...scope, subjectIds: ['subject-alpha', 'subject-beta'] } }
+    })).rejects.toMatchObject({ code: 'revision_conflict' });
+    await expect(signed.store.adopt({ ...append.item, idempotencyKey: 'signed-key', access: { principal: 'reader-1', scope } }))
+      .rejects.toMatchObject({ code: 'revision_conflict' });
+    // A legacy receipt still replays with its principal-only request digest.
+    expect(await harness.store.adopt({ ...legacy.item, idempotencyKey: 'legacy-key', access: harness.owner })).toEqual(legacyRecord);
     const path = join(signed.dataDir, COMPANY_OS_LEARNING_ADOPTION_SIDECAR);
     const ledger = JSON.parse(await readFile(path, 'utf8')) as { adoptions: Array<Record<string, any>> };
     const stored = ledger.adoptions[0];

@@ -815,22 +815,27 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSt
     const idempotencyKey = requireId(request.idempotencyKey, 'idempotencyKey');
     const candidateRef = normalizeRecordReference(request.candidateRef, 'candidateRef');
     const validationRef = normalizeRecordReference(request.validationRef, 'validationRef');
-    const requestDigest = digestJson({ id, idempotencyKey, candidateRef, validationRef, principal: access.principal });
+    // Records written before contract 0.2.0 keep their principal-only request
+    // digest. Versioned adoptions also bind the trusted scope of the actor.
+    const legacyRequestDigest = digestJson({ id, idempotencyKey, candidateRef, validationRef, principal: access.principal });
+    const scopedRequestDigest = digestJson({ id, idempotencyKey, candidateRef, validationRef, principal: access.principal, scope: access.scope ?? null });
+    const expectedRequestDigest = (record: LearningAdoptionRecord) => (record.operation === undefined ? legacyRequestDigest : scopedRequestDigest);
 
     const existing = await this.findAdoptionByIdempotencyKey(idempotencyKey, access);
     if (existing) {
-      if (existing.requestDigest !== requestDigest) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption key ${idempotencyKey} was used with different content`);
+      if (existing.requestDigest !== expectedRequestDigest(existing)) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption key ${idempotencyKey} was used with different content`);
       return existing;
     }
 
     const item = await this.prepareAdoption({ id, candidateRef, validationRef }, access);
     await this.authorizeAdoption(item, access);
+    const requestDigest = item.explicit ? scopedRequestDigest : legacyRequestDigest;
 
     let committed: LearningAdoptionRecord | undefined;
     await this.mutateLedger(async (ledger, currentAggregate) => {
       const sameKey = ledger.adoptions.find((entry) => entry.idempotencyKey === idempotencyKey);
       if (sameKey) {
-        if (sameKey.requestDigest !== requestDigest) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption key ${idempotencyKey} was used with different content`);
+        if (sameKey.requestDigest !== expectedRequestDigest(sameKey)) throw new CompanyOsLearningAdoptionError('revision_conflict', `Adoption key ${idempotencyKey} was used with different content`);
         committed = cloneJson(sameKey);
         return { ledger, nextAggregate: currentAggregate };
       }
