@@ -7,7 +7,8 @@ Unreleased; publish needs separate approval. RFC-003 (#635).
 - `proposedChange.reviewPromiseV1` (metric, threshold, reviewDate,
   onBreachAction) is copied into the adoption receipt and checked on readback.
   `reviewDate` must be RFC 3339 with an explicit offset; lowercase `t`/`z` and
-  any 4-digit year are accepted. A candidate with a review promise uses the
+  any 4-digit year are accepted, and a leap second (`:60`) is accepted when it
+  falls on 23:59:60 UTC on the last day of a month. A candidate with a review promise uses the
   versioned contract even without an explicit operation, so its authorization
   decision must echo the subject digest.
 - Atomic adoption sets live on the new `CompanyOsLearningAdoptionSetStore`
@@ -15,5 +16,8 @@ Unreleased; publish needs separate approval. RFC-003 (#635).
   The existing store interface gains no required members, so existing
   implementations keep type-checking. `createCompanyOsLearningAdoptionStore`
   now returns the extended type, which is assignable to the old one.
+- Candidates created under 0.2.0 with an operation or a review promise store
+  `contractVersion: '0.2.0'` (covered by the candidate digest).
 - Not breaking for existing consumers. Legacy receipts without an operation
-  read back and replay as before.
+  read back and replay as before, including receipts whose pre-0.2.0
+  candidate happened to carry a `reviewPromiseV1` key without an operation.

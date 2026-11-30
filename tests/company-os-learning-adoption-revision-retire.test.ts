@@ -508,6 +508,15 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     expect(isRfc3339WithOffset('0099-02-29T00:00:00Z')).toBe(false);
     expect(isRfc3339WithOffset('2027-01-15 12:00:00Z')).toBe(false);
     expect(isRfc3339WithOffset('2027-01-15T12:00:00x')).toBe(false);
+    // RFC 3339 §5.8 leap second examples; a leap second is 23:59:60 UTC at the end of a month.
+    expect(isRfc3339WithOffset('1990-12-31T23:59:60Z')).toBe(true);
+    expect(isRfc3339WithOffset('1990-12-31T15:59:60-08:00')).toBe(true);
+    expect(isRfc3339WithOffset('2016-12-31t23:59:60.5z')).toBe(true);
+    expect(isRfc3339WithOffset('2017-01-01T08:59:60+09:00')).toBe(true);
+    expect(isRfc3339WithOffset('1990-12-31T23:58:60Z')).toBe(false);
+    expect(isRfc3339WithOffset('1990-12-30T23:59:60Z')).toBe(false);
+    expect(isRfc3339WithOffset('1990-12-31T23:59:60+09:00')).toBe(false);
+    expect(isRfc3339WithOffset('1990-12-31T23:59:61Z')).toBe(false);
   });
 
   it('preserves an accepted review promise on a default append adoption and binds it to the subject', async () => {
@@ -528,6 +537,68 @@ describe('learning adoption: versioned append_revision and retire_and_supersede'
     const pending = await candidateAndValidation(unbound, 'default-append-unbound', unbound.appendTarget, unboundChange);
     await expect(unbound.store.adopt({ ...pending.item, idempotencyKey: 'default-append-unbound', access: unbound.owner }))
       .rejects.toMatchObject({ code: 'authorization_denied' });
+  }, 20000);
+
+  it('reads and replays a pre-0.2.0 receipt whose candidate carries a reviewPromiseV1 key without an operation', async () => {
+    // Before 0.2.0, proposedChange was free-form: a candidate could carry a
+    // `reviewPromiseV1` key without an operation, and its receipt had no
+    // versioned fields. Rebuild exactly those records in the ledger.
+    const harness = await makeHarness();
+    const path = join(harness.dataDir, COMPANY_OS_LEARNING_ADOPTION_SIDECAR);
+    const rewrite = async (edit: (ledger: Record<string, any>) => void) => {
+      const ledger = JSON.parse(await readFile(path, 'utf8')) as Record<string, any>;
+      edit(ledger);
+      await writeFile(path, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+    };
+    const seal = (record: Record<string, any>) => ({ ...record, digest: digest(canonicalize({ ...record, digest: '' })) });
+    const { operation: _operation, ...change } = appendChange(harness);
+    const created = await harness.store.createCandidate(baseCandidate(harness, 'candidate-upgrade', harness.appendTarget, change));
+    expect(created.contractVersion).toBe('0.2.0');
+    let candidateRef = { id: created.id, digest: '' };
+    await rewrite((ledger) => {
+      const { contractVersion: _cv, ...legacy } = ledger.candidates[0];
+      ledger.candidates[0] = seal(legacy);
+      candidateRef = { id: created.id, digest: ledger.candidates[0].digest };
+    });
+    const validation = await harness.store.createValidation({
+      id: 'validation-upgrade', candidateRef,
+      findings: [{ kind: 'external_change', description: 'synthetic external change', evidenceRefs: ['observation-synthetic'] }],
+      conclusion: 'supported', modelDisposition: 'revise', basis: 'synthetic basis',
+      validatedAt: '2026-04-02T01:00:00.000Z', access: harness.owner
+    });
+    const item = { id: 'adoption-upgrade', candidateRef, validationRef: { id: validation.id, digest: validation.digest } };
+    const request = { ...item, idempotencyKey: 'upgrade', access: harness.owner };
+    const written = await harness.store.adopt(request);
+    // Reshape the receipt to what the pre-0.2.0 store wrote for the same request.
+    await rewrite((ledger) => {
+      const {
+        operation: _op, subjectDigest: _sd, sourceEvaluationRef: _se, executedBy: _ex,
+        reviewPromiseV1: _rp, addressedRefutationIds: _ar, ...legacy
+      } = ledger.adoptions[0];
+      const { subjectDigest: _asd, ...authorization } = legacy.authorization;
+      ledger.adoptions[0] = seal({
+        ...legacy,
+        authorization,
+        requestDigest: digest(canonicalize({ ...item, idempotencyKey: 'upgrade', principal: harness.owner.principal }))
+      });
+    });
+    const legacyReceipt = await harness.store.readAdoption(written.id, harness.owner);
+    expect(legacyReceipt?.operation).toBeUndefined();
+    expect(legacyReceipt?.reviewPromiseV1).toBeUndefined();
+    expect(await harness.store.adopt(request)).toEqual(legacyReceipt);
+
+    // A 0.2.0 candidate keeps its marker under the candidate digest, so the
+    // same stripping of a receipt written by this version is rejected.
+    const current = await makeHarness();
+    const pending = await candidateAndValidation(current, 'upgrade-current', current.appendTarget, change);
+    expect(pending.candidate.contractVersion).toBe('0.2.0');
+    const record = await current.store.adopt({ ...pending.item, idempotencyKey: 'upgrade-current', access: current.owner });
+    const currentPath = join(current.dataDir, COMPANY_OS_LEARNING_ADOPTION_SIDECAR);
+    const ledger = JSON.parse(await readFile(currentPath, 'utf8')) as Record<string, any>;
+    const { operation: _op, subjectDigest: _sd, sourceEvaluationRef: _se, executedBy: _ex, reviewPromiseV1: _rp, ...stripped } = ledger.adoptions[0];
+    ledger.adoptions[0] = seal(stripped);
+    await writeFile(currentPath, `${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
+    await expect(current.store.readAdoption(record.id, current.owner)).rejects.toMatchObject({ code: 'integrity_mismatch' });
   }, 20000);
 
   it('keeps legacy adoption unchanged and detects a rewritten receipt even with a recomputed digest', async () => {

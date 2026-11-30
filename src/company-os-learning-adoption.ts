@@ -135,6 +135,12 @@ export interface LearningCandidateInput {
 
 export interface LearningCandidate extends LearningCandidateInput {
   readonly version: typeof COMPANY_OS_LEARNING_ADOPTION_RECORD_CATALOG_VERSION;
+  /**
+   * Set when the candidate was created under the versioned contract (0.2.0)
+   * with an operation or a review promise. Candidates written before 0.2.0
+   * omit it, so their receipts stay readable after an upgrade.
+   */
+  readonly contractVersion?: typeof COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION;
   readonly digest: string;
 }
 
@@ -738,6 +744,7 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
       applicability: cloneJson(input.applicability),
       ...(input.addressedRefutationIds !== undefined ? { addressedRefutationIds: [...input.addressedRefutationIds] } : {}),
       ...(input.competingModels !== undefined ? { competingModels: cloneJson(input.competingModels) } : {}),
+      ...(usesVersionedContract(input.proposedChange) ? { contractVersion: COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION } : {}),
       digest: ''
     };
     const completeCandidate = { ...candidate, digest: digestLearningRecord({ ...candidate, digest: '' }) };
@@ -1251,9 +1258,13 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
   }
 
   /**
-   * Readback of the versioned contract. Records written before contract
-   * 0.2.0 carry no operation and are checked only when the candidate also
-   * had no explicit operation.
+   * Readback of the versioned contract. Receipts written before contract
+   * 0.2.0 carry no operation. Such a receipt stays readable when its
+   * candidate was also written before 0.2.0 without an explicit operation,
+   * even if the candidate's free-form change has a `reviewPromiseV1` key:
+   * the base contract did not interpret it. Candidates created under 0.2.0
+   * carry `contractVersion` (covered by their digest), so a 0.2.0 receipt
+   * stripped of its versioned fields is still rejected.
    */
   private async assertAdoptionContract(
     adoption: LearningAdoptionRecord,
@@ -1263,10 +1274,9 @@ class GraphCompanyOsLearningAdoptionStore implements CompanyOsLearningAdoptionSe
   ): Promise<void> {
     const id = adoption.id;
     const operation = proposedChangeOperation(candidate.proposedChange);
-    const explicit = usesVersionedContract(candidate.proposedChange);
     const v2 = adoption.operation !== undefined;
     if (!v2) {
-      if (explicit || adoption.successorTarget !== undefined || adoption.subjectDigest !== undefined
+      if (candidateRequiresVersionedReceipt(candidate) || adoption.successorTarget !== undefined || adoption.subjectDigest !== undefined
         || adoption.reviewPromiseV1 !== undefined || adoption.adoptionSetId !== undefined || adoption.bundleDigest !== undefined) {
         throw new CompanyOsLearningAdoptionError('integrity_mismatch', `Adoption ${id} lacks the versioned contract fields for its candidate`);
       }
@@ -1582,6 +1592,15 @@ function usesVersionedContract(change: unknown): boolean {
   return isExplicitOperation(change) || (isRecord(change) && change.reviewPromiseV1 !== undefined);
 }
 
+/**
+ * Whether a stored candidate can only be adopted with a versioned receipt.
+ * The stored `contractVersion` marks candidates written under 0.2.0; an
+ * explicit operation was never adopted as such before 0.2.0.
+ */
+function candidateRequiresVersionedReceipt(candidate: LearningCandidate): boolean {
+  return candidate.contractVersion !== undefined || isExplicitOperation(candidate.proposedChange);
+}
+
 /** Read the operation of a proposed change; an omitted operation is a legacy append. */
 export function proposedChangeOperation(change: unknown): LearningAdoptionOperation {
   if (!isRecord(change) || change.operation === undefined) return 'append_revision';
@@ -1637,15 +1656,28 @@ export function isRfc3339WithOffset(value: unknown): value is string {
   const match = RFC3339_WITH_OFFSET.exec(value);
   if (!match) return false;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  // RFC 3339 §5.6/§5.7: time-second may be 60 for a leap second. Validate the
+  // rest of the timestamp with :59, then check the leap second position.
+  const leapSecond = second === 60;
+  const wallSecond = leapSecond ? 59 : second;
   // Date.UTC maps years 0-99 to 1900-1999; set the full year explicitly.
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
-  date.setUTCHours(hour, minute, second, 0);
+  date.setUTCHours(hour, minute, wallSecond, 0);
   if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day
-    || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== second) {
+    || date.getUTCHours() !== hour || date.getUTCMinutes() !== minute || date.getUTCSeconds() !== wallSecond) {
     return false;
   }
-  if (match[8].toUpperCase() !== 'Z' && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
+  const utcOffset = match[8].toUpperCase() === 'Z';
+  if (!utcOffset && (Number(match[9]) > 23 || Number(match[10]) > 59)) return false;
+  if (leapSecond) {
+    // A leap second is 23:59:60 UTC on the last day of a month (RFC 3339 §5.7),
+    // e.g. 1990-12-31T23:59:60Z or 1990-12-31T15:59:60-08:00.
+    const offsetMinutes = utcOffset ? 0 : (match[8].startsWith('-') ? -1 : 1) * (Number(match[9]) * 60 + Number(match[10]));
+    const utc = new Date(date.getTime() - offsetMinutes * 60_000);
+    const nextSecond = new Date(utc.getTime() + 1000);
+    if (utc.getUTCHours() !== 23 || utc.getUTCMinutes() !== 59 || nextSecond.getUTCDate() !== 1) return false;
+  }
   return true;
 }
 
@@ -2010,6 +2042,8 @@ function assertLedger(value: unknown): asserts value is LearningLedger {
     if (!isRecord(candidate) || candidate.version !== 1 || !isNonEmptyString(candidate.id) || !isDigest(candidate.digest)
       || !isOptionalStringArrayShape(candidate.addressedRefutationIds)
       || !isOptionalCompetingModelsShape(candidate.competingModels)
+      || (candidate.contractVersion !== undefined
+        && (candidate.contractVersion !== COMPANY_OS_LEARNING_ADOPTION_CONTRACT_VERSION || !usesVersionedContract(candidate.proposedChange)))
       || digestLearningRecord({ ...candidate, digest: '' }) !== candidate.digest) throw new CompanyOsLearningAdoptionError('corrupt_record', 'Learning candidate digest or shape is invalid');
   }
   for (const validation of value.validations) {
