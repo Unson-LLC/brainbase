@@ -132,9 +132,14 @@ export interface WorldBusinessProjection {
    * Projects kept off the map by the display filter (story-world-agents-step1-v1 AC-01/02): archived or
    * finished businesses, projects marked as tests or hidden, and projects named like test leftovers.
    * The Graph is never changed; only how many were kept off is said (P9: never dropped silently).
+   * Optional on this public type so consumers that build the earlier three-field shape keep compiling;
+   * `projectWorldFromGraph` and the businesses API always emit it.  Read it as `filtered_out_count ?? 0`.
    */
-  readonly filtered_out_count: number;
+  readonly filtered_out_count?: number;
 }
+
+/** What `projectWorldFromGraph` returns: the projection with the display filter's count always present. */
+export type WorldBusinessProjectionResult = WorldBusinessProjection & { readonly filtered_out_count: number };
 
 /** Options for the world's display filter; `includeTest` draws the filtered projects too (for checking only). */
 export interface WorldProjectionOptions {
@@ -275,7 +280,7 @@ export function projectWorldFromGraph(
   graph: Pick<GraphFileV2, 'entities'> & { readonly edges?: GraphFileV2['edges'] },
   now: Date = new Date(),
   options: WorldProjectionOptions = {}
-): WorldBusinessProjection {
+): WorldBusinessProjectionResult {
   const projects = graph.entities.filter((entity) => entity.type === 'project');
   const current = projects.filter((entity) => !entity.validTo || Date.parse(entity.validTo) > now.getTime());
   // The display filter (two layers: the record's own flags, then test-like names).  A project under a
