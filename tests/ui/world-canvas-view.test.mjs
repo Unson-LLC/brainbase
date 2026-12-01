@@ -129,7 +129,9 @@ describe('World canvas source integration', () => {
     expect(notes.textContent).toContain('仕事が読めない事業 1件');
     expect(notes.textContent).not.toContain('記録の要確認');
     // Only the partial read opens somewhere: the entrances, where each city's reason is shown (story-world-sign-meaning-v1).
-    expect(findAll(notes, (node) => ['A', 'BUTTON'].includes(node.tagName)).map((node) => node.textContent)).toEqual([expect.stringContaining('理由を見る')]);
+    // The standing limits are gathered behind one chip (story-world-agents-step1-v1); its toggle only folds and unfolds.
+    expect(findAll(notes, (node) => ['A', 'BUTTON'].includes(node.tagName) && !node.classList.contains('bb-world-canvas-constraints-toggle')).map((node) => node.textContent)).toEqual([expect.stringContaining('理由を見る')]);
+    expect(notes.querySelector('.bb-world-canvas-constraints-toggle').textContent).toMatch(/^計器の制約 \d+件/u);
   });
 
   it('offers every recorded task through a keyboard-accessible directory and focuses explicit details', async () => {
