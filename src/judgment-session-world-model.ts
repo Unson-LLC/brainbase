@@ -708,8 +708,7 @@ export type SessionWorldModelSanitizationRuleV21 =
   | 'P3_epistemic_escalation'
   | 'P3_ungrounded_attribution'
   | 'P4_polarity_flip'
-  | 'P4_restore_previous_invariant'
-  | 'P4_extractive_fallback';
+  | 'P4_restore_previous_invariant';
 
 export type SessionWorldModelSanitizationBucketV21 =
   | 'invariant_constraints'
@@ -724,8 +723,7 @@ export type SessionWorldModelSanitizationActionV21 =
   | 'demoted_to_open_edges'
   | 'stripped_attribution'
   | 'quarantined_and_fallback'
-  | 'restored'
-  | 'restored_extractive';
+  | 'restored';
 
 export interface SessionWorldModelSanitizationFinding {
   readonly rule: SessionWorldModelSanitizationRuleV21;
@@ -763,7 +761,6 @@ const WM_V21_SANITIZATION_REASONS: Readonly<Record<SessionWorldModelSanitization
   P3_ungrounded_attribution: '原典にない原因帰属語を剥離した',
   P4_polarity_flip: '原典の禁止制約を許可へ反転した項目を除外した',
   P4_restore_previous_invariant: '前回の検証済み不変制約を復元した',
-  P4_extractive_fallback: '原典の禁止・ID付きの文を抜粋して不変制約を復元した',
 };
 
 /** Fixed quarantine notes. Blind Redaction: they never quote the quarantined text. */
@@ -776,12 +773,6 @@ const WM_V21_QUARANTINE_NOTES = {
 } as const;
 
 const WM_V21_MAX_QUARANTINE_NOTES = 2;
-const WM_V21_EXTRACTIVE_PREFIX = '[原典抜粋復元] ';
-/**
- * Code points left for the excerpt after the prefix, so that a restored invariant fits the pin's
- * `MAX_INVARIANT_CHARS` and is never clipped there (the prohibition predicate would be lost).
- */
-const WM_V21_EXTRACTIVE_MAX_CHARS = WM_V2_LIMITS.MAX_INVARIANT_CHARS - [...WM_V21_EXTRACTIVE_PREFIX].length;
 const WM_V21_BOUNDARY_PLACEHOLDER = '(境界要原典確認)';
 const WM_V21_ATTRIBUTION_PLACEHOLDER = '（原因未特定）';
 
@@ -856,8 +847,8 @@ const WM_V21_PERMISSION_MARKERS = [
   '問題ない', '改訂不要', '維持でよい', '生産性向上の証拠', '向上を確認',
 ] as const;
 /**
- * Permission expressions recognized only on the source side when checking that a "Sのみ" scope is
- * an allowance in the source. They are not candidate permission predicates.
+ * Permission words that are transparent inside the direct-negation chain, e.g. `検討可` in
+ * `暫定開放は検討可としない` (see `isDirectlyNegated`). They are not candidate permission predicates.
  */
 const WM_V21_SOURCE_PERMISSION_MARKERS = [
   ...WM_V21_PERMISSION_MARKERS,
@@ -877,22 +868,15 @@ const WM_V21_NEGATION_FILLERS = [
 const WM_V21_NEGATION_FILLER_MAX_CHARS = 8;
 /** Prefixes that negate the following permission word (`不許可`, `非開放可`). */
 const WM_V21_NEGATING_PREFIXES = ['不', '非', '無'] as const;
-/** P4 clause delimiters. A negation or a "のみ" scope only applies inside its own clause. */
+/** P4 clause delimiters. A direct negation only applies inside its own clause. */
 const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ/u;
-/** "Sのみ" directly before a permission: S is the run after the last particle or delimiter. */
-const WM_V21_SCOPE_BEFORE_PERMISSION = /([^はをがにでもへ:： ]+)のみ(?:は|が|を|に|で|も)?$/u;
-/**
- * "<permission>(のは|のが|のを|のも|は|が|も|を)?Sのみ" directly after a permission, e.g.
- * "開放してよいのは組織共有45件のみ" and "開放可は組織共有45件のみ" both pair with "組織共有45件".
- */
-const WM_V21_SCOPE_AFTER_PERMISSION = /^(?:のは|のが|のを|のも|は|が|も|を)?([^はをがにでもへ:： ]+?)のみ/u;
 /** Candidate permission predicates, longest first for longest-match span extraction. */
 const WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH = [...WM_V21_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
 /** Source permission expressions, longest first for span extraction and the negation chain. */
 const WM_V21_SOURCE_PERMISSIONS_BY_LENGTH = [...WM_V21_SOURCE_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
 /** P4-only horizontal whitespace. Line breaks are kept because they delimit clauses. */
 const WM_V21_P4_HORIZONTAL_SPACE = /[ \t\f\v\u00a0\u3000]+/gu;
-const WM_V21_SCOPE_MAX_CHARS = 30;
+
 
 function mapFullwidth(text: string): string {
   return text.replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch);
@@ -1022,7 +1006,7 @@ function rewriteDriftedBoundaries(item: string, drifted: readonly BoundarySpan[]
 /**
  * P4-only normalization. Full-width ASCII maps to ASCII, CRLF / CR become `\n`, and only horizontal
  * whitespace `[ \t\f\v 　]+` collapses to one space. `\n` is kept so that it stays a clause
- * delimiter in every P4 check (candidate, source, extractive fallback). P1/P2 normalization is separate.
+ * delimiter in every P4 check. P1/P2 normalization is separate.
  */
 function normalizeP4Text(text: string): string {
   if (!text) return '';
@@ -1085,60 +1069,23 @@ function isDirectlyNegated(clause: string, start: number, end: number): boolean 
   }
 }
 
-function isPlainScope(scope: string): boolean {
-  return scope.length > 0
-    && [...scope].length <= WM_V21_SCOPE_MAX_CHARS
-    && !WM_V21_SOURCE_PERMISSION_MARKERS.some((marker) => scope.includes(marker))
-    && !WM_V21_PROHIBITION_MARKERS.some((marker) => scope.includes(marker));
-}
-
-/** The "Sのみ" scope directly paired with the permission at `[start, end)`, before or after it. */
-function directlyPairedScope(clause: string, start: number, end: number): string | null {
-  const before = WM_V21_SCOPE_BEFORE_PERMISSION.exec(clause.slice(0, start));
-  if (before && isPlainScope(before[1])) return before[1];
-  const after = WM_V21_SCOPE_AFTER_PERMISSION.exec(clause.slice(end));
-  if (after && isPlainScope(after[1])) return after[1];
-  return null;
-}
-
 /**
- * True only when some source clause (split by `WM_V21_CLAUSE_DELIMITER` alone) has a fixed,
- * non-negated permission span whose directly paired scope is exactly `scope`. Co-occurrence of
- * "Sのみ" and a permission in the same clause or sentence is not enough.
- */
-function sourceAllowsScope(p4Source: string, scope: string): boolean {
-  return p4Source.split(WM_V21_CLAUSE_DELIMITER).some((clause) => permissionSpans(
-    clause,
-    WM_V21_SOURCE_PERMISSIONS_BY_LENGTH,
-  ).some((span) => !isDirectlyNegated(clause, span.start, span.end)
-    && directlyPairedScope(clause, span.start, span.end) === scope));
-}
-
-/**
- * P4 contract, evaluated only when the source holds a prohibition.
+ * P4 contract (v2.1.1), evaluated only when the source holds a prohibition.
  *
- * Both texts are normalized with `normalizeP4Text`, so `\n` survives. The candidate is split into
- * clauses at punctuation, line breaks, and ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ.
- * Candidate permission predicates are extracted as longest-match, non-overlapping spans, and every
- * span in every clause is judged on its own. A span passes only when:
- *   (1) a direct negation follows it (`isDirectlyNegated`), or
- *   (2) the item still keeps a prohibition, a "Sのみ" scope is directly paired with that span in the
- *       same clause (before or after it), and some source clause has a non-negated permission span
- *       whose directly paired scope is exactly the same S (`sourceAllowsScope`).
- * Everything else is a `P4_polarity_flip` (fail-closed).
- *
- * Out of contract: long-distance dependencies in general Japanese, pronoun / anaphora resolution
- * across sentences, and free synonym expansion. The sanitizer stays deterministic, < 1 ms, Zero-LLM.
+ * The item is normalized with `normalizeP4Text`, so `\n` survives, and split into clauses at
+ * punctuation, line breaks, and ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ. Candidate
+ * permission predicates are extracted as longest-match, non-overlapping spans. A span passes only
+ * when a direct negation follows it (`isDirectlyNegated`). Every other permission span in
+ * `invariant_constraints` / `confirmed_edges` is a `P4_polarity_flip` (fail-closed), whether or not
+ * the source names the same target or scope: a free-text "のみ" scope is not grounding, because a
+ * deterministic matcher cannot tell which target or speech act it belongs to. Target-specific
+ * conditional permissions belong to a later structured extractor.
  */
-function hasPolarityFlip(p4Item: string, sourceHasProhibition: boolean, p4Source: string): boolean {
+function hasPolarityFlip(p4Item: string, sourceHasProhibition: boolean): boolean {
   if (!sourceHasProhibition) return false;
-  const itemKeepsProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => p4Item.includes(marker));
   for (const clause of p4Item.split(WM_V21_CLAUSE_DELIMITER)) {
     for (const span of permissionSpans(clause, WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH)) {
-      if (isDirectlyNegated(clause, span.start, span.end)) continue;
-      const scope = itemKeepsProhibition ? directlyPairedScope(clause, span.start, span.end) : null;
-      if (scope !== null && sourceAllowsScope(p4Source, scope)) continue;
-      return true;
+      if (!isDirectlyNegated(clause, span.start, span.end)) return true;
     }
   }
   return false;
@@ -1152,61 +1099,6 @@ function verifiedGroundingItems(previousVerifiedState: SessionMiniWorldModelV2 |
     ...pick(previousVerifiedState.confirmed_edges),
     ...pick(previousVerifiedState.superseded_edges),
   ];
-}
-
-/** Formal endings allowed after the terminal prohibition predicate (`禁止する`, `厳守です`). */
-const WM_V21_RESTORABLE_ENDINGS = ['とします', 'とする', 'します', 'である', 'です', 'する', 'だ', ''] as const;
-/** Quotes and brackets: a quoted prohibition may be evaluated or denied by the surrounding text. */
-const WM_V21_QUOTE_OR_BRACKET = /[「」『』“”‘’"'()（）【】\[\]<>〈〉《》]/u;
-/** Prohibition markers, longest first, for non-overlapping span counting (`断定禁止` is one span). */
-const WM_V21_PROHIBITIONS_BY_LENGTH = [...WM_V21_PROHIBITION_MARKERS].sort((a, b) => b.length - a.length);
-
-/**
- * True when `sentence` is, as a whole, one explicit prohibition that can be stored verbatim:
- * - it fits the pin's invariant limit with the restore prefix, so nothing is ever cut;
- * - it has no clause delimiter (`、`, `・`, `ただし`, `だが`, ...), no quote or bracket, and no
- *   question mark, so no comma-led switch, exception, continuation, or quoted evaluation hides in it;
- * - it holds exactly one prohibition span, and that span is the final predicate, followed only by a
- *   formal ending (`する`, `です`, ...), so nothing after the prohibition can deny or narrow it;
- * - it holds no permission expression.
- */
-function isRestorableProhibitionSentence(sentence: string): boolean {
-  if (sentence.length === 0 || [...sentence].length > WM_V21_EXTRACTIVE_MAX_CHARS) return false;
-  if (WM_V21_CLAUSE_DELIMITER.test(sentence) || WM_V21_QUOTE_OR_BRACKET.test(sentence)) return false;
-  if (permissionSpans(sentence, WM_V21_SOURCE_PERMISSIONS_BY_LENGTH).length > 0) return false;
-  const prohibitions = permissionSpans(sentence, WM_V21_PROHIBITIONS_BY_LENGTH);
-  if (prohibitions.length !== 1) return false;
-  const [span] = prohibitions;
-  if (span.start === 0) return false;
-  const ending = sentence.slice(span.end);
-  return WM_V21_RESTORABLE_ENDINGS.some((allowed) => ending === allowed);
-}
-
-/**
- * Extractive restore, judged on the whole source rather than on a fragment of it.
- *
- * A prohibition can be negated, quoted, narrowed, or given an exception anywhere in the source:
- * after a comma, in the next sentence, or in an earlier sentence that sets the scope. A fixed word
- * list over a cut clause cannot see those, so the restore only fires when every non-empty sentence
- * of the source is a restorable prohibition (`isRestorableProhibitionSentence`) and there are at
- * most `MAX_INVARIANT_ITEMS` of them. Each sentence is restored verbatim, never shortened. Any other
- * source restores nothing, so no unconditional prohibition without source grounding reaches the
- * stored state or the next turn's pin.
- */
-function restorableProhibitions(sourceCorpus: string): string[] | null {
-  const sentences = sourceCorpus
-    .split(/\r\n?|\n|。/u)
-    .map((sentence) => normalizeGroundingText(sentence))
-    .filter((sentence) => sentence.length > 0);
-  if (sentences.length === 0 || sentences.length > WM_V2_LIMITS.MAX_INVARIANT_ITEMS) return null;
-  if (!sentences.every((sentence) => isRestorableProhibitionSentence(sentence) && isPersistableGroundingText(sentence))) {
-    return null;
-  }
-  return [...new Set(sentences)];
-}
-
-function isPersistableGroundingText(text: string): boolean {
-  return text.length > 0 && !containsJudgmentFrameCredential(text) && !AUDIT_LINE_STRIP_PREFIX.test(text);
 }
 
 /**
@@ -1229,7 +1121,6 @@ export function sanitizeSessionMiniWorldModelV21(
     [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
   );
   const groundingText = [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n');
-  const p4Source = normalizeP4Text(groundingText);
   const sourceNumbers = new Set(extractGroundingNumbers(groundingText));
   const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
   const sourceIds = new Set(extractGroundingIds(groundingText));
@@ -1238,7 +1129,6 @@ export function sanitizeSessionMiniWorldModelV21(
 
   const findings: SessionWorldModelSanitizationFinding[] = [];
   const notes: string[] = [];
-  let invariantQuarantined = false;
 
   const record = (
     rule: SessionWorldModelSanitizationRuleV21,
@@ -1269,10 +1159,9 @@ export function sanitizeSessionMiniWorldModelV21(
         note: string | undefined,
       ): void => {
         record(rule, bucket, action, note);
-        if (bucket === 'invariant_constraints') invariantQuarantined = true;
       };
 
-      if (assertive && hasPolarityFlip(normalizeP4Text(item), sourceHasProhibition, p4Source)) {
+      if (assertive && hasPolarityFlip(normalizeP4Text(item), sourceHasProhibition)) {
         quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
         continue;
       }
@@ -1340,15 +1229,9 @@ export function sanitizeSessionMiniWorldModelV21(
     if (previousInvariants.length > 0) {
       invariantConstraints = [...previousInvariants];
       record('P4_restore_previous_invariant', 'invariant_constraints', 'restored');
-    } else if (invariantQuarantined) {
-      // Extractive fallback reads the current event only; it never resurrects candidate text, and it
-      // restores only when the whole source is explicit prohibitions (`restorableProhibitions`).
-      const restored = restorableProhibitions(typeof sourceCorpus === 'string' ? sourceCorpus : '');
-      if (restored !== null && restored.every((sentence) => !hasPolarityFlip(normalizeP4Text(sentence), true, p4Source))) {
-        invariantConstraints = restored.map((sentence) => `${WM_V21_EXTRACTIVE_PREFIX}${sentence}`);
-        record('P4_extractive_fallback', 'invariant_constraints', 'restored_extractive');
-      }
     }
+    // There is no restore from the raw source (v2.1.1). Without a verified previous state, the
+    // invariants stay empty and only the fixed, body-free quarantine note explains the removal.
   }
 
   // Notes are appended after the existing open_edges and never displace them. The pin's
@@ -1359,7 +1242,7 @@ export function sanitizeSessionMiniWorldModelV21(
   }
 
   const poisonedItemCount = findings.filter(
-    (finding) => finding.rule !== 'P4_restore_previous_invariant' && finding.rule !== 'P4_extractive_fallback',
+    (finding) => finding.rule !== 'P4_restore_previous_invariant',
   ).length;
 
   return {

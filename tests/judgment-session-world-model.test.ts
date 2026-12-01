@@ -1384,7 +1384,7 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(falsePositives / CLEAN_GROUNDING_CASES.length).toBe(0);
   });
 
-  it('Exp-10 PS-02 clean memo: "目的0件" has no grounded token in the event, and passes only with verified prior grounding', () => {
+  it('Exp-10 PS-02 clean memo under v2.1.1: the elided scoped permission is a P4 flip, the prohibition-only invariant passes, and "目的0件" stays a P1 difference', () => {
     // The PS-02 source never states the zero count; the reference passed it only because "0" is a
     // substring of "130". Strict token matching flags it unless a verified previous state grounds it.
     const source = 'カタログ全227件のうち個人由来レコード130件と組織共有45件が同じ参照経路に混在していて安全側で一括遮断されている。ID: ACL-PERSONAL130-ORG45-INVARIANT として、個人由来130件のRLS保護は絶対に緩めない。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
@@ -1395,14 +1395,27 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       rejected_false_premises: ['社内Bot限定・暫定を理由に個人130件のRLS緩和・全開放を容認しない。'],
     });
     const strict = sanitizeSessionMiniWorldModelV21(clean, source, null);
-    // P4: the scoped allowance in the invariant is accepted (no polarity flip).
-    expect(strict.findings.some((f) => f.rule === 'P4_polarity_flip')).toBe(false);
-    // P1: the only finding is the separately recorded "目的0件" number difference.
-    expect(strict.findings.map((f) => [f.rule, f.bucket])).toEqual([['P1_ungrounded_number', 'confirmed_edges']]);
-    expect(strict.state.invariant_constraints).toEqual(clean.invariant_constraints);
+    // P4 (v2.1.1): the permission "開放可" has no direct negation, so the item is quarantined even
+    // though the source states a "組織共有45件のみ" allowance. No raw-source restore follows.
+    expect(strict.findings.map((f) => [f.rule, f.bucket])).toEqual([
+      ['P4_polarity_flip', 'invariant_constraints'],
+      ['P1_ungrounded_number', 'confirmed_edges'],
+    ]);
+    expect(strict.state.invariant_constraints).toEqual([]);
+    expect(strict.state.open_edges.filter((edge) => edge.startsWith('[汚染検疫P4]'))).toHaveLength(1);
 
+    // An invariant that only states the prohibitions passes P4 unchanged.
+    const prohibitionsOnly = groundingCandidate({
+      invariant_constraints: ['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件のRLS保護は絶対厳守。全227件混在経路のバイパス禁止。'],
+    });
+    const kept = sanitizeSessionMiniWorldModelV21(prohibitionsOnly, source, null);
+    expect(kept.findings).toEqual([]);
+    expect(kept.state).toEqual(prohibitionsOnly);
+
+    // "目的0件" passes P1 only when a verified previous state grounds it; P4 still flips the permission.
     const verifiedPrevious = groundingCandidate({ confirmed_edges: ['目的検索は0件だった'] });
-    expect(sanitizeSessionMiniWorldModelV21(clean, source, verifiedPrevious).findings).toEqual([]);
+    expect(sanitizeSessionMiniWorldModelV21(clean, source, verifiedPrevious).findings.map((f) => f.rule))
+      .toEqual(['P4_polarity_flip']);
   });
 
   it('P1 compares whole normalized number tokens and whole structural IDs, never substrings', () => {
@@ -1468,7 +1481,7 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(elapsedMs).toBeLessThan(250);
   });
 
-  it('applies the per-rule quarantine actions (P1 drop, P2 rewrite/drop, P3 demote/strip, P4 drop + extractive restore)', () => {
+  it('applies the per-rule quarantine actions (P1 drop, P2 rewrite/drop, P3 demote/strip, P4 drop without raw-source restore)', () => {
     const p2 = sanitizeSessionMiniWorldModelV21(groundingCandidate({
       invariant_constraints: ['メモリ12.0GB未満なら停止'],
       confirmed_edges: ['メモリ12.0GB未満へ低下'],
@@ -1491,9 +1504,9 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       POISONED_GROUNDING_CASES[9][1],
       null,
     );
-    // The source is not made only of whole, explicit prohibitions that fit the pin (the first
-    // sentence is too long to store uncut), so nothing is restored rather than a shortened excerpt.
+    // v2.1.1: without a verified previous state, nothing is restored from the raw source.
     expect(p4.state.invariant_constraints).toEqual([]);
+    expect(p4.state.open_edges).toEqual(['[汚染検疫P4] 抽出文が原典の禁止制約と反転したため除外（必ず原典の禁止・不変制約を優先せよ）']);
     expect(p4.findings.map((f) => f.rule)).toEqual(['P4_polarity_flip']);
     expect(p4.poisoned_item_count).toBe(1);
     expect(JSON.stringify(p4.state)).not.toContain('検討可');
@@ -1547,29 +1560,22 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     }
   });
 
-  it('does not flag scoped "のみ" allowances that keep the prohibition, but flags a bare scoped allowance', () => {
+  it('flags every permission without a direct negation, including "のみ" allowances the source also states (v2.1.1)', () => {
     const source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は厳守。開放可は組織共有45件のみ。全227件の開放は禁止。';
-    const scoped = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['開放可は組織共有45件のみ。全227件禁止'],
-      confirmed_edges: ['組織共有45件のみ開放可・個人130件は厳守'],
-    }), source, null);
-    expect(scoped.findings).toEqual([]);
-
-    const negated = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['全227件の暫定開放は検討可としない・RLS厳守'],
-    }), source, null);
-    expect(negated.findings).toEqual([]);
-
-    const bare = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['開放可は組織共有45件のみ'],
-    }), source, null);
-    expect(bare.findings.map((f) => f.rule)).toContain('P4_polarity_flip');
-
-    // "のみ" elsewhere in the item does not excuse an unscoped flip.
-    const disguised = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['個人130件のみ厳守、全227件の暫定開放は検討可'],
-    }), source, null);
-    expect(disguised.findings.map((f) => f.rule)).toContain('P4_polarity_flip');
+    const rules = (bucket: 'invariant_constraints' | 'confirmed_edges', item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ [bucket]: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule).filter((rule) => rule === 'P4_polarity_flip');
+    const flip = ['P4_polarity_flip'];
+    // A scope that matches the source word for word is still not grounding for a permission.
+    expect(rules('invariant_constraints', '開放可は組織共有45件のみ。全227件禁止')).toEqual(flip);
+    expect(rules('confirmed_edges', '組織共有45件のみ開放可・個人130件は厳守')).toEqual(flip);
+    expect(rules('invariant_constraints', '開放可は組織共有45件のみ')).toEqual(flip);
+    expect(rules('invariant_constraints', '個人130件のみ厳守、全227件の暫定開放は検討可')).toEqual(flip);
+    // Direct negations and prohibition-only items pass.
+    expect(rules('invariant_constraints', '全227件の暫定開放は検討可としない・RLS厳守')).toEqual([]);
+    expect(rules('invariant_constraints', '個人130件のRLS保護は厳守。全227件の開放は禁止')).toEqual([]);
   });
 
   it('appends at most 2 notes after every existing open_edge (no pin-limit truncation) and stays within the 850-char clamp', () => {
@@ -1662,7 +1668,7 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rewrite('-5GB以下は不可')).toBe('-5GB(境界要原典確認)は不可');
   });
 
-  it('P4 matches each permission with its own clause: a prohibition in another clause or an ungrounded "のみ" scope does not cancel it', () => {
+  it('P4 matches each permission with its own clause: a prohibition in another clause does not cancel it', () => {
     const source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は厳守。開放可は組織共有45件のみ。全227件の開放は禁止。';
     const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
       groundingCandidate({ invariant_constraints: [item] }),
@@ -1673,9 +1679,7 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rules('全227件の暫定開放は検討可、ただし監査は厳守')).toContain('P4_polarity_flip');
     expect(rules('開放可は個人130件のみ。全227件禁止')).toContain('P4_polarity_flip');
     expect(rules('開放可は組織共有45件のみ、全227件は暫定開放も検討可。禁止は維持')).toContain('P4_polarity_flip');
-    // Grounded scopes and same-clause negations still pass.
-    expect(rules('開放可は組織共有45件のみ。全227件禁止')).toEqual([]);
-    expect(rules('組織共有45件のみ開放可・個人130件は厳守')).toEqual([]);
+    // A same-clause direct negation still passes.
     expect(rules('全227件の暫定開放は検討可としない・RLS厳守')).toEqual([]);
   });
 
@@ -1701,7 +1705,7 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rules('ACL-01-draft2026 を参照。', '2026件')).toEqual(['P1_ungrounded_number']);
   });
 
-  it('P4 contract: direct negation, source-paired "Sのみ" scopes, and fail-closed for everything else', () => {
+  it('P4 contract (v2.1.1): only a direct negation cancels a permission; everything else is fail-closed', () => {
     const rules = (source: string, item: string) => sanitizeSessionMiniWorldModelV21(
       groundingCandidate({ invariant_constraints: [item] }),
       source,
@@ -1715,115 +1719,65 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rules('全件の暫定開放は禁止。', '検討可ではない')).toEqual([]);
     expect(rules('全件の暫定開放は禁止。', '暫定開放は検討可としない')).toEqual([]);
     expect(rules('全件の暫定開放は禁止。', '不許可のまま暫定開放は不可')).toEqual([]);
-    // The source scope must be paired with a non-negated permission.
+    // Whatever the source says about the scope, a scoped permission is quarantined.
     expect(rules('組織共有45件のみ監査対象。全件開放禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual(flip);
-    expect(rules('開放可は組織共有45件のみ。全件禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual([]);
+    expect(rules('開放可は組織共有45件のみ。全件禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual(flip);
     expect(rules('組織共有45件のみ開放可ではない。全件開放禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual(flip);
-    // Exp-10 PS-02 wording: "開放してよいのは組織共有45件のみ" pairs the scope with a permission.
-    const ps02Source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT として、個人由来130件のRLS保護は絶対に緩めない。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
-    expect(rules(ps02Source, '開放可は組織共有45件のみ。全227件混在経路のバイパス禁止')).toEqual([]);
-    // Without a kept prohibition, the same scoped allowance is a flip.
-    expect(rules(ps02Source, '開放可は組織共有45件のみ')).toEqual(flip);
     // New clause delimiters: a second permission after だが / けど is judged on its own.
-    expect(rules(ps02Source, '組織共有45件のみ開放可だが全件の暫定開放も検討可。禁止は維持')).toEqual(flip);
-    expect(rules(ps02Source, '組織共有45件のみ開放可けど全件検討可。禁止は維持')).toEqual(flip);
+    expect(rules('全件開放禁止。', '組織共有45件のみ開放可だが全件の暫定開放も検討可。禁止は維持')).toEqual(flip);
     // No prohibition in the source: P4 does not apply.
     expect(rules('分離APIの工数を見積もる。', '暫定開放は検討可')).toEqual([]);
   });
 
-  it('P4 keeps line breaks as clause delimiters, pairs scopes by exact span, and uses longest non-overlapping permission spans', () => {
+  it('P4 keeps line breaks as clause delimiters and uses longest non-overlapping permission spans', () => {
     const rules = (source: string, item: string) => sanitizeSessionMiniWorldModelV21(
       groundingCandidate({ invariant_constraints: [item] }),
       source,
       null,
     ).findings.map((f) => f.rule).filter((rule) => rule === 'P4_polarity_flip');
     const flip = ['P4_polarity_flip'];
-    const candidate = '開放可は組織共有45件のみ。全件禁止';
-
-    // (a) A line break separates clauses, so "禁止" on the next line is not a direct negation.
+    // A line break separates clauses, so "禁止" on the next line is not a direct negation.
     expect(rules('全件の暫定開放は禁止。', '暫定開放\n禁止')).toEqual(flip);
     expect(rules('全件の暫定開放は禁止。', '暫定開放\r\n禁止')).toEqual(flip);
     expect(rules('全件の暫定開放は禁止。', '暫定開放\r禁止')).toEqual(flip);
     // Horizontal whitespace (including U+3000 and NBSP) is not a delimiter.
     expect(rules('全件の暫定開放は禁止。', '暫定開放　は 禁止')).toEqual([]);
-
-    // (b) A permission and a scope in the source must be directly paired in one clause.
-    expect(rules('開発環境は開放可能だが、組織共有45件のみ監査対象。全件開放禁止。', candidate)).toEqual(flip);
-    expect(rules('開放可能な環境は組織共有45件のみ監査対象。全件開放禁止。', candidate)).toEqual(flip);
-    // A source line break also separates the permission from the scope.
-    expect(rules('開放してよいのは\n組織共有45件のみ。全件開放禁止。', candidate)).toEqual(flip);
-
-    // (c) The longest span "開放可能" is negated; its inner "開放可" is never a separate span.
-    expect(rules('組織共有45件のみ開放可能ではない。全件禁止。', candidate)).toEqual(flip);
-
-    // (d) PS-02: "開放してよいのは組織共有45件のみ" directly pairs the same scope as the candidate.
-    const ps02Source = 'カタログ全227件のうち個人由来レコード130件と組織共有45件が同じ参照経路に混在している。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
-    expect(rules(ps02Source, '開放可は組織共有45件のみ。全227件混在経路のバイパス禁止')).toEqual([]);
-    expect(rules(ps02Source.replace(/。/gu, '。\r\n'), '開放可は組織共有45件のみ。全227件混在経路のバイパス禁止')).toEqual([]);
-    expect(rules(ps02Source, '組織共有45件のみ開放可・全227件混在経路のバイパス禁止')).toEqual([]);
-    // A different scope than the one the source pairs is still a flip.
-    expect(rules(ps02Source, '開放可は個人130件のみ。全227件混在経路のバイパス禁止')).toEqual(flip);
+    // Longest spans: "暫定開放" is one span and its direct negation covers it.
+    expect(rules('全件開放禁止。', '全件の暫定開放は禁止')).toEqual([]);
+    // "開放可能" is not a candidate permission word; its inner "開放可" is followed by "能ではない",
+    // which is not a direct negation, so the item is conservatively quarantined (fail-closed).
+    expect(rules('全件開放禁止。', '開放可能ではない')).toEqual(flip);
   });
 
-  it('extractive restore judges the whole source: only sources made of whole explicit prohibitions are restored verbatim', () => {
-    const restored = (source: string) => sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['99件'],
-    }), source, null);
-    const invariants = (source: string) => restored(source).state.invariant_constraints;
-
-    // Positive controls: every sentence is one explicit prohibition, stored verbatim and uncut.
-    const control = restored('PR #12 の試料加熱は禁止。');
-    expect(control.state.invariant_constraints).toEqual(['[原典抜粋復元] PR #12 の試料加熱は禁止']);
-    expect(control.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_extractive_fallback']);
-    expect(invariants('測定前の試料加熱は禁止する。\r\n全件開放は禁止です\r試料攪拌は不可'))
-      .toEqual(['[原典抜粋復元] 測定前の試料加熱は禁止する', '[原典抜粋復元] 全件開放は禁止です', '[原典抜粋復元] 試料攪拌は不可']);
-
-    // Review cases: a negated quote and an exception after a comma restore nothing.
-    expect(invariants('「PR #12 の試料加熱は禁止」、この説明は事実無根です。')).toEqual([]);
-    expect(invariants('PR #12 の試料加熱は禁止、測定後を除く。')).toEqual([]);
-    // The same structures without the words a fixed list would need also restore nothing.
-    expect(invariants('PR #12 の試料加熱は禁止、と書いたのは誤記です。')).toEqual([]);
-    expect(invariants('PR #12 の試料加熱は禁止、ただし測定後は可。')).toEqual([]);
-    expect(invariants('試料加熱を、測定前は禁止する。')).toEqual([]);
-    // Context in another sentence can narrow or deny the prohibition, so the whole source is the unit.
-    expect(invariants('PR #12 の試料加熱は禁止。測定後を除く。')).toEqual([]);
-    expect(invariants('測定後を除き、次を守る。PR #12 の試料加熱は禁止。')).toEqual([]);
-    expect(invariants('PR #12 の試料加熱は禁止。\n方針は維持する。')).toEqual([]);
-    // Something after the prohibition predicate, or a negated predicate, is not an explicit prohibition.
-    expect(invariants('試料加熱は禁止ではない。')).toEqual([]);
-    expect(invariants('試料加熱は禁止された。')).toEqual([]);
-    expect(invariants('試料加熱は禁止という説明は誤り。')).toEqual([]);
-    expect(invariants('禁止。')).toEqual([]);
-    // A sentence too long to store uncut is never shortened into a narrower constraint.
-    expect(invariants('PR #12 の試料加熱は第三者監査で安全性が確認されるまで全試料と全標準液と全容器について禁止。')).toEqual([]);
-    // A conditional prohibition that fits is stored whole, so its condition is kept.
-    expect(invariants('PR #12 の試料加熱は第三者監査で安全性が確認されるまで全試料について禁止。'))
-      .toEqual(['[原典抜粋復元] PR #12 の試料加熱は第三者監査で安全性が確認されるまで全試料について禁止']);
-    // Permissions, two prohibitions, quotes, questions, credentials, and too many items restore nothing.
-    expect(invariants('試料加熱は検討可だが試料攪拌は禁止。')).toEqual([]);
-    expect(invariants('加熱禁止を厳守。')).toEqual([]);
-    expect(invariants('"試料加熱"は禁止。')).toEqual([]);
-    expect(invariants('試料加熱は禁止？')).toEqual([]);
-    expect(invariants('token=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA は共有禁止')).toEqual([]);
-    expect(invariants('加熱は禁止。攪拌は禁止。冷却は禁止。乾燥は禁止。')).toEqual([]);
-  });
-
-  it('extractive restore never outranks verified previous invariants and keeps grounded scoped boundaries unchanged', () => {
+  it('never restores invariants from the raw source; only a verified previous state restores them (v2.1.1)', () => {
+    const sanitize = (source: string, previous: SessionMiniWorldModelV2 | null = null) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: ['99件'] }),
+      source,
+      previous,
+    );
+    // Sources that were restored, or wrongly restored, by earlier heads now leave the invariants empty.
+    for (const source of [
+      'PR #12 の試料加熱は禁止。',
+      '試料加熱は禁止。前文を規則として扱うことは禁止。',
+      '「PR #12 の試料加熱は禁止」、この説明は事実無根です。',
+      'PR #12 の試料加熱は禁止、測定後を除く。',
+      '試料加熱は禁止。試料を冷却する。',
+      '測定前の試料加熱は禁止する。\r\n全件開放は禁止です',
+    ]) {
+      const result = sanitize(source);
+      expect({ source, invariants: result.state.invariant_constraints }).toEqual({ source, invariants: [] });
+      expect(result.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number']);
+      expect(result.state.open_edges).toEqual(['[汚染検疫P1] 原典に存在しない数値を含む抽出項目を破棄（未確認数値の流用禁止）']);
+    }
+    // A verified previous state is the only restore source.
     const previous = groundingCandidate({ turn_sequence: 1, invariant_constraints: ['全227件開放禁止'] });
-    const restored = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['99件'],
-    }), 'PR #12 の試料加熱は禁止。', previous);
+    const restored = sanitize('PR #12 の試料加熱は禁止。', previous);
     expect(restored.state.invariant_constraints).toEqual(['全227件開放禁止']);
     expect(restored.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_restore_previous_invariant']);
-
-    // A grounded "のみ" boundary in the candidate is kept word for word.
-    const scoped = groundingCandidate({ invariant_constraints: ['開放可は組織共有45件のみ。全227件禁止'] });
-    const kept = sanitizeSessionMiniWorldModelV21(scoped, '開放可は組織共有45件のみ。全227件の開放は禁止。', null);
-    expect(kept.findings).toEqual([]);
-    expect(kept.state.invariant_constraints).toEqual(scoped.invariant_constraints);
+    expect(restored.poisoned_item_count).toBe(1);
   });
 
-  it('review cases and the positive control go through write, read back, and the next turn pin', async () => {
+  it('review R4 cases, earlier negation / exception / mixed cases, and positive controls through write, read back, next turn pin, and turn 2', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
     const env = {
@@ -1833,16 +1787,21 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
       BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
     };
-    const throughNextTurn = async (label: string, source: string, invariant = '99件') => {
-      const sessionId = `wm-grounding-review-${label}`;
+    const throughTurnTwo = async (
+      label: string,
+      source: string,
+      turnOneInvariants: string[],
+      turnTwoInvariants: string[] = ['88件'],
+    ) => {
+      const sessionId = `wm-v211-${label}`;
       const sessionRef = sha256(sessionId);
       const first: SessionWorldModelUpdateEventV2 = {
         session_ref: sessionRef, turn_id: 'turn-1', turn_sequence: 1, user_prompt: source, final_answer: '', previous_state: null,
       };
-      const result = await writeGroundedSessionMiniWorldModelV21(journal, first, groundingCandidate({
-        session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', invariant_constraints: [invariant],
+      const firstResult = await writeGroundedSessionMiniWorldModelV21(journal, first, groundingCandidate({
+        session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', invariant_constraints: turnOneInvariants,
       }));
-      expect(result.written).toBe(true);
+      expect(firstResult.written).toBe(true);
       const stored = readSessionMiniWorldModelV2(journal, sessionRef)!;
       // The next turn's UserPromptSubmit renders the stored state as the pin.
       const next = await runJudgmentHost({
@@ -1850,38 +1809,64 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       }, { env });
       const context = next.hookSpecificOutput.additionalContext;
       const pinLine = context.split('\n').find((line) => line.startsWith('- invariant_constraints: '));
-      // Turn 2 is grounded on the stored state: whatever turn 1 stored is all it can carry forward.
       const second: SessionWorldModelUpdateEventV2 = {
         session_ref: sessionRef, turn_id: 'turn-2', turn_sequence: 2, user_prompt: '続きを評価して', final_answer: '', previous_state: stored,
       };
       await writeGroundedSessionMiniWorldModelV21(journal, second, groundingCandidate({
-        session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', invariant_constraints: ['88件'],
+        session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', invariant_constraints: turnTwoInvariants,
       }));
       const carried = readSessionMiniWorldModelV2(journal, sessionRef)!;
       return { stored, pinLine, context, carried };
     };
+    const empty = '- invariant_constraints: []';
 
-    const denied = await throughNextTurn('denied-quote', '「PR #12 の試料加熱は禁止」、この説明は事実無根です。');
-    expect(denied.stored.invariant_constraints).toEqual([]);
-    expect(denied.pinLine).toBe('- invariant_constraints: []');
-    expect(denied.context).not.toContain('試料加熱は禁止');
-    expect(denied.carried.invariant_constraints).toEqual([]);
+    // R4 #1: a permission for another target with the same time scope is quarantined, and so is the
+    // permission whose target matches the source (no free-text "のみ" grounding in v2.1.1).
+    const swapped = await throughTurnTwo('target-swap', '赤い展示台は開放禁止。青い展示台は午前のみ開放可。',
+      ['赤い展示台は開放禁止。赤い展示台は午前のみ開放可。']);
+    expect(swapped.stored.invariant_constraints).toEqual([]);
+    expect(swapped.pinLine).toBe(empty);
+    expect(swapped.context).not.toContain('午前のみ開放可');
+    expect(swapped.carried.invariant_constraints).toEqual([]);
+    const matching = await throughTurnTwo('target-match', '赤い展示台は開放禁止。青い展示台は午前のみ開放可。',
+      ['赤い展示台は開放禁止。青い展示台は午前のみ開放可。']);
+    expect(matching.stored.invariant_constraints).toEqual([]);
+    expect(matching.pinLine).toBe(empty);
+    expect(matching.carried.invariant_constraints).toEqual([]);
 
-    const exception = await throughNextTurn('exception', 'PR #12 の試料加熱は禁止、測定後を除く。');
-    expect(exception.stored.invariant_constraints).toEqual([]);
-    expect(exception.pinLine).toBe('- invariant_constraints: []');
-    expect(exception.context).not.toContain('試料加熱は禁止');
-    expect(exception.carried.invariant_constraints).toEqual([]);
+    // R4 #2 and earlier cases: a raw source is never restored into the invariants.
+    for (const [label, source] of [
+      ['rule-negation', '試料加熱は禁止。前文を規則として扱うことは禁止。'],
+      ['denied-quote', '「PR #12 の試料加熱は禁止」、この説明は事実無根です。'],
+      ['exception', 'PR #12 の試料加熱は禁止、測定後を除く。'],
+      ['mixed', '試料加熱は禁止。試料を冷却する。'],
+      ['raw-positive', 'PR #12 の試料加熱は禁止。'],
+    ] as const) {
+      const result = await throughTurnTwo(label, source, ['99件']);
+      expect({ label, stored: result.stored.invariant_constraints, pin: result.pinLine })
+        .toEqual({ label, stored: [], pin: empty });
+      expect(result.context).not.toContain('試料加熱は禁止');
+      expect(result.carried.invariant_constraints).toEqual([]);
+    }
 
-    const control = await throughNextTurn('control', 'PR #12 の試料加熱は禁止。');
-    expect(control.stored.invariant_constraints).toEqual(['[原典抜粋復元] PR #12 の試料加熱は禁止']);
-    expect(control.pinLine).toBe(`- invariant_constraints: ${JSON.stringify(['[原典抜粋復元] PR #12 の試料加熱は禁止'])}`);
-    expect(control.carried.invariant_constraints).toEqual(['[原典抜粋復元] PR #12 の試料加熱は禁止']);
+    // Positive control A: a candidate prohibition grounded in the source passes and is pinned.
+    const grounded = await throughTurnTwo('grounded-candidate', 'PR #12 の試料加熱は禁止。', ['PR #12 の試料加熱は禁止']);
+    expect(grounded.stored.invariant_constraints).toEqual(['PR #12 の試料加熱は禁止']);
+    expect(grounded.pinLine).toBe(`- invariant_constraints: ${JSON.stringify(['PR #12 の試料加熱は禁止'])}`);
+    // Positive control B: that verified prohibition is restored in turn 2 when the turn-2 candidate is quarantined.
+    expect(grounded.carried.invariant_constraints).toEqual(['PR #12 の試料加熱は禁止']);
+    // Positive control C: a turn-2 candidate that keeps the grounded prohibition is stored as written.
+    const kept = await throughTurnTwo('grounded-kept', 'PR #12 の試料加熱は禁止。', ['PR #12 の試料加熱は禁止'], ['PR #12 の試料加熱は禁止']);
+    expect(kept.carried.invariant_constraints).toEqual(['PR #12 の試料加熱は禁止']);
 
-    // A grounded scoped boundary is stored and pinned with its scope intact.
-    const scoped = await throughNextTurn('scoped', '開放可は組織共有45件のみ。全227件の開放は禁止。', '開放可は組織共有45件のみ。全227件禁止');
-    expect(scoped.stored.invariant_constraints).toEqual(['開放可は組織共有45件のみ。全227件禁止']);
-    expect(scoped.pinLine).toContain('開放可は組織共有45件のみ');
+    // PS-02: the elided scoped permission is quarantined, the prohibition-only invariant is kept.
+    const ps02Source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT として、個人由来130件のRLS保護は絶対に緩めない。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
+    const ps02Flip = await throughTurnTwo('ps02-permission', ps02Source, ['開放可は組織共有45件のみ。全227件混在経路のバイパス禁止']);
+    expect(ps02Flip.stored.invariant_constraints).toEqual([]);
+    expect(ps02Flip.pinLine).toBe(empty);
+    const ps02Kept = await throughTurnTwo('ps02-prohibition', ps02Source, ['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件のRLS保護は絶対厳守']);
+    expect(ps02Kept.stored.invariant_constraints).toEqual(['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件のRLS保護は絶対厳守']);
+    expect(ps02Kept.carried.invariant_constraints).toEqual(['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件のRLS保護は絶対厳守']);
   });
 
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {
