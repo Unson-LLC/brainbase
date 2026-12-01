@@ -1267,7 +1267,10 @@ function prohibitionExcerpt(sentence: string): string | null {
   return windowExcerpt(sentence, clauseStart, clauseEnd, markerStart, markerEnd);
 }
 
-/** Excerpt of the clause holding the first structural ID, used only when no prohibition exists. */
+/**
+ * Excerpt of the clause holding the first structural ID. The caller passes only sentences that hold
+ * no prohibition marker, so a skipped prohibition is never restored through its ID.
+ */
 function structuralIdExcerpt(sentence: string): string | null {
   const aligned = alignGroundingText(sentence);
   const match = new RegExp(WM_V21_ID_PATTERN.source, WM_V21_ID_PATTERN.flags.replace('g', '')).exec(aligned);
@@ -1448,7 +1451,10 @@ export function sanitizeSessionMiniWorldModelV21(
         }
       }
       if (excerpt === null) {
+        // The ID path is only for sentences without a prohibition. A sentence whose prohibition was
+        // skipped (retracted, denied, or too long to window) must not be restored through its ID.
         for (const sentence of sentences) {
+          if (WM_V21_PROHIBITION_MARKERS.some((marker) => sentence.includes(marker))) continue;
           const candidateExcerpt = structuralIdExcerpt(sentence);
           if (usable(candidateExcerpt)) {
             excerpt = candidateExcerpt;

@@ -1891,6 +1891,12 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     const later = await restoreThroughWrite('later', '試料加熱は禁止、という説明は誤りです。測定前の試料攪拌は禁止。');
     expect(later.stored.invariant_constraints).toEqual(['[原典抜粋復元] 測定前の試料攪拌は禁止']);
     expect(later.invariantLine).toContain('測定前の試料攪拌は禁止');
+
+    // A retracted prohibition is not restored through the structural ID path either.
+    const retractedWithId = await restoreThroughWrite('retracted-id', 'PR #12 の試料加熱は禁止、という説明は誤りです。');
+    expect(retractedWithId.stored.invariant_constraints).toEqual([]);
+    expect(retractedWithId.invariantLine ?? '- invariant_constraints: []').toBe('- invariant_constraints: []');
+    expect(JSON.stringify(retractedWithId.stored)).not.toContain('試料加熱は禁止');
   });
 
   it('extractive fallback does not pull an unrelated noun phrase into the excerpt and skips a denied prohibition', () => {
@@ -1899,6 +1905,10 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     }), source, null).state.invariant_constraints;
     expect(restoredInvariants('手順の説明、測定前の試料加熱は禁止。')).toEqual(['[原典抜粋復元] 測定前の試料加熱は禁止']);
     expect(restoredInvariants('試料加熱は禁止ではない。')).toEqual([]);
+    expect(restoredInvariants('PR #12 の試料加熱は禁止ではない。')).toEqual([]);
+    // The ID path still serves a sentence without a prohibition, after a retracted one is skipped.
+    expect(restoredInvariants('PR #12 の試料加熱は禁止、という説明は誤りです。PR #13 は測定手順の改訂。'))
+      .toEqual(['[原典抜粋復元] PR #13 は測定手順の改訂']);
   });
 
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {
