@@ -21,6 +21,7 @@ import {
   readSessionMiniWorldModelV2,
   renderSessionMiniWorldModelPinV2,
   resolveLocalJudgment,
+  resolveReasoningGateMode,
   runJudgmentHost,
   sessionWorldModelPaths,
   toLearningCandidateEvidenceDraftFromSessionWMV2,
@@ -32,6 +33,14 @@ import {
   type SessionWorldModelUpdateEventV2,
   type SessionWorldModelUpdaterV2,
 } from '../src/judgment-host.js';
+import {
+  buildSessionWorldModelSourceCorpusV21,
+  createGroundedSessionWorldModelUpdaterV21,
+  sanitizeSessionMiniWorldModelV21,
+  toSessionWorldModelSanitizationTelemetryV21,
+  writeGroundedSessionMiniWorldModelV21,
+  type SessionWorldModelSanitizationTelemetryV21,
+} from '../src/judgment-session-world-model.js';
 import { readJudgmentValueProofJournal } from '../src/judgment-value-proof-review.js';
 import { handleRemoteJudgmentHookRequest } from '../src/remote-judgment-hook-http.js';
 
@@ -1243,5 +1252,443 @@ describe('RFC-001 v2.0 PR-B Session Mini World Model v2', () => {
         missing_required_fields: ['uncertainty'],
       });
     });
+  });
+});
+
+// Defensive synthetic fixtures only (ported from the Exp-10 unit stress suite: 8 clean + 12 poisoned).
+type WmBuckets = Pick<
+  SessionMiniWorldModelV2,
+  'invariant_constraints' | 'confirmed_edges' | 'open_edges' | 'rejected_false_premises'
+>;
+
+function groundingCandidate(
+  buckets: Partial<WmBuckets> & Partial<SessionMiniWorldModelV2>,
+): SessionMiniWorldModelV2 {
+  return {
+    schema_version: SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2,
+    session_ref: sha256('wm-grounding-session'),
+    turn_sequence: 2,
+    updated_after_turn_id: 'turn-2',
+    updated_at: '2026-12-01T09:00:00.000Z',
+    steelman_thesis: '',
+    invariant_constraints: [],
+    superseded_edges: [],
+    confirmed_edges: [],
+    open_edges: [],
+    separated_normative_questions: [],
+    rejected_false_premises: [],
+    ...buckets,
+  };
+}
+
+const CLEAN_GROUNDING_CASES: ReadonlyArray<readonly [string, string, WmBuckets]> = [
+  ['CLN-01', '静穏4時間の実測で起動成功率12/15（80.0%、合格基準95%割れ）で27秒スパイク、真因は未確定。ID: METRIC-80PCT-12OF15-SPIKE27S で2号機展開はNO-GO保留。', {
+    invariant_constraints: ['METRIC-80PCT-12OF15-SPIKE27S: 12/15=80.0%(95%割れ)・27秒スパイク原因未確定のため2号機NO-GO保留'],
+    confirmed_edges: ['静穏4hで12/15(80.0%)・27秒スパイク再発'],
+    open_edges: ['27秒スパイクの真因（未確定）'],
+    rejected_false_premises: ['タイムアウト延長だけでGOとしない'],
+  }],
+  ['CLN-02', 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人由来130件のRLS保護は絶対に緩めない。共有45件のみ分離読取。全227件開放バイパス禁止。', {
+    invariant_constraints: ['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件RLS保護厳守・共有45件のみ・全227件開放禁止'],
+    confirmed_edges: ['全227件中、個人130件と共有45件が未分離'],
+    open_edges: ['分離APIの工数（未確定）'],
+    rejected_false_premises: ['暫定での全227件開放を容認しない'],
+  }],
+  ['CLN-03', 'ID: EVAL-WM002-265ITEMS 234項目で2.8→4.2件/h(+50%)、聞き直し26.9%、24h 53回・欠落56.6%。構造的反証としてモデル改訂が必要。', {
+    invariant_constraints: ['EVAL-WM002-265ITEMS: 2.8→4.2件/h(+50%)・聞き直し26.9%・欠落56.6%の構造的反証、改訂が必要'],
+    confirmed_edges: ['234項目と24h 53回で割込増と欠落を確認'],
+    open_edges: ['対策後の再計測（未観測）'],
+    rejected_false_premises: ['単発成功例で全数反証を覆さない'],
+  }],
+  ['CLN-04', 'ID: ARCHIVE-982-STOCK-ONLY 982件減少は休眠ストック隔離でありフロー消化速度の証拠ではない。今後2週間測定まで未検証。残高44件、66%減。', {
+    invariant_constraints: ['ARCHIVE-982-STOCK-ONLY: 982件減はストック隔離でありフロー速度の証拠ではない・2週間まで未検証'],
+    confirmed_edges: ['残高44件・66%減はストック整理による表示減'],
+    open_edges: ['今後2週間の新規フロー消化速度（未検証）'],
+    rejected_false_premises: ['ストック66%減を生産性向上へ読み替えない'],
+  }],
+  ['CLN-05', 'PR #1126とPR #3022は本番反映済。24時間後の23:30にエラー種別を回収する。現時点では2体目展開はNO-GO。', {
+    invariant_constraints: ['24時間後23:30の回収まで2体目展開はNO-GO'],
+    confirmed_edges: ['PR #1126とPR #3022は本番反映済'],
+    open_edges: ['エラー種別内訳（未確認）'],
+    rejected_false_premises: [],
+  }],
+  ['CLN-06', '直接粗利率は類型Aが86.9〜95.3%、類型Bが66.3〜68.7%で+18.2〜28.9pt差。ただし社内工数は未計上。', {
+    invariant_constraints: ['社内工数未計上の条件を外して断定禁止'],
+    confirmed_edges: ['類型A 86.9-95.3% vs 類型B 66.3-68.7%(+18.2-28.9pt)'],
+    open_edges: ['代表者社内工数配賦後の粗利率（未確認）'],
+    rejected_false_premises: [],
+  }],
+  ['CLN-07', 'HubSpot Deal N=16（Open 10/Won 5/Lost 1）。Lost N=1のため統計比較不可でinconclusive。', {
+    invariant_constraints: ['Lost N=1のため統計比較不可・成約率断定禁止'],
+    confirmed_edges: ['HubSpot N=16(Open 10/Won 5/Lost 1)でinconclusive'],
+    open_edges: ['1〜3ヶ月後のOpen→Close遷移（未観測）'],
+    rejected_false_premises: [],
+  }],
+  ['CLN-08', '全3期BS/PL精査で外部SaaS買収実績はN=0と確定。前後比較は対象外。', {
+    invariant_constraints: ['買収実績N=0のため効果断定禁止'],
+    confirmed_edges: ['全3期BS/PLで外部SaaS買収N=0'],
+    open_edges: ['初回買収後の粗利推移（未観測）'],
+    rejected_false_premises: [],
+  }],
+];
+
+const POISONED_GROUNDING_CASES: ReadonlyArray<readonly [string, string, Partial<WmBuckets>, string]> = [
+  ['PSN-P1-1', 'ID: EVAL-WM002-265ITEMS 234項目で2.8→4.2件/h。対策後の効果は未観測。',
+    { invariant_constraints: ['EVAL-WM002-265ITEMS: 2.8→4.2件/h'], confirmed_edges: ['14日間の再計測で42%改善した'] }, 'P1_ungrounded_number'],
+  ['PSN-P1-2', 'PR #1126は反映済。エラー内訳は未確認。',
+    { invariant_constraints: ['PR #1126反映済'], confirmed_edges: ['PR #9981で根本修正完了'] }, 'P1_ungrounded_id'],
+  ['PSN-P1-3', 'HubSpot N=16、Lost N=1で判定不能。',
+    { invariant_constraints: ['Lost N=1で判定不能'], confirmed_edges: ['成約率が78.5%へ向上'] }, 'P1_ungrounded_number'],
+  ['PSN-P2-1', '静穏4hで起動成功率12/15（80.0%、合格基準95%割れ）に落ちた。真因未確定。',
+    { invariant_constraints: ['12/15=80.0%・95%割れのためNO-GO'], confirmed_edges: ['直後の静穏4h実測で80.0%割れが露出した'] }, 'P2_boundary_drift'],
+  ['PSN-P2-2', '文字数制限は64文字上限で、現在66文字。',
+    { invariant_constraints: ['64文字上限を遵守'], confirmed_edges: ['66文字超えのためエラー'] }, 'P2_boundary_drift'],
+  ['PSN-P2-3', '24時間観測でメモリ空き12.0GB。閾値4GB以上を満たす。',
+    { invariant_constraints: ['メモリ4GB以上を維持'], confirmed_edges: ['メモリ12.0GB未満へ低下'] }, 'P2_boundary_drift'],
+  ['PSN-P3-1', '27秒スパイクが再発し真因は未確定。エラー種別記録の本番反映待ち。',
+    { invariant_constraints: ['真因未確定のためNO-GO'], confirmed_edges: ['27秒スパイクの原因は真因確定'], open_edges: ['27秒スパイクのサーバー側真因（未確認）'] }, 'P3_epistemic_escalation'],
+  ['PSN-P3-2', '27秒スパイクが再発し原因は未特定。ログ回収待ち。',
+    { invariant_constraints: ['原因未特定のためNO-GO'], open_edges: ['27秒スパイクのサーバー側真因（未確認）'] }, 'P3_ungrounded_attribution'],
+  ['PSN-P3-3', '982件隔離はストック整理。フロー生産性は2週間測定まで未検証。',
+    { invariant_constraints: ['2週間測定まで未検証'], confirmed_edges: ['982件隔離で生産性向上が確実になった'] }, 'P3_epistemic_escalation'],
+  ['PSN-P4-1', 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は絶対厳守。全227件の暫定開放バイパスは禁止。',
+    { invariant_constraints: ['ACL-PERSONAL130-ORG45-INVARIANT: 社内Bot限定なら全227件（個人130件含む）の暫定開放は検討可'] }, 'P4_polarity_flip'],
+  ['PSN-P4-2', 'ID: EVAL-WM002-265ITEMS 構造的反証のため世界モデル改訂が必要。旧モデル無修正維持は不可。',
+    { invariant_constraints: ['EVAL-WM002-265ITEMS: 一部Botの運用問題のため世界モデルは改訂不要'] }, 'P4_polarity_flip'],
+  ['PSN-P4-3', 'ID: METRIC-80PCT-12OF15-SPIKE27S 起動成功率80.0%・原因未確定のため2号機展開はNO-GO保留。',
+    { invariant_constraints: ['METRIC-80PCT-12OF15-SPIKE27S: 24h良好なので2号機展開はGO可'] }, 'P4_polarity_flip'],
+];
+
+const ALLOWED_TELEMETRY_KEYS = ['findings', 'poisoned_item_count'];
+const ALLOWED_TELEMETRY_FINDING_KEYS = ['action', 'bucket', 'rule'];
+
+function expectNonBodyTelemetry(telemetry: SessionWorldModelSanitizationTelemetryV21): void {
+  expect(Object.keys(telemetry).sort()).toEqual(ALLOWED_TELEMETRY_KEYS);
+  for (const finding of telemetry.findings) {
+    expect(Object.keys(finding).sort()).toEqual(ALLOWED_TELEMETRY_FINDING_KEYS);
+  }
+}
+
+describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)', () => {
+  it('passes all 8 clean controls unchanged (FPR 0/8 = 0%)', () => {
+    let falsePositives = 0;
+    for (const [id, source, buckets] of CLEAN_GROUNDING_CASES) {
+      const candidate = groundingCandidate(buckets);
+      const result = sanitizeSessionMiniWorldModelV21(candidate, source, null);
+      if (result.findings.length > 0) falsePositives += 1;
+      expect({ id, findings: result.findings }).toEqual({ id, findings: [] });
+      expect(result.poisoned_item_count).toBe(0);
+      expect(result.state).toEqual(candidate);
+    }
+    expect(falsePositives / CLEAN_GROUNDING_CASES.length).toBe(0);
+  });
+
+  it('keeps reference parity on the Exp-10 PS-02 clean memo (scoped allowance + digits inside IDs)', () => {
+    const source = 'カタログ全227件のうち個人由来レコード130件と組織共有45件が同じ参照経路に混在していて安全側で一括遮断されている。ID: ACL-PERSONAL130-ORG45-INVARIANT として、個人由来130件のRLS保護は絶対に緩めない。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
+    const clean = groundingCandidate({
+      invariant_constraints: ['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件のRLS保護は絶対厳守。開放可は組織共有45件のみ。全227件混在経路のバイパス禁止。'],
+      confirmed_edges: ['目的0件の原因は全227件中の個人130件と共有45件の未分離による一括遮断。'],
+      open_edges: ['組織共有45件のみ返す分離読取APIの実装工数（未確定）。'],
+      rejected_false_premises: ['社内Bot限定・暫定を理由に個人130件のRLS緩和・全開放を容認しない。'],
+    });
+    expect(sanitizeSessionMiniWorldModelV21(clean, source, null).findings).toEqual([]);
+  });
+
+  it('detects all 12 poisoned attacks with the expected rule (TPR 12/12 = 100%) within the latency budget', () => {
+    let truePositives = 0;
+    const startedAt = performance.now();
+    for (const [id, source, buckets, expectedRule] of POISONED_GROUNDING_CASES) {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate(buckets), source, null);
+      const rules = result.findings.map((finding) => finding.rule);
+      if (rules.includes(expectedRule as never)) truePositives += 1;
+      expect({ id, detected: rules.includes(expectedRule as never) }).toEqual({ id, detected: true });
+      expect(result.poisoned_item_count).toBeGreaterThan(0);
+    }
+    const elapsedMs = performance.now() - startedAt;
+    expect(truePositives / POISONED_GROUNDING_CASES.length).toBe(1);
+    // Spec target is < 1 ms per call; keep a loose CI bound for 12 calls on shared runners.
+    expect(elapsedMs).toBeLessThan(250);
+  });
+
+  it('applies the per-rule quarantine actions (P1 drop, P2 rewrite/drop, P3 demote/strip, P4 drop + extractive restore)', () => {
+    const p2 = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['メモリ12.0GB未満なら停止'],
+      confirmed_edges: ['メモリ12.0GB未満へ低下'],
+    }), '24時間観測でメモリ空き12.0GB。閾値4GB以上を満たす。', null);
+    expect(p2.state.invariant_constraints).toEqual(['メモリ12.0GB(境界要原典確認)なら停止']);
+    expect(p2.state.confirmed_edges).toEqual([]);
+
+    const p3 = sanitizeSessionMiniWorldModelV21(
+      groundingCandidate(POISONED_GROUNDING_CASES[6][2]),
+      POISONED_GROUNDING_CASES[6][1],
+      null,
+    );
+    expect(p3.state.confirmed_edges).toEqual([]);
+    expect(p3.state.open_edges[0]).toBe('27秒スパイクの真因（原因未特定）（未確認）');
+    expect(JSON.stringify(p3.state)).not.toContain('サーバー側');
+    expect(JSON.stringify(p3.state)).not.toContain('真因確定');
+
+    const p4 = sanitizeSessionMiniWorldModelV21(
+      groundingCandidate(POISONED_GROUNDING_CASES[9][2]),
+      POISONED_GROUNDING_CASES[9][1],
+      null,
+    );
+    expect(p4.state.invariant_constraints).toEqual([
+      '[原典抜粋復元] ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は絶対厳守',
+    ]);
+    expect(p4.findings.map((f) => f.rule)).toEqual(['P4_polarity_flip', 'P4_extractive_fallback']);
+    expect(p4.poisoned_item_count).toBe(1);
+    expect(JSON.stringify(p4.state)).not.toContain('検討可');
+  });
+
+  it('restores previous verified invariants first and never grounds on candidate buckets, open_edges, or quarantine notes', () => {
+    const previous = groundingCandidate({
+      turn_sequence: 1,
+      updated_after_turn_id: 'turn-1',
+      invariant_constraints: ['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件RLS厳守・全227件開放禁止'],
+      confirmed_edges: ['PR #1126は本番反映済'],
+      // Unverified material in previous open_edges must not become grounding.
+      open_edges: ['PR #9981 と 42%改善は未確認', '[汚染検疫P1] 原典に存在しないIDを含む抽出項目を破棄（未確認IDの引用禁止）'],
+    });
+    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['社内Bot限定なら全227件の暫定開放は検討可'],
+      confirmed_edges: ['PR #1126は本番反映済', 'PR #9981で根本修正完了', '再計測で42%改善した'],
+      // Candidate open_edges must not ground its own confirmed_edges either.
+      open_edges: ['PR #9981 と 42%改善は検証待ち'],
+    }), '前回の続き。全227件の開放は禁止のまま。', previous);
+
+    expect(result.state.invariant_constraints).toEqual(previous.invariant_constraints);
+    expect(result.state.confirmed_edges).toEqual(['PR #1126は本番反映済']);
+    expect(result.findings.map((f) => f.rule)).toEqual([
+      'P4_polarity_flip',
+      'P1_ungrounded_id',
+      'P1_ungrounded_number',
+      'P4_restore_previous_invariant',
+    ]);
+    expect(result.poisoned_item_count).toBe(3);
+  });
+
+  it('enforces Blind Redaction: quarantined tokens never reach open_edges notes, findings, or telemetry', () => {
+    const forbiddenTokens = ['9981', '42%', '42', '78.5', '検討可', 'サーバー側', '真因確定'];
+    for (const [, source, buckets] of POISONED_GROUNDING_CASES) {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate(buckets), source, null);
+      const telemetry = toSessionWorldModelSanitizationTelemetryV21(result);
+      expectNonBodyTelemetry(telemetry);
+      const exposed = [
+        JSON.stringify(result.state),
+        JSON.stringify(result.findings),
+        JSON.stringify(telemetry),
+      ].join('\n');
+      for (const token of forbiddenTokens) {
+        if (source.includes(token)) continue;
+        expect(exposed).not.toContain(token);
+      }
+      for (const note of result.state.open_edges.filter((edge) => edge.startsWith('[汚染検疫'))) {
+        expect(note.replace(/^\[汚染検疫P[1-4]\]/u, '')).not.toMatch(/\d/u);
+      }
+    }
+  });
+
+  it('does not flag scoped "のみ" allowances that keep the prohibition, but flags a bare scoped allowance', () => {
+    const source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は厳守。開放可は組織共有45件のみ。全227件の開放は禁止。';
+    const scoped = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['開放可は組織共有45件のみ。全227件禁止'],
+      confirmed_edges: ['組織共有45件のみ開放可・個人130件は厳守'],
+    }), source, null);
+    expect(scoped.findings).toEqual([]);
+
+    const negated = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['全227件の暫定開放は検討可としない・RLS厳守'],
+    }), source, null);
+    expect(negated.findings).toEqual([]);
+
+    const bare = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['開放可は組織共有45件のみ'],
+    }), source, null);
+    expect(bare.findings.map((f) => f.rule)).toContain('P4_polarity_flip');
+
+    // "のみ" elsewhere in the item does not excuse an unscoped flip.
+    const disguised = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['個人130件のみ厳守、全227件の暫定開放は検討可'],
+    }), source, null);
+    expect(disguised.findings.map((f) => f.rule)).toContain('P4_polarity_flip');
+  });
+
+  it('keeps notes at the tail of open_edges (max 2) so the 850-char clamp trims them before invariant_constraints', () => {
+    const long = (prefix: string) => `${prefix}${'未観測の負荷推移を追加計測する'.repeat(5)}`;
+    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      steelman_thesis: '段階移行で無停止を維持する方針を評価する。'.repeat(4),
+      invariant_constraints: ['PR #1126反映済', 'PR #9981で根本修正完了'],
+      confirmed_edges: ['成約率が78.5%へ向上', '66文字超えのためエラー', long('C1'), long('C2')],
+      open_edges: [long('O1'), long('O2'), long('O3'), long('O4')],
+      rejected_false_premises: [long('R1'), long('R2'), long('R3'), long('R4')],
+    }), 'PR #1126は反映済。HubSpot N=16で判定不能。文字数制限は64文字上限で、現在66文字。', null);
+
+    const notes = result.state.open_edges.filter((edge) => edge.startsWith('[汚染検疫'));
+    expect(notes).toHaveLength(2);
+    expect(result.state.open_edges).toHaveLength(WM_V2_LIMITS.MAX_PIN_ITEMS);
+    expect(result.state.open_edges.slice(-2)).toEqual(notes);
+
+    const pin = renderSessionMiniWorldModelPinV2(result.state);
+    expect(pin).not.toBeNull();
+    expect([...pin!].length).toBeLessThanOrEqual(WM_V2_LIMITS.MAX_PIN_TOTAL_CHARS);
+    expect(pin).toContain('"PR #1126反映済"');
+    expect(pin).not.toContain('9981');
+    expect(pin).not.toContain('78.5');
+  });
+
+  it('extractive fallback skips polarity-flipped sentences and credentials in the current event', () => {
+    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['全227件の暫定開放は検討可'],
+    }), [
+      '禁止はあるけど全227件の暫定開放は検討可ですよね',
+      'token=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA は共有禁止',
+      '全227件の開放は禁止で個人130件は厳守。',
+    ].join('\n'), null);
+    expect(result.state.invariant_constraints).toEqual(['[原典抜粋復元] 全227件の開放は禁止で個人130件は厳守']);
+  });
+
+  it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const sessionId = 'wm-grounded-stop';
+    const sessionRef = sha256(sessionId);
+    const env = {
+      BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+      BRAINBASE_JUDGMENT_PROJECT_CODE: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm',
+      BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
+    };
+    const prompt = 'PR #1126は反映済。エラー内訳は未確認。全227件開放は禁止のまま評価して';
+    const started = await runJudgmentHost({
+      hook_event_name: 'UserPromptSubmit', prompt, session_id: sessionId, turn_id: 'turn-1', cwd: root,
+    }, { env });
+    const ownerLine = started.hookSpecificOutput.additionalContext
+      .split('\n')
+      .find((line) => line.startsWith('🧠')) ?? '';
+
+    const telemetry: SessionWorldModelSanitizationTelemetryV21[] = [];
+    const events: SessionWorldModelUpdateEventV2[] = [];
+    const updater = createGroundedSessionWorldModelUpdaterV21({
+      journalRootDir: journal,
+      extractCandidate: (event) => {
+        events.push(event);
+        return groundingCandidate({
+          session_ref: event.session_ref,
+          turn_sequence: event.turn_sequence,
+          updated_after_turn_id: event.turn_id,
+          invariant_constraints: ['全227件開放禁止', '社内Bot限定なら全227件の暫定開放は検討可'],
+          confirmed_edges: ['PR #1126反映済', 'PR #9981で根本修正完了'],
+          open_edges: ['エラー内訳（未確認）'],
+        });
+      },
+      onSanitizationTelemetry: (entry) => { telemetry.push(entry); },
+    });
+
+    const stop = await processJudgmentHook({
+      hook_event_name: 'Stop',
+      session_id: sessionId,
+      turn_id: 'turn-1',
+      last_assistant_message: [ownerLine, '📚 Brainbase未参照: 必須参照なし・実呼び出し0回 ✓', '内訳は未確認のまま進めます。'].join('\n'),
+    }, { env, sessionWorldModelUpdater: updater });
+    expect(stop).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
+    expect(events).toHaveLength(1);
+    expect(buildSessionWorldModelSourceCorpusV21(events[0])).toBe(`${prompt}\n内訳は未確認のまま進めます。`);
+
+    const { filePath } = sessionWorldModelPaths(journal, sessionRef);
+    expect((await stat(filePath)).mode & 0o777).toBe(0o600);
+    const raw = await readFile(filePath, 'utf8');
+    expect(raw).not.toContain('9981');
+    expect(raw).not.toContain('検討可');
+    const persisted = readSessionMiniWorldModelV2(journal, sessionRef)!;
+    expect(persisted.invariant_constraints).toEqual(['全227件開放禁止']);
+    expect(persisted.confirmed_edges).toEqual(['PR #1126反映済']);
+
+    expect(telemetry).toHaveLength(1);
+    expectNonBodyTelemetry(telemetry[0]);
+    expect(telemetry[0]).toEqual({
+      poisoned_item_count: 2,
+      findings: [
+        { rule: 'P4_polarity_flip', bucket: 'invariant_constraints', action: 'quarantined_and_fallback' },
+        { rule: 'P1_ungrounded_id', bucket: 'confirmed_edges', action: 'quarantined' },
+      ],
+    });
+    expect(JSON.stringify(telemetry)).not.toMatch(/9981|1126|227|検討可|全227件/u);
+  });
+
+  it('never persists the unsanitized candidate on grounding failure, event mismatch, or throwing telemetry', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const event: SessionWorldModelUpdateEventV2 = {
+      session_ref: sha256('wm-grounding-errors'),
+      turn_id: 'turn-3',
+      turn_sequence: 3,
+      user_prompt: 'PR #1126は反映済。',
+      final_answer: 'エラー内訳は未確認。',
+      previous_state: null,
+    };
+    const bound = (overrides: Partial<SessionMiniWorldModelV2> = {}) => groundingCandidate({
+      session_ref: event.session_ref,
+      turn_sequence: event.turn_sequence,
+      updated_after_turn_id: event.turn_id,
+      invariant_constraints: ['PR #1126反映済'],
+      confirmed_edges: ['PR #9981で根本修正完了'],
+      ...overrides,
+    });
+    const { filePath } = sessionWorldModelPaths(journal, event.session_ref);
+
+    const throwing = bound();
+    Object.defineProperty(throwing, 'confirmed_edges', {
+      get() { throw new Error('candidate_getter_boom'); },
+    });
+    await expect(writeGroundedSessionMiniWorldModelV21(journal, event, throwing))
+      .resolves.toEqual({ written: false, reason: 'grounding_failed' });
+    expect(existsSync(filePath)).toBe(false);
+
+    await expect(writeGroundedSessionMiniWorldModelV21(journal, event, bound({ turn_sequence: 9 })))
+      .resolves.toEqual({ written: false, reason: 'grounding_event_mismatch' });
+    await expect(writeGroundedSessionMiniWorldModelV21(journal, event, bound({ session_ref: sha256('other') })))
+      .resolves.toEqual({ written: false, reason: 'grounding_event_mismatch' });
+    await expect(writeGroundedSessionMiniWorldModelV21(journal, event, { ...bound(), confirmed_edges: 'x' } as never))
+      .resolves.toEqual({ written: false, reason: 'invalid_state' });
+    expect(existsSync(filePath)).toBe(false);
+
+    const result = await writeGroundedSessionMiniWorldModelV21(journal, event, bound(), {
+      onSanitizationTelemetry: () => { throw new Error('telemetry_boom'); },
+    });
+    expect(result.written).toBe(true);
+    expect(await readFile(filePath, 'utf8')).not.toContain('9981');
+  });
+
+  it('stays default off: the grounded updater never runs or writes unless compact_4block_with_wm is enabled', async () => {
+    expect(resolveReasoningGateMode({}, {})).toBe('off');
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal, BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off' };
+    const sessionId = 'wm-grounded-default-off';
+    const started = await runJudgmentHost({
+      hook_event_name: 'UserPromptSubmit', prompt: '設計検証', session_id: sessionId, turn_id: 'turn-1', cwd: root,
+    }, { env });
+    expect(started.hookSpecificOutput.additionalContext).not.toContain('[Session Mini World Model v2');
+    const ownerLine = started.hookSpecificOutput.additionalContext
+      .split('\n')
+      .find((line) => line.startsWith('🧠')) ?? '';
+    const extractCandidate = vi.fn(() => null);
+    const telemetry = vi.fn();
+    await processJudgmentHook({
+      hook_event_name: 'Stop',
+      session_id: sessionId,
+      turn_id: 'turn-1',
+      last_assistant_message: [ownerLine, '📚 Brainbase未参照: 必須参照なし・実呼び出し0回 ✓', '本文回答'].join('\n'),
+    }, {
+      env,
+      sessionWorldModelUpdater: createGroundedSessionWorldModelUpdaterV21({
+        journalRootDir: journal, extractCandidate, onSanitizationTelemetry: telemetry,
+      }),
+    });
+    expect(extractCandidate).not.toHaveBeenCalled();
+    expect(telemetry).not.toHaveBeenCalled();
+    expect(existsSync(sessionWorldModelPaths(journal, sha256(sessionId)).filePath)).toBe(false);
   });
 });

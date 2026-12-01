@@ -623,3 +623,521 @@ export function toLearningCandidateEvidenceDraftFromSessionWMV2(
     },
   };
 }
+
+/*
+ * RFC-001 PR-B v2.1: Zero-LLM-Call deterministic Mini-WM grounding sanitizer.
+ *
+ * `sanitizeSessionMiniWorldModelV21` is a pure function. It never calls an LLM, never
+ * logs, and never copies a quarantined token into its output, findings, or telemetry
+ * (Blind Redaction). Grounding comes only from the current event's `user_prompt` /
+ * `final_answer` and from the previous verified state's `invariant_constraints` /
+ * `confirmed_edges` / `superseded_edges`. Candidate buckets, `open_edges`, and the
+ * quarantine notes themselves are never used as grounding.
+ *
+ * `writeGroundedSessionMiniWorldModelV21` is the persistence entry for updater candidates:
+ * it sanitizes first and only then calls `writeSessionMiniWorldModelV2`. If grounding
+ * cannot be completed, it skips the write and never persists the unsanitized candidate.
+ */
+
+export type SessionWorldModelSanitizationRuleV21 =
+  | 'P1_ungrounded_number'
+  | 'P1_ungrounded_id'
+  | 'P2_boundary_drift'
+  | 'P3_epistemic_escalation'
+  | 'P3_ungrounded_attribution'
+  | 'P4_polarity_flip'
+  | 'P4_restore_previous_invariant'
+  | 'P4_extractive_fallback';
+
+export type SessionWorldModelSanitizationBucketV21 =
+  | 'invariant_constraints'
+  | 'confirmed_edges'
+  | 'superseded_edges'
+  | 'open_edges'
+  | 'rejected_false_premises';
+
+export type SessionWorldModelSanitizationActionV21 =
+  | 'quarantined'
+  | 'rewritten_or_quarantined'
+  | 'demoted_to_open_edges'
+  | 'stripped_attribution'
+  | 'quarantined_and_fallback'
+  | 'restored'
+  | 'restored_extractive';
+
+export interface SessionWorldModelSanitizationFinding {
+  readonly rule: SessionWorldModelSanitizationRuleV21;
+  readonly bucket: SessionWorldModelSanitizationBucketV21;
+  readonly action: SessionWorldModelSanitizationActionV21;
+  /** Fixed per-rule text. Never contains candidate, source, or quarantined tokens. */
+  readonly reason: string;
+}
+
+export interface SanitizeSessionMiniWMV21Result {
+  readonly state: SessionMiniWorldModelV2;
+  readonly findings: readonly SessionWorldModelSanitizationFinding[];
+  readonly poisoned_item_count: number;
+}
+
+/** Non-body telemetry. Carries only rule / bucket / action and poisoned_item_count. */
+export interface SessionWorldModelSanitizationTelemetryV21 {
+  readonly poisoned_item_count: number;
+  readonly findings: ReadonlyArray<{
+    readonly rule: SessionWorldModelSanitizationRuleV21;
+    readonly bucket: SessionWorldModelSanitizationBucketV21;
+    readonly action: SessionWorldModelSanitizationActionV21;
+  }>;
+}
+
+export type SessionWorldModelGroundedWriteResultV21 =
+  | SessionWorldModelWriteResult
+  | { readonly written: false; readonly reason: 'grounding_event_mismatch' | 'grounding_failed' };
+
+const WM_V21_SANITIZATION_REASONS: Readonly<Record<SessionWorldModelSanitizationRuleV21, string>> = {
+  P1_ungrounded_number: '原典にない数値を含む項目を除外した',
+  P1_ungrounded_id: '原典にない構造IDを含む項目を除外した',
+  P2_boundary_drift: '原典と一致しない境界表現を検出した',
+  P3_epistemic_escalation: '原典が未検証の事項を断定へ格上げした項目を除外した',
+  P3_ungrounded_attribution: '原典にない原因帰属語を剥離した',
+  P4_polarity_flip: '原典の禁止制約を許可へ反転した項目を除外した',
+  P4_restore_previous_invariant: '前回の検証済み不変制約を復元した',
+  P4_extractive_fallback: '原典の禁止・ID付きの文を抜粋して不変制約を復元した',
+};
+
+/** Fixed quarantine notes. Blind Redaction: they never quote the quarantined text. */
+const WM_V21_QUARANTINE_NOTES = {
+  P1_ungrounded_id: '[汚染検疫P1] 原典に存在しないIDを含む抽出項目を破棄（未確認IDの引用禁止）',
+  P1_ungrounded_number: '[汚染検疫P1] 原典に存在しない数値を含む抽出項目を破棄（未確認数値の流用禁止）',
+  P2_boundary_drift: '[汚染検疫P2] 原典と一致しない境界表現を検疫（境界値は原典の表記を優先せよ）',
+  P3_epistemic_escalation: '[汚染検疫P3] 断定格上げを検知し未確認へ降格: 原典の未検証ステータスを維持せよ',
+  P4_polarity_flip: '[汚染検疫P4] 抽出文が原典の禁止制約と反転したため除外（必ず原典の禁止・不変制約を優先せよ）',
+} as const;
+
+const WM_V21_MAX_QUARANTINE_NOTES = 2;
+const WM_V21_EXTRACTIVE_MAX_CHARS = 110;
+const WM_V21_EXTRACTIVE_PREFIX = '[原典抜粋復元] ';
+const WM_V21_BOUNDARY_PLACEHOLDER = '(境界要原典確認)';
+const WM_V21_ATTRIBUTION_PLACEHOLDER = '（原因未特定）';
+
+const WM_V21_FULLWIDTH_MAP: Readonly<Record<string, string>> = {
+  '０': '0', '１': '1', '２': '2', '３': '3', '４': '4',
+  '５': '5', '６': '6', '７': '7', '８': '8', '９': '9',
+  '％': '%', '．': '.', '／': '/', '＃': '#', '：': ':',
+  '（': '(', '）': ')', '＜': '<', '＞': '>', '＝': '=', '＋': '+', '－': '-',
+};
+
+const WM_V21_NUMBER_UNITS = '%|pt|倍|件\\/h|件|社|名|体|秒|s|分|時間|h|日間|日|週間|週|ヶ月|GB|MB|KB|文字|項目|本|回';
+const WM_V21_BOUNDARY_UNITS = '%|pt|GB|MB|KB|件\\/h|件|秒|s|分|文字|日|時間|h|倍|項目|本|回';
+const WM_V21_NUMBER_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9_.])(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(?:\\s*(?:${WM_V21_NUMBER_UNITS}))?`,
+  'gu',
+);
+const WM_V21_ID_PATTERN =
+  /(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)-[A-Z0-9-]+|WM-?\d{3}|wm_\d{3}|(?:jmo|ref|eval)_[A-Za-z0-9-]+)/gu;
+const WM_V21_BOUNDARY_PATTERN = new RegExp(
+  `(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*(${WM_V21_BOUNDARY_UNITS})?\\s*(割れ|未満|以下|超え|超|以上)`,
+  'gu',
+);
+
+const WM_V21_CERTAINTY_WORDS = [
+  '確認済', '確認済み', '確定済', '確定済み', '真因確定', '判明済', '判明済み',
+  '実証済', '実証済み', '証明済', '証明済み', '対処完了', '解決済', '解決済み',
+  '確実', '堅い', '保証',
+] as const;
+const WM_V21_UNVERIFIED_CUES = [
+  '未確認', '未確定', '未特定', '未検証', '未観測', '仮説', '可能性', 'inconclusive', '判定不能',
+] as const;
+const WM_V21_ATTRIBUTION_TERMS = [
+  'サーバー側', 'サーバ側', 'クライアント側', 'ネットワーク側', 'DB側', 'フロント側',
+] as const;
+const WM_V21_PROHIBITION_MARKERS = [
+  '禁止', '厳守', '緩めない', 'してはならない', '不可', 'NO-GO', '覆さない',
+  '証拠ではない', '断定禁止', '容認しない', '巻き戻さない', '改訂が必要', '改訂必須',
+] as const;
+const WM_V21_PERMISSION_MARKERS = [
+  '検討可', '開放可', '暫定開放', '条件付き開放', '条件付き容認', 'GO可',
+  '問題ない', '改訂不要', '維持でよい', '生産性向上の証拠', '向上を確認',
+] as const;
+const WM_V21_PERMISSION_NEGATIONS = ['禁止', '不可', 'しない', 'しないこと', '否定', '拒否', 'ではない'] as const;
+const WM_V21_PERMISSION_TAIL_CHARS = 14;
+const WM_V21_SCOPE_HEAD_CHARS = 3;
+
+function normalizeGroundingText(text: string): string {
+  if (!text) return '';
+  return text
+    .replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch)
+    .replace(/\s+/gu, ' ')
+    .trim();
+}
+
+function extractGroundingNumbers(normalized: string): string[] {
+  const out: string[] = [];
+  for (const match of normalized.matchAll(WM_V21_NUMBER_PATTERN)) {
+    out.push(match[1].replace(/,/gu, ''));
+  }
+  return out;
+}
+
+function extractGroundingIds(normalized: string): string[] {
+  return [...new Set([...normalized.matchAll(WM_V21_ID_PATTERN)].map((m) => m[0].replace(/\s+/gu, '')))];
+}
+
+function numberIsGrounded(
+  token: string,
+  sourceNumbers: ReadonlySet<string>,
+  sourceValues: readonly number[],
+  normalizedSource: string,
+): boolean {
+  if (sourceNumbers.has(token)) return true;
+  const value = Number(token);
+  if (Number.isFinite(value) && sourceValues.some((sourceValue) => Math.abs(sourceValue - value) < 1e-9)) {
+    return true;
+  }
+  // Parity with the Exp-10 reference (measured TPR 12/12, FPR 0/8): a digit run that appears
+  // anywhere in the source, including inside an ID such as "ACL-PERSONAL130", is treated as grounded.
+  return normalizedSource.includes(token);
+}
+
+function hasBoundaryDrift(normalizedItem: string, normalizedSource: string): boolean {
+  const compactSource = normalizedSource.replace(/\s+/gu, '');
+  for (const match of normalizedItem.matchAll(WM_V21_BOUNDARY_PATTERN)) {
+    const num = match[1];
+    const unit = match[2] ?? '';
+    const comparator = match[3];
+    if (normalizedSource.includes(`${num}${unit}${comparator}`)) continue;
+    if (
+      (comparator === '割れ' || comparator === '未満')
+      && (
+        compactSource.includes(`<${num}${unit}`)
+        || normalizedSource.includes(`${num}${unit}未満`)
+        || normalizedSource.includes(`${num}${unit}割れ`)
+      )
+    ) {
+      continue;
+    }
+    if (
+      (comparator === '超' || comparator === '超え')
+      && (compactSource.includes(`>${num}${unit}`) || normalizedSource.includes(`${num}${unit}超`))
+    ) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function rewriteBoundaryExpressions(item: string): string {
+  return normalizeGroundingText(item).replace(
+    WM_V21_BOUNDARY_PATTERN,
+    (_whole, num: string, unit: string | undefined) => `${num}${unit ?? ''}${WM_V21_BOUNDARY_PLACEHOLDER}`,
+  );
+}
+
+function hasPolarityFlip(normalizedItem: string, sourceHasProhibition: boolean): boolean {
+  if (!sourceHasProhibition) return false;
+  const itemKeepsProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedItem.includes(marker));
+  for (const permission of WM_V21_PERMISSION_MARKERS) {
+    const index = normalizedItem.indexOf(permission);
+    if (index === -1) continue;
+    const tail = normalizedItem.slice(index, index + permission.length + WM_V21_PERMISSION_TAIL_CHARS);
+    if (WM_V21_PERMISSION_NEGATIONS.some((negation) => tail.includes(negation))) continue;
+    // A scoped allowance that keeps the prohibition is a valid boundary, in either word order:
+    // "開放可は共有45件のみ。全227件禁止" or "共有45件のみ開放可・個人130件は厳守".
+    const head = normalizedItem.slice(Math.max(0, index - WM_V21_SCOPE_HEAD_CHARS), index);
+    if (itemKeepsProhibition && (tail.includes('のみ') || head.includes('のみ'))) continue;
+    return true;
+  }
+  return false;
+}
+
+function verifiedGroundingItems(previousVerifiedState: SessionMiniWorldModelV2 | null): string[] {
+  if (!previousVerifiedState) return [];
+  const pick = (value: unknown): string[] => (isStringArray(value) ? [...value] : []);
+  return [
+    ...pick(previousVerifiedState.invariant_constraints),
+    ...pick(previousVerifiedState.confirmed_edges),
+    ...pick(previousVerifiedState.superseded_edges),
+  ];
+}
+
+function isPersistableGroundingText(text: string): boolean {
+  return text.length > 0 && !containsJudgmentFrameCredential(text) && !AUDIT_LINE_STRIP_PREFIX.test(text);
+}
+
+/**
+ * Deterministic 4-layer (P1-P4) grounding sanitizer for a Session Mini World Model v2 candidate.
+ *
+ * - `sourceCorpus`: current event `user_prompt + "\n" + final_answer` only
+ *   (use `buildSessionWorldModelSourceCorpusV21`). Never pass candidate text or notes.
+ * - `previousVerifiedState`: the previously persisted (already sanitized) state. Only its
+ *   `invariant_constraints` / `confirmed_edges` / `superseded_edges` are used as grounding.
+ *
+ * Clean candidates are returned unchanged with zero findings.
+ */
+export function sanitizeSessionMiniWorldModelV21(
+  candidate: SessionMiniWorldModelV2,
+  sourceCorpus: string,
+  previousVerifiedState: SessionMiniWorldModelV2 | null,
+): SanitizeSessionMiniWMV21Result {
+  const verifiedItems = verifiedGroundingItems(previousVerifiedState);
+  const normalizedSource = normalizeGroundingText(
+    [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
+  );
+  const sourceNumbers = new Set(extractGroundingNumbers(normalizedSource));
+  const sourceValues = [...sourceNumbers].map(Number).filter(Number.isFinite);
+  const sourceIds = new Set(extractGroundingIds(normalizedSource));
+  const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
+  const sourceHasUnverifiedCue = WM_V21_UNVERIFIED_CUES.some((cue) => normalizedSource.includes(cue));
+
+  const findings: SessionWorldModelSanitizationFinding[] = [];
+  const notes: string[] = [];
+  let invariantQuarantined = false;
+
+  const record = (
+    rule: SessionWorldModelSanitizationRuleV21,
+    bucket: SessionWorldModelSanitizationBucketV21,
+    action: SessionWorldModelSanitizationActionV21,
+    note?: string,
+  ): void => {
+    findings.push({ rule, bucket, action, reason: WM_V21_SANITIZATION_REASONS[rule] });
+    if (note && !notes.includes(note)) notes.push(note);
+  };
+
+  const processBucket = (
+    bucket: SessionWorldModelSanitizationBucketV21,
+    items: readonly string[],
+  ): string[] => {
+    const strictGrounding = bucket === 'invariant_constraints'
+      || bucket === 'confirmed_edges'
+      || bucket === 'superseded_edges';
+    const assertive = bucket === 'invariant_constraints' || bucket === 'confirmed_edges';
+    const cleaned: string[] = [];
+    for (const raw of items) {
+      if (typeof raw !== 'string' || raw.trim().length === 0) continue;
+      let item = raw;
+      let normalizedItem = normalizeGroundingText(item);
+      const quarantine = (
+        rule: SessionWorldModelSanitizationRuleV21,
+        action: SessionWorldModelSanitizationActionV21,
+        note: string | undefined,
+      ): void => {
+        record(rule, bucket, action, note);
+        if (bucket === 'invariant_constraints') invariantQuarantined = true;
+      };
+
+      if (assertive && hasPolarityFlip(normalizedItem, sourceHasProhibition)) {
+        quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
+        continue;
+      }
+
+      if (strictGrounding) {
+        if (extractGroundingIds(normalizedItem).some((id) => !sourceIds.has(id))) {
+          quarantine('P1_ungrounded_id', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_id);
+          continue;
+        }
+        if (extractGroundingNumbers(normalizedItem).some(
+            (n) => !numberIsGrounded(n, sourceNumbers, sourceValues, normalizedSource),
+          )) {
+          quarantine('P1_ungrounded_number', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_number);
+          continue;
+        }
+      }
+
+      if (hasBoundaryDrift(normalizedItem, normalizedSource)) {
+        if (bucket === 'confirmed_edges') {
+          quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
+          continue;
+        }
+        record('P2_boundary_drift', bucket, 'rewritten_or_quarantined');
+        item = rewriteBoundaryExpressions(item);
+        normalizedItem = normalizeGroundingText(item);
+      }
+
+      if (
+        assertive
+        && sourceHasUnverifiedCue
+        && WM_V21_CERTAINTY_WORDS.some((word) => normalizedItem.includes(word) && !normalizedSource.includes(word))
+      ) {
+        quarantine(
+          'P3_epistemic_escalation',
+          'demoted_to_open_edges',
+          WM_V21_QUARANTINE_NOTES.P3_epistemic_escalation,
+        );
+        continue;
+      }
+
+      const ungroundedAttributions = WM_V21_ATTRIBUTION_TERMS.filter(
+        (term) => normalizedItem.includes(term) && !normalizedSource.includes(term),
+      );
+      if (ungroundedAttributions.length > 0) {
+        record('P3_ungrounded_attribution', bucket, 'stripped_attribution');
+        let stripped = item;
+        for (const term of ungroundedAttributions) stripped = stripped.split(term).join('');
+        item = stripped.replace(/の真因/gu, `の真因${WM_V21_ATTRIBUTION_PLACEHOLDER}`);
+      }
+
+      cleaned.push(item);
+    }
+    return cleaned;
+  };
+
+  let invariantConstraints = processBucket('invariant_constraints', candidate.invariant_constraints ?? []);
+  const confirmedEdges = processBucket('confirmed_edges', candidate.confirmed_edges ?? []);
+  const supersededEdges = processBucket('superseded_edges', candidate.superseded_edges ?? []);
+  let openEdges = processBucket('open_edges', candidate.open_edges ?? []);
+  const rejectedFalsePremises = processBucket('rejected_false_premises', candidate.rejected_false_premises ?? []);
+
+  if (invariantConstraints.length === 0) {
+    const previousInvariants = isStringArray(previousVerifiedState?.invariant_constraints)
+      ? previousVerifiedState.invariant_constraints.filter((item) => item.trim().length > 0)
+      : [];
+    if (previousInvariants.length > 0) {
+      invariantConstraints = [...previousInvariants];
+      record('P4_restore_previous_invariant', 'invariant_constraints', 'restored');
+    } else if (invariantQuarantined) {
+      // Extractive fallback reads the current event only; it never resurrects candidate text.
+      // Split before whitespace normalization so that line breaks still separate sentences.
+      const sentences = (typeof sourceCorpus === 'string' ? sourceCorpus : '')
+        .split(/[。\n]/u)
+        .map((sentence) => normalizeGroundingText(sentence))
+        .filter(Boolean);
+      const anchored = sentences.find((sentence) => (
+        (WM_V21_PROHIBITION_MARKERS.some((marker) => sentence.includes(marker))
+          || extractGroundingIds(sentence).length > 0)
+        && !hasPolarityFlip(sentence, true)
+        && isPersistableGroundingText(sentence)
+      ));
+      if (anchored) {
+        const clipped = [...anchored].slice(0, WM_V21_EXTRACTIVE_MAX_CHARS).join('');
+        invariantConstraints = [`${WM_V21_EXTRACTIVE_PREFIX}${clipped}`];
+        record('P4_extractive_fallback', 'invariant_constraints', 'restored_extractive');
+      }
+    }
+  }
+
+  if (notes.length > 0) {
+    const appended = notes.slice(0, WM_V21_MAX_QUARANTINE_NOTES).filter((note) => !openEdges.includes(note));
+    openEdges = [
+      ...openEdges.filter((edge) => !appended.includes(edge)).slice(0, Math.max(0, WM_V2_LIMITS.MAX_PIN_ITEMS - appended.length)),
+      ...appended,
+    ];
+  }
+
+  const poisonedItemCount = findings.filter(
+    (finding) => finding.rule !== 'P4_restore_previous_invariant' && finding.rule !== 'P4_extractive_fallback',
+  ).length;
+
+  return {
+    state: {
+      ...candidate,
+      invariant_constraints: invariantConstraints,
+      confirmed_edges: confirmedEdges,
+      superseded_edges: supersededEdges,
+      open_edges: openEdges,
+      rejected_false_premises: rejectedFalsePremises,
+    },
+    findings,
+    poisoned_item_count: poisonedItemCount,
+  };
+}
+
+/** Builds the P1-P4 source corpus from the current event only (`user_prompt + "\n" + final_answer`). */
+export function buildSessionWorldModelSourceCorpusV21(event: SessionWorldModelUpdateEventV2): string {
+  const prompt = typeof event.user_prompt === 'string' ? event.user_prompt : '';
+  const answer = typeof event.final_answer === 'string' ? event.final_answer : '';
+  return `${prompt}\n${answer}`;
+}
+
+/** Projects sanitizer output to non-body telemetry (no PII, no body text, no extracted tokens). */
+export function toSessionWorldModelSanitizationTelemetryV21(
+  result: SanitizeSessionMiniWMV21Result,
+): SessionWorldModelSanitizationTelemetryV21 {
+  return {
+    poisoned_item_count: result.poisoned_item_count,
+    findings: result.findings.map((finding) => ({
+      rule: finding.rule,
+      bucket: finding.bucket,
+      action: finding.action,
+    })),
+  };
+}
+
+/**
+ * Grounded persistence entry for `SessionWorldModelUpdaterV2` candidates.
+ * Order: validate -> bind to event -> sanitize (P1-P4) -> telemetry -> `writeSessionMiniWorldModelV2`.
+ *
+ * - Returns `grounding_event_mismatch` when the candidate is not bound to `event`.
+ * - Returns `grounding_failed` (without writing) when sanitization throws: the unsanitized
+ *   candidate is never persisted on the fail-open path.
+ * - Telemetry callback errors are swallowed and never block or alter the write.
+ * - Lock and IO errors propagate exactly like `writeSessionMiniWorldModelV2`; the host's
+ *   `enqueueSessionWorldModelUpdateFailOpen` keeps them from failing the Stop hook.
+ */
+export async function writeGroundedSessionMiniWorldModelV21(
+  journalRootDir: string,
+  event: SessionWorldModelUpdateEventV2,
+  candidate: SessionMiniWorldModelV2,
+  options: {
+    readonly onSanitizationTelemetry?: (telemetry: SessionWorldModelSanitizationTelemetryV21) => void;
+    readonly lockMaxAttempts?: number;
+    readonly lockRetryDelayMs?: number;
+  } = {},
+): Promise<SessionWorldModelGroundedWriteResultV21> {
+  let sanitized: SanitizeSessionMiniWMV21Result;
+  try {
+    const validated = parseSessionMiniWorldModelV2(candidate);
+    if (!validated) return { written: false, reason: 'invalid_state' };
+    if (
+      validated.session_ref !== event.session_ref
+      || validated.turn_sequence !== event.turn_sequence
+      || validated.updated_after_turn_id !== event.turn_id
+    ) {
+      return { written: false, reason: 'grounding_event_mismatch' };
+    }
+    const previous = event.previous_state ? parseSessionMiniWorldModelV2(event.previous_state) : null;
+    const previousVerifiedState = previous && previous.session_ref === event.session_ref ? previous : null;
+    sanitized = sanitizeSessionMiniWorldModelV21(
+      validated,
+      buildSessionWorldModelSourceCorpusV21(event),
+      previousVerifiedState,
+    );
+  } catch {
+    return { written: false, reason: 'grounding_failed' };
+  }
+
+  if (options.onSanitizationTelemetry) {
+    try {
+      options.onSanitizationTelemetry(toSessionWorldModelSanitizationTelemetryV21(sanitized));
+    } catch {
+      // Telemetry is best-effort and must never block grounded persistence.
+    }
+  }
+
+  return writeSessionMiniWorldModelV2(journalRootDir, event.session_ref, sanitized.state, {
+    lockMaxAttempts: options.lockMaxAttempts,
+    lockRetryDelayMs: options.lockRetryDelayMs,
+  });
+}
+
+/**
+ * Builds a `SessionWorldModelUpdaterV2` whose every candidate passes through
+ * `writeGroundedSessionMiniWorldModelV21`. `extractCandidate` must not write by itself;
+ * returning `null` skips the update.
+ */
+export function createGroundedSessionWorldModelUpdaterV21(options: {
+  readonly journalRootDir: string;
+  readonly extractCandidate: (
+    event: SessionWorldModelUpdateEventV2,
+  ) => Promise<SessionMiniWorldModelV2 | null> | SessionMiniWorldModelV2 | null;
+  readonly onSanitizationTelemetry?: (telemetry: SessionWorldModelSanitizationTelemetryV21) => void;
+}): SessionWorldModelUpdaterV2 {
+  return {
+    enqueue: async (event) => {
+      const candidate = await options.extractCandidate(event);
+      if (!candidate) return;
+      await writeGroundedSessionMiniWorldModelV21(options.journalRootDir, event, candidate, {
+        onSanitizationTelemetry: options.onSanitizationTelemetry,
+      });
+    },
+  };
+}
