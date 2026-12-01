@@ -32,6 +32,14 @@ import { AUDIT_LINE_STRIP_PREFIX } from './judgment-reasoning-gate-prompt.js';
 export const SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2 =
   'brainbase-session-mini-world-model.v2' as const;
 
+/**
+ * Marker stamped only by `writeGroundedSessionMiniWorldModelV21`. The raw
+ * `writeSessionMiniWorldModelV2` strips it, so a persisted state carries it only when it
+ * passed the v2.1 grounding sanitizer. States without it (including pre-v2.1 files) are
+ * never used as previous verified grounding.
+ */
+export const SESSION_WM_GROUNDING_SANITIZER_VERSION_V21 = 'v2.1' as const;
+
 export const SESSION_WORLD_MODEL_FILENAME = 'session-world-model.json' as const;
 export const SESSION_WORLD_MODEL_LOCK_FILENAME = '.session-world-model.lock' as const;
 export const DEFAULT_SESSION_WORLD_MODEL_UPDATE_TIMEOUT_MS = 1500;
@@ -76,6 +84,8 @@ export interface SessionMiniWorldModelV2 {
   readonly referenced_refutation_ids?: readonly string[];
   /** Optional evaluation/evidence IDs (`eval-*`) surfaced during the session. */
   readonly referenced_eval_ids?: readonly string[];
+  /** Present only when persisted through the v2.1 grounded writer. */
+  readonly grounding_sanitizer_version?: typeof SESSION_WM_GROUNDING_SANITIZER_VERSION_V21;
 }
 
 export interface SessionWorldModelUpdateEventV2 {
@@ -217,6 +227,12 @@ export function parseSessionMiniWorldModelV2(value: unknown): SessionMiniWorldMo
   if (value.referenced_eval_ids !== undefined && !isStringArray(value.referenced_eval_ids)) {
     return null;
   }
+  if (
+    value.grounding_sanitizer_version !== undefined
+    && value.grounding_sanitizer_version !== SESSION_WM_GROUNDING_SANITIZER_VERSION_V21
+  ) {
+    return null;
+  }
 
   return {
     schema_version: SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2,
@@ -236,6 +252,9 @@ export function parseSessionMiniWorldModelV2(value: unknown): SessionMiniWorldMo
       : {}),
     ...(value.referenced_eval_ids !== undefined
       ? { referenced_eval_ids: [...value.referenced_eval_ids] }
+      : {}),
+    ...(value.grounding_sanitizer_version !== undefined
+      ? { grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21 }
       : {}),
   };
 }
@@ -332,10 +351,24 @@ export async function writeSessionMiniWorldModelV2(
     readonly lockRetryDelayMs?: number;
   } = {},
 ): Promise<SessionWorldModelWriteResult> {
-  const validated = parseSessionMiniWorldModelV2(incoming);
-  if (!validated) {
+  const parsed = parseSessionMiniWorldModelV2(incoming);
+  if (!parsed) {
     return { written: false, reason: 'invalid_state' };
   }
+  // Only the grounded writer may stamp the v2.1 marker.
+  const { grounding_sanitizer_version: _ungroundedMarker, ...validated } = parsed;
+  return persistValidatedSessionMiniWorldModel(journalRootDir, sessionRef, validated, options);
+}
+
+async function persistValidatedSessionMiniWorldModel(
+  journalRootDir: string,
+  sessionRef: string,
+  validated: SessionMiniWorldModelV2,
+  options: {
+    readonly lockMaxAttempts?: number;
+    readonly lockRetryDelayMs?: number;
+  },
+): Promise<SessionWorldModelWriteResult> {
   if (!isSafeSessionRef(sessionRef) || validated.session_ref !== sessionRef) {
     return { written: false, reason: 'session_ref_mismatch' };
   }
@@ -726,18 +759,33 @@ const WM_V21_FULLWIDTH_MAP: Readonly<Record<string, string>> = {
   '（': '(', '）': ')', '＜': '<', '＞': '>', '＝': '=', '＋': '+', '－': '-',
 };
 
-const WM_V21_NUMBER_UNITS = '%|pt|倍|件\\/h|件|社|名|体|秒|s|分|時間|h|日間|日|週間|週|ヶ月|GB|MB|KB|文字|項目|本|回';
-const WM_V21_BOUNDARY_UNITS = '%|pt|GB|MB|KB|件\\/h|件|秒|s|分|文字|日|時間|h|倍|項目|本|回';
-const WM_V21_NUMBER_PATTERN = new RegExp(
-  `(?<![A-Za-z0-9_.])(\\d+(?:,\\d{3})*(?:\\.\\d+)?)(?:\\s*(?:${WM_V21_NUMBER_UNITS}))?`,
-  'gu',
-);
+// Units are listed longest-first so that "件/h" wins over "件" and "日間" over "日".
+const WM_V21_UNITS = ['件/h', '日間', '週間', 'ヶ月', '時間', '文字', '項目', 'pt', 'GB', 'MB', 'KB',
+  '%', '倍', '件', '社', '名', '体', '秒', '分', '日', '週', '本', '回', 's', 'h'] as const;
+/** Only spelling variants of the same unit are equivalent. */
+const WM_V21_UNIT_ALIASES: Readonly<Record<string, string>> = { 時間: 'h', 秒: 's', 日間: '日', 週間: '週' };
+const WM_V21_UNIT_ALTERNATION = WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|');
+const WM_V21_NUMBER_SOURCE = String.raw`\d+(?:,\d{3})*(?:\.\d+)?`;
+const WM_V21_NUMBER_PATTERN = new RegExp(String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_SOURCE})`, 'gu');
 const WM_V21_ID_PATTERN =
   /(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)-[A-Z0-9-]+|WM-?\d{3}|wm_\d{3}|(?:jmo|ref|eval)_[A-Za-z0-9-]+)/gu;
-const WM_V21_BOUNDARY_PATTERN = new RegExp(
-  `(?<![\\d.])(\\d+(?:\\.\\d+)?)\\s*(${WM_V21_BOUNDARY_UNITS})?\\s*(割れ|未満|以下|超え|超|以上)`,
+/** `<number><unit?><word comparator>`, e.g. `95%割れ`, `4GB以上`, `66文字超え`. */
+const WM_V21_BOUNDARY_SUFFIX_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?\s*(割れ|未満|以下|超え|超|以上)`,
   'gu',
 );
+/** `<symbol comparator><number><unit?>`, e.g. `< 95%`, `>= 4GB`. */
+const WM_V21_BOUNDARY_PREFIX_PATTERN = new RegExp(
+  String.raw`(<=|>=|≦|≧|≤|≥|<|>)\s*(${WM_V21_NUMBER_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?`,
+  'gu',
+);
+/** Strict and inclusive comparators are never equivalent to each other. */
+const WM_V21_COMPARATOR_CLASS: Readonly<Record<string, 'lt' | 'le' | 'gt' | 'ge'>> = {
+  割れ: 'lt', 未満: 'lt', '<': 'lt',
+  以下: 'le', '<=': 'le', '≦': 'le', '≤': 'le',
+  超: 'gt', 超え: 'gt', '>': 'gt',
+  以上: 'ge', '>=': 'ge', '≧': 'ge', '≥': 'ge',
+};
 
 const WM_V21_CERTAINTY_WORDS = [
   '確認済', '確認済み', '確定済', '確定済み', '真因確定', '判明済', '判明済み',
@@ -770,67 +818,81 @@ function normalizeGroundingText(text: string): string {
     .trim();
 }
 
+/** Canonical numeric token: comma separators and trailing zeros are formatting only (`1,000` = `1000`, `80.0` = `80`). */
+function canonicalNumber(raw: string): string {
+  const value = Number(raw.replace(/,/gu, ''));
+  return Number.isFinite(value) ? String(value) : raw;
+}
+
+function canonicalUnit(raw: string | undefined): string {
+  if (!raw) return '';
+  return WM_V21_UNIT_ALIASES[raw] ?? raw;
+}
+
+/** Structural IDs are compared as whole IDs by P1, so digits inside them never count as numbers. */
+function withoutStructuralIds(normalized: string): string {
+  return normalized.replace(WM_V21_ID_PATTERN, ' ');
+}
+
 function extractGroundingNumbers(normalized: string): string[] {
-  const out: string[] = [];
-  for (const match of normalized.matchAll(WM_V21_NUMBER_PATTERN)) {
-    out.push(match[1].replace(/,/gu, ''));
-  }
-  return out;
+  return [...withoutStructuralIds(normalized).matchAll(WM_V21_NUMBER_PATTERN)].map((m) => canonicalNumber(m[1]));
 }
 
 function extractGroundingIds(normalized: string): string[] {
   return [...new Set([...normalized.matchAll(WM_V21_ID_PATTERN)].map((m) => m[0].replace(/\s+/gu, '')))];
 }
 
-function numberIsGrounded(
-  token: string,
-  sourceNumbers: ReadonlySet<string>,
-  sourceValues: readonly number[],
-  normalizedSource: string,
-): boolean {
-  if (sourceNumbers.has(token)) return true;
-  const value = Number(token);
-  if (Number.isFinite(value) && sourceValues.some((sourceValue) => Math.abs(sourceValue - value) < 1e-9)) {
-    return true;
-  }
-  // Parity with the Exp-10 reference (measured TPR 12/12, FPR 0/8): a digit run that appears
-  // anywhere in the source, including inside an ID such as "ACL-PERSONAL130", is treated as grounded.
-  return normalizedSource.includes(token);
+interface BoundarySpan {
+  readonly start: number;
+  readonly end: number;
+  readonly key: string;
+  readonly number: string;
+  readonly unit: string;
 }
 
-function hasBoundaryDrift(normalizedItem: string, normalizedSource: string): boolean {
-  const compactSource = normalizedSource.replace(/\s+/gu, '');
-  for (const match of normalizedItem.matchAll(WM_V21_BOUNDARY_PATTERN)) {
-    const num = match[1];
-    const unit = match[2] ?? '';
-    const comparator = match[3];
-    if (normalizedSource.includes(`${num}${unit}${comparator}`)) continue;
-    if (
-      (comparator === '割れ' || comparator === '未満')
-      && (
-        compactSource.includes(`<${num}${unit}`)
-        || normalizedSource.includes(`${num}${unit}未満`)
-        || normalizedSource.includes(`${num}${unit}割れ`)
-      )
-    ) {
-      continue;
-    }
-    if (
-      (comparator === '超' || comparator === '超え')
-      && (compactSource.includes(`>${num}${unit}`) || normalizedSource.includes(`${num}${unit}超`))
-    ) {
-      continue;
-    }
-    return true;
+/** Boundary expressions as `(number, unit, comparator class)` tokens with their spans. */
+function extractBoundarySpans(normalized: string): BoundarySpan[] {
+  const text = withoutStructuralIds(normalized);
+  const spans: BoundarySpan[] = [];
+  for (const m of text.matchAll(WM_V21_BOUNDARY_SUFFIX_PATTERN)) {
+    const number = canonicalNumber(m[1]);
+    const unit = canonicalUnit(m[2]);
+    spans.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      key: `${number}|${unit}|${WM_V21_COMPARATOR_CLASS[m[3]]}`,
+      number: m[1],
+      unit: m[2] ?? '',
+    });
   }
-  return false;
+  for (const m of text.matchAll(WM_V21_BOUNDARY_PREFIX_PATTERN)) {
+    const number = canonicalNumber(m[2]);
+    const unit = canonicalUnit(m[3]);
+    spans.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      key: `${number}|${unit}|${WM_V21_COMPARATOR_CLASS[m[1]]}`,
+      number: m[2],
+      unit: m[3] ?? '',
+    });
+  }
+  return spans.sort((left, right) => left.start - right.start);
 }
 
-function rewriteBoundaryExpressions(item: string): string {
-  return normalizeGroundingText(item).replace(
-    WM_V21_BOUNDARY_PATTERN,
-    (_whole, num: string, unit: string | undefined) => `${num}${unit ?? ''}${WM_V21_BOUNDARY_PLACEHOLDER}`,
-  );
+function driftedBoundarySpans(normalizedItem: string, sourceBoundaryKeys: ReadonlySet<string>): BoundarySpan[] {
+  return extractBoundarySpans(normalizedItem).filter((span) => !sourceBoundaryKeys.has(span.key));
+}
+
+/** Replaces only the drifted boundary expressions; grounded ones keep their original comparator. */
+function rewriteDriftedBoundaries(normalizedItem: string, drifted: readonly BoundarySpan[]): string {
+  let out = '';
+  let cursor = 0;
+  for (const span of drifted) {
+    if (span.start < cursor) continue;
+    out += `${normalizedItem.slice(cursor, span.start)}${span.number}${span.unit}${WM_V21_BOUNDARY_PLACEHOLDER}`;
+    cursor = span.end;
+  }
+  return `${out}${normalizedItem.slice(cursor)}`;
 }
 
 function hasPolarityFlip(normalizedItem: string, sourceHasProhibition: boolean): boolean {
@@ -884,7 +946,7 @@ export function sanitizeSessionMiniWorldModelV21(
     [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
   );
   const sourceNumbers = new Set(extractGroundingNumbers(normalizedSource));
-  const sourceValues = [...sourceNumbers].map(Number).filter(Number.isFinite);
+  const sourceBoundaryKeys = new Set(extractBoundarySpans(normalizedSource).map((span) => span.key));
   const sourceIds = new Set(extractGroundingIds(normalizedSource));
   const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
   const sourceHasUnverifiedCue = WM_V21_UNVERIFIED_CUES.some((cue) => normalizedSource.includes(cue));
@@ -935,21 +997,20 @@ export function sanitizeSessionMiniWorldModelV21(
           quarantine('P1_ungrounded_id', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_id);
           continue;
         }
-        if (extractGroundingNumbers(normalizedItem).some(
-            (n) => !numberIsGrounded(n, sourceNumbers, sourceValues, normalizedSource),
-          )) {
+        if (extractGroundingNumbers(normalizedItem).some((n) => !sourceNumbers.has(n))) {
           quarantine('P1_ungrounded_number', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_number);
           continue;
         }
       }
 
-      if (hasBoundaryDrift(normalizedItem, normalizedSource)) {
+      const drifted = driftedBoundarySpans(normalizedItem, sourceBoundaryKeys);
+      if (drifted.length > 0) {
         if (bucket === 'confirmed_edges') {
           quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
           continue;
         }
         record('P2_boundary_drift', bucket, 'rewritten_or_quarantined');
-        item = rewriteBoundaryExpressions(item);
+        item = rewriteDriftedBoundaries(normalizedItem, drifted);
         normalizedItem = normalizeGroundingText(item);
       }
 
@@ -1094,10 +1155,17 @@ export async function writeGroundedSessionMiniWorldModelV21(
     ) {
       return { written: false, reason: 'grounding_event_mismatch' };
     }
+    // Only a previous state persisted by this grounded writer counts as verified grounding.
+    // Pre-v2.1 or raw-written states are ignored, so they neither ground numbers nor restore invariants.
     const previous = event.previous_state ? parseSessionMiniWorldModelV2(event.previous_state) : null;
-    const previousVerifiedState = previous && previous.session_ref === event.session_ref ? previous : null;
+    const previousVerifiedState = previous
+      && previous.session_ref === event.session_ref
+      && previous.grounding_sanitizer_version === SESSION_WM_GROUNDING_SANITIZER_VERSION_V21
+      ? previous
+      : null;
+    const { grounding_sanitizer_version: _candidateMarker, ...unmarked } = validated;
     sanitized = sanitizeSessionMiniWorldModelV21(
-      validated,
+      unmarked,
       buildSessionWorldModelSourceCorpusV21(event),
       previousVerifiedState,
     );
@@ -1113,7 +1181,15 @@ export async function writeGroundedSessionMiniWorldModelV21(
     }
   }
 
-  return writeSessionMiniWorldModelV2(journalRootDir, event.session_ref, sanitized.state, {
+  const grounded = parseSessionMiniWorldModelV2({
+    ...sanitized.state,
+    grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
+  });
+  if (!grounded) return { written: false, reason: 'invalid_state' };
+  if (!isSafeSessionRef(event.session_ref) || grounded.session_ref !== event.session_ref) {
+    return { written: false, reason: 'session_ref_mismatch' };
+  }
+  return persistValidatedSessionMiniWorldModel(journalRootDir, event.session_ref, grounded, {
     lockMaxAttempts: options.lockMaxAttempts,
     lockRetryDelayMs: options.lockRetryDelayMs,
   });
