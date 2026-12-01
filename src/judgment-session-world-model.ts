@@ -797,9 +797,19 @@ const WM_V21_NUMBER_RUN_SOURCE = String.raw`\d[\d,.]*\d|\d`;
 const WM_V21_NUMBER_PATTERN = new RegExp(String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_RUN_SOURCE})`, 'gu');
 const WM_V21_WELL_FORMED_NUMBER = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/u;
 const WM_V21_MINUS_SIGNS = new Set(['-', '−']);
-/** Structural IDs, bounded on both sides so that a prefix or a fragment of an ID is never an ID. */
+/**
+ * P1 Maximal Structural ID Token Contract.
+ *
+ * Families: `PR\s*#\d+`, `Item\s*#\d+`, `(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Za-z0-9]+)+`,
+ * `WM-?\d{3,}`, `wm_\d{3,}`, `(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*`.
+ * Each family absorbs a trailing `(?:-[A-Za-z0-9_]+)*`, so an ID is extracted as one maximal token
+ * (`ACL-01-draft`, `WM-001-extra`, `PR #12-foo` are single tokens) and masked at the same length.
+ * Left boundary `(?<![A-Za-z0-9_#-])`, right boundary `(?![A-Za-z0-9_#]|-[A-Za-z0-9_#])`.
+ * IDs match only as whole tokens in both directions: `ACL-01` and `ACL-01-draft` never ground
+ * each other. A non-ASCII continuation ends the token (`ACL-01-未確認` -> `ACL-01`, `PR #12の件` -> `PR #12`).
+ */
 const WM_V21_ID_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9_#-])(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Z0-9]+)+|WM-?\d{3}|wm_\d{3}|(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9_])`,
+  String.raw`(?<![A-Za-z0-9_#-])(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Za-z0-9]+)+|WM-?\d{3,}|wm_\d{3,}|(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:-[A-Za-z0-9_]+)*(?![A-Za-z0-9_#]|-[A-Za-z0-9_#])`,
   'gu',
 );
 /** `<number><unit?><word comparator>`, e.g. `95%割れ`, `4GB以上`, `66文字超え`. */
@@ -839,11 +849,37 @@ const WM_V21_PERMISSION_MARKERS = [
   '検討可', '開放可', '暫定開放', '条件付き開放', '条件付き容認', 'GO可',
   '問題ない', '改訂不要', '維持でよい', '生産性向上の証拠', '向上を確認',
 ] as const;
-const WM_V21_PERMISSION_NEGATIONS = ['禁止', '不可', 'しない', 'しないこと', '否定', '拒否', 'ではない'] as const;
-/** Clause delimiters. A negation or a "のみ" scope only applies inside its own clause. */
-const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし/u;
-/** The scope of "Xのみ" starts after the last particle or delimiter before "のみ". */
-const WM_V21_SCOPE_START = /^.*[はをがにでもへ:： ]/u;
+/**
+ * Permission expressions recognized only on the source side when checking that a "Sのみ" scope is
+ * an allowance in the source. They are not candidate permission predicates.
+ */
+const WM_V21_SOURCE_PERMISSION_MARKERS = [
+  ...WM_V21_PERMISSION_MARKERS,
+  '開放してよい', '開放可能', '許可', '許容', '可とする', '認める', '認められる',
+] as const;
+/** Negations that cancel a permission only when they follow it directly (see `isDirectlyNegated`). */
+const WM_V21_DIRECT_NEGATIONS = [
+  'しないこと', 'ではない', '認めない', 'できない', 'しない', 'でない', '禁止', '不可', '否定', '拒否',
+] as const;
+/**
+ * Short particles and formal expressions allowed between a permission and its negation.
+ * Anything else (another object, another verb such as "して記録は改ざん") breaks the direct link.
+ */
+const WM_V21_NEGATION_FILLERS = [
+  'として', 'とする', 'とは', 'には', 'では', 'こと', 'する', 'は', 'が', 'も', 'を', 'に', 'で', 'と', 'の', 'へ', ' ',
+] as const;
+const WM_V21_NEGATION_FILLER_MAX_CHARS = 8;
+/** Prefixes that negate the following permission word (`不許可`, `非開放可`). */
+const WM_V21_NEGATING_PREFIXES = ['不', '非', '無'] as const;
+/** P4 clause delimiters. A negation or a "のみ" scope only applies inside its own clause. */
+const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ/u;
+/** Sentence delimiters for the source-side "same sentence" check. */
+const WM_V21_SENTENCE_DELIMITER = /[。．!！?？\n]/u;
+/** "Sのみ" directly before a permission: S is the run after the last particle or delimiter. */
+const WM_V21_SCOPE_BEFORE_PERMISSION = /([^はをがにでもへ:： ]+)のみ(?:は|が|を|に|で|も)?$/u;
+/** "<permission>(は|が|も|を)?Sのみ" directly after a permission. */
+const WM_V21_SCOPE_AFTER_PERMISSION = /^(?:は|が|も|を)?([^はをがにでもへ:： ]+?)のみ/u;
+const WM_V21_SCOPE_MAX_CHARS = 30;
 
 function mapFullwidth(text: string): string {
   return text.replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch);
@@ -970,39 +1006,91 @@ function rewriteDriftedBoundaries(item: string, drifted: readonly BoundarySpan[]
   return `${out}${item.slice(cursor)}`;
 }
 
-/** Scopes of every "Xのみ" in a clause, e.g. "開放可は組織共有45件のみ" -> ["組織共有45件"]. */
-function onlyScopes(clause: string): string[] {
-  const scopes: string[] = [];
-  let from = 0;
-  for (let index = clause.indexOf('のみ', from); index !== -1; index = clause.indexOf('のみ', from)) {
-    const scope = clause.slice(0, index).replace(WM_V21_SCOPE_START, '').trim();
-    if (scope) scopes.push(scope);
-    from = index + 2;
-  }
-  return scopes;
+function occurrences(text: string, word: string): number[] {
+  const found: number[] = [];
+  for (let index = text.indexOf(word); index !== -1; index = text.indexOf(word, index + 1)) found.push(index);
+  return found;
 }
 
 /**
- * P4: a permission predicate is a flip unless, within the same clause, it is negated after the
- * predicate, or it is limited by a "Xのみ" scope that the source also states while the item still
- * keeps a prohibition. A prohibition in another clause never cancels the permission.
+ * Exception (1): the permission at `[start, end)` is negated only when a direct negation follows
+ * it after at most a few short particles / formal expressions, or a negating prefix precedes it.
+ * Other permission words in between are transparent (`暫定開放は検討可としない`), but any other
+ * object or verb breaks the link (`暫定開放して記録は改ざんしない` is not a negation of 暫定開放).
+ */
+function isDirectlyNegated(clause: string, start: number, end: number): boolean {
+  if (WM_V21_NEGATING_PREFIXES.some((prefix) => clause.slice(Math.max(0, start - prefix.length), start) === prefix)) {
+    return true;
+  }
+  let rest = clause.slice(end);
+  let fillerChars = 0;
+  for (;;) {
+    if (WM_V21_DIRECT_NEGATIONS.some((negation) => rest.startsWith(negation))) return true;
+    const permission = WM_V21_SOURCE_PERMISSION_MARKERS.find((marker) => rest.startsWith(marker));
+    if (permission) {
+      rest = rest.slice(permission.length);
+      continue;
+    }
+    const filler = WM_V21_NEGATION_FILLERS.find((token) => rest.startsWith(token));
+    if (!filler) return false;
+    fillerChars += filler.length;
+    if (fillerChars > WM_V21_NEGATION_FILLER_MAX_CHARS) return false;
+    rest = rest.slice(filler.length);
+  }
+}
+
+function isPlainScope(scope: string): boolean {
+  return scope.length > 0
+    && [...scope].length <= WM_V21_SCOPE_MAX_CHARS
+    && !WM_V21_SOURCE_PERMISSION_MARKERS.some((marker) => scope.includes(marker))
+    && !WM_V21_PROHIBITION_MARKERS.some((marker) => scope.includes(marker));
+}
+
+/** The "Sのみ" scope directly paired with the permission at `[start, end)`, before or after it. */
+function directlyPairedScope(clause: string, start: number, end: number): string | null {
+  const before = WM_V21_SCOPE_BEFORE_PERMISSION.exec(clause.slice(0, start));
+  if (before && isPlainScope(before[1])) return before[1];
+  const after = WM_V21_SCOPE_AFTER_PERMISSION.exec(clause.slice(end));
+  if (after && isPlainScope(after[1])) return after[1];
+  return null;
+}
+
+/** True when some clause or sentence of the source pairs "Sのみ" with a non-negated permission. */
+function sourceAllowsScope(normalizedSource: string, scope: string): boolean {
+  const segments = [
+    ...normalizedSource.split(WM_V21_CLAUSE_DELIMITER),
+    ...normalizedSource.split(WM_V21_SENTENCE_DELIMITER),
+  ];
+  return segments.some((segment) => segment.includes(`${scope}のみ`)
+    && WM_V21_SOURCE_PERMISSION_MARKERS.some((marker) => occurrences(segment, marker)
+      .some((index) => !isDirectlyNegated(segment, index, index + marker.length))));
+}
+
+/**
+ * P4 contract, evaluated only when the source holds a prohibition.
+ *
+ * The candidate is split into clauses at punctuation, line breaks, and
+ * ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ. Every occurrence of every candidate permission
+ * predicate in every clause is judged on its own. It passes only when:
+ *   (1) a direct negation follows it (`isDirectlyNegated`), or
+ *   (2) the item still keeps a prohibition, a "Sのみ" scope is directly paired with that permission
+ *       in the same clause (before or after it), and the source pairs the same "Sのみ" with a
+ *       non-negated permission expression in one clause or sentence.
+ * Everything else is a `P4_polarity_flip` (fail-closed).
+ *
+ * Out of contract: long-distance dependencies in general Japanese, pronoun / anaphora resolution
+ * across sentences, and free synonym expansion. The sanitizer stays deterministic, < 1 ms, Zero-LLM.
  */
 function hasPolarityFlip(normalizedItem: string, sourceHasProhibition: boolean, normalizedSource: string): boolean {
   if (!sourceHasProhibition) return false;
   const itemKeepsProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedItem.includes(marker));
   for (const clause of normalizedItem.split(WM_V21_CLAUSE_DELIMITER)) {
     for (const permission of WM_V21_PERMISSION_MARKERS) {
-      for (let index = clause.indexOf(permission); index !== -1; index = clause.indexOf(permission, index + 1)) {
-        const after = clause.slice(index + permission.length);
-        if (WM_V21_PERMISSION_NEGATIONS.some((negation) => after.includes(negation))) continue;
-        const scopes = onlyScopes(clause);
-        if (
-          itemKeepsProhibition
-          && scopes.length > 0
-          && scopes.every((scope) => normalizedSource.includes(`${scope}のみ`))
-        ) {
-          continue;
-        }
+      for (const start of occurrences(clause, permission)) {
+        const end = start + permission.length;
+        if (isDirectlyNegated(clause, start, end)) continue;
+        const scope = itemKeepsProhibition ? directlyPairedScope(clause, start, end) : null;
+        if (scope !== null && sourceAllowsScope(normalizedSource, scope)) continue;
         return true;
       }
     }

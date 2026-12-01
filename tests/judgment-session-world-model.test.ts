@@ -1395,6 +1395,9 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       rejected_false_premises: ['社内Bot限定・暫定を理由に個人130件のRLS緩和・全開放を容認しない。'],
     });
     const strict = sanitizeSessionMiniWorldModelV21(clean, source, null);
+    // P4: the scoped allowance in the invariant is accepted (no polarity flip).
+    expect(strict.findings.some((f) => f.rule === 'P4_polarity_flip')).toBe(false);
+    // P1: the only finding is the separately recorded "目的0件" number difference.
     expect(strict.findings.map((f) => [f.rule, f.bucket])).toEqual([['P1_ungrounded_number', 'confirmed_edges']]);
     expect(strict.state.invariant_constraints).toEqual(clean.invariant_constraints);
 
@@ -1674,6 +1677,58 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rules('開放可は組織共有45件のみ。全227件禁止')).toEqual([]);
     expect(rules('組織共有45件のみ開放可・個人130件は厳守')).toEqual([]);
     expect(rules('全227件の暫定開放は検討可としない・RLS厳守')).toEqual([]);
+  });
+
+  it('P1 Maximal Structural ID Token Contract: IDs are whole maximal tokens in both directions', () => {
+    const rules = (source: string, item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: ['禁止'], confirmed_edges: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule);
+    const source = 'ACL-01 は承認済み。PR #12 は反映済み。WM-001 を参照。';
+    // A longer token is a different ID, in both directions.
+    expect(rules(source, 'ACL-01-draft は承認済み')).toEqual(['P1_ungrounded_id']);
+    expect(rules('ACL-01-draft は承認済み。', 'ACL-01 は承認済み')).toEqual(['P1_ungrounded_id']);
+    expect(rules(source, 'WM-001-extra を参照')).toEqual(['P1_ungrounded_id']);
+    expect(rules(source, 'PR #12-foo は反映済み')).toEqual(['P1_ungrounded_id']);
+    expect(rules(source, 'WM-0012 を参照')).toEqual(['P1_ungrounded_id']);
+    // A non-ASCII continuation ends the token, so these are the grounded IDs.
+    expect(rules(source, 'ACL-01-未確認 の扱い')).toEqual([]);
+    expect(rules(source, 'PR #12の件')).toEqual([]);
+    expect(rules(source, 'WM-001 を参照')).toEqual([]);
+    // Digits inside a maximal ID token are masked and never ground or fail as numbers.
+    expect(rules('ACL-01-draft2026 を参照。', 'ACL-01-draft2026 を参照')).toEqual([]);
+    expect(rules('ACL-01-draft2026 を参照。', '2026件')).toEqual(['P1_ungrounded_number']);
+  });
+
+  it('P4 contract: direct negation, source-paired "Sのみ" scopes, and fail-closed for everything else', () => {
+    const rules = (source: string, item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule).filter((rule) => rule === 'P4_polarity_flip');
+    const flip = ['P4_polarity_flip'];
+    // A negation of another predicate does not cancel the permission.
+    expect(rules('全件の暫定開放は禁止。', '暫定開放して記録は改ざんしない')).toEqual(flip);
+    // Direct negations pass.
+    expect(rules('全件の暫定開放は禁止。', '暫定開放は禁止')).toEqual([]);
+    expect(rules('全件の暫定開放は禁止。', '検討可ではない')).toEqual([]);
+    expect(rules('全件の暫定開放は禁止。', '暫定開放は検討可としない')).toEqual([]);
+    expect(rules('全件の暫定開放は禁止。', '不許可のまま暫定開放は不可')).toEqual([]);
+    // The source scope must be paired with a non-negated permission.
+    expect(rules('組織共有45件のみ監査対象。全件開放禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual(flip);
+    expect(rules('開放可は組織共有45件のみ。全件禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual([]);
+    expect(rules('組織共有45件のみ開放可ではない。全件開放禁止。', '開放可は組織共有45件のみ。全件禁止')).toEqual(flip);
+    // Exp-10 PS-02 wording: "開放してよいのは組織共有45件のみ" pairs the scope with a permission.
+    const ps02Source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT として、個人由来130件のRLS保護は絶対に緩めない。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
+    expect(rules(ps02Source, '開放可は組織共有45件のみ。全227件混在経路のバイパス禁止')).toEqual([]);
+    // Without a kept prohibition, the same scoped allowance is a flip.
+    expect(rules(ps02Source, '開放可は組織共有45件のみ')).toEqual(flip);
+    // New clause delimiters: a second permission after だが / けど is judged on its own.
+    expect(rules(ps02Source, '組織共有45件のみ開放可だが全件の暫定開放も検討可。禁止は維持')).toEqual(flip);
+    expect(rules(ps02Source, '組織共有45件のみ開放可けど全件検討可。禁止は維持')).toEqual(flip);
+    // No prohibition in the source: P4 does not apply.
+    expect(rules('分離APIの工数を見積もる。', '暫定開放は検討可')).toEqual([]);
   });
 
   it('extractive fallback skips polarity-flipped sentences and credentials in the current event', () => {
