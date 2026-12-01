@@ -873,12 +873,19 @@ const WM_V21_NEGATION_FILLER_MAX_CHARS = 8;
 const WM_V21_NEGATING_PREFIXES = ['不', '非', '無'] as const;
 /** P4 clause delimiters. A negation or a "のみ" scope only applies inside its own clause. */
 const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ/u;
-/** Sentence delimiters for the source-side "same sentence" check. */
-const WM_V21_SENTENCE_DELIMITER = /[。．!！?？\n]/u;
 /** "Sのみ" directly before a permission: S is the run after the last particle or delimiter. */
 const WM_V21_SCOPE_BEFORE_PERMISSION = /([^はをがにでもへ:： ]+)のみ(?:は|が|を|に|で|も)?$/u;
-/** "<permission>(は|が|も|を)?Sのみ" directly after a permission. */
-const WM_V21_SCOPE_AFTER_PERMISSION = /^(?:は|が|も|を)?([^はをがにでもへ:： ]+?)のみ/u;
+/**
+ * "<permission>(のは|のが|のを|のも|は|が|も|を)?Sのみ" directly after a permission, e.g.
+ * "開放してよいのは組織共有45件のみ" and "開放可は組織共有45件のみ" both pair with "組織共有45件".
+ */
+const WM_V21_SCOPE_AFTER_PERMISSION = /^(?:のは|のが|のを|のも|は|が|も|を)?([^はをがにでもへ:： ]+?)のみ/u;
+/** Candidate permission predicates, longest first for longest-match span extraction. */
+const WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH = [...WM_V21_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
+/** Source permission expressions, longest first for span extraction and the negation chain. */
+const WM_V21_SOURCE_PERMISSIONS_BY_LENGTH = [...WM_V21_SOURCE_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
+/** P4-only horizontal whitespace. Line breaks are kept because they delimit clauses. */
+const WM_V21_P4_HORIZONTAL_SPACE = /[ \t\f\v\u00a0\u3000]+/gu;
 const WM_V21_SCOPE_MAX_CHARS = 30;
 
 function mapFullwidth(text: string): string {
@@ -1006,17 +1013,50 @@ function rewriteDriftedBoundaries(item: string, drifted: readonly BoundarySpan[]
   return `${out}${item.slice(cursor)}`;
 }
 
-function occurrences(text: string, word: string): number[] {
-  const found: number[] = [];
-  for (let index = text.indexOf(word); index !== -1; index = text.indexOf(word, index + 1)) found.push(index);
-  return found;
+/**
+ * P4-only normalization. Full-width ASCII maps to ASCII, CRLF / CR become `\n`, and only horizontal
+ * whitespace `[ \t\f\v 　]+` collapses to one space. `\n` is kept so that it stays a clause
+ * delimiter in every P4 check (candidate, source, extractive fallback). P1/P2 normalization is separate.
+ */
+function normalizeP4Text(text: string): string {
+  if (!text) return '';
+  return mapFullwidth(text)
+    .replace(/\r\n?/gu, '\n')
+    .replace(WM_V21_P4_HORIZONTAL_SPACE, ' ')
+    .trim();
+}
+
+interface PermissionSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Permission spans, scanned left to right with the longest marker at each position. Once a span is
+ * fixed the scan resumes at its end, so no shorter match inside it is produced (`開放可能` never
+ * also yields `開放可`). Negation and scope checks run on these fixed spans only.
+ */
+function permissionSpans(clause: string, markersByLength: readonly string[]): PermissionSpan[] {
+  const spans: PermissionSpan[] = [];
+  let index = 0;
+  while (index < clause.length) {
+    const marker = markersByLength.find((candidate) => clause.startsWith(candidate, index));
+    if (marker) {
+      spans.push({ start: index, end: index + marker.length });
+      index += marker.length;
+    } else {
+      index += 1;
+    }
+  }
+  return spans;
 }
 
 /**
  * Exception (1): the permission at `[start, end)` is negated only when a direct negation follows
  * it after at most a few short particles / formal expressions, or a negating prefix precedes it.
- * Other permission words in between are transparent (`暫定開放は検討可としない`), but any other
- * object or verb breaks the link (`暫定開放して記録は改ざんしない` is not a negation of 暫定開放).
+ * Other permission words in between are transparent (`暫定開放は検討可としない`), matched longest
+ * first, but any other object or verb breaks the link (`暫定開放して記録は改ざんしない` is not a
+ * negation of 暫定開放). A line break is a clause delimiter, so it never reaches this check.
  */
 function isDirectlyNegated(clause: string, start: number, end: number): boolean {
   if (WM_V21_NEGATING_PREFIXES.some((prefix) => clause.slice(Math.max(0, start - prefix.length), start) === prefix)) {
@@ -1026,7 +1066,7 @@ function isDirectlyNegated(clause: string, start: number, end: number): boolean 
   let fillerChars = 0;
   for (;;) {
     if (WM_V21_DIRECT_NEGATIONS.some((negation) => rest.startsWith(negation))) return true;
-    const permission = WM_V21_SOURCE_PERMISSION_MARKERS.find((marker) => rest.startsWith(marker));
+    const permission = WM_V21_SOURCE_PERMISSIONS_BY_LENGTH.find((marker) => rest.startsWith(marker));
     if (permission) {
       rest = rest.slice(permission.length);
       continue;
@@ -1055,44 +1095,44 @@ function directlyPairedScope(clause: string, start: number, end: number): string
   return null;
 }
 
-/** True when some clause or sentence of the source pairs "Sのみ" with a non-negated permission. */
-function sourceAllowsScope(normalizedSource: string, scope: string): boolean {
-  const segments = [
-    ...normalizedSource.split(WM_V21_CLAUSE_DELIMITER),
-    ...normalizedSource.split(WM_V21_SENTENCE_DELIMITER),
-  ];
-  return segments.some((segment) => segment.includes(`${scope}のみ`)
-    && WM_V21_SOURCE_PERMISSION_MARKERS.some((marker) => occurrences(segment, marker)
-      .some((index) => !isDirectlyNegated(segment, index, index + marker.length))));
+/**
+ * True only when some source clause (split by `WM_V21_CLAUSE_DELIMITER` alone) has a fixed,
+ * non-negated permission span whose directly paired scope is exactly `scope`. Co-occurrence of
+ * "Sのみ" and a permission in the same clause or sentence is not enough.
+ */
+function sourceAllowsScope(p4Source: string, scope: string): boolean {
+  return p4Source.split(WM_V21_CLAUSE_DELIMITER).some((clause) => permissionSpans(
+    clause,
+    WM_V21_SOURCE_PERMISSIONS_BY_LENGTH,
+  ).some((span) => !isDirectlyNegated(clause, span.start, span.end)
+    && directlyPairedScope(clause, span.start, span.end) === scope));
 }
 
 /**
  * P4 contract, evaluated only when the source holds a prohibition.
  *
- * The candidate is split into clauses at punctuation, line breaks, and
- * ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ. Every occurrence of every candidate permission
- * predicate in every clause is judged on its own. It passes only when:
+ * Both texts are normalized with `normalizeP4Text`, so `\n` survives. The candidate is split into
+ * clauses at punctuation, line breaks, and ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ.
+ * Candidate permission predicates are extracted as longest-match, non-overlapping spans, and every
+ * span in every clause is judged on its own. A span passes only when:
  *   (1) a direct negation follows it (`isDirectlyNegated`), or
- *   (2) the item still keeps a prohibition, a "Sのみ" scope is directly paired with that permission
- *       in the same clause (before or after it), and the source pairs the same "Sのみ" with a
- *       non-negated permission expression in one clause or sentence.
+ *   (2) the item still keeps a prohibition, a "Sのみ" scope is directly paired with that span in the
+ *       same clause (before or after it), and some source clause has a non-negated permission span
+ *       whose directly paired scope is exactly the same S (`sourceAllowsScope`).
  * Everything else is a `P4_polarity_flip` (fail-closed).
  *
  * Out of contract: long-distance dependencies in general Japanese, pronoun / anaphora resolution
  * across sentences, and free synonym expansion. The sanitizer stays deterministic, < 1 ms, Zero-LLM.
  */
-function hasPolarityFlip(normalizedItem: string, sourceHasProhibition: boolean, normalizedSource: string): boolean {
+function hasPolarityFlip(p4Item: string, sourceHasProhibition: boolean, p4Source: string): boolean {
   if (!sourceHasProhibition) return false;
-  const itemKeepsProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedItem.includes(marker));
-  for (const clause of normalizedItem.split(WM_V21_CLAUSE_DELIMITER)) {
-    for (const permission of WM_V21_PERMISSION_MARKERS) {
-      for (const start of occurrences(clause, permission)) {
-        const end = start + permission.length;
-        if (isDirectlyNegated(clause, start, end)) continue;
-        const scope = itemKeepsProhibition ? directlyPairedScope(clause, start, end) : null;
-        if (scope !== null && sourceAllowsScope(normalizedSource, scope)) continue;
-        return true;
-      }
+  const itemKeepsProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => p4Item.includes(marker));
+  for (const clause of p4Item.split(WM_V21_CLAUSE_DELIMITER)) {
+    for (const span of permissionSpans(clause, WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH)) {
+      if (isDirectlyNegated(clause, span.start, span.end)) continue;
+      const scope = itemKeepsProhibition ? directlyPairedScope(clause, span.start, span.end) : null;
+      if (scope !== null && sourceAllowsScope(p4Source, scope)) continue;
+      return true;
     }
   }
   return false;
@@ -1132,6 +1172,7 @@ export function sanitizeSessionMiniWorldModelV21(
     [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
   );
   const groundingText = [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n');
+  const p4Source = normalizeP4Text(groundingText);
   const sourceNumbers = new Set(extractGroundingNumbers(groundingText));
   const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
   const sourceIds = new Set(extractGroundingIds(groundingText));
@@ -1174,7 +1215,7 @@ export function sanitizeSessionMiniWorldModelV21(
         if (bucket === 'invariant_constraints') invariantQuarantined = true;
       };
 
-      if (assertive && hasPolarityFlip(normalizedItem, sourceHasProhibition, normalizedSource)) {
+      if (assertive && hasPolarityFlip(normalizeP4Text(item), sourceHasProhibition, p4Source)) {
         quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
         continue;
       }
@@ -1244,15 +1285,16 @@ export function sanitizeSessionMiniWorldModelV21(
       record('P4_restore_previous_invariant', 'invariant_constraints', 'restored');
     } else if (invariantQuarantined) {
       // Extractive fallback reads the current event only; it never resurrects candidate text.
-      // Split before whitespace normalization so that line breaks still separate sentences.
+      // Lines are split on CRLF / CR / LF and 。 before any whitespace normalization, and the P4
+      // check uses the same `normalizeP4Text` contract as candidates.
       const sentences = (typeof sourceCorpus === 'string' ? sourceCorpus : '')
-        .split(/[。\n]/u)
+        .split(/\r\n?|\n|。/u)
         .map((sentence) => normalizeGroundingText(sentence))
         .filter(Boolean);
       const anchored = sentences.find((sentence) => (
         (WM_V21_PROHIBITION_MARKERS.some((marker) => sentence.includes(marker))
           || extractGroundingIds(sentence).length > 0)
-        && !hasPolarityFlip(sentence, true, normalizedSource)
+        && !hasPolarityFlip(normalizeP4Text(sentence), true, p4Source)
         && isPersistableGroundingText(sentence)
       ));
       if (anchored) {

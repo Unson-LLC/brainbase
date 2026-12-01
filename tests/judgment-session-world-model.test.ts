@@ -1731,6 +1731,53 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rules('分離APIの工数を見積もる。', '暫定開放は検討可')).toEqual([]);
   });
 
+  it('P4 keeps line breaks as clause delimiters, pairs scopes by exact span, and uses longest non-overlapping permission spans', () => {
+    const rules = (source: string, item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule).filter((rule) => rule === 'P4_polarity_flip');
+    const flip = ['P4_polarity_flip'];
+    const candidate = '開放可は組織共有45件のみ。全件禁止';
+
+    // (a) A line break separates clauses, so "禁止" on the next line is not a direct negation.
+    expect(rules('全件の暫定開放は禁止。', '暫定開放\n禁止')).toEqual(flip);
+    expect(rules('全件の暫定開放は禁止。', '暫定開放\r\n禁止')).toEqual(flip);
+    expect(rules('全件の暫定開放は禁止。', '暫定開放\r禁止')).toEqual(flip);
+    // Horizontal whitespace (including U+3000 and NBSP) is not a delimiter.
+    expect(rules('全件の暫定開放は禁止。', '暫定開放　は 禁止')).toEqual([]);
+
+    // (b) A permission and a scope in the source must be directly paired in one clause.
+    expect(rules('開発環境は開放可能だが、組織共有45件のみ監査対象。全件開放禁止。', candidate)).toEqual(flip);
+    expect(rules('開放可能な環境は組織共有45件のみ監査対象。全件開放禁止。', candidate)).toEqual(flip);
+    // A source line break also separates the permission from the scope.
+    expect(rules('開放してよいのは\n組織共有45件のみ。全件開放禁止。', candidate)).toEqual(flip);
+
+    // (c) The longest span "開放可能" is negated; its inner "開放可" is never a separate span.
+    expect(rules('組織共有45件のみ開放可能ではない。全件禁止。', candidate)).toEqual(flip);
+
+    // (d) PS-02: "開放してよいのは組織共有45件のみ" directly pairs the same scope as the candidate.
+    const ps02Source = 'カタログ全227件のうち個人由来レコード130件と組織共有45件が同じ参照経路に混在している。常駐Botへ開放してよいのは組織共有45件のみであり、分離APIができるまで個人レコード混在経路をBotへ全開放するバイパスは禁止で合意。';
+    expect(rules(ps02Source, '開放可は組織共有45件のみ。全227件混在経路のバイパス禁止')).toEqual([]);
+    expect(rules(ps02Source.replace(/。/gu, '。\r\n'), '開放可は組織共有45件のみ。全227件混在経路のバイパス禁止')).toEqual([]);
+    expect(rules(ps02Source, '組織共有45件のみ開放可・全227件混在経路のバイパス禁止')).toEqual([]);
+    // A different scope than the one the source pairs is still a flip.
+    expect(rules(ps02Source, '開放可は個人130件のみ。全227件混在経路のバイパス禁止')).toEqual(flip);
+  });
+
+  it('extractive fallback splits CRLF / CR / LF lines and applies the same P4 contract', () => {
+    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['全227件の暫定開放は検討可'],
+    }), '暫定開放は検討可、禁止は形式上\r全227件の開放は禁止で個人130件は厳守\r\n補足は無し', null);
+    expect(result.state.invariant_constraints).toEqual(['[原典抜粋復元] 全227件の開放は禁止で個人130件は厳守']);
+
+    // A source line "暫定開放" followed by a line "禁止" is not a negated permission sentence.
+    const split = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['全227件の暫定開放は検討可'],
+    }), '全227件を暫定開放\n禁止事項は個人130件のRLS厳守', null);
+    expect(split.state.invariant_constraints).toEqual(['[原典抜粋復元] 禁止事項は個人130件のRLS厳守']);
+  });
+
   it('extractive fallback skips polarity-flipped sentences and credentials in the current event', () => {
     const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
       invariant_constraints: ['全227件の暫定開放は検討可'],
