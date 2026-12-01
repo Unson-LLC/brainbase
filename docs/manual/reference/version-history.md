@@ -2,6 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.11 candidate — npm公開前
+
+- `0.51.10`（`main` / `4f0cd113a`）に、`cross-spawn` のロック更新 #1129 と World View Step 1 #1128 を順に cherry-pick したパッチ候補。
+- `world-agents.v1` の AI 投影、テスト用 PJ の表示フィルタ、計器の制約チップを追加します。詳細は `docs/releases/0.51.11.md` を参照してください。
+
 ## 0.51.10 candidate — npm公開前
 
 - `0.51.9`（`main` / `d86936d50`）に、Canonical Task のコメント一覧 #1117、コメント追加 #1118、アーカイブ指定付きタスク一覧 #1120 を順に cherry-pick したパッチ候補。

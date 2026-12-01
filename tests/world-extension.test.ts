@@ -396,3 +396,71 @@ describe('world: the tools a business uses (story-world-business-exits-v1)', () 
     expect(attentionText(zero.attention)).toBe('未読 0件（10/9 15:00時点）');
   });
 });
+
+describe('world: test and finished projects are kept off the map without touching the Graph (story-world-agents-step1-v1)', () => {
+  it('keeps off, by the record\'s own marks, inactive, finished, test and hidden businesses, and counts them', () => {
+    const projection = projectWorldFromGraph({ entities: [
+      project('prj_live', 'Live', { code: 'live' }),
+      project('prj_retired', 'Retired', { code: 'retired', lifecycle_status: 'retired' }),
+      project('prj_superseded', 'Superseded', { code: 'superseded', lifecycle_status: 'superseded' }),
+      project('prj_archived', 'Archived', { code: 'archived', status: 'archived' }),
+      project('prj_done', 'Done', { code: 'done', operational_status: 'completed' }),
+      project('prj_closed', 'Closed', { code: 'closed', record_status: 'closed' }),
+      project('prj_flag', 'Flagged', { code: 'flagged', is_test: true }),
+      project('prj_hidden', 'Hidden', { code: 'hidden', world_visibility: 'hidden' }),
+    ] });
+    expect(projection.businesses.map((business) => business.code)).toEqual(['live']);
+    expect(projection.filtered_out_count).toBe(7);
+    expect(projection.excluded).toEqual({ inactive: 0 });
+  });
+
+  it('keeps off projects named like the probes and acceptance runs, by code or by name', () => {
+    const names = ['ZZ Probe 98972', 'zz_probe-1', 'agent-live-acceptance-20261009', 'codex-crud-1', 'codex-lock-probe-2', 'e2e-billing', 'smoke_check', 'brainbase-test-run'];
+    const projection = projectWorldFromGraph({ entities: [
+      ...names.map((name, index) => project(`prj_${index}`, name)),
+      project('prj_coded', 'Looks fine', { code: 'smoke-ui' }),
+      project('prj_keep', 'Contest-prep', { code: 'latest-release' }),
+      project('prj_keep2', 'Testing Lab', { code: 'testing' }),
+    ] });
+    expect(projection.businesses.map((business) => business.name).sort()).toEqual(['Contest-prep', 'Testing Lab']);
+    expect(projection.filtered_out_count).toBe(names.length + 1);
+  });
+
+  it('takes the engagements of a filtered business with it, and keeps a finished engagement as its empty lot', () => {
+    const projection = projectWorldFromGraph({ entities: [
+      project('prj_probe', 'ZZ Probe 1', { code: 'zz-probe-1' }),
+      project('eng_probe_child', 'Child', { parent_project_id: 'prj_probe' }),
+      project('prj_live', 'Live', { code: 'live' }),
+      project('eng_done', '終わった案件', { parent_project_id: 'prj_live', status: 'completed' }),
+      project('eng_e2e', 'e2e-case', { parent_project_id: 'prj_live' }),
+    ] });
+    expect(projection.businesses.map((business) => business.code)).toEqual(['live']);
+    expect(projection.businesses[0]!.engagements.map((engagement) => engagement.name)).toEqual(['終わった案件']);
+    expect(projection.unplaced).toEqual([]);
+    expect(projection.filtered_out_count).toBe(3);
+  });
+
+  it('draws them all for checking when includeTest is given', () => {
+    const graph = { entities: [project('prj_live', 'Live', { code: 'live' }), project('prj_probe', 'ZZ Probe 1', { code: 'zz-probe-1' }), project('prj_flag', 'Flagged', { is_test: true })] };
+    const projection = projectWorldFromGraph(graph, new Date(), { includeTest: true });
+    expect(projection.businesses).toHaveLength(3);
+    expect(projection.filtered_out_count).toBe(0);
+  });
+
+  it('reads the marks from an organization\'s project records (both statuses, the test mark, the hidden mark)', () => {
+    const records = { projects: [
+      { id: 'prj_live', project_code: 'live', lifecycle_status: 'active', payload: { code: 'live', name: 'Live', status: 'active' } },
+      { id: 'prj_ops_done', project_code: 'ops', lifecycle_status: 'active', payload: { code: 'ops', name: 'Ops', status: 'closed', operational_status: 'active' } },
+      { id: 'prj_test', project_code: 'qa', lifecycle_status: 'active', payload: { code: 'qa', name: 'QA', is_test: true } },
+      { id: 'prj_hidden', project_code: 'secret', lifecycle_status: 'active', payload: { code: 'secret', name: 'Secret', world_visibility: 'hidden' } },
+      { id: 'prj_probe', project_code: 'zz-probe-98972', lifecycle_status: 'active', payload: { code: 'zz-probe-98972', name: 'ZZ Probe 98972' } },
+    ] };
+    const world = projectOrganizationWorld(records, { server: 'https://graph.example.com' });
+    expect(world.status).toBe('ok');
+    if (world.status !== 'ok') return;
+    expect(world.businesses.map((business) => business.code)).toEqual(['live']);
+    expect(world.filtered_out_count).toBe(4);
+    const checking = projectOrganizationWorld(records, { server: 'https://graph.example.com', includeTest: true });
+    expect(checking.status === 'ok' && checking.businesses).toHaveLength(5);
+  });
+});

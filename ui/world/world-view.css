@@ -1093,3 +1093,60 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
   .bb-world-actor-mark.is-running::after { animation: none; }
   .bb-world-pulse-row { transition: none; }
 }
+
+/* --- AI agents (story-world-agents-step1-v1) -------------------------------------------------------
+   The overview stays quiet: needs_you (amber, "?") is the strongest, blocked (vermilion, "!", another
+   shape) the second, working a low teal, idle melts in.  Unconfirmed is grey and dashed, never idle.
+   Nothing here blinks or moves. */
+.bb-world-label.is-agent-hq {
+  border-style: dashed;
+  color: var(--bb-color-muted);
+  font-size: 11px;
+}
+.bb-world-label.is-agent { font-size: 11px; color: var(--bb-color-muted); background: rgb(255 255 255 / 72%); }
+.bb-world-label.is-agent.is-needs_you { border: 2px solid #e8a10c; color: #7a4f00; background: #fff6df; font-weight: var(--bb-font-weight-medium); }
+.bb-world-label.is-agent.is-blocked { border: 2px solid #d2462b; border-radius: 2px; color: #8f2a17; background: #fff0ec; font-weight: var(--bb-font-weight-medium); }
+.bb-world-label.is-agent.is-working { border-color: #9cc9bd; }
+.bb-world-label.is-agent.is-unconfirmed,
+.bb-world-label.is-agent.is-stale { border-style: dashed; color: #7d8589; }
+.bb-world-label.is-agent.is-caution { outline: 1px dashed #6f6a60; outline-offset: 2px; }
+
+.bb-world-pulse-agents { margin: 4px 0 6px; padding: 6px 8px; border-left: 3px solid #9cc9bd; background: rgb(255 255 255 / 60%); }
+.bb-world-pulse-agents.is-attention { border-left-color: #e8a10c; }
+.bb-world-pulse-agents.is-unconfirmed { border-left: 3px dashed #9aa3a6; }
+.bb-world-pulse-agents p { margin: 0; }
+.bb-world-pulse-agents-count { font-size: 12px; }
+.bb-world-pulse-agents-source { font-size: 10px; color: var(--bb-color-muted); }
+
+.bb-world-agent-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.bb-world-agent-row {
+  display: grid;
+  grid-template-columns: 1.4em minmax(0, 1fr);
+  gap: 2px 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--bb-color-border);
+  border-radius: 6px;
+  background: var(--bb-color-surface, #fff);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.bb-world-agent-row .bb-world-agent-name { grid-column: 2; font-weight: var(--bb-font-weight-medium); }
+.bb-world-agent-row .bb-world-agent-row-state { grid-column: 2; font-size: 12px; color: var(--bb-color-muted); }
+.bb-world-agent-mark { grid-row: 1 / span 2; align-self: center; font-weight: 700; text-align: center; }
+.bb-world-agent-row.is-needs_you { border: 2px solid #e8a10c; }
+.bb-world-agent-row.is-needs_you .bb-world-agent-mark { color: #b07600; }
+.bb-world-agent-row.is-blocked { border: 2px solid #d2462b; border-radius: 2px; }
+.bb-world-agent-row.is-blocked .bb-world-agent-mark { color: #b3361f; }
+.bb-world-agent-row.is-unconfirmed,
+.bb-world-agent-row.is-stale { border-style: dashed; }
+.bb-world-agent-row:focus-visible { outline: 2px solid var(--bb-color-accent, #087d62); outline-offset: 2px; }
+.bb-world-agent-drilldown.is-unavailable { color: var(--bb-color-muted); cursor: not-allowed; }
+.bb-world-agent-source { margin: 8px 0 0; font-size: 11px; color: var(--bb-color-muted); }
+.bb-world-agent-state.is-needs_you dd:first-of-type { color: #7a4f00; font-weight: var(--bb-font-weight-medium); }
+.bb-world-agent-state.is-blocked dd:first-of-type { color: #8f2a17; font-weight: var(--bb-font-weight-medium); }
+.bb-world-agent-state.is-unconfirmed dd:first-of-type,
+.bb-world-agent-state.is-stale dd:first-of-type { color: #6b7377; }
+.bb-world-label.is-agent-hq.has-exception { border-style: solid; border-color: #e8a10c; color: var(--bb-color-ink); }
