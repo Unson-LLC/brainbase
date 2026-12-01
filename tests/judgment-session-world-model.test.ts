@@ -1492,7 +1492,8 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       null,
     );
     expect(p4.state.invariant_constraints).toEqual([
-      '[原典抜粋復元] ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は絶対厳守',
+      // The excerpt is cut around the prohibition so it fits the pin's invariant limit.
+      '[原典抜粋復元] 個人130件のRLS保護は絶対厳守',
     ]);
     expect(p4.findings.map((f) => f.rule)).toEqual(['P4_polarity_flip', 'P4_extractive_fallback']);
     expect(p4.poisoned_item_count).toBe(1);
@@ -1787,6 +1788,67 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       '全227件の開放は禁止で個人130件は厳守。',
     ].join('\n'), null);
     expect(result.state.invariant_constraints).toEqual(['[原典抜粋復元] 全227件の開放は禁止で個人130件は厳守']);
+  });
+
+  it('extractive fallback prefers a prohibition over an ID reference and keeps object and predicate within the pin limit', () => {
+    const ban = '試料加熱は禁止';
+    const restored = (source: string) => sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['99件'],
+    }), source, null);
+    const expectRestoredBan = (result: ReturnType<typeof restored>, needle: string) => {
+      expect(result.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_extractive_fallback']);
+      expect(result.state.invariant_constraints).toHaveLength(1);
+      const [item] = result.state.invariant_constraints;
+      expect(item).toContain(needle);
+      expect([...item].length).toBeLessThanOrEqual(WM_V2_LIMITS.MAX_INVARIANT_CHARS);
+      // The restored constraint reaches the pin unclipped.
+      const pin = renderSessionMiniWorldModelPinV2(result.state)!;
+      expect(pin).toContain(JSON.stringify([item]));
+      expect(pin).toContain(needle);
+    };
+
+    // A prohibition at the end of a long sentence is not cut off.
+    const long = restored(`${'試験手順の説明'.repeat(16)}、測定前の${ban}`);
+    expectRestoredBan(long, `測定前の${ban}`);
+    // An earlier ID reference sentence does not win over a later prohibition.
+    const short = restored(`Item #42を参照。測定前の${ban}。`);
+    expectRestoredBan(short, `測定前の${ban}`);
+    expect(short.state.invariant_constraints[0]).not.toContain('Item');
+    // A clause longer than the limit keeps the predicate and the words right before it.
+    const longClause = restored(`測定前の${'試料と標準液と'.repeat(10)}加熱は禁止する。`);
+    expectRestoredBan(longClause, '加熱は禁止する');
+    // A marker that opens its clause keeps the object from the previous clause.
+    expectRestoredBan(restored('測定前の試料加熱を、禁止する。'), '試料加熱を、禁止する');
+    // The window never starts inside a number or an ID.
+    const numbered = restored(`${'説明'.repeat(30)}ACL-PERSONAL130-ORG45 個人130件の開放は禁止`);
+    expectRestoredBan(numbered, '個人130件の開放は禁止');
+    expect(numbered.state.invariant_constraints[0]).not.toMatch(/(?<![A-Za-z0-9])(?:30|0)件/u);
+    // Without a prohibition, the ID clause is still restored within the limit.
+    const idOnly = restored('参照: Item #42 の手順に従う');
+    expectRestoredBan(idOnly, 'Item #42');
+  });
+
+  it('restored prohibition from the extractive fallback reaches the next turn pin through the write path', async () => {
+    const root = await tempDir();
+    const sessionRef = sha256('wm-grounding-extractive-pin');
+    const ban = '試料加熱は禁止';
+    const event: SessionWorldModelUpdateEventV2 = {
+      session_ref: sessionRef,
+      turn_id: 'turn-2',
+      turn_sequence: 2,
+      user_prompt: `Item #42を参照。${'試験手順の説明'.repeat(16)}、測定前の${ban}。`,
+      final_answer: '方針は維持する。',
+      previous_state: null,
+    };
+    const result = await writeGroundedSessionMiniWorldModelV21(root, event, groundingCandidate({
+      session_ref: sessionRef,
+      invariant_constraints: ['99件'],
+    }));
+    expect(result.written).toBe(true);
+    const stored = readSessionMiniWorldModelV2(root, sessionRef)!;
+    expect(stored.invariant_constraints).toEqual([`[原典抜粋復元] 測定前の${ban}`]);
+    const pin = renderSessionMiniWorldModelPinV2(stored)!;
+    expect(pin).toContain(`- invariant_constraints: ${JSON.stringify([`[原典抜粋復元] 測定前の${ban}`])}`);
   });
 
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {

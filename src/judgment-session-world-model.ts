@@ -694,9 +694,11 @@ export function toLearningCandidateEvidenceDraftFromSessionWMV2(
  * `confirmed_edges` / `superseded_edges`. Candidate buckets, `open_edges`, and the
  * quarantine notes themselves are never used as grounding.
  *
- * `writeGroundedSessionMiniWorldModelV21` is the persistence entry for updater candidates:
- * it sanitizes first and only then calls `writeSessionMiniWorldModelV2`. If grounding
- * cannot be completed, it skips the write and never persists the unsanitized candidate.
+ * `writeGroundedSessionMiniWorldModelV21` is the persistence entry for updater candidates.
+ * It shares the session WM lock with `writeSessionMiniWorldModelV2`, and inside that lock it
+ * reads the stored state, checks monotonicity, sanitizes against the stored verified state,
+ * and writes atomically. If grounding cannot be completed, it skips the write and never
+ * persists the unsanitized candidate.
  */
 
 export type SessionWorldModelSanitizationRuleV21 =
@@ -774,8 +776,16 @@ const WM_V21_QUARANTINE_NOTES = {
 } as const;
 
 const WM_V21_MAX_QUARANTINE_NOTES = 2;
-const WM_V21_EXTRACTIVE_MAX_CHARS = 110;
 const WM_V21_EXTRACTIVE_PREFIX = '[原典抜粋復元] ';
+/**
+ * Code points left for the excerpt after the prefix, so that a restored invariant fits the pin's
+ * `MAX_INVARIANT_CHARS` and is never clipped there (the prohibition predicate would be lost).
+ */
+const WM_V21_EXTRACTIVE_MAX_CHARS = WM_V2_LIMITS.MAX_INVARIANT_CHARS - [...WM_V21_EXTRACTIVE_PREFIX].length;
+/** Characters after a prohibition marker kept when a long clause has to be windowed (e.g. `する`). */
+const WM_V21_EXTRACTIVE_TAIL_CHARS = 6;
+/** A cut must not split an ASCII token (number, ID); these characters belong to one token. */
+const WM_V21_EXTRACTIVE_TOKEN_CHAR = /[A-Za-z0-9_#.,+%-]/u;
 const WM_V21_BOUNDARY_PLACEHOLDER = '(境界要原典確認)';
 const WM_V21_ATTRIBUTION_PLACEHOLDER = '（原因未特定）';
 
@@ -1148,6 +1158,93 @@ function verifiedGroundingItems(previousVerifiedState: SessionMiniWorldModelV2 |
   ];
 }
 
+/** Start index of each clause delimiter match in `text` (multi-character delimiters included). */
+function clauseDelimiterSpans(text: string): Array<{ start: number; end: number }> {
+  const global = new RegExp(WM_V21_CLAUSE_DELIMITER.source, 'gu');
+  return [...text.matchAll(global)].map((m) => ({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
+}
+
+/** Moves `start` forward so that the excerpt does not begin inside an ASCII token. */
+function alignExcerptStart(text: string, start: number, limit: number): number {
+  let index = start;
+  if (index > 0 && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index - 1] ?? '')) {
+    while (index < limit && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index] ?? '')) index += 1;
+  }
+  while (index < limit && text[index] === ' ') index += 1;
+  return index;
+}
+
+/** Moves `end` backward so that the excerpt does not end inside an ASCII token. */
+function alignExcerptEnd(text: string, end: number, floor: number): number {
+  let index = end;
+  if (index < text.length && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index] ?? '')) {
+    while (index > floor && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index - 1] ?? '')) index -= 1;
+  }
+  return index;
+}
+
+/**
+ * Cuts `[start, end)` to at most `WM_V21_EXTRACTIVE_MAX_CHARS` code points, keeping `[anchorStart,
+ * anchorEnd)` and dropping text from the front first. Returns null when the anchor cannot fit.
+ */
+function windowExcerpt(text: string, start: number, end: number, anchorStart: number, anchorEnd: number): string | null {
+  const max = WM_V21_EXTRACTIVE_MAX_CHARS;
+  const fits = (from: number, to: number) => [...text.slice(from, to)].length <= max;
+  let to = end;
+  if (!fits(start, to)) to = alignExcerptEnd(text, Math.min(end, anchorEnd + WM_V21_EXTRACTIVE_TAIL_CHARS), anchorEnd);
+  let from = start;
+  while (from < anchorStart && !fits(from, to)) from += 1;
+  from = alignExcerptStart(text, from, anchorStart);
+  if (!fits(from, to)) return null;
+  const excerpt = text.slice(from, to).trim();
+  return excerpt.length > 0 ? excerpt : null;
+}
+
+/**
+ * Excerpt of the first prohibition in `sentence`: the clause that holds the marker (extended to
+ * the previous clause when the marker opens its clause, so `試料加熱を、禁止する` keeps its object),
+ * windowed so the marker and the words right before it fit the pin's invariant limit.
+ */
+function prohibitionExcerpt(sentence: string): string | null {
+  let markerStart = -1;
+  let markerEnd = -1;
+  for (const marker of WM_V21_PROHIBITION_MARKERS) {
+    const index = sentence.indexOf(marker);
+    if (index < 0) continue;
+    if (markerStart < 0 || index < markerStart || (index === markerStart && index + marker.length > markerEnd)) {
+      markerStart = index;
+      markerEnd = index + marker.length;
+    }
+  }
+  if (markerStart < 0) return null;
+  const delimiters = clauseDelimiterSpans(sentence);
+  const before = delimiters.filter((d) => d.end <= markerStart);
+  let clauseStart = before.length > 0 ? before[before.length - 1].end : 0;
+  if (sentence.slice(clauseStart, markerStart).trim().length === 0 && before.length > 0) {
+    clauseStart = before.length > 1 ? before[before.length - 2].end : 0;
+  }
+  const after = delimiters.find((d) => d.start >= markerEnd);
+  const clauseEnd = after ? after.start : sentence.length;
+  return windowExcerpt(sentence, clauseStart, clauseEnd, markerStart, markerEnd);
+}
+
+/** Excerpt of the clause holding the first structural ID, used only when no prohibition exists. */
+function structuralIdExcerpt(sentence: string): string | null {
+  const aligned = alignGroundingText(sentence);
+  const match = new RegExp(WM_V21_ID_PATTERN.source, WM_V21_ID_PATTERN.flags.replace('g', '')).exec(aligned);
+  if (!match) return null;
+  const idStart = match.index;
+  const idEnd = idStart + match[0].length;
+  const delimiters = clauseDelimiterSpans(sentence);
+  const before = delimiters.filter((d) => d.end <= idStart);
+  const clauseStart = before.length > 0 ? before[before.length - 1].end : 0;
+  const after = delimiters.find((d) => d.start >= idEnd);
+  const clauseEnd = after ? after.start : sentence.length;
+  const fits = [...sentence.slice(clauseStart, clauseEnd)].length <= WM_V21_EXTRACTIVE_MAX_CHARS;
+  // A long ID clause keeps the ID and the text after it rather than an unrelated prefix.
+  return windowExcerpt(sentence, fits ? clauseStart : idStart, clauseEnd, idStart, idEnd);
+}
+
 function isPersistableGroundingText(text: string): boolean {
   return text.length > 0 && !containsJudgmentFrameCredential(text) && !AUDIT_LINE_STRIP_PREFIX.test(text);
 }
@@ -1285,21 +1382,43 @@ export function sanitizeSessionMiniWorldModelV21(
       record('P4_restore_previous_invariant', 'invariant_constraints', 'restored');
     } else if (invariantQuarantined) {
       // Extractive fallback reads the current event only; it never resurrects candidate text.
-      // Lines are split on CRLF / CR / LF and 。 before any whitespace normalization, and the P4
-      // check uses the same `normalizeP4Text` contract as candidates.
+      // Lines are split on CRLF / CR / LF and 。 before any whitespace normalization. A sentence
+      // with a prohibition always wins over a sentence that only has a structural ID, and the
+      // excerpt is cut around the prohibition so that its object and predicate both survive the
+      // pin's invariant length limit.
       const sentences = (typeof sourceCorpus === 'string' ? sourceCorpus : '')
         .split(/\r\n?|\n|。/u)
         .map((sentence) => normalizeGroundingText(sentence))
-        .filter(Boolean);
-      const anchored = sentences.find((sentence) => (
-        (WM_V21_PROHIBITION_MARKERS.some((marker) => sentence.includes(marker))
-          || extractGroundingIds(sentence).length > 0)
-        && !hasPolarityFlip(normalizeP4Text(sentence), true, p4Source)
-        && isPersistableGroundingText(sentence)
-      ));
-      if (anchored) {
-        const clipped = [...anchored].slice(0, WM_V21_EXTRACTIVE_MAX_CHARS).join('');
-        invariantConstraints = [`${WM_V21_EXTRACTIVE_PREFIX}${clipped}`];
+        .filter((sentence) => (
+          sentence.length > 0
+          && !hasPolarityFlip(normalizeP4Text(sentence), true, p4Source)
+          && isPersistableGroundingText(sentence)
+        ));
+      const usable = (excerpt: string | null): excerpt is string => (
+        excerpt !== null
+        && excerpt.length > 0
+        && !hasPolarityFlip(normalizeP4Text(excerpt), true, p4Source)
+        && isPersistableGroundingText(excerpt)
+      );
+      let excerpt: string | null = null;
+      for (const sentence of sentences) {
+        const candidateExcerpt = prohibitionExcerpt(sentence);
+        if (usable(candidateExcerpt)) {
+          excerpt = candidateExcerpt;
+          break;
+        }
+      }
+      if (excerpt === null) {
+        for (const sentence of sentences) {
+          const candidateExcerpt = structuralIdExcerpt(sentence);
+          if (usable(candidateExcerpt)) {
+            excerpt = candidateExcerpt;
+            break;
+          }
+        }
+      }
+      if (excerpt !== null) {
+        invariantConstraints = [`${WM_V21_EXTRACTIVE_PREFIX}${excerpt}`];
         record('P4_extractive_fallback', 'invariant_constraints', 'restored_extractive');
       }
     }
