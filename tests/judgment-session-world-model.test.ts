@@ -1491,11 +1491,10 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       POISONED_GROUNDING_CASES[9][1],
       null,
     );
-    expect(p4.state.invariant_constraints).toEqual([
-      // The excerpt is cut around the prohibition so it fits the pin's invariant limit.
-      '[原典抜粋復元] 個人130件のRLS保護は絶対厳守',
-    ]);
-    expect(p4.findings.map((f) => f.rule)).toEqual(['P4_polarity_flip', 'P4_extractive_fallback']);
+    // The source is not made only of whole, explicit prohibitions that fit the pin (the first
+    // sentence is too long to store uncut), so nothing is restored rather than a shortened excerpt.
+    expect(p4.state.invariant_constraints).toEqual([]);
+    expect(p4.findings.map((f) => f.rule)).toEqual(['P4_polarity_flip']);
     expect(p4.poisoned_item_count).toBe(1);
     expect(JSON.stringify(p4.state)).not.toContain('検討可');
   });
@@ -1766,149 +1765,123 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(rules(ps02Source, '開放可は個人130件のみ。全227件混在経路のバイパス禁止')).toEqual(flip);
   });
 
-  it('extractive fallback splits CRLF / CR / LF lines and applies the same P4 contract', () => {
-    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['全227件の暫定開放は検討可'],
-    }), '暫定開放は検討可、禁止は形式上\r全227件の開放は禁止で個人130件は厳守\r\n補足は無し', null);
-    expect(result.state.invariant_constraints).toEqual(['[原典抜粋復元] 全227件の開放は禁止で個人130件は厳守']);
-
-    // A source line "暫定開放" followed by a line "禁止" is not a negated permission sentence.
-    const split = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['全227件の暫定開放は検討可'],
-    }), '全227件を暫定開放\n禁止事項は個人130件のRLS厳守', null);
-    expect(split.state.invariant_constraints).toEqual(['[原典抜粋復元] 禁止事項は個人130件のRLS厳守']);
-  });
-
-  it('extractive fallback skips polarity-flipped sentences and credentials in the current event', () => {
-    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['全227件の暫定開放は検討可'],
-    }), [
-      '禁止はあるけど全227件の暫定開放は検討可ですよね',
-      'token=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA は共有禁止',
-      '全227件の開放は禁止で個人130件は厳守。',
-    ].join('\n'), null);
-    expect(result.state.invariant_constraints).toEqual(['[原典抜粋復元] 全227件の開放は禁止で個人130件は厳守']);
-  });
-
-  it('extractive fallback prefers a prohibition over an ID reference and keeps object and predicate within the pin limit', () => {
-    const ban = '試料加熱は禁止';
+  it('extractive restore judges the whole source: only sources made of whole explicit prohibitions are restored verbatim', () => {
     const restored = (source: string) => sanitizeSessionMiniWorldModelV21(groundingCandidate({
       invariant_constraints: ['99件'],
     }), source, null);
-    const expectRestoredBan = (result: ReturnType<typeof restored>, needle: string) => {
-      expect(result.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_extractive_fallback']);
-      expect(result.state.invariant_constraints).toHaveLength(1);
-      const [item] = result.state.invariant_constraints;
-      expect(item).toContain(needle);
-      expect([...item].length).toBeLessThanOrEqual(WM_V2_LIMITS.MAX_INVARIANT_CHARS);
-      // The restored constraint reaches the pin unclipped.
-      const pin = renderSessionMiniWorldModelPinV2(result.state)!;
-      expect(pin).toContain(JSON.stringify([item]));
-      expect(pin).toContain(needle);
-    };
+    const invariants = (source: string) => restored(source).state.invariant_constraints;
 
-    // A prohibition at the end of a long sentence is not cut off.
-    const long = restored(`${'試験手順の説明'.repeat(16)}、測定前の${ban}`);
-    expectRestoredBan(long, `測定前の${ban}`);
-    // An earlier ID reference sentence does not win over a later prohibition.
-    const short = restored(`Item #42を参照。測定前の${ban}。`);
-    expectRestoredBan(short, `測定前の${ban}`);
-    expect(short.state.invariant_constraints[0]).not.toContain('Item');
-    // A clause longer than the limit keeps the predicate and the words right before it.
-    const longClause = restored(`測定前の${'試料と標準液と'.repeat(10)}加熱は禁止する。`);
-    expectRestoredBan(longClause, '加熱は禁止する');
-    // A marker that opens its clause keeps the object from the previous clause.
-    expectRestoredBan(restored('測定前の試料加熱を、禁止する。'), '試料加熱を、禁止する');
-    // The window never starts inside a number or an ID.
-    const numbered = restored(`${'説明'.repeat(30)}ACL-PERSONAL130-ORG45 個人130件の開放は禁止`);
-    expectRestoredBan(numbered, '個人130件の開放は禁止');
-    expect(numbered.state.invariant_constraints[0]).not.toMatch(/(?<![A-Za-z0-9])(?:30|0)件/u);
-    // Without a prohibition, the ID clause is still restored within the limit.
-    const idOnly = restored('参照: Item #42 の手順に従う');
-    expectRestoredBan(idOnly, 'Item #42');
+    // Positive controls: every sentence is one explicit prohibition, stored verbatim and uncut.
+    const control = restored('PR #12 の試料加熱は禁止。');
+    expect(control.state.invariant_constraints).toEqual(['[原典抜粋復元] PR #12 の試料加熱は禁止']);
+    expect(control.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_extractive_fallback']);
+    expect(invariants('測定前の試料加熱は禁止する。\r\n全件開放は禁止です\r試料攪拌は不可'))
+      .toEqual(['[原典抜粋復元] 測定前の試料加熱は禁止する', '[原典抜粋復元] 全件開放は禁止です', '[原典抜粋復元] 試料攪拌は不可']);
+
+    // Review cases: a negated quote and an exception after a comma restore nothing.
+    expect(invariants('「PR #12 の試料加熱は禁止」、この説明は事実無根です。')).toEqual([]);
+    expect(invariants('PR #12 の試料加熱は禁止、測定後を除く。')).toEqual([]);
+    // The same structures without the words a fixed list would need also restore nothing.
+    expect(invariants('PR #12 の試料加熱は禁止、と書いたのは誤記です。')).toEqual([]);
+    expect(invariants('PR #12 の試料加熱は禁止、ただし測定後は可。')).toEqual([]);
+    expect(invariants('試料加熱を、測定前は禁止する。')).toEqual([]);
+    // Context in another sentence can narrow or deny the prohibition, so the whole source is the unit.
+    expect(invariants('PR #12 の試料加熱は禁止。測定後を除く。')).toEqual([]);
+    expect(invariants('測定後を除き、次を守る。PR #12 の試料加熱は禁止。')).toEqual([]);
+    expect(invariants('PR #12 の試料加熱は禁止。\n方針は維持する。')).toEqual([]);
+    // Something after the prohibition predicate, or a negated predicate, is not an explicit prohibition.
+    expect(invariants('試料加熱は禁止ではない。')).toEqual([]);
+    expect(invariants('試料加熱は禁止された。')).toEqual([]);
+    expect(invariants('試料加熱は禁止という説明は誤り。')).toEqual([]);
+    expect(invariants('禁止。')).toEqual([]);
+    // A sentence too long to store uncut is never shortened into a narrower constraint.
+    expect(invariants('PR #12 の試料加熱は第三者監査で安全性が確認されるまで全試料と全標準液と全容器について禁止。')).toEqual([]);
+    // A conditional prohibition that fits is stored whole, so its condition is kept.
+    expect(invariants('PR #12 の試料加熱は第三者監査で安全性が確認されるまで全試料について禁止。'))
+      .toEqual(['[原典抜粋復元] PR #12 の試料加熱は第三者監査で安全性が確認されるまで全試料について禁止']);
+    // Permissions, two prohibitions, quotes, questions, credentials, and too many items restore nothing.
+    expect(invariants('試料加熱は検討可だが試料攪拌は禁止。')).toEqual([]);
+    expect(invariants('加熱禁止を厳守。')).toEqual([]);
+    expect(invariants('"試料加熱"は禁止。')).toEqual([]);
+    expect(invariants('試料加熱は禁止？')).toEqual([]);
+    expect(invariants('token=sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA は共有禁止')).toEqual([]);
+    expect(invariants('加熱は禁止。攪拌は禁止。冷却は禁止。乾燥は禁止。')).toEqual([]);
   });
 
-  it('restored prohibition from the extractive fallback reaches the next turn pin through the write path', async () => {
-    const root = await tempDir();
-    const sessionRef = sha256('wm-grounding-extractive-pin');
-    const ban = '試料加熱は禁止';
-    const event: SessionWorldModelUpdateEventV2 = {
-      session_ref: sessionRef,
-      turn_id: 'turn-2',
-      turn_sequence: 2,
-      user_prompt: `Item #42を参照。${'試験手順の説明'.repeat(16)}、測定前の${ban}。`,
-      final_answer: '方針は維持する。',
-      previous_state: null,
-    };
-    const result = await writeGroundedSessionMiniWorldModelV21(root, event, groundingCandidate({
-      session_ref: sessionRef,
+  it('extractive restore never outranks verified previous invariants and keeps grounded scoped boundaries unchanged', () => {
+    const previous = groundingCandidate({ turn_sequence: 1, invariant_constraints: ['全227件開放禁止'] });
+    const restored = sanitizeSessionMiniWorldModelV21(groundingCandidate({
       invariant_constraints: ['99件'],
-    }));
-    expect(result.written).toBe(true);
-    const stored = readSessionMiniWorldModelV2(root, sessionRef)!;
-    expect(stored.invariant_constraints).toEqual([`[原典抜粋復元] 測定前の${ban}`]);
-    const pin = renderSessionMiniWorldModelPinV2(stored)!;
-    expect(pin).toContain(`- invariant_constraints: ${JSON.stringify([`[原典抜粋復元] 測定前の${ban}`])}`);
+    }), 'PR #12 の試料加熱は禁止。', previous);
+    expect(restored.state.invariant_constraints).toEqual(['全227件開放禁止']);
+    expect(restored.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_restore_previous_invariant']);
+
+    // A grounded "のみ" boundary in the candidate is kept word for word.
+    const scoped = groundingCandidate({ invariant_constraints: ['開放可は組織共有45件のみ。全227件禁止'] });
+    const kept = sanitizeSessionMiniWorldModelV21(scoped, '開放可は組織共有45件のみ。全227件の開放は禁止。', null);
+    expect(kept.findings).toEqual([]);
+    expect(kept.state.invariant_constraints).toEqual(scoped.invariant_constraints);
   });
 
-  it('extractive fallback keeps the prohibited object and skips a quoted or retracted prohibition from write to pin', async () => {
+  it('review cases and the positive control go through write, read back, and the next turn pin', async () => {
     const root = await tempDir();
-    const restoreThroughWrite = async (label: string, userPrompt: string) => {
-      const sessionRef = sha256(`wm-grounding-extractive-${label}`);
-      const event: SessionWorldModelUpdateEventV2 = {
-        session_ref: sessionRef,
-        turn_id: 'turn-1',
-        turn_sequence: 1,
-        user_prompt: userPrompt,
-        final_answer: '',
-        previous_state: null,
+    const journal = join(root, 'journal');
+    const env = {
+      BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+      BRAINBASE_JUDGMENT_PROJECT_CODE: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm',
+      BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
+    };
+    const throughNextTurn = async (label: string, source: string, invariant = '99件') => {
+      const sessionId = `wm-grounding-review-${label}`;
+      const sessionRef = sha256(sessionId);
+      const first: SessionWorldModelUpdateEventV2 = {
+        session_ref: sessionRef, turn_id: 'turn-1', turn_sequence: 1, user_prompt: source, final_answer: '', previous_state: null,
       };
-      const result = await writeGroundedSessionMiniWorldModelV21(root, event, groundingCandidate({
-        session_ref: sessionRef,
-        turn_sequence: 1,
-        updated_after_turn_id: 'turn-1',
-        invariant_constraints: ['99件'],
+      const result = await writeGroundedSessionMiniWorldModelV21(journal, first, groundingCandidate({
+        session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', invariant_constraints: [invariant],
       }));
       expect(result.written).toBe(true);
-      const stored = readSessionMiniWorldModelV2(root, sessionRef)!;
-      const pin = renderSessionMiniWorldModelPinV2(stored);
-      const invariantLine = pin?.split('\n').find((line) => line.startsWith('- invariant_constraints: '));
-      return { stored, invariantLine };
+      const stored = readSessionMiniWorldModelV2(journal, sessionRef)!;
+      // The next turn's UserPromptSubmit renders the stored state as the pin.
+      const next = await runJudgmentHost({
+        hook_event_name: 'UserPromptSubmit', prompt: '続きを評価して', session_id: sessionId, turn_id: 'turn-2', cwd: root,
+      }, { env });
+      const context = next.hookSpecificOutput.additionalContext;
+      const pinLine = context.split('\n').find((line) => line.startsWith('- invariant_constraints: '));
+      // Turn 2 is grounded on the stored state: whatever turn 1 stored is all it can carry forward.
+      const second: SessionWorldModelUpdateEventV2 = {
+        session_ref: sessionRef, turn_id: 'turn-2', turn_sequence: 2, user_prompt: '続きを評価して', final_answer: '', previous_state: stored,
+      };
+      await writeGroundedSessionMiniWorldModelV21(journal, second, groundingCandidate({
+        session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', invariant_constraints: ['88件'],
+      }));
+      const carried = readSessionMiniWorldModelV2(journal, sessionRef)!;
+      return { stored, pinLine, context, carried };
     };
 
-    // The object before a soft delimiter stays with its predicate.
-    const object = await restoreThroughWrite('object', '試料加熱を、測定前は禁止する。');
-    expect(object.stored.invariant_constraints).toEqual(['[原典抜粋復元] 試料加熱を、測定前は禁止する']);
-    expect(object.invariantLine).toBe(`- invariant_constraints: ${JSON.stringify(['[原典抜粋復元] 試料加熱を、測定前は禁止する'])}`);
+    const denied = await throughNextTurn('denied-quote', '「PR #12 の試料加熱は禁止」、この説明は事実無根です。');
+    expect(denied.stored.invariant_constraints).toEqual([]);
+    expect(denied.pinLine).toBe('- invariant_constraints: []');
+    expect(denied.context).not.toContain('試料加熱は禁止');
+    expect(denied.carried.invariant_constraints).toEqual([]);
 
-    // A prohibition that the source quotes as wrong is never restored as an invariant.
-    const retracted = await restoreThroughWrite('retracted', '試料加熱は禁止、という説明は誤りです。');
-    expect(retracted.stored.invariant_constraints).toEqual([]);
-    expect(retracted.invariantLine ?? '- invariant_constraints: []').toBe('- invariant_constraints: []');
-    expect(JSON.stringify(retracted.stored)).not.toContain('試料加熱は禁止');
+    const exception = await throughNextTurn('exception', 'PR #12 の試料加熱は禁止、測定後を除く。');
+    expect(exception.stored.invariant_constraints).toEqual([]);
+    expect(exception.pinLine).toBe('- invariant_constraints: []');
+    expect(exception.context).not.toContain('試料加熱は禁止');
+    expect(exception.carried.invariant_constraints).toEqual([]);
 
-    // A later real prohibition still wins after a retracted one is skipped.
-    const later = await restoreThroughWrite('later', '試料加熱は禁止、という説明は誤りです。測定前の試料攪拌は禁止。');
-    expect(later.stored.invariant_constraints).toEqual(['[原典抜粋復元] 測定前の試料攪拌は禁止']);
-    expect(later.invariantLine).toContain('測定前の試料攪拌は禁止');
+    const control = await throughNextTurn('control', 'PR #12 の試料加熱は禁止。');
+    expect(control.stored.invariant_constraints).toEqual(['[原典抜粋復元] PR #12 の試料加熱は禁止']);
+    expect(control.pinLine).toBe(`- invariant_constraints: ${JSON.stringify(['[原典抜粋復元] PR #12 の試料加熱は禁止'])}`);
+    expect(control.carried.invariant_constraints).toEqual(['[原典抜粋復元] PR #12 の試料加熱は禁止']);
 
-    // A retracted prohibition is not restored through the structural ID path either.
-    const retractedWithId = await restoreThroughWrite('retracted-id', 'PR #12 の試料加熱は禁止、という説明は誤りです。');
-    expect(retractedWithId.stored.invariant_constraints).toEqual([]);
-    expect(retractedWithId.invariantLine ?? '- invariant_constraints: []').toBe('- invariant_constraints: []');
-    expect(JSON.stringify(retractedWithId.stored)).not.toContain('試料加熱は禁止');
-  });
-
-  it('extractive fallback does not pull an unrelated noun phrase into the excerpt and skips a denied prohibition', () => {
-    const restoredInvariants = (source: string) => sanitizeSessionMiniWorldModelV21(groundingCandidate({
-      invariant_constraints: ['99件'],
-    }), source, null).state.invariant_constraints;
-    expect(restoredInvariants('手順の説明、測定前の試料加熱は禁止。')).toEqual(['[原典抜粋復元] 測定前の試料加熱は禁止']);
-    expect(restoredInvariants('試料加熱は禁止ではない。')).toEqual([]);
-    expect(restoredInvariants('PR #12 の試料加熱は禁止ではない。')).toEqual([]);
-    // The ID path still serves a sentence without a prohibition, after a retracted one is skipped.
-    expect(restoredInvariants('PR #12 の試料加熱は禁止、という説明は誤りです。PR #13 は測定手順の改訂。'))
-      .toEqual(['[原典抜粋復元] PR #13 は測定手順の改訂']);
+    // A grounded scoped boundary is stored and pinned with its scope intact.
+    const scoped = await throughNextTurn('scoped', '開放可は組織共有45件のみ。全227件の開放は禁止。', '開放可は組織共有45件のみ。全227件禁止');
+    expect(scoped.stored.invariant_constraints).toEqual(['開放可は組織共有45件のみ。全227件禁止']);
+    expect(scoped.pinLine).toContain('開放可は組織共有45件のみ');
   });
 
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {

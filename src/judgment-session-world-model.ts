@@ -782,10 +782,6 @@ const WM_V21_EXTRACTIVE_PREFIX = '[原典抜粋復元] ';
  * `MAX_INVARIANT_CHARS` and is never clipped there (the prohibition predicate would be lost).
  */
 const WM_V21_EXTRACTIVE_MAX_CHARS = WM_V2_LIMITS.MAX_INVARIANT_CHARS - [...WM_V21_EXTRACTIVE_PREFIX].length;
-/** Characters after a prohibition marker kept when a long clause has to be windowed (e.g. `する`). */
-const WM_V21_EXTRACTIVE_TAIL_CHARS = 6;
-/** A cut must not split an ASCII token (number, ID); these characters belong to one token. */
-const WM_V21_EXTRACTIVE_TOKEN_CHAR = /[A-Za-z0-9_#.,+%-]/u;
 const WM_V21_BOUNDARY_PLACEHOLDER = '(境界要原典確認)';
 const WM_V21_ATTRIBUTION_PLACEHOLDER = '（原因未特定）';
 
@@ -1158,133 +1154,55 @@ function verifiedGroundingItems(previousVerifiedState: SessionMiniWorldModelV2 |
   ];
 }
 
-/** Start index of each clause delimiter match in `text` (multi-character delimiters included). */
-function clauseDelimiterSpans(text: string): Array<{ start: number; end: number }> {
-  const global = new RegExp(WM_V21_CLAUSE_DELIMITER.source, 'gu');
-  return [...text.matchAll(global)].map((m) => ({ start: m.index ?? 0, end: (m.index ?? 0) + m[0].length }));
-}
-
-/** Moves `start` forward so that the excerpt does not begin inside an ASCII token. */
-function alignExcerptStart(text: string, start: number, limit: number): number {
-  let index = start;
-  if (index > 0 && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index - 1] ?? '')) {
-    while (index < limit && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index] ?? '')) index += 1;
-  }
-  while (index < limit && text[index] === ' ') index += 1;
-  return index;
-}
-
-/** Moves `end` backward so that the excerpt does not end inside an ASCII token. */
-function alignExcerptEnd(text: string, end: number, floor: number): number {
-  let index = end;
-  if (index < text.length && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index] ?? '')) {
-    while (index > floor && WM_V21_EXTRACTIVE_TOKEN_CHAR.test(text[index - 1] ?? '')) index -= 1;
-  }
-  return index;
-}
+/** Formal endings allowed after the terminal prohibition predicate (`禁止する`, `厳守です`). */
+const WM_V21_RESTORABLE_ENDINGS = ['とします', 'とする', 'します', 'である', 'です', 'する', 'だ', ''] as const;
+/** Quotes and brackets: a quoted prohibition may be evaluated or denied by the surrounding text. */
+const WM_V21_QUOTE_OR_BRACKET = /[「」『』“”‘’"'()（）【】\[\]<>〈〉《》]/u;
+/** Prohibition markers, longest first, for non-overlapping span counting (`断定禁止` is one span). */
+const WM_V21_PROHIBITIONS_BY_LENGTH = [...WM_V21_PROHIBITION_MARKERS].sort((a, b) => b.length - a.length);
 
 /**
- * Cuts `[start, end)` to at most `WM_V21_EXTRACTIVE_MAX_CHARS` code points, keeping `[anchorStart,
- * anchorEnd)` and dropping text from the front first. Returns null when the anchor cannot fit.
+ * True when `sentence` is, as a whole, one explicit prohibition that can be stored verbatim:
+ * - it fits the pin's invariant limit with the restore prefix, so nothing is ever cut;
+ * - it has no clause delimiter (`、`, `・`, `ただし`, `だが`, ...), no quote or bracket, and no
+ *   question mark, so no comma-led switch, exception, continuation, or quoted evaluation hides in it;
+ * - it holds exactly one prohibition span, and that span is the final predicate, followed only by a
+ *   formal ending (`する`, `です`, ...), so nothing after the prohibition can deny or narrow it;
+ * - it holds no permission expression.
  */
-function windowExcerpt(text: string, start: number, end: number, anchorStart: number, anchorEnd: number): string | null {
-  const max = WM_V21_EXTRACTIVE_MAX_CHARS;
-  const fits = (from: number, to: number) => [...text.slice(from, to)].length <= max;
-  let to = end;
-  if (!fits(start, to)) to = alignExcerptEnd(text, Math.min(end, anchorEnd + WM_V21_EXTRACTIVE_TAIL_CHARS), anchorEnd);
-  let from = start;
-  while (from < anchorStart && !fits(from, to)) from += 1;
-  from = alignExcerptStart(text, from, anchorStart);
-  if (!fits(from, to)) return null;
-  const excerpt = text.slice(from, to).trim();
-  return excerpt.length > 0 ? excerpt : null;
+function isRestorableProhibitionSentence(sentence: string): boolean {
+  if (sentence.length === 0 || [...sentence].length > WM_V21_EXTRACTIVE_MAX_CHARS) return false;
+  if (WM_V21_CLAUSE_DELIMITER.test(sentence) || WM_V21_QUOTE_OR_BRACKET.test(sentence)) return false;
+  if (permissionSpans(sentence, WM_V21_SOURCE_PERMISSIONS_BY_LENGTH).length > 0) return false;
+  const prohibitions = permissionSpans(sentence, WM_V21_PROHIBITIONS_BY_LENGTH);
+  if (prohibitions.length !== 1) return false;
+  const [span] = prohibitions;
+  if (span.start === 0) return false;
+  const ending = sentence.slice(span.end);
+  return WM_V21_RESTORABLE_ENDINGS.some((allowed) => ending === allowed);
 }
 
-/** Clause delimiters that only separate phrases of one predicate (an object can sit before them). */
-const WM_V21_SOFT_CLAUSE_DELIMITER = /^[、，・]$/u;
-/** A phrase ending with a case / topic particle has no predicate of its own (`試料加熱を、`). */
-const WM_V21_DANGLING_ARGUMENT = /(?:を|は|が|も|に|へ|には|では|とは)$/u;
 /**
- * Cues after a prohibition marker that quote, deny, or retract it (`試料加熱は禁止、という説明は誤り`).
- * Such a prohibition is not a constraint of the source, so its sentence is never restored.
- */
-const WM_V21_PROHIBITION_RETRACTION_CUES = [
-  'という', 'といった', 'と言う', 'との', 'とは', 'とする説', '誤り', '間違', '誤解', '撤回', '訂正',
-  '取り消', '取消', '解除', 'ではない', 'でない', 'じゃない', 'ではなく', '嘘',
-] as const;
-
-/**
- * Excerpt of the first prohibition in `sentence`, or null when the sentence must not be restored.
+ * Extractive restore, judged on the whole source rather than on a fragment of it.
  *
- * - Object: the excerpt starts at the clause holding the marker and extends backward across soft
- *   delimiters (`、，・`) while the previous phrase is empty before the marker or ends with a
- *   dangling particle and holds no permission, so `試料加熱を、測定前は禁止する` keeps `試料加熱を`.
- * - Retraction: when the text after the marker up to the next hard delimiter (soft delimiters are
- *   crossed) quotes, denies, or retracts the prohibition, the sentence is skipped
- *   (`試料加熱は禁止、という説明は誤りです`).
- * - The excerpt is windowed so the marker and the words right before it fit the pin's limit.
+ * A prohibition can be negated, quoted, narrowed, or given an exception anywhere in the source:
+ * after a comma, in the next sentence, or in an earlier sentence that sets the scope. A fixed word
+ * list over a cut clause cannot see those, so the restore only fires when every non-empty sentence
+ * of the source is a restorable prohibition (`isRestorableProhibitionSentence`) and there are at
+ * most `MAX_INVARIANT_ITEMS` of them. Each sentence is restored verbatim, never shortened. Any other
+ * source restores nothing, so no unconditional prohibition without source grounding reaches the
+ * stored state or the next turn's pin.
  */
-function prohibitionExcerpt(sentence: string): string | null {
-  let markerStart = -1;
-  let markerEnd = -1;
-  for (const marker of WM_V21_PROHIBITION_MARKERS) {
-    const index = sentence.indexOf(marker);
-    if (index < 0) continue;
-    if (markerStart < 0 || index < markerStart || (index === markerStart && index + marker.length > markerEnd)) {
-      markerStart = index;
-      markerEnd = index + marker.length;
-    }
+function restorableProhibitions(sourceCorpus: string): string[] | null {
+  const sentences = sourceCorpus
+    .split(/\r\n?|\n|。/u)
+    .map((sentence) => normalizeGroundingText(sentence))
+    .filter((sentence) => sentence.length > 0);
+  if (sentences.length === 0 || sentences.length > WM_V2_LIMITS.MAX_INVARIANT_ITEMS) return null;
+  if (!sentences.every((sentence) => isRestorableProhibitionSentence(sentence) && isPersistableGroundingText(sentence))) {
+    return null;
   }
-  if (markerStart < 0) return null;
-  const delimiters = clauseDelimiterSpans(sentence);
-  const isSoft = (d: { start: number; end: number }) => WM_V21_SOFT_CLAUSE_DELIMITER.test(sentence.slice(d.start, d.end));
-
-  // Retraction check: scan to the next hard delimiter, crossing soft ones.
-  const hardAfter = delimiters.find((d) => d.start >= markerEnd && !isSoft(d));
-  const tail = sentence.slice(markerEnd, hardAfter ? hardAfter.start : sentence.length);
-  if (WM_V21_PROHIBITION_RETRACTION_CUES.some((cue) => tail.includes(cue))) return null;
-
-  const before = delimiters.filter((d) => d.end <= markerStart);
-  let index = before.length - 1;
-  let clauseStart = index >= 0 ? before[index].end : 0;
-  while (index >= 0) {
-    const delimiter = before[index];
-    if (!isSoft(delimiter)) break;
-    const current = sentence.slice(clauseStart, markerStart).trim();
-    const previousStart = index > 0 ? before[index - 1].end : 0;
-    const previous = sentence.slice(previousStart, delimiter.start).trim();
-    const opensClause = current.length === 0;
-    const dangling = WM_V21_DANGLING_ARGUMENT.test(previous);
-    if (!opensClause && !dangling) break;
-    if (WM_V21_SOURCE_PERMISSION_MARKERS.some((marker) => previous.includes(marker))) break;
-    if (WM_V21_PROHIBITION_MARKERS.some((marker) => previous.includes(marker))) break;
-    clauseStart = previousStart;
-    index -= 1;
-    if (!dangling) break;
-  }
-  const after = delimiters.find((d) => d.start >= markerEnd);
-  const clauseEnd = after ? after.start : sentence.length;
-  return windowExcerpt(sentence, clauseStart, clauseEnd, markerStart, markerEnd);
-}
-
-/**
- * Excerpt of the clause holding the first structural ID. The caller passes only sentences that hold
- * no prohibition marker, so a skipped prohibition is never restored through its ID.
- */
-function structuralIdExcerpt(sentence: string): string | null {
-  const aligned = alignGroundingText(sentence);
-  const match = new RegExp(WM_V21_ID_PATTERN.source, WM_V21_ID_PATTERN.flags.replace('g', '')).exec(aligned);
-  if (!match) return null;
-  const idStart = match.index;
-  const idEnd = idStart + match[0].length;
-  const delimiters = clauseDelimiterSpans(sentence);
-  const before = delimiters.filter((d) => d.end <= idStart);
-  const clauseStart = before.length > 0 ? before[before.length - 1].end : 0;
-  const after = delimiters.find((d) => d.start >= idEnd);
-  const clauseEnd = after ? after.start : sentence.length;
-  const fits = [...sentence.slice(clauseStart, clauseEnd)].length <= WM_V21_EXTRACTIVE_MAX_CHARS;
-  // A long ID clause keeps the ID and the text after it rather than an unrelated prefix.
-  return windowExcerpt(sentence, fits ? clauseStart : idStart, clauseEnd, idStart, idEnd);
+  return [...new Set(sentences)];
 }
 
 function isPersistableGroundingText(text: string): boolean {
@@ -1423,47 +1341,11 @@ export function sanitizeSessionMiniWorldModelV21(
       invariantConstraints = [...previousInvariants];
       record('P4_restore_previous_invariant', 'invariant_constraints', 'restored');
     } else if (invariantQuarantined) {
-      // Extractive fallback reads the current event only; it never resurrects candidate text.
-      // Lines are split on CRLF / CR / LF and 。 before any whitespace normalization. A sentence
-      // with a prohibition always wins over a sentence that only has a structural ID, and the
-      // excerpt is cut around the prohibition so that its object and predicate both survive the
-      // pin's invariant length limit.
-      const sentences = (typeof sourceCorpus === 'string' ? sourceCorpus : '')
-        .split(/\r\n?|\n|。/u)
-        .map((sentence) => normalizeGroundingText(sentence))
-        .filter((sentence) => (
-          sentence.length > 0
-          && !hasPolarityFlip(normalizeP4Text(sentence), true, p4Source)
-          && isPersistableGroundingText(sentence)
-        ));
-      const usable = (excerpt: string | null): excerpt is string => (
-        excerpt !== null
-        && excerpt.length > 0
-        && !hasPolarityFlip(normalizeP4Text(excerpt), true, p4Source)
-        && isPersistableGroundingText(excerpt)
-      );
-      let excerpt: string | null = null;
-      for (const sentence of sentences) {
-        const candidateExcerpt = prohibitionExcerpt(sentence);
-        if (usable(candidateExcerpt)) {
-          excerpt = candidateExcerpt;
-          break;
-        }
-      }
-      if (excerpt === null) {
-        // The ID path is only for sentences without a prohibition. A sentence whose prohibition was
-        // skipped (retracted, denied, or too long to window) must not be restored through its ID.
-        for (const sentence of sentences) {
-          if (WM_V21_PROHIBITION_MARKERS.some((marker) => sentence.includes(marker))) continue;
-          const candidateExcerpt = structuralIdExcerpt(sentence);
-          if (usable(candidateExcerpt)) {
-            excerpt = candidateExcerpt;
-            break;
-          }
-        }
-      }
-      if (excerpt !== null) {
-        invariantConstraints = [`${WM_V21_EXTRACTIVE_PREFIX}${excerpt}`];
+      // Extractive fallback reads the current event only; it never resurrects candidate text, and it
+      // restores only when the whole source is explicit prohibitions (`restorableProhibitions`).
+      const restored = restorableProhibitions(typeof sourceCorpus === 'string' ? sourceCorpus : '');
+      if (restored !== null && restored.every((sentence) => !hasPolarityFlip(normalizeP4Text(sentence), true, p4Source))) {
+        invariantConstraints = restored.map((sentence) => `${WM_V21_EXTRACTIVE_PREFIX}${sentence}`);
         record('P4_extractive_fallback', 'invariant_constraints', 'restored_extractive');
       }
     }
