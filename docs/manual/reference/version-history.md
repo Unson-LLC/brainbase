@@ -2,6 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.10 candidate — npm公開前
+
+- `0.51.9`（`main` / `d86936d50`）に、Canonical Task のコメント一覧 #1117、コメント追加 #1118、アーカイブ指定付きタスク一覧 #1120 を順に cherry-pick したパッチ候補。
+- `canonical-task-comment-tools` と `canonical-task-list-tools` の JS・型定義を公開します。詳細は `docs/releases/0.51.10.md` を参照してください。
+
 ## 0.51.9 candidate — npm公開前
 
 - `0.51.8`（`main` / `db93501fc`）に #1123（`821df897ced4`、Item #561 / #172）を単独で cherry-pick したパッチ候補。
