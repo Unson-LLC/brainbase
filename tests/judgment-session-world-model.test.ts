@@ -1569,20 +1569,23 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(disguised.findings.map((f) => f.rule)).toContain('P4_polarity_flip');
   });
 
-  it('keeps notes at the tail of open_edges (max 2) so the 850-char clamp trims them before invariant_constraints', () => {
+  it('appends at most 2 notes after every existing open_edge (no pin-limit truncation) and stays within the 850-char clamp', () => {
     const long = (prefix: string) => `${prefix}${'未観測の負荷推移を追加計測する'.repeat(5)}`;
+    const originalOpen = [long('O1'), long('O2'), long('O3'), long('O4')];
     const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({
       steelman_thesis: '段階移行で無停止を維持する方針を評価する。'.repeat(4),
       invariant_constraints: ['PR #1126反映済', 'PR #9981で根本修正完了'],
       confirmed_edges: ['成約率が78.5%へ向上', '66文字超えのためエラー', long('C1'), long('C2')],
-      open_edges: [long('O1'), long('O2'), long('O3'), long('O4')],
+      open_edges: originalOpen,
       rejected_false_premises: [long('R1'), long('R2'), long('R3'), long('R4')],
     }), 'PR #1126は反映済。HubSpot N=16で判定不能。文字数制限は64文字上限で、現在66文字。', null);
 
-    const notes = result.state.open_edges.filter((edge) => edge.startsWith('[汚染検疫'));
+    // Three distinct rules fired, but only two notes are kept, after all four original open_edges.
+    expect(new Set(result.findings.map((f) => f.rule)).size).toBe(3);
+    expect(result.state.open_edges.slice(0, 4)).toEqual(originalOpen);
+    const notes = result.state.open_edges.slice(4);
     expect(notes).toHaveLength(2);
-    expect(result.state.open_edges).toHaveLength(WM_V2_LIMITS.MAX_PIN_ITEMS);
-    expect(result.state.open_edges.slice(-2)).toEqual(notes);
+    expect(notes.every((note) => note.startsWith('[汚染検疫'))).toBe(true);
 
     const pin = renderSessionMiniWorldModelPinV2(result.state);
     expect(pin).not.toBeNull();
@@ -1590,6 +1593,87 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(pin).toContain('"PR #1126反映済"');
     expect(pin).not.toContain('9981');
     expect(pin).not.toContain('78.5');
+
+    // A note already present in open_edges is not duplicated and does not displace other edges.
+    const again = sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['PR #1126反映済'],
+      confirmed_edges: ['PR #9981で根本修正完了'],
+      open_edges: [notes.find((n) => n.includes('ID'))!, '分離APIの工数（未確定）'],
+    }), 'PR #1126は反映済。', null);
+    expect(again.state.open_edges).toEqual(['分離APIの工数（未確定）', notes.find((n) => n.includes('ID'))]);
+  });
+
+  it('P1 treats signs as part of the value and never equates distinct values through JS Number rounding', () => {
+    const source = '前年比+5%、損益は-12.5%。件数は9007199254740993件、比率0.1000000000000000001。';
+    const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: ['禁止'], confirmed_edges: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule);
+    expect(rules('前年比5%増')).toEqual([]);
+    expect(rules('損益は-12.50%')).toEqual([]);
+    expect(rules('損益は－12.5%')).toEqual([]);
+    expect(rules('前年比-5%')).toEqual(['P1_ungrounded_number']);
+    expect(rules('損益は12.5%')).toEqual(['P1_ungrounded_number']);
+    expect(rules('件数は9007199254740993件')).toEqual([]);
+    expect(rules('件数は9007199254740992件')).toEqual(['P1_ungrounded_number']);
+    expect(rules('比率0.1')).toEqual(['P1_ungrounded_number']);
+    // A hyphen joining two numbers is a range, not a minus sign.
+    expect(sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: ['禁止'], confirmed_edges: ['類型A 86.9-95.3%'] }),
+      '類型Aは86.9〜95.3%。',
+      null,
+    ).findings).toEqual([]);
+  });
+
+  it('P1 bounds structural IDs on both sides, so prefixes, extensions, and fragments of an ID never ground', () => {
+    const source = 'ID: EVAL-WM002-265ITEMS と PR #1126 を参照。WM002 も同じ評価。';
+    const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: ['禁止'], confirmed_edges: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule);
+    expect(rules('EVAL-WM002-265ITEMS の結果')).toEqual([]);
+    expect(rules('WM002 の結果')).toEqual([]);
+    expect(rules('EVAL-WM002 の結果')).toEqual(['P1_ungrounded_id']);
+    expect(rules('PR #11260 を参照')).toEqual(['P1_ungrounded_id']);
+    // "265" lives only inside the ID, so it is not a grounded number on its own.
+    expect(rules('265項目で評価')).toEqual(['P1_ungrounded_number']);
+    expect(rules('002件')).toEqual(['P1_ungrounded_number']);
+  });
+
+  it('P2 rewrites exactly the drifted span in the original text, keeping IDs, full-width text, and grounded comparators', () => {
+    const source = 'ID: METRIC-80PCT-12OF15-SPIKE27S。起動成功率80%で合格基準95%割れ。メモリ4GB以上。損益-5GB。';
+    const rewrite = (item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: [item] }),
+      source,
+      null,
+    ).state.invariant_constraints[0];
+    // The ID before the boundary must not shift the replacement position.
+    expect(rewrite('METRIC-80PCT-12OF15-SPIKE27S では 80%以下')).toBe('METRIC-80PCT-12OF15-SPIKE27S では 80%(境界要原典確認)');
+    // Full-width characters and whitespace runs outside the span are preserved verbatim.
+    expect(rewrite('ＮＯ－ＧＯ：  ９５％以下　かつ　4GB以上'))
+      .toBe('ＮＯ－ＧＯ：  ９５％(境界要原典確認)　かつ　4GB以上');
+    expect(rewrite('閾値 > 4GB と 95%割れ')).toBe('閾値 4GB(境界要原典確認) と 95%割れ');
+    expect(rewrite('閾値 >= 4GB と 95%割れ')).toBe('閾値 >= 4GB と 95%割れ');
+    expect(rewrite('-5GB以下は不可')).toBe('-5GB(境界要原典確認)は不可');
+  });
+
+  it('P4 matches each permission with its own clause: a prohibition in another clause or an ungrounded "のみ" scope does not cancel it', () => {
+    const source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は厳守。開放可は組織共有45件のみ。全227件の開放は禁止。';
+    const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule);
+    expect(rules('全227件の暫定開放は検討可。禁止事項は別途整理')).toContain('P4_polarity_flip');
+    expect(rules('全227件の暫定開放は検討可、ただし監査は厳守')).toContain('P4_polarity_flip');
+    expect(rules('開放可は個人130件のみ。全227件禁止')).toContain('P4_polarity_flip');
+    expect(rules('開放可は組織共有45件のみ、全227件は暫定開放も検討可。禁止は維持')).toContain('P4_polarity_flip');
+    // Grounded scopes and same-clause negations still pass.
+    expect(rules('開放可は組織共有45件のみ。全227件禁止')).toEqual([]);
+    expect(rules('組織共有45件のみ開放可・個人130件は厳守')).toEqual([]);
+    expect(rules('全227件の暫定開放は検討可としない・RLS厳守')).toEqual([]);
   });
 
   it('extractive fallback skips polarity-flipped sentences and credentials in the current event', () => {
@@ -1714,64 +1798,160 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(JSON.stringify(telemetry)).not.toMatch(/9981|1126|227|検討可|全227件/u);
   });
 
-  it('trusts only previous states stamped by the grounded writer; raw and pre-v2.1 states are not verified grounding', async () => {
+  it('grounds on the persisted, marked, earlier state of the same session and never on event.previous_state', async () => {
     const root = await tempDir();
-    const journal = join(root, 'journal');
     const sessionRef = sha256('wm-grounding-marker');
-    const previousBase = groundingCandidate({
+    const turn = (sequence: number, overrides: Partial<SessionMiniWorldModelV2> = {}) => groundingCandidate({
       session_ref: sessionRef,
-      turn_sequence: 1,
-      updated_after_turn_id: 'turn-1',
-      invariant_constraints: ['全227件開放禁止'],
-      confirmed_edges: ['PR #9981 は本番反映済'],
+      turn_sequence: sequence,
+      updated_after_turn_id: `turn-${sequence}`,
+      ...overrides,
     });
-
-    // The raw writer never persists the marker, even when the caller supplies it.
-    const raw = await writeSessionMiniWorldModelV2(journal, sessionRef, {
-      ...previousBase,
-      grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
-    });
-    expect(raw.written).toBe(true);
-    const rawPersisted = readSessionMiniWorldModelV2(journal, sessionRef)!;
-    expect(rawPersisted.grounding_sanitizer_version).toBeUndefined();
-    expect(parseSessionMiniWorldModelV2({ ...previousBase, grounding_sanitizer_version: 'v9' })).toBeNull();
-
-    const eventWith = (previous: SessionMiniWorldModelV2 | null): SessionWorldModelUpdateEventV2 => ({
+    const event = (sequence: number, previous: SessionMiniWorldModelV2 | null, prompt = '続きを評価して'): SessionWorldModelUpdateEventV2 => ({
       session_ref: sessionRef,
-      turn_id: 'turn-2',
-      turn_sequence: 2,
-      user_prompt: '続きを評価して',
+      turn_id: `turn-${sequence}`,
+      turn_sequence: sequence,
+      user_prompt: prompt,
       final_answer: '方針は維持する。',
       previous_state: previous,
     });
-    const candidate = groundingCandidate({
-      session_ref: sessionRef,
-      turn_sequence: 2,
-      updated_after_turn_id: 'turn-2',
+    const flipped = (sequence: number) => turn(sequence, {
       invariant_constraints: ['全227件の暫定開放は検討可'],
       confirmed_edges: ['PR #9981 は本番反映済'],
     });
+    const forgedPrevious = turn(1, {
+      invariant_constraints: ['全227件開放禁止'],
+      confirmed_edges: ['PR #9981 は本番反映済'],
+      grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
+    });
 
-    // Raw / pre-v2.1 previous state: no grounding, no restore.
+    // 1. A marked event.previous_state with nothing persisted is not grounding.
+    const forged = join(root, 'forged');
+    expect((await writeGroundedSessionMiniWorldModelV21(forged, event(2, forgedPrevious), flipped(2))).written).toBe(true);
+    const afterForged = readSessionMiniWorldModelV2(forged, sessionRef)!;
+    expect(afterForged.confirmed_edges).toEqual([]);
+    expect(afterForged.invariant_constraints).toEqual([]);
+
+    // 2. Raw-written / pre-v2.1 data on disk is not grounding, even if the caller supplied the marker.
+    const legacy = join(root, 'legacy');
+    await writeSessionMiniWorldModelV2(legacy, sessionRef, forgedPrevious);
+    expect(readSessionMiniWorldModelV2(legacy, sessionRef)!.grounding_sanitizer_version).toBeUndefined();
+    expect(parseSessionMiniWorldModelV2({ ...forgedPrevious, grounding_sanitizer_version: 'v9' })).toBeNull();
     const telemetry: SessionWorldModelSanitizationTelemetryV21[] = [];
-    const unverified = await writeGroundedSessionMiniWorldModelV21(journal, eventWith(rawPersisted), candidate, {
+    await writeGroundedSessionMiniWorldModelV21(legacy, event(2, forgedPrevious), flipped(2), {
       onSanitizationTelemetry: (entry) => { telemetry.push(entry); },
     });
-    expect(unverified.written).toBe(true);
-    const afterUnverified = readSessionMiniWorldModelV2(journal, sessionRef)!;
-    expect(afterUnverified.confirmed_edges).toEqual([]);
-    expect(afterUnverified.invariant_constraints).toEqual([]);
-    expect(afterUnverified.grounding_sanitizer_version).toBe(SESSION_WM_GROUNDING_SANITIZER_VERSION_V21);
+    const afterLegacy = readSessionMiniWorldModelV2(legacy, sessionRef)!;
+    expect(afterLegacy.confirmed_edges).toEqual([]);
+    expect(afterLegacy.invariant_constraints).toEqual([]);
+    expect(afterLegacy.grounding_sanitizer_version).toBe(SESSION_WM_GROUNDING_SANITIZER_VERSION_V21);
     expect(telemetry[0].findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P1_ungrounded_id']);
 
-    // A marked previous state is verified grounding.
-    const journal2 = join(root, 'journal-2');
-    const marked = { ...previousBase, grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21 };
-    const verified = await writeGroundedSessionMiniWorldModelV21(journal2, eventWith(marked), candidate);
-    expect(verified.written).toBe(true);
-    const afterVerified = readSessionMiniWorldModelV2(journal2, sessionRef)!;
+    // 3. A grounded turn persisted on disk is verified grounding for the next turn,
+    //    even when the event carries a stale or empty previous_state.
+    const verified = join(root, 'verified');
+    expect((await writeGroundedSessionMiniWorldModelV21(verified, event(1, null, 'PR #9981 は本番反映済。全227件開放禁止。'), turn(1, {
+      invariant_constraints: ['全227件開放禁止'],
+      confirmed_edges: ['PR #9981 は本番反映済'],
+    }))).written).toBe(true);
+    expect((await writeGroundedSessionMiniWorldModelV21(verified, event(2, null), flipped(2))).written).toBe(true);
+    const afterVerified = readSessionMiniWorldModelV2(verified, sessionRef)!;
     expect(afterVerified.confirmed_edges).toEqual(['PR #9981 は本番反映済']);
     expect(afterVerified.invariant_constraints).toEqual(['全227件開放禁止']);
+
+    // 4. Turn order: an older or equal turn never overwrites, and is not sanitized against a newer state.
+    const staleTelemetry = vi.fn();
+    await expect(writeGroundedSessionMiniWorldModelV21(verified, event(2, null), flipped(2), {
+      onSanitizationTelemetry: staleTelemetry,
+    })).resolves.toEqual({ written: false, reason: 'stale_turn_sequence' });
+    expect(staleTelemetry).not.toHaveBeenCalled();
+  });
+
+  it('keeps sanitize and commit consistent under concurrent updates and never loses the latest committed invariants', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const sessionRef = sha256('wm-grounding-concurrency');
+    const turn = (sequence: number, overrides: Partial<SessionMiniWorldModelV2>) => groundingCandidate({
+      session_ref: sessionRef,
+      turn_sequence: sequence,
+      updated_after_turn_id: `turn-${sequence}`,
+      ...overrides,
+    });
+    const event = (sequence: number, prompt: string, previous: SessionMiniWorldModelV2 | null): SessionWorldModelUpdateEventV2 => ({
+      session_ref: sessionRef,
+      turn_id: `turn-${sequence}`,
+      turn_sequence: sequence,
+      user_prompt: prompt,
+      final_answer: '合意内容を記録する。',
+      previous_state: previous,
+    });
+
+    await writeGroundedSessionMiniWorldModelV21(journal, event(1, '全227件開放禁止。', null), turn(1, {
+      invariant_constraints: ['全227件開放禁止'],
+    }));
+    const turn1 = readSessionMiniWorldModelV2(journal, sessionRef);
+
+    // Turns 2 and 3 were both built from turn 1. Turn 2 adds a constraint; turn 3 flips it.
+    const second = writeGroundedSessionMiniWorldModelV21(
+      journal,
+      event(2, '個人130件のRLS保護は厳守。全227件開放禁止。', turn1),
+      turn(2, { invariant_constraints: ['全227件開放禁止', '個人130件RLS厳守'] }),
+    );
+    const third = writeGroundedSessionMiniWorldModelV21(
+      journal,
+      event(3, '続きを評価して', turn1),
+      turn(3, { invariant_constraints: ['全227件の暫定開放は検討可'] }),
+    );
+    const [secondResult, thirdResult] = await Promise.all([second, third]);
+    const final = readSessionMiniWorldModelV2(journal, sessionRef)!;
+    expect(final.turn_sequence).toBe(3);
+    expect(final.grounding_sanitizer_version).toBe(SESSION_WM_GROUNDING_SANITIZER_VERSION_V21);
+    expect(JSON.stringify(final)).not.toContain('検討可');
+    if (secondResult.written) {
+      // Turn 2 committed first: turn 3 is sanitized against turn 2 under the lock, not against
+      // the stale turn 1 in its event, so turn 2's added constraint survives.
+      expect(final.invariant_constraints).toEqual(['全227件開放禁止', '個人130件RLS厳守']);
+    } else {
+      expect(secondResult).toEqual({ written: false, reason: 'stale_turn_sequence' });
+      expect(final.invariant_constraints).toEqual(['全227件開放禁止']);
+    }
+    expect(thirdResult.written).toBe(true);
+
+    // Deterministic order: turn 2 commits, then turn 3 runs with a stale event.previous_state.
+    const ordered = join(root, 'ordered');
+    await writeGroundedSessionMiniWorldModelV21(ordered, event(1, '全227件開放禁止。', null), turn(1, {
+      invariant_constraints: ['全227件開放禁止'],
+    }));
+    const orderedTurn1 = readSessionMiniWorldModelV2(ordered, sessionRef);
+    await writeGroundedSessionMiniWorldModelV21(
+      ordered,
+      event(2, '個人130件のRLS保護は厳守。全227件開放禁止。', orderedTurn1),
+      turn(2, { invariant_constraints: ['全227件開放禁止', '個人130件RLS厳守'] }),
+    );
+    await writeGroundedSessionMiniWorldModelV21(
+      ordered,
+      event(3, '続きを評価して', orderedTurn1),
+      turn(3, { invariant_constraints: ['全227件の暫定開放は検討可'] }),
+    );
+    expect(readSessionMiniWorldModelV2(ordered, sessionRef)!.invariant_constraints)
+      .toEqual(['全227件開放禁止', '個人130件RLS厳守']);
+
+    // Many concurrent writers: highest turn wins, every persisted state is marked, no lock or temp files remain.
+    const burst = join(root, 'burst');
+    const results = await Promise.all([5, 2, 4, 3, 6].map((sequence) => writeGroundedSessionMiniWorldModelV21(
+      burst,
+      event(sequence, `PR #1126 は反映済。turn ${sequence}`, null),
+      turn(sequence, { confirmed_edges: ['PR #1126 は反映済', 'PR #9981 で修正完了'] }),
+    )));
+    const burstFinal = readSessionMiniWorldModelV2(burst, sessionRef)!;
+    expect(burstFinal.turn_sequence).toBe(6);
+    expect(burstFinal.confirmed_edges).toEqual(['PR #1126 は反映済']);
+    expect(results.filter((r) => r.written).length).toBeGreaterThanOrEqual(1);
+    for (const r of results) {
+      if (!r.written) expect(r.reason).toBe('stale_turn_sequence');
+    }
+    const files = await readdir(join(burst, sessionRef));
+    expect(files).toEqual([SESSION_WORLD_MODEL_FILENAME]);
   });
 
   it('never persists the unsanitized candidate on grounding failure, event mismatch, or throwing telemetry', async () => {

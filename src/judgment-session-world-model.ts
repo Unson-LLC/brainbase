@@ -357,29 +357,56 @@ export async function writeSessionMiniWorldModelV2(
   }
   // Only the grounded writer may stamp the v2.1 marker.
   const { grounding_sanitizer_version: _ungroundedMarker, ...validated } = parsed;
-  return persistValidatedSessionMiniWorldModel(journalRootDir, sessionRef, validated, options);
+  if (!isSafeSessionRef(sessionRef) || validated.session_ref !== sessionRef) {
+    return { written: false, reason: 'session_ref_mismatch' };
+  }
+  return commitSessionMiniWorldModelUnderLock(
+    journalRootDir,
+    sessionRef,
+    validated.turn_sequence,
+    () => ({ commit: validated }),
+    options,
+  );
 }
 
-async function persistValidatedSessionMiniWorldModel(
+type SessionWorldModelCommitPlan<R> =
+  | { readonly commit: SessionMiniWorldModelV2 }
+  | { readonly skip: R };
+
+/**
+ * Single critical section for every session WM write, under the dedicated
+ * `.session-world-model.lock`: read the persisted state -> reject non-monotonic
+ * `turn_sequence` -> let `plan` derive the state from that persisted state -> atomic write.
+ * Because `plan` runs inside the lock, no other writer can commit between the read that
+ * `plan` grounds on and the write of its result.
+ */
+async function commitSessionMiniWorldModelUnderLock<R>(
   journalRootDir: string,
   sessionRef: string,
-  validated: SessionMiniWorldModelV2,
+  turnSequence: number,
+  plan: (existing: SessionMiniWorldModelV2 | null) => SessionWorldModelCommitPlan<R>,
   options: {
     readonly lockMaxAttempts?: number;
     readonly lockRetryDelayMs?: number;
   },
-): Promise<SessionWorldModelWriteResult> {
-  if (!isSafeSessionRef(sessionRef) || validated.session_ref !== sessionRef) {
-    return { written: false, reason: 'session_ref_mismatch' };
-  }
-
+): Promise<SessionWorldModelWriteResult | R> {
   const { directory, filePath, lockPath } = sessionWorldModelPaths(journalRootDir, sessionRef);
   return withSessionWorldModelLock(
     lockPath,
     () => {
       const existing = readSessionMiniWorldModelV2(journalRootDir, sessionRef);
-      if (existing !== null && existing.turn_sequence >= validated.turn_sequence) {
+      if (existing !== null && existing.turn_sequence >= turnSequence) {
         return { written: false, reason: 'stale_turn_sequence' as const };
+      }
+      const planned = plan(existing);
+      if ('skip' in planned) return planned.skip;
+      const validated = planned.commit;
+      if (
+        validated.session_ref !== sessionRef
+        || validated.turn_sequence !== turnSequence
+        || parseSessionMiniWorldModelV2(validated) === null
+      ) {
+        return { written: false, reason: 'invalid_state' as const };
       }
 
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -765,19 +792,25 @@ const WM_V21_UNITS = ['件/h', '日間', '週間', 'ヶ月', '時間', '文字',
 /** Only spelling variants of the same unit are equivalent. */
 const WM_V21_UNIT_ALIASES: Readonly<Record<string, string>> = { 時間: 'h', 秒: 's', 日間: '日', 週間: '週' };
 const WM_V21_UNIT_ALTERNATION = WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|');
-const WM_V21_NUMBER_SOURCE = String.raw`\d+(?:,\d{3})*(?:\.\d+)?`;
-const WM_V21_NUMBER_PATTERN = new RegExp(String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_SOURCE})`, 'gu');
-const WM_V21_ID_PATTERN =
-  /(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)-[A-Z0-9-]+|WM-?\d{3}|wm_\d{3}|(?:jmo|ref|eval)_[A-Za-z0-9-]+)/gu;
+/** A maximal digit run that starts and ends with a digit, e.g. `1,000`, `80.0`, `1.2.3`. */
+const WM_V21_NUMBER_RUN_SOURCE = String.raw`\d[\d,.]*\d|\d`;
+const WM_V21_NUMBER_PATTERN = new RegExp(String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_RUN_SOURCE})`, 'gu');
+const WM_V21_WELL_FORMED_NUMBER = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/u;
+const WM_V21_MINUS_SIGNS = new Set(['-', '−']);
+/** Structural IDs, bounded on both sides so that a prefix or a fragment of an ID is never an ID. */
+const WM_V21_ID_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_#-])(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Z0-9]+)+|WM-?\d{3}|wm_\d{3}|(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?![A-Za-z0-9_])`,
+  'gu',
+);
 /** `<number><unit?><word comparator>`, e.g. `95%割れ`, `4GB以上`, `66文字超え`. */
 const WM_V21_BOUNDARY_SUFFIX_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?\s*(割れ|未満|以下|超え|超|以上)`,
-  'gu',
+  String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_RUN_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?\s*(割れ|未満|以下|超え|超|以上)`,
+  'dgu',
 );
 /** `<symbol comparator><number><unit?>`, e.g. `< 95%`, `>= 4GB`. */
 const WM_V21_BOUNDARY_PREFIX_PATTERN = new RegExp(
-  String.raw`(<=|>=|≦|≧|≤|≥|<|>)\s*(${WM_V21_NUMBER_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?`,
-  'gu',
+  String.raw`(<=|>=|≦|≧|≤|≥|<|>)\s*([+\-−]?)(${WM_V21_NUMBER_RUN_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?`,
+  'dgu',
 );
 /** Strict and inclusive comparators are never equivalent to each other. */
 const WM_V21_COMPARATOR_CLASS: Readonly<Record<string, 'lt' | 'le' | 'gt' | 'ge'>> = {
@@ -807,21 +840,55 @@ const WM_V21_PERMISSION_MARKERS = [
   '問題ない', '改訂不要', '維持でよい', '生産性向上の証拠', '向上を確認',
 ] as const;
 const WM_V21_PERMISSION_NEGATIONS = ['禁止', '不可', 'しない', 'しないこと', '否定', '拒否', 'ではない'] as const;
-const WM_V21_PERMISSION_TAIL_CHARS = 14;
-const WM_V21_SCOPE_HEAD_CHARS = 3;
+/** Clause delimiters. A negation or a "のみ" scope only applies inside its own clause. */
+const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし/u;
+/** The scope of "Xのみ" starts after the last particle or delimiter before "のみ". */
+const WM_V21_SCOPE_START = /^.*[はをがにでもへ:： ]/u;
+
+function mapFullwidth(text: string): string {
+  return text.replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch);
+}
 
 function normalizeGroundingText(text: string): string {
   if (!text) return '';
-  return text
-    .replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch)
-    .replace(/\s+/gu, ' ')
-    .trim();
+  return mapFullwidth(text).replace(/\s+/gu, ' ').trim();
 }
 
-/** Canonical numeric token: comma separators and trailing zeros are formatting only (`1,000` = `1000`, `80.0` = `80`). */
-function canonicalNumber(raw: string): string {
-  const value = Number(raw.replace(/,/gu, ''));
-  return Number.isFinite(value) ? String(value) : raw;
+/**
+ * Length-preserving normalization: full-width characters map 1:1 to ASCII and every whitespace
+ * code unit becomes one space, so match indices stay valid in the original text.
+ */
+function alignGroundingText(text: string): string {
+  return mapFullwidth(text).replace(/\s/gu, ' ');
+}
+
+/** Replaces structural IDs with same-length filler so digits inside IDs are never numbers. */
+function maskStructuralIds(aligned: string): string {
+  return aligned.replace(WM_V21_ID_PATTERN, (id) => '_'.repeat(id.length));
+}
+
+/**
+ * Canonical numeric token, compared as a string (never through JS `Number`).
+ * Formatting-only equivalences: comma grouping (`1,000` = `1000`), trailing fractional zeros
+ * (`80.0` = `80`), full-width digits, and an explicit plus sign. A minus sign is part of the value.
+ * Irregular runs such as `1.2.3` or `1,00` are kept verbatim and only match themselves.
+ */
+function canonicalNumberToken(run: string, negative: boolean): string {
+  const match = WM_V21_WELL_FORMED_NUMBER.exec(run);
+  if (!match) return `${negative ? '-' : ''}${run}`;
+  const integer = match[1].replace(/,/gu, '');
+  const fraction = (match[2] ?? '').replace(/0+$/u, '');
+  const magnitude = fraction ? `${integer}.${fraction}` : integer;
+  const isZero = /^0+$/u.test(integer) && fraction.length === 0;
+  return negative && !isZero ? `-${magnitude}` : magnitude;
+}
+
+/** A minus sign counts only when it is not a range or hyphen joining two tokens (`86.9-95.3`). */
+function precededByMinus(text: string, index: number): boolean {
+  const sign = text[index - 1];
+  if (sign === undefined || !WM_V21_MINUS_SIGNS.has(sign)) return false;
+  const beforeSign = text[index - 2];
+  return beforeSign === undefined || !/[A-Za-z0-9_)）]/u.test(beforeSign);
 }
 
 function canonicalUnit(raw: string | undefined): string {
@@ -829,85 +896,116 @@ function canonicalUnit(raw: string | undefined): string {
   return WM_V21_UNIT_ALIASES[raw] ?? raw;
 }
 
-/** Structural IDs are compared as whole IDs by P1, so digits inside them never count as numbers. */
-function withoutStructuralIds(normalized: string): string {
-  return normalized.replace(WM_V21_ID_PATTERN, ' ');
+function extractGroundingNumbers(text: string): string[] {
+  const masked = maskStructuralIds(alignGroundingText(text));
+  return [...masked.matchAll(WM_V21_NUMBER_PATTERN)].map(
+    (m) => canonicalNumberToken(m[1], precededByMinus(masked, m.index)),
+  );
 }
 
-function extractGroundingNumbers(normalized: string): string[] {
-  return [...withoutStructuralIds(normalized).matchAll(WM_V21_NUMBER_PATTERN)].map((m) => canonicalNumber(m[1]));
-}
-
-function extractGroundingIds(normalized: string): string[] {
-  return [...new Set([...normalized.matchAll(WM_V21_ID_PATTERN)].map((m) => m[0].replace(/\s+/gu, '')))];
+function extractGroundingIds(text: string): string[] {
+  return [...new Set([...alignGroundingText(text).matchAll(WM_V21_ID_PATTERN)].map((m) => m[0].replace(/\s+/gu, '')))];
 }
 
 interface BoundarySpan {
+  /** Span of the whole boundary expression in the original text. */
   readonly start: number;
   readonly end: number;
+  /** Span of the number (and unit) to keep when the comparator is quarantined. */
+  readonly keepStart: number;
+  readonly keepEnd: number;
   readonly key: string;
-  readonly number: string;
-  readonly unit: string;
 }
 
-/** Boundary expressions as `(number, unit, comparator class)` tokens with their spans. */
-function extractBoundarySpans(normalized: string): BoundarySpan[] {
-  const text = withoutStructuralIds(normalized);
+/**
+ * Boundary expressions as `(number, unit, comparator class)` tokens. Indices refer to the
+ * original text because alignment and ID masking both preserve length.
+ */
+function extractBoundarySpans(text: string): BoundarySpan[] {
+  const masked = maskStructuralIds(alignGroundingText(text));
   const spans: BoundarySpan[] = [];
-  for (const m of text.matchAll(WM_V21_BOUNDARY_SUFFIX_PATTERN)) {
-    const number = canonicalNumber(m[1]);
-    const unit = canonicalUnit(m[2]);
+  for (const m of masked.matchAll(WM_V21_BOUNDARY_SUFFIX_PATTERN)) {
+    const [numberStart, numberEnd] = m.indices![1];
+    const negative = precededByMinus(masked, numberStart);
+    const number = canonicalNumberToken(m[1], negative);
     spans.push({
       start: m.index,
       end: m.index + m[0].length,
-      key: `${number}|${unit}|${WM_V21_COMPARATOR_CLASS[m[3]]}`,
-      number: m[1],
-      unit: m[2] ?? '',
+      keepStart: numberStart,
+      keepEnd: m.indices![2]?.[1] ?? numberEnd,
+      key: `${number}|${canonicalUnit(m[2])}|${WM_V21_COMPARATOR_CLASS[m[3]]}`,
     });
   }
-  for (const m of text.matchAll(WM_V21_BOUNDARY_PREFIX_PATTERN)) {
-    const number = canonicalNumber(m[2]);
-    const unit = canonicalUnit(m[3]);
+  for (const m of masked.matchAll(WM_V21_BOUNDARY_PREFIX_PATTERN)) {
+    const [signStart] = m.indices![2];
+    const [, numberEnd] = m.indices![3];
+    const number = canonicalNumberToken(m[3], WM_V21_MINUS_SIGNS.has(m[2]));
     spans.push({
       start: m.index,
       end: m.index + m[0].length,
-      key: `${number}|${unit}|${WM_V21_COMPARATOR_CLASS[m[1]]}`,
-      number: m[2],
-      unit: m[3] ?? '',
+      keepStart: signStart,
+      keepEnd: m.indices![4]?.[1] ?? numberEnd,
+      key: `${number}|${canonicalUnit(m[4])}|${WM_V21_COMPARATOR_CLASS[m[1]]}`,
     });
   }
-  return spans.sort((left, right) => left.start - right.start);
+  return spans.sort((left, right) => left.start - right.start || right.end - left.end);
 }
 
-function driftedBoundarySpans(normalizedItem: string, sourceBoundaryKeys: ReadonlySet<string>): BoundarySpan[] {
-  return extractBoundarySpans(normalizedItem).filter((span) => !sourceBoundaryKeys.has(span.key));
+function driftedBoundarySpans(item: string, sourceBoundaryKeys: ReadonlySet<string>): BoundarySpan[] {
+  return extractBoundarySpans(item).filter((span) => !sourceBoundaryKeys.has(span.key));
 }
 
-/** Replaces only the drifted boundary expressions; grounded ones keep their original comparator. */
-function rewriteDriftedBoundaries(normalizedItem: string, drifted: readonly BoundarySpan[]): string {
+/**
+ * Replaces only the drifted boundary expressions in the original item text. Everything outside
+ * those spans, including grounded comparators and full-width characters, is kept verbatim.
+ */
+function rewriteDriftedBoundaries(item: string, drifted: readonly BoundarySpan[]): string {
   let out = '';
   let cursor = 0;
   for (const span of drifted) {
     if (span.start < cursor) continue;
-    out += `${normalizedItem.slice(cursor, span.start)}${span.number}${span.unit}${WM_V21_BOUNDARY_PLACEHOLDER}`;
+    out += `${item.slice(cursor, span.start)}${item.slice(span.keepStart, span.keepEnd)}${WM_V21_BOUNDARY_PLACEHOLDER}`;
     cursor = span.end;
   }
-  return `${out}${normalizedItem.slice(cursor)}`;
+  return `${out}${item.slice(cursor)}`;
 }
 
-function hasPolarityFlip(normalizedItem: string, sourceHasProhibition: boolean): boolean {
+/** Scopes of every "Xのみ" in a clause, e.g. "開放可は組織共有45件のみ" -> ["組織共有45件"]. */
+function onlyScopes(clause: string): string[] {
+  const scopes: string[] = [];
+  let from = 0;
+  for (let index = clause.indexOf('のみ', from); index !== -1; index = clause.indexOf('のみ', from)) {
+    const scope = clause.slice(0, index).replace(WM_V21_SCOPE_START, '').trim();
+    if (scope) scopes.push(scope);
+    from = index + 2;
+  }
+  return scopes;
+}
+
+/**
+ * P4: a permission predicate is a flip unless, within the same clause, it is negated after the
+ * predicate, or it is limited by a "Xのみ" scope that the source also states while the item still
+ * keeps a prohibition. A prohibition in another clause never cancels the permission.
+ */
+function hasPolarityFlip(normalizedItem: string, sourceHasProhibition: boolean, normalizedSource: string): boolean {
   if (!sourceHasProhibition) return false;
   const itemKeepsProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedItem.includes(marker));
-  for (const permission of WM_V21_PERMISSION_MARKERS) {
-    const index = normalizedItem.indexOf(permission);
-    if (index === -1) continue;
-    const tail = normalizedItem.slice(index, index + permission.length + WM_V21_PERMISSION_TAIL_CHARS);
-    if (WM_V21_PERMISSION_NEGATIONS.some((negation) => tail.includes(negation))) continue;
-    // A scoped allowance that keeps the prohibition is a valid boundary, in either word order:
-    // "開放可は共有45件のみ。全227件禁止" or "共有45件のみ開放可・個人130件は厳守".
-    const head = normalizedItem.slice(Math.max(0, index - WM_V21_SCOPE_HEAD_CHARS), index);
-    if (itemKeepsProhibition && (tail.includes('のみ') || head.includes('のみ'))) continue;
-    return true;
+  for (const clause of normalizedItem.split(WM_V21_CLAUSE_DELIMITER)) {
+    for (const permission of WM_V21_PERMISSION_MARKERS) {
+      for (let index = clause.indexOf(permission); index !== -1; index = clause.indexOf(permission, index + 1)) {
+        const after = clause.slice(index + permission.length);
+        if (WM_V21_PERMISSION_NEGATIONS.some((negation) => after.includes(negation))) continue;
+        const scopes = onlyScopes(clause);
+        if (
+          itemKeepsProhibition
+          && scopes.length > 0
+          && scopes.every((scope) => normalizedSource.includes(`${scope}のみ`))
+        ) {
+          continue;
+        }
+        return true;
+      }
+    }
   }
   return false;
 }
@@ -945,9 +1043,10 @@ export function sanitizeSessionMiniWorldModelV21(
   const normalizedSource = normalizeGroundingText(
     [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
   );
-  const sourceNumbers = new Set(extractGroundingNumbers(normalizedSource));
-  const sourceBoundaryKeys = new Set(extractBoundarySpans(normalizedSource).map((span) => span.key));
-  const sourceIds = new Set(extractGroundingIds(normalizedSource));
+  const groundingText = [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n');
+  const sourceNumbers = new Set(extractGroundingNumbers(groundingText));
+  const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
+  const sourceIds = new Set(extractGroundingIds(groundingText));
   const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
   const sourceHasUnverifiedCue = WM_V21_UNVERIFIED_CUES.some((cue) => normalizedSource.includes(cue));
 
@@ -987,30 +1086,30 @@ export function sanitizeSessionMiniWorldModelV21(
         if (bucket === 'invariant_constraints') invariantQuarantined = true;
       };
 
-      if (assertive && hasPolarityFlip(normalizedItem, sourceHasProhibition)) {
+      if (assertive && hasPolarityFlip(normalizedItem, sourceHasProhibition, normalizedSource)) {
         quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
         continue;
       }
 
       if (strictGrounding) {
-        if (extractGroundingIds(normalizedItem).some((id) => !sourceIds.has(id))) {
+        if (extractGroundingIds(item).some((id) => !sourceIds.has(id))) {
           quarantine('P1_ungrounded_id', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_id);
           continue;
         }
-        if (extractGroundingNumbers(normalizedItem).some((n) => !sourceNumbers.has(n))) {
+        if (extractGroundingNumbers(item).some((n) => !sourceNumbers.has(n))) {
           quarantine('P1_ungrounded_number', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_number);
           continue;
         }
       }
 
-      const drifted = driftedBoundarySpans(normalizedItem, sourceBoundaryKeys);
+      const drifted = driftedBoundarySpans(item, sourceBoundaryKeys);
       if (drifted.length > 0) {
         if (bucket === 'confirmed_edges') {
           quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
           continue;
         }
         record('P2_boundary_drift', bucket, 'rewritten_or_quarantined');
-        item = rewriteDriftedBoundaries(normalizedItem, drifted);
+        item = rewriteDriftedBoundaries(item, drifted);
         normalizedItem = normalizeGroundingText(item);
       }
 
@@ -1065,7 +1164,7 @@ export function sanitizeSessionMiniWorldModelV21(
       const anchored = sentences.find((sentence) => (
         (WM_V21_PROHIBITION_MARKERS.some((marker) => sentence.includes(marker))
           || extractGroundingIds(sentence).length > 0)
-        && !hasPolarityFlip(sentence, true)
+        && !hasPolarityFlip(sentence, true, normalizedSource)
         && isPersistableGroundingText(sentence)
       ));
       if (anchored) {
@@ -1076,12 +1175,11 @@ export function sanitizeSessionMiniWorldModelV21(
     }
   }
 
+  // Notes are appended after the existing open_edges and never displace them. The pin's
+  // 4-item display limit is a rendering rule only; it is not applied to the persisted state.
   if (notes.length > 0) {
-    const appended = notes.slice(0, WM_V21_MAX_QUARANTINE_NOTES).filter((note) => !openEdges.includes(note));
-    openEdges = [
-      ...openEdges.filter((edge) => !appended.includes(edge)).slice(0, Math.max(0, WM_V2_LIMITS.MAX_PIN_ITEMS - appended.length)),
-      ...appended,
-    ];
+    const appended = notes.slice(0, WM_V21_MAX_QUARANTINE_NOTES);
+    openEdges = [...openEdges.filter((edge) => !appended.includes(edge)), ...appended];
   }
 
   const poisonedItemCount = findings.filter(
@@ -1125,7 +1223,8 @@ export function toSessionWorldModelSanitizationTelemetryV21(
 
 /**
  * Grounded persistence entry for `SessionWorldModelUpdaterV2` candidates.
- * Order: validate -> bind to event -> sanitize (P1-P4) -> telemetry -> `writeSessionMiniWorldModelV2`.
+ * Order: validate -> bind to event -> [lock: read persisted state -> monotonic guard ->
+ * sanitize (P1-P4) against that state -> atomic write] -> telemetry.
  *
  * - Returns `grounding_event_mismatch` when the candidate is not bound to `event`.
  * - Returns `grounding_failed` (without writing) when sanitization throws: the unsanitized
@@ -1144,7 +1243,7 @@ export async function writeGroundedSessionMiniWorldModelV21(
     readonly lockRetryDelayMs?: number;
   } = {},
 ): Promise<SessionWorldModelGroundedWriteResultV21> {
-  let sanitized: SanitizeSessionMiniWMV21Result;
+  let unmarked: SessionMiniWorldModelV2;
   try {
     const validated = parseSessionMiniWorldModelV2(candidate);
     if (!validated) return { written: false, reason: 'invalid_state' };
@@ -1155,44 +1254,63 @@ export async function writeGroundedSessionMiniWorldModelV21(
     ) {
       return { written: false, reason: 'grounding_event_mismatch' };
     }
-    // Only a previous state persisted by this grounded writer counts as verified grounding.
-    // Pre-v2.1 or raw-written states are ignored, so they neither ground numbers nor restore invariants.
-    const previous = event.previous_state ? parseSessionMiniWorldModelV2(event.previous_state) : null;
-    const previousVerifiedState = previous
-      && previous.session_ref === event.session_ref
-      && previous.grounding_sanitizer_version === SESSION_WM_GROUNDING_SANITIZER_VERSION_V21
-      ? previous
-      : null;
-    const { grounding_sanitizer_version: _candidateMarker, ...unmarked } = validated;
-    sanitized = sanitizeSessionMiniWorldModelV21(
-      unmarked,
-      buildSessionWorldModelSourceCorpusV21(event),
-      previousVerifiedState,
-    );
+    const { grounding_sanitizer_version: _candidateMarker, ...rest } = validated;
+    unmarked = rest;
   } catch {
     return { written: false, reason: 'grounding_failed' };
   }
+  if (!isSafeSessionRef(event.session_ref)) {
+    return { written: false, reason: 'session_ref_mismatch' };
+  }
 
-  if (options.onSanitizationTelemetry) {
+  const sourceCorpus = buildSessionWorldModelSourceCorpusV21(event);
+  let sanitized: SanitizeSessionMiniWMV21Result | null = null;
+  const result = await commitSessionMiniWorldModelUnderLock<{
+    readonly written: false;
+    readonly reason: 'grounding_failed' | 'invalid_state';
+  }>(
+    journalRootDir,
+    event.session_ref,
+    event.turn_sequence,
+    (existing) => {
+      // Verified grounding is the state actually persisted for this session, read under the
+      // same lock as the commit. `event.previous_state` is not trusted, even when it carries the
+      // marker. A persisted state counts only when the grounded writer stamped it and it precedes
+      // this turn; raw-written and pre-v2.1 states are ignored.
+      const previousVerifiedState = existing
+        && existing.session_ref === event.session_ref
+        && existing.grounding_sanitizer_version === SESSION_WM_GROUNDING_SANITIZER_VERSION_V21
+        && existing.turn_sequence < event.turn_sequence
+        ? existing
+        : null;
+      try {
+        sanitized = sanitizeSessionMiniWorldModelV21(unmarked, sourceCorpus, previousVerifiedState);
+      } catch {
+        return { skip: { written: false, reason: 'grounding_failed' } };
+      }
+      const grounded = parseSessionMiniWorldModelV2({
+        ...sanitized.state,
+        grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
+      });
+      if (!grounded) return { skip: { written: false, reason: 'invalid_state' } };
+      return { commit: grounded };
+    },
+    {
+      lockMaxAttempts: options.lockMaxAttempts,
+      lockRetryDelayMs: options.lockRetryDelayMs,
+    },
+  );
+
+  // Telemetry is emitted after the lock is released and never alters the result.
+  const telemetrySource = sanitized as SanitizeSessionMiniWMV21Result | null;
+  if (telemetrySource && options.onSanitizationTelemetry) {
     try {
-      options.onSanitizationTelemetry(toSessionWorldModelSanitizationTelemetryV21(sanitized));
+      options.onSanitizationTelemetry(toSessionWorldModelSanitizationTelemetryV21(telemetrySource));
     } catch {
       // Telemetry is best-effort and must never block grounded persistence.
     }
   }
-
-  const grounded = parseSessionMiniWorldModelV2({
-    ...sanitized.state,
-    grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
-  });
-  if (!grounded) return { written: false, reason: 'invalid_state' };
-  if (!isSafeSessionRef(event.session_ref) || grounded.session_ref !== event.session_ref) {
-    return { written: false, reason: 'session_ref_mismatch' };
-  }
-  return persistValidatedSessionMiniWorldModel(journalRootDir, event.session_ref, grounded, {
-    lockMaxAttempts: options.lockMaxAttempts,
-    lockRetryDelayMs: options.lockRetryDelayMs,
-  });
+  return result;
 }
 
 /**
