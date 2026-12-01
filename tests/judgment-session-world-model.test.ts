@@ -1851,6 +1851,56 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(pin).toContain(`- invariant_constraints: ${JSON.stringify([`[原典抜粋復元] 測定前の${ban}`])}`);
   });
 
+  it('extractive fallback keeps the prohibited object and skips a quoted or retracted prohibition from write to pin', async () => {
+    const root = await tempDir();
+    const restoreThroughWrite = async (label: string, userPrompt: string) => {
+      const sessionRef = sha256(`wm-grounding-extractive-${label}`);
+      const event: SessionWorldModelUpdateEventV2 = {
+        session_ref: sessionRef,
+        turn_id: 'turn-1',
+        turn_sequence: 1,
+        user_prompt: userPrompt,
+        final_answer: '',
+        previous_state: null,
+      };
+      const result = await writeGroundedSessionMiniWorldModelV21(root, event, groundingCandidate({
+        session_ref: sessionRef,
+        turn_sequence: 1,
+        updated_after_turn_id: 'turn-1',
+        invariant_constraints: ['99件'],
+      }));
+      expect(result.written).toBe(true);
+      const stored = readSessionMiniWorldModelV2(root, sessionRef)!;
+      const pin = renderSessionMiniWorldModelPinV2(stored);
+      const invariantLine = pin?.split('\n').find((line) => line.startsWith('- invariant_constraints: '));
+      return { stored, invariantLine };
+    };
+
+    // The object before a soft delimiter stays with its predicate.
+    const object = await restoreThroughWrite('object', '試料加熱を、測定前は禁止する。');
+    expect(object.stored.invariant_constraints).toEqual(['[原典抜粋復元] 試料加熱を、測定前は禁止する']);
+    expect(object.invariantLine).toBe(`- invariant_constraints: ${JSON.stringify(['[原典抜粋復元] 試料加熱を、測定前は禁止する'])}`);
+
+    // A prohibition that the source quotes as wrong is never restored as an invariant.
+    const retracted = await restoreThroughWrite('retracted', '試料加熱は禁止、という説明は誤りです。');
+    expect(retracted.stored.invariant_constraints).toEqual([]);
+    expect(retracted.invariantLine ?? '- invariant_constraints: []').toBe('- invariant_constraints: []');
+    expect(JSON.stringify(retracted.stored)).not.toContain('試料加熱は禁止');
+
+    // A later real prohibition still wins after a retracted one is skipped.
+    const later = await restoreThroughWrite('later', '試料加熱は禁止、という説明は誤りです。測定前の試料攪拌は禁止。');
+    expect(later.stored.invariant_constraints).toEqual(['[原典抜粋復元] 測定前の試料攪拌は禁止']);
+    expect(later.invariantLine).toContain('測定前の試料攪拌は禁止');
+  });
+
+  it('extractive fallback does not pull an unrelated noun phrase into the excerpt and skips a denied prohibition', () => {
+    const restoredInvariants = (source: string) => sanitizeSessionMiniWorldModelV21(groundingCandidate({
+      invariant_constraints: ['99件'],
+    }), source, null).state.invariant_constraints;
+    expect(restoredInvariants('手順の説明、測定前の試料加熱は禁止。')).toEqual(['[原典抜粋復元] 測定前の試料加熱は禁止']);
+    expect(restoredInvariants('試料加熱は禁止ではない。')).toEqual([]);
+  });
+
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');

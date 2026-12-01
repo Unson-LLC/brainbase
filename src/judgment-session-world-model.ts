@@ -1200,10 +1200,29 @@ function windowExcerpt(text: string, start: number, end: number, anchorStart: nu
   return excerpt.length > 0 ? excerpt : null;
 }
 
+/** Clause delimiters that only separate phrases of one predicate (an object can sit before them). */
+const WM_V21_SOFT_CLAUSE_DELIMITER = /^[、，・]$/u;
+/** A phrase ending with a case / topic particle has no predicate of its own (`試料加熱を、`). */
+const WM_V21_DANGLING_ARGUMENT = /(?:を|は|が|も|に|へ|には|では|とは)$/u;
 /**
- * Excerpt of the first prohibition in `sentence`: the clause that holds the marker (extended to
- * the previous clause when the marker opens its clause, so `試料加熱を、禁止する` keeps its object),
- * windowed so the marker and the words right before it fit the pin's invariant limit.
+ * Cues after a prohibition marker that quote, deny, or retract it (`試料加熱は禁止、という説明は誤り`).
+ * Such a prohibition is not a constraint of the source, so its sentence is never restored.
+ */
+const WM_V21_PROHIBITION_RETRACTION_CUES = [
+  'という', 'といった', 'と言う', 'との', 'とは', 'とする説', '誤り', '間違', '誤解', '撤回', '訂正',
+  '取り消', '取消', '解除', 'ではない', 'でない', 'じゃない', 'ではなく', '嘘',
+] as const;
+
+/**
+ * Excerpt of the first prohibition in `sentence`, or null when the sentence must not be restored.
+ *
+ * - Object: the excerpt starts at the clause holding the marker and extends backward across soft
+ *   delimiters (`、，・`) while the previous phrase is empty before the marker or ends with a
+ *   dangling particle and holds no permission, so `試料加熱を、測定前は禁止する` keeps `試料加熱を`.
+ * - Retraction: when the text after the marker up to the next hard delimiter (soft delimiters are
+ *   crossed) quotes, denies, or retracts the prohibition, the sentence is skipped
+ *   (`試料加熱は禁止、という説明は誤りです`).
+ * - The excerpt is windowed so the marker and the words right before it fit the pin's limit.
  */
 function prohibitionExcerpt(sentence: string): string | null {
   let markerStart = -1;
@@ -1218,10 +1237,30 @@ function prohibitionExcerpt(sentence: string): string | null {
   }
   if (markerStart < 0) return null;
   const delimiters = clauseDelimiterSpans(sentence);
+  const isSoft = (d: { start: number; end: number }) => WM_V21_SOFT_CLAUSE_DELIMITER.test(sentence.slice(d.start, d.end));
+
+  // Retraction check: scan to the next hard delimiter, crossing soft ones.
+  const hardAfter = delimiters.find((d) => d.start >= markerEnd && !isSoft(d));
+  const tail = sentence.slice(markerEnd, hardAfter ? hardAfter.start : sentence.length);
+  if (WM_V21_PROHIBITION_RETRACTION_CUES.some((cue) => tail.includes(cue))) return null;
+
   const before = delimiters.filter((d) => d.end <= markerStart);
-  let clauseStart = before.length > 0 ? before[before.length - 1].end : 0;
-  if (sentence.slice(clauseStart, markerStart).trim().length === 0 && before.length > 0) {
-    clauseStart = before.length > 1 ? before[before.length - 2].end : 0;
+  let index = before.length - 1;
+  let clauseStart = index >= 0 ? before[index].end : 0;
+  while (index >= 0) {
+    const delimiter = before[index];
+    if (!isSoft(delimiter)) break;
+    const current = sentence.slice(clauseStart, markerStart).trim();
+    const previousStart = index > 0 ? before[index - 1].end : 0;
+    const previous = sentence.slice(previousStart, delimiter.start).trim();
+    const opensClause = current.length === 0;
+    const dangling = WM_V21_DANGLING_ARGUMENT.test(previous);
+    if (!opensClause && !dangling) break;
+    if (WM_V21_SOURCE_PERMISSION_MARKERS.some((marker) => previous.includes(marker))) break;
+    if (WM_V21_PROHIBITION_MARKERS.some((marker) => previous.includes(marker))) break;
+    clauseStart = previousStart;
+    index -= 1;
+    if (!dangling) break;
   }
   const after = delimiters.find((d) => d.start >= markerEnd);
   const clauseEnd = after ? after.start : sentence.length;
