@@ -829,8 +829,11 @@ function agentAgeMinutes(agent, checkedAt) {
  */
 export function worldAgentLook(agent) {
   const state = AGENT_STATE_KEYS.includes(agent?.state) ? agent.state : 'unconfirmed';
-  const freshness = AGENT_FRESHNESS_KEYS.includes(agent?.freshness) ? agent.freshness : 'unconfirmed';
   if (state === 'unconfirmed') return { look: 'unconfirmed', caution: false };
+  // A freshness the contract does not know (a future value, a typo, missing) is not the host's explicit
+  // `stale` / `unconfirmed`: it fails closed to unconfirmed, never a strong sign counted as waiting.
+  if (!AGENT_FRESHNESS_KEYS.includes(agent?.freshness)) return { look: 'unconfirmed', caution: false };
+  const freshness = agent.freshness;
   if (state === 'needs_you' || state === 'blocked') return { look: state, caution: freshness !== 'fresh' };
   if (freshness === 'unconfirmed') return { look: 'unconfirmed', caution: false };
   if (freshness === 'stale') return { look: 'stale', caution: false };
@@ -940,19 +943,28 @@ export function worldAgentStateText(agent) {
  * widest gap between them, so the plaza of judgments stays its own place (P9).
  * `layout` is `layoutWorld`'s answer; returns the agents' points, the HQ zone and the extent it needs.
  */
+/**
+ * The code of the city (business) an agent's home project stands in: the business itself, or the business a
+ * sub-project (engagement, e.g. `eng-1` under `zeims`) belongs to.  null when neither is on the map.  The map
+ * placement and the card / lists use this one rule, so they never disagree about where an agent is.
+ */
+export function worldAgentCityCode(code, businesses = []) {
+  if (!code) return null;
+  if (businesses.some((business) => business?.code === code)) return code;
+  const parent = businesses.find((business) => (business?.engagements ?? []).some((engagement) => engagement?.code === code));
+  return parent?.code ?? null;
+}
+
 export function placeWorldAgents(projection, layout, { plazaRadius = 7, cityRing = 30 } = {}) {
   const agents = projection?.agents ?? [];
   const cities = layout?.cities ?? [];
-  const cityOf = new Map();
-  for (const city of cities) {
-    if (city.business?.code) cityOf.set(city.business.code, city);
-    for (const engagement of city.business?.engagements ?? []) if (engagement.code && !cityOf.has(engagement.code)) cityOf.set(engagement.code, city);
-  }
+  const cityByCode = new Map(cities.filter((city) => city.business?.code).map((city) => [city.business.code, city]));
+  const businesses = cities.map((city) => city.business).filter(Boolean);
   const placed = [];
   const hqAgents = [];
   const atCity = new Map();
   for (const agent of agents) {
-    const city = agent.zone === 'business' && agent.home ? cityOf.get(agent.home) : null;
+    const city = agent.zone === 'business' && agent.home ? cityByCode.get(worldAgentCityCode(agent.home, businesses)) ?? null : null;
     if (city) {
       if (!atCity.has(city)) atCity.set(city, []);
       atCity.get(city).push(agent);

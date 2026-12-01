@@ -27,10 +27,10 @@ owner_repository: brainbase
 - [x] AC-02: 外した件数を `filtered_out_count` で返し、世界は「テスト用・終了した事業などN件は地図に出していません（記録は消していません）」と説明に出す。`includeTest: true`（手元のWebでは `?include_test=1`）のときだけ外さずに描く。
 - [x] AC-03: ホストは `createWorldView` の任意の `worldAgents`（`world-agents.v1`、型は `WorldAgentsResponse`・`WorldAgent`）でAIを渡せる。`zone: 'business'` のAIは担当事業の都市の、広場側の入口に立つ。都市が地図に無いとき（例：`growin-project` が未登録）と `zone: 'hq'` のAIは、都市の環の外側・都市どうしの最も広い隙間に置く「共通本部（AI・Orca投影）」に立つ。広場（「広場（判断：未接続）」）の名札・中身は変えず、AIを置かない。徘徊しない。
 - [x] AC-04: 見え方の強さは `needs_you`（アンバーの四角い札「?」・要決裁）＞ `blocked`（朱の八角形の札「!」・停止）＞ `working`（青緑の小さな点、両者より必ず弱い）＞ `idle`（光なし・低コントラスト）。点滅しない。`needs_you` だけ3.6秒で一度のゆっくりした呼吸をし、`prefers-reduced-motion` では完全に止まる。呼吸の最も弱い時も `blocked` より強い。
-- [x] AC-05: 鮮度は非対称に劣化させる。`working`（・`idle`）が `stale` なら光を消して灰色にし「最終確認 N分前・最新未確認」。`needs_you`・`blocked` が `stale`（または鮮度未確認）なら強い札を保ったまま「鮮度注意（N分前時点・最新未確認）」を併記し、地面に破線の輪を出す。`state`・`freshness` が `unconfirmed`、不明な値、取得失敗、契約外の答えは灰色の破線で「稼働未確認／0件とは確認できません」とし、`idle` や0件に丸めない。
+- [x] AC-05: 鮮度は非対称に劣化させる。`working`（・`idle`）が `stale` なら光を消して灰色にし「最終確認 N分前・最新未確認」。`needs_you`・`blocked` が `stale`（または鮮度未確認）なら強い札を保ったまま「鮮度注意（N分前時点・最新未確認）」を併記し、地面に破線の輪を出す。`state` が `unconfirmed`、`working`・`idle` の `freshness` が `unconfirmed`、`state`・`freshness` が不明な値（契約外の鮮度は明示の `stale`・`unconfirmed` と区別し、`needs_you`・`blocked` でも強い札や要決裁の件数にしない）、取得失敗、契約外の答えは灰色の破線で「稼働未確認／0件とは確認できません」とし、`idle` や0件に丸めない。
 - [x] AC-06: AIを押す（名札・一覧の行も）と右の引き出しに最小カードを出す。最大5項目（名前・役割・所属／投影状態と最終確認時刻／非機密の1行要約／降り口1本／出典「出典: Orca 実行状態投影（Brainbase 判断記録とは別系統）」）。降り口は `drilldown.available === true` かつ `https:` かホスト内のリンクのときだけ押せる。それ以外は押せない見た目で `unavailable_reason` を出す。承認・書き換えのボタンは置かない。
 - [x] AC-07: 左下「世界のいま」に、事業の件数と合算せず、別の行で「稼働中のAI（Orca投影）: M / N」（要確認・停止・未確認が1件以上のときだけ件数を添える）と出典を出す。
-- [x] AC-08: `worldAgents` を渡さないとき、`null` を答えたとき（ホストの機能フラグOFF、`fetchWorldAgents` が404を受けたとき）は、AIに関するものを何も描かず、読みに行かない。
+- [x] AC-08: `worldAgents` を渡さないとき、`null` を答えたとき（ホストの機能フラグOFF、`fetchWorldAgents` が404を受けたとき）は、AIに関するものを何も描かず、読みに行かない。AIの読込は任意で、答えを待たずに地図を描き、あとから答えたAIを足す（答えない・失敗は未確認）。
 - [x] AC-09: キャンバス表示の上部は、今動くべき例外（Tier A）を最大3行まで出す。AIはこの中で「AI（Orca投影）：確認待ちN体・停止中N体」の1行だけ（0件なら出さない）。常態の制約（Tier B：判断の記録：未接続、記憶の整理：未接続、仕事：未接続、仕事が一部だけ読めた事業、親の事業が見つからない案件）と、上限を超えた例外は、1行のチップ「計器の制約 N件 ▾」「ほかの確認 N件」にまとめ、押すと理由ごと全部開く。隠さない。読込の失敗が今起きているとき（事業・判断の記録・仕事の要約・AIの読込失敗）は、チップを自動で開く。
 - [x] AC-10: `WORLD_CANVAS_PRESENTATION_VERSION`（`brainbase.world-canvas.v1`）、既存の書き出し、世界の静的ファイル一覧（`createWorldExtension().uiFiles`）は変えない。新しいファイルを足さない。
 

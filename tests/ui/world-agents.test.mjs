@@ -7,11 +7,11 @@
  * actionable rows stand at the top (Tier A).  WebGL is unavailable here; the scene has its own test. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
-import { createWorldView, fetchWorldAgents, layoutWorld, WORLD_CANVAS_PRESENTATION_VERSION } from '../../ui/world/world-view.js';
+import { createWorldView, fetchWorldAgents, layoutWorld, worldBusinessesPath, WORLD_CANVAS_PRESENTATION_VERSION } from '../../ui/world/world-view.js';
 import { createWorldCanvasUI } from '../../ui/world/world-canvas-ui.js';
 import {
-  normalizeWorldAgents, placeWorldAgents, worldAgentCardBlocks, worldAgentLook, worldAgentPulseLine,
-  WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT,
+  normalizeWorldAgents, placeWorldAgents, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentLook, worldAgentPulseLine,
+  worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT,
 } from '../../ui/world/world-work-rail.js';
 import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 
@@ -48,6 +48,34 @@ describe('the four states and the asymmetric freshness (AC-04, AC-05)', () => {
   it('never turns unconfirmed, an unknown state or an unknown freshness into idle', () => {
     for (const entry of [{ state: 'unconfirmed', freshness: 'fresh' }, { state: 'idle', freshness: 'unconfirmed' }, { state: 'working', freshness: 'unconfirmed' }, { state: 'sleeping', freshness: 'fresh' }, {}]) {
       expect(worldAgentLook(entry).look).toBe('unconfirmed');
+    }
+  });
+
+  it('keeps the explicit stale / unconfirmed freshness apart from an unknown one, which fails closed and is not counted', () => {
+    const projection = normalizeWorldAgents(answer([
+      agent('fresh', 'needs_you', { freshness: 'fresh' }),
+      agent('stale', 'needs_you', { freshness: 'stale' }),
+      agent('unconf', 'needs_you', { freshness: 'unconfirmed' }),
+      agent('future', 'needs_you', { freshness: 'future-value' }),
+    ]));
+    const by = Object.fromEntries(projection.agents.map((entry) => [entry.slug, entry]));
+    // 1. fresh: a normal needs_you, counted.
+    expect([by.fresh.look, by.fresh.caution]).toEqual(['needs_you', false]);
+    expect(worldAgentStateText(by.fresh)).toBe('要決裁（Orca投影・4分前確認）');
+    // 2. stale: the strong sign kept, with the freshness caution (decision table).
+    expect([by.stale.look, by.stale.caution]).toEqual(['needs_you', true]);
+    expect(worldAgentStateText(by.stale)).toContain('要決裁（鮮度注意');
+    // 3. explicit unconfirmed freshness: the same row of the decision table (stale / unconfirmed).
+    expect([by.unconf.look, by.unconf.caution]).toEqual(['needs_you', true]);
+    // 4. an unknown freshness: grey dashed unconfirmed, no caution, never counted as waiting.
+    expect([by.future.look, by.future.caution]).toEqual(['unconfirmed', false]);
+    expect(worldAgentStateText(by.future)).toBe('稼働未確認／0件とは確認できません');
+    expect(worldAgentStateText(by.future)).not.toContain('要決裁');
+    expect(worldAgentCounts(projection)).toMatchObject({ needs_you: 3, unconfirmed: 1 });
+    expect(worldAgentPulseLine(projection).text).toBe('稼働中のAI（Orca投影）: 0 / 4（要確認 3・未確認 1）');
+    for (const freshness of [undefined, null, '', 'STALE', 42]) {
+      expect(worldAgentLook({ state: 'needs_you', freshness })).toEqual({ look: 'unconfirmed', caution: false });
+      expect(worldAgentLook({ state: 'blocked', freshness })).toEqual({ look: 'unconfirmed', caution: false });
     }
   });
 
@@ -124,6 +152,14 @@ describe('where the agents stand: never in the plaza (AC-03)', () => {
     expect(Math.hypot(place.x - city.x, place.z - city.z)).toBeLessThan(city.size);
     expect(Math.hypot(place.x, place.z)).toBeLessThan(Math.hypot(city.x, city.z));
     expect(at('pito').city).toBe('brainbase');
+  });
+
+  it('stands an agent of a sub-project at its parent city, by the same rule the card uses', () => {
+    expect(worldAgentCityCode('brainbase-medical-project', cities)).toBe('brainbase');
+    expect(worldAgentCityCode('zeims', cities)).toBe('zeims');
+    expect(worldAgentCityCode('growin-project', cities)).toBeNull();
+    expect(worldAgentCityCode(null, cities)).toBeNull();
+    expect(at('pito')).toMatchObject({ zone: 'business', city: 'brainbase', fallback: null });
   });
 
   it('falls back to the headquarters, saying why, when the business is not on the map', () => {
@@ -226,7 +262,7 @@ describe('Tier A and the Tier B chip on the top banner (AC-09)', () => {
 });
 
 // The view itself, with WebGL unavailable (the list fallback stands in for the scene).
-const businesses = [{ id: 'id-zeims', code: 'zeims', name: 'Zeims', kind: null, status: 'active', purpose: null, summary: null, engagements: [], activity: { decisions: 0, window_days: 30 } }];
+const businesses = [{ id: 'id-zeims', code: 'zeims', name: 'Zeims', kind: null, status: 'active', purpose: null, summary: null, engagements: [{ id: 'id-eng-1', code: 'eng-1', name: 'エンジニアリング', summary: null, status: 'active' }], activity: { decisions: 0, window_days: 30 } }];
 const views = [];
 afterEach(() => { views.splice(0).forEach((view) => view.dispose()); vi.unstubAllGlobals(); });
 async function mountView(extra = {}) {
@@ -237,7 +273,7 @@ async function mountView(extra = {}) {
   const calls = [];
   const fetcher = async (path) => {
     calls.push(path);
-    if (path.endsWith('/businesses')) return jsonResponse(200, { status: 'ok', businesses, unplaced: [], excluded: { inactive: 0 }, filtered_out_count: 2, source: { authority: 'organization_graph', server: 'https://example.test' }, vocabulary: { kinds: [], statuses: [] } });
+    if (path.split('?')[0].endsWith('/businesses')) return jsonResponse(200, { status: 'ok', businesses, unplaced: [], excluded: { inactive: 0 }, filtered_out_count: 2, source: { authority: 'organization_graph', server: 'https://example.test' }, vocabulary: { kinds: [], statuses: [] } });
     if (path.endsWith('/organization-judgments')) return jsonResponse(200, { status: 'unavailable', reason: 'judgment_journal_not_connected' });
     if (path.endsWith('/work-summary')) return jsonResponse(200, { status: 'ok', as_of: CHECKED_AT, businesses: { zeims: { state: 'complete', open: 0, needs_check: [] } } });
     return jsonResponse(404, { status: 'not_found' });
@@ -307,6 +343,29 @@ describe('the world view with and without the agents (AC-02, AC-08, AC-10)', () 
     expect(drawer.textContent).toContain('bot｜役割');
     expect(drawer.textContent).toContain(WORLD_AGENT_SOURCE_TEXT);
     expect(findAll(drawer, (node) => node.tagName === 'BUTTON' && /承認|書き換|更新|approve/iu.test(String(node.textContent)))).toHaveLength(0);
+  });
+
+  it('names the parent city of a sub-project agent in the list and on its card, never the headquarters fallback', async () => {
+    const app = await mountView({ worldAgents: async () => answer([agent('eng-dev', 'needs_you', { zone: 'business', home_project_code: 'eng-1' })]) });
+    const list = app.root.querySelector('.bb-world-agent-fallback');
+    expect(list.textContent).toContain('eng-dev｜役割（Zeims）');
+    list.querySelector('.bb-world-agent-row').click();
+    const drawer = app.root.querySelector('.bb-world-canvas-rail-body');
+    expect(drawer.textContent).toContain('担当事業：Zeims');
+    expect(drawer.textContent).not.toContain('地図に無いため共通本部に表示');
+  });
+
+  it('forwards ?include_test=1 from the page to the businesses read, and leaves it off otherwise', async () => {
+    expect(worldBusinessesPath('?include_test=1')).toBe('/api/extensions/world/businesses?include_test=1');
+    expect(worldBusinessesPath('?foo=bar&include_test=true')).toBe('/api/extensions/world/businesses?include_test=1');
+    for (const search of ['', '?include_test=0', '?include_test=', '?other=1', undefined]) expect(worldBusinessesPath(search)).toBe('/api/extensions/world/businesses');
+    const plain = await mountView();
+    expect(plain.calls).toContain('/api/extensions/world/businesses');
+    expect(plain.calls.some((path) => path.includes('include_test'))).toBe(false);
+    vi.stubGlobal('location', { search: '?include_test=1', href: 'http://localhost/?include_test=1#world' });
+    const owner = await mountView();
+    expect(owner.calls).toContain('/api/extensions/world/businesses?include_test=1');
+    expect(owner.text()).toContain('Zeims');
   });
 
   it('lists every agent with its place in the list fallback', async () => {

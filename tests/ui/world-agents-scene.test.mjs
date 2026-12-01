@@ -179,6 +179,36 @@ describe('the agents in the world scene', () => {
     expect(level(moving, 'ci')).toBe(1.3);
   });
 
+  it('renders the base scene while the optional agent read is pending', async () => {
+    const result = await mount({ worldAgents: () => new Promise(() => {}) })
+      .then((app) => `city count: ${app.kinds('city').length}`, () => 'renderer never created');
+    expect(result).toBe('city count: 2');
+  });
+
+  it('adds the agents to the drawn world when their read answers later, and says a late failure as unconfirmed', async () => {
+    let answerLater;
+    const app = await mount({ worldAgents: () => new Promise((resolve) => { answerLater = resolve; }) });
+    expect(app.kinds('city')).toHaveLength(2);
+    expect(app.kinds('agent')).toHaveLength(0);
+    expect(app.root.querySelector('.bb-world-pulse-agents')).toBeNull();
+    answerLater(agents);
+    await waitFor(() => app.kinds('agent').length === 7);
+    expect(app.kinds('agentHq')).toHaveLength(1);
+    expect(app.kinds('city')).toHaveLength(2);
+    expect(app.labels('is-agent-hq').map((node) => node.textContent)).toEqual(['共通本部（AI・Orca投影）・要決裁 1・停止 1']);
+    await waitFor(() => app.root.querySelector('.bb-world-pulse-agents'));
+    expect(app.root.querySelector('.bb-world-pulse-agents').textContent).toContain('稼働中のAI（Orca投影）: 2 / 7');
+
+    let failLater;
+    const failed = await mount({ worldAgents: () => new Promise((_, reject) => { failLater = reject; }) });
+    failLater(new Error('HTTP 504'));
+    await waitFor(() => failed.root.querySelector('.bb-world-pulse-agents'));
+    expect(failed.root.querySelector('.bb-world-pulse-agents').textContent).toContain('稼働未確認／0件とは確認できません');
+    expect(String(failed.root.textContent)).toContain('AIの稼働：未確認（0件とは確認できません）');
+    expect(failed.kinds('agent')).toHaveLength(0);
+    expect(failed.kinds('city')).toHaveLength(2);
+  });
+
   it('names the exceptions from afar and opens the card from a name', async () => {
     const app = await mount({ worldAgents: () => agents });
     const names = app.labels('is-agent');
