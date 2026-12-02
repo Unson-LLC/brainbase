@@ -1,0 +1,39 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "search.messages",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/reference/methods/search.messages/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": [
+      "query"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "ok": "true",
+        "query": "string",
+        "messages": {
+          "matches": [
+            {
+              "ts": "string:/^\\d+\\.\\d{6}$/",
+              "text": "string",
+              "user?": "string",
+              "bot_id?": "string",
+              "thread_ts?": "string:/^\\d+\\.\\d{6}$/",
+              "channel": {
+                "id": "string:/^[CDGU][A-Z0-9]+$/"
+              }
+            }
+          ],
+          "total": "number"
+        }
+      }
+    }
+  },
+  "sha256": "0b7b1b2620eb4bfd67cb4c53336e6ee165ffc105ec0c04c1e65a76f02ad1d485"
+}

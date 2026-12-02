@@ -1,0 +1,27 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "plaud",
+  "method": "oauth.register",
+  "source": "vendor-docs",
+  "source_url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": [
+      "redirect_uris"
+    ]
+  },
+  "responses": {
+    "201": {
+      "shape": {
+        "client_id": "string",
+        "redirect_uris": [
+          "string"
+        ],
+        "token_endpoint_auth_method": "enum:none"
+      }
+    }
+  },
+  "sha256": "fba9432a6de43ebec638c7e9568eecbe93b5d5bd2179e55a9396371bbd10ee9b"
+}
