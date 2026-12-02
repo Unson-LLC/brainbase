@@ -1,0 +1,30 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "openid.connect.token",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/reference/methods/openid.connect.token/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/x-www-form-urlencoded",
+    "required": [
+      "code",
+      "client_id",
+      "client_secret",
+      "redirect_uri"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "ok": "true",
+        "access_token": "string",
+        "scope": "string",
+        "token_type": "string",
+        "id_token": "string:/^[\\w-]+\\.[\\w-]+\\.[\\w-]+$/"
+      }
+    }
+  },
+  "sha256": "f9cb127c275ec94605e55aab344edf7582aa08900c0a80744e5f52194dabed3b"
+}

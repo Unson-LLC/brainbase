@@ -1,0 +1,72 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "chat.postMessage",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/reference/methods/chat.postMessage/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": [
+      "channel",
+      "text"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "ok": "true",
+        "channel": "string:/^[CDGU][A-Z0-9]+$/",
+        "ts": "string:/^\\d+\\.\\d{6}$/",
+        "message": {
+          "ts": "string:/^\\d+\\.\\d{6}$/",
+          "text": "string",
+          "user?": "string",
+          "bot_id?": "string",
+          "thread_ts?": "string:/^\\d+\\.\\d{6}$/"
+        }
+      }
+    },
+    "429": {
+      "shape": {
+        "ok": "false",
+        "error": "enum:ratelimited"
+      },
+      "headers": [
+        "retry-after"
+      ]
+    },
+    "500": {
+      "shape": {
+        "ok": "false",
+        "error": "enum:internal_error"
+      }
+    },
+    "200:invalid_auth": {
+      "shape": {
+        "ok": "false",
+        "error": "enum:invalid_auth"
+      }
+    },
+    "200:missing_scope": {
+      "shape": {
+        "ok": "false",
+        "error": "enum:missing_scope"
+      }
+    },
+    "200:channel_not_found": {
+      "shape": {
+        "ok": "false",
+        "error": "enum:channel_not_found"
+      }
+    },
+    "200:slackError": {
+      "shape": {
+        "ok": "false",
+        "error": "enum:not_in_channel"
+      }
+    }
+  },
+  "sha256": "a5cdcc620d0594f3c34832d40d073479c5d28f2c800b3cdf3036a4a0a7e8d9b5"
+}

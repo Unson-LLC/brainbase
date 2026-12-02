@@ -1,0 +1,236 @@
+import { createHash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { expect, it } from 'vitest';
+import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
+import type { DigitalTwin, MeetingProvider } from '../../src/testing/digital-twin/index.js';
+import { digest } from '../../src/testing/digital-twin/state.js';
+import { authorization, clientSecret, google, googleExchange, googleToken, message, now, redirectUri, seed, slack } from './fixtures.js';
+
+type Shape = string | [Shape] | { [key: string]: Shape };
+interface Contract {
+  schema: string;
+  provider: string;
+  method: string;
+  source: string;
+  source_url: string;
+  captured_at: string;
+  masking: string;
+  request: { content_type: string; required: string[] };
+  responses: Record<string, { shape: Shape; headers?: string[]; wire?: 'text' }>;
+  sha256: string;
+}
+
+const root = resolve(import.meta.dirname, '../../contracts/digital-twin');
+const providers = ['slack', 'google', 'tactiq', 'plaud'] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
+function matches(value: unknown, shape: Shape, location: string) {
+  if (Array.isArray(shape)) {
+    expect(Array.isArray(value), location).toBe(true);
+    (value as unknown[]).forEach((item, index) => matches(item, shape[0], `${location}[${index}]`));
+  } else if (typeof shape === 'object') {
+    if ('json' in shape) {
+      expect(typeof value, location).toBe('string');
+      matches(JSON.parse(value as string), shape.json, `${location} (JSON)`);
+      return;
+    }
+    expect(isRecord(value), location).toBe(true);
+    const record = value as Record<string, unknown>;
+    for (const key of Object.keys(record)) {
+      expect(Object.hasOwn(shape, key) || Object.hasOwn(shape, `${key}?`), `${location} unexpected field ${key}`).toBe(true);
+    }
+    for (const [key, child] of Object.entries(shape)) {
+      const optional = key.endsWith('?');
+      const name = optional ? key.slice(0, -1) : key;
+      if (optional && !Object.hasOwn(record, name)) continue;
+      expect(Object.hasOwn(record, name), `${location} missing field ${name}`).toBe(true);
+      matches(record[name], child, `${location}.${name}`);
+    }
+  } else if (shape.startsWith('enum:')) {
+    expect(shape.slice(5).split('|'), location).toContain(value);
+  } else if (shape.startsWith('string:/')) {
+    expect(typeof value, location).toBe('string');
+    expect(value, location).toMatch(new RegExp(shape.slice(8, -1)));
+  } else if (shape.startsWith('literal:')) {
+    expect(value, location).toEqual(JSON.parse(shape.slice(8)));
+  } else if (shape === 'empty') {
+    expect(value, location).toBe('');
+  } else if (shape === 'true' || shape === 'false') {
+    expect(value, location).toBe(shape === 'true');
+  } else if (value === null) {
+    expect(shape.split('|'), location).toContain('null');
+  } else if (shape === 'object') {
+    expect(isRecord(value), location).toBe(true);
+  } else {
+    expect(shape.split('|'), location).toContain(typeof value);
+  }
+}
+
+type Check = (method: string, response: Promise<Response>, variant?: string) => Promise<unknown>;
+type Exercise = (twin: DigitalTwin, check: Check) => Promise<void>;
+
+const slackContracts: Exercise = async (twin, check) => {
+  const posted = await check('chat.postMessage', slack(twin, 'chat.postMessage', message)) as { ts: string };
+  for (const [error, token, channel] of [
+    ['invalid_auth', 'unknown', message.channel], ['missing_scope', 'fixture-narrow', message.channel],
+    ['channel_not_found', 'fixture-slack', 'COTHER'],
+  ]) {
+    await check('chat.postMessage', slack(twin, 'chat.postMessage', { ...message, channel }, token), `200:${error}`);
+  }
+  for (const [variant, respond] of [
+    ['429', { status: 429, retryAfter: 11 }], ['500', { status: 500 }], ['200:slackError', { slackError: 'not_in_channel' }],
+  ] as const) {
+    twin.inject({ provider: 'slack', match: 'chat.postMessage', respond });
+    await check('chat.postMessage', slack(twin, 'chat.postMessage', message), variant);
+  }
+  for (const endpoint of ['conversations.history?channel=CFIXTURE', `conversations.replies?channel=CFIXTURE&ts=${posted.ts}`,
+    'search.messages?query=fixture', 'users.list?limit=1', 'users.info?user=UFIRST', 'auth.test', 'openid.connect.userInfo']) {
+    await check(endpoint.split('?')[0], slack(twin, endpoint));
+  }
+  for (const [method, code] of [['openid.connect.token', 'fixture-oidc'], ['oauth.v2.access', 'fixture-oauth']]) {
+    const body = new URLSearchParams({ code, client_id: authorization.clientId, client_secret: clientSecret, redirect_uri: redirectUri });
+    await check(method, twin.fetch(`https://slack.com/api/${method}`, { method: 'POST', body }));
+  }
+  await check('openid.connect.keys', twin.fetch('https://slack.com/openid/connect/keys'));
+};
+
+const googleContracts: Exercise = async (twin, check) => {
+  const grant = await check('token.authorization_code', googleExchange(twin)) as { access_token: string; refresh_token: string };
+  const refresh = () => googleToken(twin, { grant_type: 'refresh_token', refresh_token: grant.refresh_token });
+  await check('token.refresh_token', refresh());
+  const get = (url: string) => google(twin, url, grant.access_token);
+  const userinfo = 'openidconnect.googleapis.com/v1/userinfo';
+  await check('userinfo', get(userinfo));
+  const mailbox = 'gmail.googleapis.com/gmail/v1/users/me';
+  await check('drafts.create', google(twin, `${mailbox}/drafts`, grant.access_token, 'POST', { message: { raw: 'c3ludGhldGlj' } }));
+  await check('messages.list', get(`${mailbox}/messages?maxResults=1`));
+  await check('messages.get', get(`${mailbox}/messages/fixture-message`));
+  const drive = 'www.googleapis.com/drive/v3/files';
+  await check('files.list', get(drive));
+  expect(await check('files.export', get(`${drive}/fixture-doc/export?mimeType=text%2Fplain`))).toBe('Fixture document');
+  await check('documents.get', get('docs.googleapis.com/v1/documents/fixture-doc'));
+
+  const calendar = 'www.googleapis.com/calendar/v3';
+  const events = `${calendar}/calendars/primary/events`;
+  const write = (url: string, method: string, body?: object) => google(twin, url, grant.access_token, method, body);
+  const event = { summary: 'Fixture event', start: { dateTime: now }, end: { dateTime: '2026-12-02T01:00:00Z' } };
+  const inserted = await check('events.insert', write(events, 'POST', event)) as { id: string };
+  const eventUrl = `${events}/${inserted.id}`;
+  await check('events.get', get(eventUrl));
+  const updated = await check('events.patch', write(eventUrl, 'PATCH', { summary: 'Updated event' }));
+  expect(updated).toMatchObject({ summary: 'Updated event', start: event.start });
+  await check('events.list', get(events));
+  await check('calendarList.list', get(`${calendar}/users/me/calendarList`));
+  twin.control.google.revoke(grant.refresh_token);
+  await check('token.refresh_token', refresh(), '400');
+  await check('userinfo', get(userinfo), '401');
+};
+
+function meetingContracts(provider: MeetingProvider): Exercise {
+  return async (twin, check) => {
+    const issuer = `${twin.origin}/${provider}`;
+    const mcp = `${issuer}/mcp`;
+    const remote = provider === 'tactiq' ? 'https://mcp.tactiq.io' : 'https://mcp.plaud.ai';
+    const resource = await check('oauth.resource', twin.fetch(`${remote}/.well-known/oauth-protected-resource`));
+    expect(resource).toMatchObject({ resource: mcp, authorization_servers: [issuer] });
+    await check('oauth.metadata', twin.fetch(`${remote}/.well-known/oauth-authorization-server`));
+    const registered = await check('oauth.register', fetch(`${issuer}/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [redirectUri] }),
+    }), '201') as { client_id: string };
+    const verifier = 'synthetic_challenge_for_fixture_123456789012';
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const code = twin.control.meetings.authorize(provider, 'fixture-user', registered.client_id, redirectUri, challenge);
+    const token = (parameters: Record<string, string>) => fetch(`${issuer}/token`, {
+      method: 'POST', body: new URLSearchParams({ client_id: registered.client_id, ...parameters }),
+    });
+    const exchange = () => token({ grant_type: 'authorization_code', code, redirect_uri: redirectUri, code_verifier: verifier });
+    const grant = await check('oauth.token', exchange()) as { access_token: string; refresh_token: string };
+    await check('oauth.token', exchange(), '400');
+    const refresh = await check('oauth.token', token({ grant_type: 'refresh_token', refresh_token: grant.refresh_token })) as { access_token: string };
+    expect(refresh.access_token).not.toBe(grant.access_token);
+
+    const tool = (name: string, args = {}) => fetch(mcp, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${refresh.access_token}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    });
+    const listing = provider === 'tactiq' ? 'search_meetings' : 'list_files';
+    if (provider === 'tactiq') {
+      await check('list_recent_meetings', tool('list_recent_meetings'));
+      await check('get_meeting', tool('get_meeting', { meetingId: 'fixture-meeting' }));
+      await check('get_access_options', tool('get_access_options'));
+      twin.inject({ provider, match: 'tool:get_transcript', respond: { mcpToolError: 'access_required' } });
+      await check('get_transcript', tool('get_transcript', { meetingId: 'fixture-meeting' }), '200:access_required');
+    } else {
+      await check('get_note', tool('get_note', { file_id: 'fixture-meeting' }));
+    }
+    await check('get_transcript', tool('get_transcript', { meetingId: 'fixture-meeting', file_id: 'fixture-meeting' }));
+    await check(listing, tool(listing));
+    twin.inject({ provider, match: `tool:${listing}`, respond: { duplicateIds: true } });
+    const duplicated = await check(listing, tool(listing)) as { result: { content: [{ text: string }] } };
+    const records = Object.values(JSON.parse(duplicated.result.content[0].text) as Record<string, { id: string }[]>)[0];
+    expect(records.map(item => item.id)).toEqual(['fixture-meeting', 'fixture-meeting']);
+    twin.inject({ provider, match: `tool:${listing}`, respond: { status: 500 } });
+    await check(listing, tool(listing), '500');
+    twin.inject({ provider, match: `tool:${listing}`, respond: { status: 429, retryAfter: 11 } });
+    await check(listing, tool(listing), '429');
+    twin.inject({ provider, match: `tool:${listing}`, respond: { status: 401 } });
+    await check('mcp.unauthorized', tool(listing), '401');
+    twin.control.meetings.revokeTokens(provider, 'fixture-user');
+    await check('mcp.unauthorized', tool(listing), '401');
+    await check('oauth.token', token({ grant_type: 'refresh_token', refresh_token: grant.refresh_token }), '400');
+  };
+}
+
+const exercises = { slack: slackContracts, google: googleContracts, tactiq: meetingContracts('tactiq'), plaud: meetingContracts('plaud') };
+
+it.each(providers)('%s agrees with every masked contract and response variant', async provider => {
+  const directory = resolve(root, provider);
+  const files = readdirSync(directory).filter(file => file.endsWith('.v1.json'));
+  expect(files.length).toBeGreaterThan(0);
+  const contracts = new Map<string, Contract>();
+  const remaining = new Set<string>();
+  for (const file of files) {
+    const contract: Contract = JSON.parse(readFileSync(resolve(directory, file), 'utf8'));
+    const { sha256, ...body } = contract;
+    expect(sha256, file).toBe(digest(body));
+    expect(contract).toMatchObject({ provider, schema: 'brainbase.digital-twin.contract.v1', source: 'vendor-docs', masking: 'v1' });
+    expect(new URL(contract.source_url).protocol).toBe('https:');
+    expect(file).toBe(`${contract.method}.v1.json`);
+    const captured = Date.parse(contract.captured_at);
+    expect(Number.isFinite(captured), file).toBe(true);
+    expect(captured, file).toBeLessThanOrEqual(Date.now());
+    if (Date.now() - captured > 90 * 86_400_000) {
+      console.warn(`${provider}/${file}: vendor-docs baseline is over 90 days old and unverified against the live provider`);
+    }
+    contracts.set(contract.method, contract);
+    for (const variant of Object.keys(contract.responses)) remaining.add(`${contract.method} ${variant}`);
+  }
+
+  const twin = await startDigitalTwin({ seed });
+  try {
+    await exercises[provider](twin, async (method, pending, variant = '200') => {
+      const response = await pending;
+      const location = `${provider}/${method} ${variant}`;
+      const spec = contracts.get(method)?.responses[variant];
+      if (!spec) throw new Error(`Missing contract response for ${location}`);
+      expect(response.status, location).toBe(Number(variant.split(':')[0]));
+      for (const header of spec.headers ?? []) expect(response.headers.has(header), `${location} header ${header}`).toBe(true);
+      if (spec.headers?.includes('retry-after')) expect(response.headers.get('retry-after')).toBe('11');
+      if (spec.headers?.includes('www-authenticate')) {
+        expect(response.headers.get('www-authenticate')).toBe(`Bearer error="invalid_token", resource_metadata="${twin.origin}/.well-known/oauth-protected-resource/${provider}/mcp"`);
+      }
+      const body = spec.wire === 'text' ? await response.text() : await response.json();
+      matches(body, spec.shape, location);
+      remaining.delete(`${method} ${variant}`);
+      return body;
+    });
+    expect([...remaining]).toEqual([]);
+  } finally {
+    await twin.close();
+  }
+}, 10_000);
