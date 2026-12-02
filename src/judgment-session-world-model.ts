@@ -783,16 +783,27 @@ const WM_V21_FULLWIDTH_MAP: Readonly<Record<string, string>> = {
   '（': '(', '）': ')', '＜': '<', '＞': '>', '＝': '=', '＋': '+', '－': '-',
 };
 
-// Units are listed longest-first so that "件/h" wins over "件" and "日間" over "日".
-const WM_V21_UNITS = ['件/h', '日間', '週間', 'ヶ月', '時間', '文字', '項目', 'pt', 'GB', 'MB', 'KB',
-  '%', '倍', '件', '社', '名', '体', '秒', '分', '日', '週', '本', '回', 's', 'h'] as const;
-/** Only spelling variants of the same unit are equivalent. */
-const WM_V21_UNIT_ALIASES: Readonly<Record<string, string>> = { 時間: 'h', 秒: 's', 日間: '日', 週間: '週' };
-const WM_V21_UNIT_ALTERNATION = WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|');
-/** A maximal digit run that starts and ends with a digit, e.g. `1,000`, `80.0`, `1.2.3`. */
-const WM_V21_NUMBER_RUN_SOURCE = String.raw`\d[\d,.]*\d|\d`;
-const WM_V21_NUMBER_PATTERN = new RegExp(String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_RUN_SOURCE})`, 'gu');
+// Units are listed longest-first so that "件/h" wins over "件", "日間" over "日", and "万円" over "円".
+const WM_V21_UNITS = ['件/h', '日間', '週間', 'ヶ月', '時間', '年間', '万円', '文字', '項目', 'pt', 'GB', 'MB', 'KB',
+  'ms', 'mm', '%', '倍', '件', '社', '名', '体', '秒', '分', '日', '週', '本', '回', '度', '℃', '年', '人', '個', '円',
+  's', 'h'] as const;
+/** Only spelling variants of the same unit are equivalent. No unit conversion (`度` != `℃`, `円` != `万円`). */
+const WM_V21_UNIT_ALIASES: Readonly<Record<string, string>> = { 時間: 'h', 秒: 's', 日間: '日', 週間: '週', 年間: '年' };
+/** ASCII units must not run into further letters (`mmHg` is not `mm`). */
+const WM_V21_UNIT_ALTERNATION = WM_V21_UNITS
+  .map((unit) => `${unit.replace(/\//gu, '\\/')}${/[A-Za-z]$/u.test(unit) ? '(?![A-Za-z])' : ''}`)
+  .join('|');
+/**
+ * P1/P2 shared number token entry. A maximal run of digits, dots, and commas that contains a digit and
+ * may start with dots (`.5`, `..5`). It never starts right after an identifier character, and a dot
+ * or comma that follows an identifier character does not start a new run (`v2.1.1`, `x.5`).
+ */
+const WM_V21_NUMBER_PATTERN = /(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.,]+)([.,]*\d[\d.,]*)/gu;
 const WM_V21_WELL_FORMED_NUMBER = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/u;
+/** A leading-dot decimal is its own notation: `.5` matches `.5` only, never `0.5`. */
+const WM_V21_LEADING_DOT_NUMBER = /^\.\d+$/u;
+/** Version notation (`v2.1.1`) is not a number and is masked before numbers are read. */
+const WM_V21_VERSION_PATTERN = /(?<![A-Za-z0-9_])[vV]\d+(?:\.\d+)*/gu;
 const WM_V21_MINUS_SIGNS = new Set(['-', '−']);
 /**
  * P1 Maximal Structural ID Token Contract.
@@ -809,16 +820,20 @@ const WM_V21_ID_PATTERN = new RegExp(
   String.raw`(?<![A-Za-z0-9_#-])(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Za-z0-9]+)+|WM-?\d{3,}|wm_\d{3,}|(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:-[A-Za-z0-9_]+)*(?![A-Za-z0-9_#]|-[A-Za-z0-9_#])`,
   'gu',
 );
-/** `<number><unit?><word comparator>`, e.g. `95%割れ`, `4GB以上`, `66文字超え`. */
-const WM_V21_BOUNDARY_SUFFIX_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9_.,])(${WM_V21_NUMBER_RUN_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?\s*(割れ|未満|以下|超え|超|以上)`,
-  'dgu',
-);
-/** `<symbol comparator><number><unit?>`, e.g. `< 95%`, `>= 4GB`. */
-const WM_V21_BOUNDARY_PREFIX_PATTERN = new RegExp(
-  String.raw`(<=|>=|≦|≧|≤|≥|<|>)\s*([+\-−]?)(${WM_V21_NUMBER_RUN_SOURCE})\s*(${WM_V21_UNIT_ALTERNATION})?`,
-  'dgu',
-);
+/** Suffix comparison right after a number token: `<unit?><word comparator>`, horizontal spaces only. */
+const WM_V21_SUFFIX_COMPARISON = new RegExp(String.raw`^ *(${WM_V21_UNIT_ALTERNATION})? *(割れ|未満|以下|超え|超|以上)`, 'u');
+/** Prefix comparison right before a number token (and its sign): `<symbol comparator>`. */
+const WM_V21_PREFIX_COMPARATOR = /(<=|>=|≦|≧|≤|≥|<|>) *$/u;
+/** A known unit right after a number token. */
+const WM_V21_UNIT_AFTER_NUMBER = new RegExp(String.raw`^ *(${WM_V21_UNIT_ALTERNATION})`, 'u');
+const WM_V21_COMPARATOR_WORD = /割れ|未満|以下|超え|超|以上/u;
+/**
+ * Characters that end the short window after a number used to detect an unknown unit or a malformed
+ * comparison: whitespace, punctuation, brackets, quotes, line breaks, and particles. Comparisons are
+ * never assembled across them, so a distant comparator word does not attach to the number.
+ */
+const WM_V21_WINDOW_STOP = /[\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや]/u;
+const WM_V21_WINDOW_MAX_CHARS = 8;
 /** Strict and inclusive comparators are never equivalent to each other. */
 const WM_V21_COMPARATOR_CLASS: Readonly<Record<string, 'lt' | 'le' | 'gt' | 'ge'>> = {
   割れ: 'lt', 未満: 'lt', '<': 'lt',
@@ -854,9 +869,30 @@ const WM_V21_SOURCE_PERMISSION_MARKERS = [
   ...WM_V21_PERMISSION_MARKERS,
   '開放してよい', '開放可能', '許可', '許容', '可とする', '認める', '認められる',
 ] as const;
-/** Negations that cancel a permission only when they follow it directly (see `isDirectlyNegated`). */
-const WM_V21_DIRECT_NEGATIONS = [
-  'しないこと', 'ではない', '認めない', 'できない', 'しない', 'でない', '禁止', '不可', '否定', '拒否',
+/**
+ * Direct negations, longest first, each with the only endings that may follow it before the clause
+ * ends. A negation followed by anything else (`否定しない`, `禁止ではない`, `認めないわけではない`,
+ * `禁止解除`) is not a negation of the permission.
+ */
+const WM_V21_TERMINAL_NEGATIONS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['しないこと', ['']],
+  ['ではない', ['', 'こと']],
+  ['認めない', ['', 'こと']],
+  ['できない', ['', 'こと']],
+  ['しない', ['', 'こと']],
+  ['でない', ['', 'こと']],
+  ['禁止', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+  ['不可', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+  ['否定', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+  ['拒否', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+];
+/** Endings allowed after a permission negated by a prefix (`非開放可です`). */
+const WM_V21_PREFIX_NEGATION_ENDINGS = ['', 'だ', 'です', 'である', 'とする', 'とします'] as const;
+/** A clause with a quote, hearsay, or condition cannot be read as an unconditional direct negation. */
+const WM_V21_NEGATION_CONTEXT_BLOCKERS = [
+  '「', '」', '『', '』', '"', "'", '“', '”', '‘', '’',
+  'とのこと', 'そうだ', 'らしい', 'と言われ', 'と聞', 'によると', 'という',
+  'なら', '場合', '限り', 'ときは', '時は', 'たら', 'れば',
 ] as const;
 /**
  * Short particles and formal expressions allowed between a permission and its negation.
@@ -888,32 +924,65 @@ function normalizeGroundingText(text: string): string {
 }
 
 /**
- * Length-preserving normalization: full-width characters map 1:1 to ASCII and every whitespace
- * code unit becomes one space, so match indices stay valid in the original text.
+ * Length-preserving normalization: full-width characters map 1:1 to ASCII and every horizontal
+ * whitespace code unit becomes one space, so match indices stay valid in the original text. Line
+ * breaks are kept, so a comparison is never assembled across a line break.
  */
 function alignGroundingText(text: string): string {
-  return mapFullwidth(text).replace(/\s/gu, ' ');
-}
-
-/** Replaces structural IDs with same-length filler so digits inside IDs are never numbers. */
-function maskStructuralIds(aligned: string): string {
-  return aligned.replace(WM_V21_ID_PATTERN, (id) => '_'.repeat(id.length));
+  return mapFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
 }
 
 /**
- * Canonical numeric token, compared as a string (never through JS `Number`).
- * Formatting-only equivalences: comma grouping (`1,000` = `1000`), trailing fractional zeros
- * (`80.0` = `80`), full-width digits, and an explicit plus sign. A minus sign is part of the value.
- * Irregular runs such as `1.2.3` or `1,00` are kept verbatim and only match themselves.
+ * Replaces structural IDs and version notation with same-length filler, so digits inside them are
+ * never numbers and match indices stay valid.
  */
-function canonicalNumberToken(run: string, negative: boolean): string {
+function maskStructuralIds(aligned: string): string {
+  return aligned
+    .replace(WM_V21_ID_PATTERN, (id) => '_'.repeat(id.length))
+    .replace(WM_V21_VERSION_PATTERN, (version) => '_'.repeat(version.length));
+}
+
+/**
+ * Canonical numeric token, compared as a string (never through JS `Number`), or null when the run is
+ * not well-formed (`..5`, `1..5`, `.5.2`, `1,00`).
+ * Formatting-only equivalences: comma grouping (`1,000` = `1000`), trailing fractional zeros
+ * (`80.0` = `80`), full-width digits and symbols, and an explicit plus sign. A minus sign is part of
+ * the value. A leading-dot decimal keeps its own notation: `.5` and `0.5` are different tokens.
+ */
+function canonicalNumberToken(run: string, negative: boolean): string | null {
+  if (WM_V21_LEADING_DOT_NUMBER.test(run)) return `${negative ? '-' : ''}${run}`;
   const match = WM_V21_WELL_FORMED_NUMBER.exec(run);
-  if (!match) return `${negative ? '-' : ''}${run}`;
+  if (!match) return null;
   const integer = match[1].replace(/,/gu, '');
   const fraction = (match[2] ?? '').replace(/0+$/u, '');
   const magnitude = fraction ? `${integer}.${fraction}` : integer;
   const isZero = /^0+$/u.test(integer) && fraction.length === 0;
   return negative && !isZero ? `-${magnitude}` : magnitude;
+}
+
+interface NumberToken {
+  /** Start of the number run (after any sign) and end of the run in the aligned text. */
+  readonly start: number;
+  readonly end: number;
+  /** Start of the sign when a +, -, or − sign precedes the run, else `start`. */
+  readonly signStart: number;
+  /** Canonical value, or null for a malformed run. */
+  readonly canonical: string | null;
+}
+
+/** Number tokens of already aligned and masked text (P1 and P2 share this entry). */
+function numberTokens(masked: string): NumberToken[] {
+  const tokens: NumberToken[] = [];
+  for (const m of masked.matchAll(WM_V21_NUMBER_PATTERN)) {
+    // Sentence punctuation after a number (`1 mm.`, `5,`) is not part of the run.
+    const run = m[1].replace(/[.,]+$/u, '');
+    const start = m.index;
+    const negative = precededByMinus(masked, start);
+    const sign = masked[start - 1];
+    const signStart = sign === '+' || negative ? start - 1 : start;
+    tokens.push({ start, end: start + run.length, signStart, canonical: canonicalNumberToken(run, negative) });
+  }
+  return tokens;
 }
 
 /** A minus sign counts only when it is not a range or hyphen joining two tokens (`86.9-95.3`). */
@@ -929,11 +998,9 @@ function canonicalUnit(raw: string | undefined): string {
   return WM_V21_UNIT_ALIASES[raw] ?? raw;
 }
 
-function extractGroundingNumbers(text: string): string[] {
-  const masked = maskStructuralIds(alignGroundingText(text));
-  return [...masked.matchAll(WM_V21_NUMBER_PATTERN)].map(
-    (m) => canonicalNumberToken(m[1], precededByMinus(masked, m.index)),
-  );
+/** Canonical number tokens; a malformed run is `null` (never grounding, always ungrounded). */
+function extractGroundingNumbers(text: string): Array<string | null> {
+  return numberTokens(maskStructuralIds(alignGroundingText(text))).map((token) => token.canonical);
 }
 
 function extractGroundingIds(text: string): string[] {
@@ -950,42 +1017,78 @@ interface BoundarySpan {
   readonly key: string;
 }
 
-/**
- * Boundary expressions as `(number, unit, comparator class)` tokens. Indices refer to the
- * original text because alignment and ID masking both preserve length.
- */
-function extractBoundarySpans(text: string): BoundarySpan[] {
-  const masked = maskStructuralIds(alignGroundingText(text));
-  const spans: BoundarySpan[] = [];
-  for (const m of masked.matchAll(WM_V21_BOUNDARY_SUFFIX_PATTERN)) {
-    const [numberStart, numberEnd] = m.indices![1];
-    const negative = precededByMinus(masked, numberStart);
-    const number = canonicalNumberToken(m[1], negative);
-    spans.push({
-      start: m.index,
-      end: m.index + m[0].length,
-      keepStart: numberStart,
-      keepEnd: m.indices![2]?.[1] ?? numberEnd,
-      key: `${number}|${canonicalUnit(m[2])}|${WM_V21_COMPARATOR_CLASS[m[3]]}`,
-    });
-  }
-  for (const m of masked.matchAll(WM_V21_BOUNDARY_PREFIX_PATTERN)) {
-    const [signStart] = m.indices![2];
-    const [, numberEnd] = m.indices![3];
-    const number = canonicalNumberToken(m[3], WM_V21_MINUS_SIGNS.has(m[2]));
-    spans.push({
-      start: m.index,
-      end: m.index + m[0].length,
-      keepStart: signStart,
-      keepEnd: m.indices![4]?.[1] ?? numberEnd,
-      key: `${number}|${canonicalUnit(m[4])}|${WM_V21_COMPARATOR_CLASS[m[1]]}`,
-    });
-  }
-  return spans.sort((left, right) => left.start - right.start || right.end - left.end);
+interface BoundaryAnalysis {
+  readonly spans: BoundarySpan[];
+  /** A comparison-like form could not be parsed: unknown unit, or a malformed number in a comparison. */
+  readonly parseFailed: boolean;
 }
 
-function driftedBoundarySpans(item: string, sourceBoundaryKeys: ReadonlySet<string>): BoundarySpan[] {
-  return extractBoundarySpans(item).filter((span) => !sourceBoundaryKeys.has(span.key));
+/** The short window right after a number, cut at the first stop character. */
+function windowAfterNumber(masked: string, end: number): string {
+  let out = '';
+  for (const ch of masked.slice(end)) {
+    if (WM_V21_WINDOW_STOP.test(ch) || [...out].length >= WM_V21_WINDOW_MAX_CHARS) break;
+    out += ch;
+  }
+  return out;
+}
+
+/**
+ * Boundary expressions as `(number, unit, comparator class)` tokens over the shared number tokens.
+ * Indices refer to the original text because alignment and masking both preserve length.
+ * - Suffix: `<number><unit?><word comparator>` (`95%割れ`, `-5度未満`).
+ * - Prefix: `<symbol comparator><sign?><number><unit?>` (`< 95%`, `>= 4GB`).
+ * A comparison-like form that cannot be parsed sets `parseFailed`: a word comparator in the short
+ * window after a number behind an unknown unit, a prefix comparator followed by an unknown unit, or a
+ * malformed number inside a comparison.
+ */
+function analyzeBoundaries(text: string): BoundaryAnalysis {
+  const masked = maskStructuralIds(alignGroundingText(text));
+  const spans: BoundarySpan[] = [];
+  let parseFailed = false;
+  for (const token of numberTokens(masked)) {
+    const after = masked.slice(token.end);
+    const suffix = WM_V21_SUFFIX_COMPARISON.exec(after);
+    const prefix = WM_V21_PREFIX_COMPARATOR.exec(masked.slice(0, token.signStart));
+    const window = windowAfterNumber(masked, token.end);
+    if (suffix) {
+      if (token.canonical === null) {
+        parseFailed = true;
+        continue;
+      }
+      const unitEnd = suffix[1] ? token.end + after.indexOf(suffix[1]) + suffix[1].length : token.end;
+      spans.push({
+        start: token.signStart,
+        end: token.end + suffix[0].length,
+        keepStart: token.signStart,
+        keepEnd: unitEnd,
+        key: `${token.canonical}|${canonicalUnit(suffix[1])}|${WM_V21_COMPARATOR_CLASS[suffix[2]]}`,
+      });
+    } else if (WM_V21_COMPARATOR_WORD.test(window)) {
+      parseFailed = true;
+    }
+    if (prefix) {
+      const unit = WM_V21_UNIT_AFTER_NUMBER.exec(after);
+      if (token.canonical === null || (!unit && window.length > 0)) {
+        parseFailed = true;
+        continue;
+      }
+      const start = token.signStart - prefix[0].length;
+      const keepEnd = unit ? token.end + unit[0].length : token.end;
+      spans.push({
+        start,
+        end: keepEnd,
+        keepStart: token.signStart,
+        keepEnd,
+        key: `${token.canonical}|${canonicalUnit(unit?.[1])}|${WM_V21_COMPARATOR_CLASS[prefix[1]]}`,
+      });
+    }
+  }
+  return { spans: spans.sort((left, right) => left.start - right.start || right.end - left.end), parseFailed };
+}
+
+function extractBoundarySpans(text: string): BoundarySpan[] {
+  return analyzeBoundaries(text).spans;
 }
 
 /**
@@ -1041,21 +1144,31 @@ function permissionSpans(clause: string, markersByLength: readonly string[]): Pe
   return spans;
 }
 
+function hasNegationContextBlocker(clause: string): boolean {
+  return WM_V21_NEGATION_CONTEXT_BLOCKERS.some((blocker) => clause.includes(blocker));
+}
+
 /**
- * Exception (1): the permission at `[start, end)` is negated only when a direct negation follows
- * it after at most a few short particles / formal expressions, or a negating prefix precedes it.
- * Other permission words in between are transparent (`暫定開放は検討可としない`), matched longest
- * first, but any other object or verb breaks the link (`暫定開放して記録は改ざんしない` is not a
- * negation of 暫定開放). A line break is a clause delimiter, so it never reaches this check.
+ * Exception (1): the permission at `[start, end)` is negated only when a direct negation follows it
+ * and completes the clause with one of its finite terminal endings (`開放可を否定`, `検討可ではない`).
+ * Between the permission and the negation, only short particles, formal expressions, and other
+ * permission words may appear (`暫定開放は検討可としない`); any other object or verb breaks the link
+ * (`暫定開放して記録は改ざんしない`). A negating prefix (`非開放可`) counts only when the clause ends
+ * right after the permission with a formal ending. In both cases a clause with a quote, hearsay, or a
+ * condition is not a negation, and neither is a negation that is itself negated or continued
+ * (`否定しない`, `禁止ではない`, `非開放可ではない`). A line break is a clause delimiter.
  */
 function isDirectlyNegated(clause: string, start: number, end: number): boolean {
+  if (hasNegationContextBlocker(clause)) return false;
+  const terminal = (rest: string, endings: readonly string[]) => endings.includes(rest.trim());
   if (WM_V21_NEGATING_PREFIXES.some((prefix) => clause.slice(Math.max(0, start - prefix.length), start) === prefix)) {
-    return true;
+    return terminal(clause.slice(end), WM_V21_PREFIX_NEGATION_ENDINGS);
   }
   let rest = clause.slice(end);
   let fillerChars = 0;
   for (;;) {
-    if (WM_V21_DIRECT_NEGATIONS.some((negation) => rest.startsWith(negation))) return true;
+    const negation = WM_V21_TERMINAL_NEGATIONS.find(([word]) => rest.startsWith(word));
+    if (negation) return terminal(rest.slice(negation[0].length), negation[1]);
     const permission = WM_V21_SOURCE_PERMISSIONS_BY_LENGTH.find((marker) => rest.startsWith(marker));
     if (permission) {
       rest = rest.slice(permission.length);
@@ -1121,7 +1234,8 @@ export function sanitizeSessionMiniWorldModelV21(
     [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
   );
   const groundingText = [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n');
-  const sourceNumbers = new Set(extractGroundingNumbers(groundingText));
+  // Malformed source runs are never grounding; malformed candidate runs are never grounded.
+  const sourceNumbers = new Set(extractGroundingNumbers(groundingText).filter((n): n is string => n !== null));
   const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
   const sourceIds = new Set(extractGroundingIds(groundingText));
   const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
@@ -1140,78 +1254,90 @@ export function sanitizeSessionMiniWorldModelV21(
     if (note && !notes.includes(note)) notes.push(note);
   };
 
-  const processBucket = (
+  type ItemEvent = {
+    readonly rule: SessionWorldModelSanitizationRuleV21;
+    readonly action: SessionWorldModelSanitizationActionV21;
+    readonly note?: string;
+  };
+
+  /**
+   * Pure per-item evaluation under the current P1-P4 rules. Returns the kept text (possibly
+   * rewritten) or null when the item is quarantined, plus the events to record.
+   */
+  const evaluateItem = (
     bucket: SessionWorldModelSanitizationBucketV21,
-    items: readonly string[],
-  ): string[] => {
+    raw: string,
+  ): { readonly item: string | null; readonly events: readonly ItemEvent[] } => {
+    const events: ItemEvent[] = [];
     const strictGrounding = bucket === 'invariant_constraints'
       || bucket === 'confirmed_edges'
       || bucket === 'superseded_edges';
     const assertive = bucket === 'invariant_constraints' || bucket === 'confirmed_edges';
+    let item = raw;
+    let normalizedItem = normalizeGroundingText(item);
+    const quarantine = (rule: SessionWorldModelSanitizationRuleV21, action: SessionWorldModelSanitizationActionV21, note: string) => {
+      events.push({ rule, action, note });
+      return { item: null, events };
+    };
+
+    if (assertive && hasPolarityFlip(normalizeP4Text(item), sourceHasProhibition)) {
+      return quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
+    }
+
+    if (strictGrounding) {
+      if (extractGroundingIds(item).some((id) => !sourceIds.has(id))) {
+        return quarantine('P1_ungrounded_id', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_id);
+      }
+      if (extractGroundingNumbers(item).some((n) => n === null || !sourceNumbers.has(n))) {
+        return quarantine('P1_ungrounded_number', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_number);
+      }
+    }
+
+    const boundaries = analyzeBoundaries(item);
+    if (strictGrounding && boundaries.parseFailed) {
+      // An unknown unit or an unparsable comparison cannot be checked against the source.
+      return quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
+    }
+    const drifted = boundaries.spans.filter((span) => !sourceBoundaryKeys.has(span.key));
+    if (drifted.length > 0) {
+      if (bucket === 'confirmed_edges') {
+        return quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
+      }
+      events.push({ rule: 'P2_boundary_drift', action: 'rewritten_or_quarantined' });
+      item = rewriteDriftedBoundaries(item, drifted);
+      normalizedItem = normalizeGroundingText(item);
+    }
+
+    if (
+      assertive
+      && sourceHasUnverifiedCue
+      && WM_V21_CERTAINTY_WORDS.some((word) => normalizedItem.includes(word) && !normalizedSource.includes(word))
+    ) {
+      return quarantine('P3_epistemic_escalation', 'demoted_to_open_edges', WM_V21_QUARANTINE_NOTES.P3_epistemic_escalation);
+    }
+
+    const ungroundedAttributions = WM_V21_ATTRIBUTION_TERMS.filter(
+      (term) => normalizedItem.includes(term) && !normalizedSource.includes(term),
+    );
+    if (ungroundedAttributions.length > 0) {
+      events.push({ rule: 'P3_ungrounded_attribution', action: 'stripped_attribution' });
+      let stripped = item;
+      for (const term of ungroundedAttributions) stripped = stripped.split(term).join('');
+      item = stripped.replace(/の真因/gu, `の真因${WM_V21_ATTRIBUTION_PLACEHOLDER}`);
+    }
+    return { item, events };
+  };
+
+  const processBucket = (
+    bucket: SessionWorldModelSanitizationBucketV21,
+    items: readonly string[],
+  ): string[] => {
     const cleaned: string[] = [];
     for (const raw of items) {
       if (typeof raw !== 'string' || raw.trim().length === 0) continue;
-      let item = raw;
-      let normalizedItem = normalizeGroundingText(item);
-      const quarantine = (
-        rule: SessionWorldModelSanitizationRuleV21,
-        action: SessionWorldModelSanitizationActionV21,
-        note: string | undefined,
-      ): void => {
-        record(rule, bucket, action, note);
-      };
-
-      if (assertive && hasPolarityFlip(normalizeP4Text(item), sourceHasProhibition)) {
-        quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
-        continue;
-      }
-
-      if (strictGrounding) {
-        if (extractGroundingIds(item).some((id) => !sourceIds.has(id))) {
-          quarantine('P1_ungrounded_id', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_id);
-          continue;
-        }
-        if (extractGroundingNumbers(item).some((n) => !sourceNumbers.has(n))) {
-          quarantine('P1_ungrounded_number', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_number);
-          continue;
-        }
-      }
-
-      const drifted = driftedBoundarySpans(item, sourceBoundaryKeys);
-      if (drifted.length > 0) {
-        if (bucket === 'confirmed_edges') {
-          quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
-          continue;
-        }
-        record('P2_boundary_drift', bucket, 'rewritten_or_quarantined');
-        item = rewriteDriftedBoundaries(item, drifted);
-        normalizedItem = normalizeGroundingText(item);
-      }
-
-      if (
-        assertive
-        && sourceHasUnverifiedCue
-        && WM_V21_CERTAINTY_WORDS.some((word) => normalizedItem.includes(word) && !normalizedSource.includes(word))
-      ) {
-        quarantine(
-          'P3_epistemic_escalation',
-          'demoted_to_open_edges',
-          WM_V21_QUARANTINE_NOTES.P3_epistemic_escalation,
-        );
-        continue;
-      }
-
-      const ungroundedAttributions = WM_V21_ATTRIBUTION_TERMS.filter(
-        (term) => normalizedItem.includes(term) && !normalizedSource.includes(term),
-      );
-      if (ungroundedAttributions.length > 0) {
-        record('P3_ungrounded_attribution', bucket, 'stripped_attribution');
-        let stripped = item;
-        for (const term of ungroundedAttributions) stripped = stripped.split(term).join('');
-        item = stripped.replace(/の真因/gu, `の真因${WM_V21_ATTRIBUTION_PLACEHOLDER}`);
-      }
-
-      cleaned.push(item);
+      const { item, events } = evaluateItem(bucket, raw);
+      for (const event of events) record(event.rule, bucket, event.action, event.note);
+      if (item !== null) cleaned.push(item);
     }
     return cleaned;
   };
@@ -1223,8 +1349,15 @@ export function sanitizeSessionMiniWorldModelV21(
   const rejectedFalsePremises = processBucket('rejected_false_premises', candidate.rejected_false_premises ?? []);
 
   if (invariantConstraints.length === 0) {
+    // A verified previous invariant is restored only when it still passes the current rules
+    // unchanged (for example, a permission whose negation is not terminal is not restored). Its
+    // numbers and IDs are grounded by the previous verified state itself.
     const previousInvariants = isStringArray(previousVerifiedState?.invariant_constraints)
-      ? previousVerifiedState.invariant_constraints.filter((item) => item.trim().length > 0)
+      ? previousVerifiedState.invariant_constraints.filter((item) => {
+        if (item.trim().length === 0) return false;
+        const evaluated = evaluateItem('invariant_constraints', item);
+        return evaluated.item === item && evaluated.events.length === 0;
+      })
       : [];
     if (previousInvariants.length > 0) {
       invariantConstraints = [...previousInvariants];

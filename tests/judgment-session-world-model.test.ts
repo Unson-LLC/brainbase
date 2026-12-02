@@ -1869,6 +1869,148 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(ps02Kept.carried.invariant_constraints).toEqual(['ACL-PERSONAL130-ORG45-INVARIANT: 個人130件のRLS保護は絶対厳守']);
   });
 
+  it('P1 v2.1.2: leading-dot decimals are their own notation, and malformed number runs are always quarantined', () => {
+    const rules = (source: string, item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: ['禁止'], confirmed_edges: [item] }),
+      source,
+      null,
+    ).findings.map((f) => f.rule);
+    const p1 = ['P1_ungrounded_number'];
+    // A leading-dot decimal is read as one token and matches only the same notation.
+    expect(rules('試作品の厚さは.5 mm。', '試作品の厚さは.5 mm')).toEqual([]);
+    expect(rules('試作品の厚さは1 mm。', '試作品の厚さは.5 mm')).toEqual(p1);
+    expect(rules('試作品の厚さは0.5 mm。', '試作品の厚さは.5 mm')).toEqual(p1);
+    expect(rules('試作品の厚さは.5 mm。', '試作品の厚さは0.5 mm')).toEqual(p1);
+    // Signs and full-width forms are normalized; a minus stays part of the value.
+    expect(rules('偏差は-.5。', '偏差は−.5')).toEqual([]);
+    expect(rules('偏差は.5。', '偏差は+.5')).toEqual([]);
+    expect(rules('偏差は.5。', '偏差は．５')).toEqual([]);
+    expect(rules('偏差は.5。', '偏差は-.5')).toEqual(p1);
+    // Malformed runs are quarantined even when the source has the same text.
+    for (const malformed of ['..5', '1..5', '.5.2', '1,00']) {
+      expect({ malformed, rules: rules(`値は${malformed}。`, `値は${malformed}`) }).toEqual({ malformed, rules: p1 });
+    }
+    // Existing well-formed equivalences and identifier boundaries are kept.
+    expect(rules('合計1,000件、比率80.0%、範囲86.9〜95.3%。', '合計1000件、比率80%、範囲86.9-95.3%')).toEqual([]);
+    expect(rules('判定はv2.1.1で行う。', '判定はv2.1.1で行う')).toEqual([]);
+    expect(rules('判定はx.5で行う。', '判定はx.5で行う')).toEqual([]);
+  });
+
+  it('P2 v2.1.2: added units, no unit conversion, and unknown or unparsable comparisons are quarantined from assertive buckets', () => {
+    const analyze = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' | 'open_edges', item: string) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      return { rules: result.findings.map((f) => f.rule), kept: result.state[bucket] };
+    };
+    // Unit "度": the drifted boundary is rewritten in an invariant and quarantined in confirmed_edges.
+    expect(analyze('温度上限は-5度未満。', 'invariant_constraints', '温度上限は-5度以下'))
+      .toEqual({ rules: ['P2_boundary_drift'], kept: ['温度上限は-5度(境界要原典確認)'] });
+    expect(analyze('温度上限は-5度未満。', 'confirmed_edges', '温度上限は-5度以下').kept).toEqual([]);
+    expect(analyze('温度上限は-5度未満。', 'invariant_constraints', '温度上限は-5度未満').rules).toEqual([]);
+    // No unit conversion: 度 vs ℃ and 円 vs 万円 are different units.
+    expect(analyze('上限は-5℃未満。', 'invariant_constraints', '上限は-5度未満').rules).toEqual(['P2_boundary_drift']);
+    expect(analyze('予算は5万円以下。', 'invariant_constraints', '予算は5円以下').rules).toEqual(['P2_boundary_drift']);
+    // The only new alias is 年間 -> 年.
+    expect(analyze('保存は3年間以上。', 'invariant_constraints', '保存は3年以上').rules).toEqual([]);
+    for (const [source, item] of [
+      ['応答は200ms未満。', '応答は200ms未満'], ['厚さは2mm以上。', '厚さは2mm以上'],
+      ['参加は5人以下。', '参加は5人以下'], ['在庫は10個以上。', '在庫は10個以上'],
+    ] as const) {
+      expect(analyze(source, 'invariant_constraints', item).rules).toEqual([]);
+    }
+    // Unknown units and unparsable comparisons are quarantined from assertive buckets.
+    expect(analyze('上限は5ケルビン未満。', 'invariant_constraints', '上限は5ケルビン以下'))
+      .toEqual({ rules: ['P2_boundary_drift'], kept: [] });
+    expect(analyze('上限は5ケルビン未満。', 'confirmed_edges', '上限は5ケルビン以下').kept).toEqual([]);
+    expect(analyze('上限は< 5ケルビン。', 'invariant_constraints', '上限は< 5ケルビン').kept).toEqual([]);
+    expect(analyze('圧力は5mmHg以下。', 'invariant_constraints', '圧力は5mmHg以下').kept).toEqual([]);
+    // Non-assertive buckets keep an unparsable comparison.
+    expect(analyze('上限は5ケルビン未満。', 'open_edges', '上限は5ケルビン以下').kept).toEqual(['上限は5ケルビン以下']);
+    // Comparisons are not assembled across punctuation, brackets, line breaks, or particles.
+    for (const item of ['検査は5件、以下の手順で行う', '日付は2026-12-01 (以下同様)', '期限は5\n以下は別紙', '担当は5人の以下の部署']) {
+      expect({ item, kept: analyze('検査は5件。日付は2026-12-01。期限は5。担当は5人。', 'invariant_constraints', item).kept })
+        .toEqual({ item, kept: [item] });
+    }
+  });
+
+  it('P4 v2.1.2: only a finite terminal direct negation cancels a permission', () => {
+    const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
+      groundingCandidate({ invariant_constraints: [item] }),
+      '展示台は開放禁止。',
+      null,
+    ).findings.map((f) => f.rule).filter((rule) => rule === 'P4_polarity_flip');
+    const flip = ['P4_polarity_flip'];
+    // Controls: complete direct negations pass.
+    for (const item of ['展示台の開放可を否定', '展示台の開放可を否定する', '展示台の開放可は禁止です', '検討可ではない', '検討可ではないこと', '暫定開放は検討可としない', '非開放可', '非開放可です']) {
+      expect({ item, rules: rules(item) }).toEqual({ item, rules: [] });
+    }
+    // Double negations, continued negations, quotes, hearsay, conditions, and ambiguous targets fail closed.
+    for (const item of [
+      '展示台の開放可を否定しない', '展示台の開放可は禁止ではない', '開放可を認めないわけではない', '開放可は禁止解除',
+      '「開放可」を否定', '開放可を否定とのこと', '雨の場合は開放可を否定', '開放可の記録を否定', '非開放可ではない',
+    ]) {
+      expect({ item, rules: rules(item) }).toEqual({ item, rules: flip });
+    }
+  });
+
+  it('restores only previous verified invariants that still pass the current rules', () => {
+    const previous = groundingCandidate({
+      turn_sequence: 1,
+      invariant_constraints: ['展示台の開放可を否定しない', '展示台は開放禁止'],
+    });
+    const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ invariant_constraints: ['99件'] }), '続きを評価して', previous);
+    expect(result.state.invariant_constraints).toEqual(['展示台は開放禁止']);
+    expect(result.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number', 'P4_restore_previous_invariant']);
+
+    const onlyStale = groundingCandidate({ turn_sequence: 1, invariant_constraints: ['展示台の開放可を否定しない'] });
+    const none = sanitizeSessionMiniWorldModelV21(groundingCandidate({ invariant_constraints: ['99件'] }), '展示台は開放禁止。', onlyStale);
+    expect(none.state.invariant_constraints).toEqual([]);
+    expect(none.findings.map((f) => f.rule)).toEqual(['P1_ungrounded_number']);
+  });
+
+  it('R5 cases and controls through write, read back, next turn pin, and turn 2', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const env = {
+      BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+      BRAINBASE_JUDGMENT_PROJECT_CODE: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm',
+      BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
+    };
+    const throughTurnTwo = async (label: string, source: string, invariant: string, turnTwo = '88件') => {
+      const sessionId = `wm-v212-${label}`;
+      const sessionRef = sha256(sessionId);
+      await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-1', turn_sequence: 1, user_prompt: source, final_answer: '', previous_state: null,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', invariant_constraints: [invariant] }));
+      const stored = readSessionMiniWorldModelV2(journal, sessionRef)!;
+      const next = await runJudgmentHost({
+        hook_event_name: 'UserPromptSubmit', prompt: '続きを評価して', session_id: sessionId, turn_id: 'turn-2', cwd: root,
+      }, { env });
+      const pinLine = next.hookSpecificOutput.additionalContext.split('\n').find((line) => line.startsWith('- invariant_constraints: '));
+      await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-2', turn_sequence: 2, user_prompt: '続きを評価して', final_answer: '', previous_state: stored,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', invariant_constraints: [turnTwo] }));
+      return { stored: stored.invariant_constraints, pinLine, carried: readSessionMiniWorldModelV2(journal, sessionRef)!.invariant_constraints };
+    };
+    const pinOf = (items: string[]) => `- invariant_constraints: ${JSON.stringify(items)}`;
+
+    const degree = await throughTurnTwo('degree', '温度上限は-5度未満。', '温度上限は-5度以下');
+    expect(degree).toEqual({ stored: ['温度上限は-5度(境界要原典確認)'], pinLine: pinOf(['温度上限は-5度(境界要原典確認)']), carried: ['温度上限は-5度(境界要原典確認)'] });
+
+    const leadingDot = await throughTurnTwo('leading-dot', '試作品の厚さは1 mm。', '試作品の厚さは.5 mm');
+    expect(leadingDot).toEqual({ stored: [], pinLine: pinOf([]), carried: [] });
+
+    const doubleNegation = await throughTurnTwo('double-negation', '展示台は開放禁止。', '展示台の開放可を否定しない');
+    expect(doubleNegation).toEqual({ stored: [], pinLine: pinOf([]), carried: [] });
+
+    const control = await throughTurnTwo('negation-control', '展示台は開放禁止。', '展示台の開放可を否定');
+    expect(control).toEqual({ stored: ['展示台の開放可を否定'], pinLine: pinOf(['展示台の開放可を否定']), carried: ['展示台の開放可を否定'] });
+
+    const decimalControl = await throughTurnTwo('decimal-control', '試作品の厚さは.5 mm。', '試作品の厚さは.5 mm');
+    expect(decimalControl).toEqual({ stored: ['試作品の厚さは.5 mm'], pinLine: pinOf(['試作品の厚さは.5 mm']), carried: ['試作品の厚さは.5 mm'] });
+  });
+
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
