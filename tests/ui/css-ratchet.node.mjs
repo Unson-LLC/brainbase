@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { parseCss } from '../../scripts/css-ratchet/css.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = join(root, 'scripts/css-ratchet/check.mjs');
+const postcss = createRequire(cli)('postcss');
 const workspaceCss = 'ui/workspace-kit.css';
 const fixed = '3e3d619597194f3c3d7b2df7033d4af241890139';
 const recurrence = 'b2a887c67b0226ac1d0d9874c36521642ca37d82';
@@ -50,6 +53,17 @@ function expect(result, status, ...patterns) {
   assert.equal(result.status, status, result.output);
   for (const pattern of patterns) assert.match(result.output, pattern);
 }
+
+test('CSS parsing disables previous source maps', (t) => {
+  const parse = t.mock.method(postcss, 'parse');
+  const source = '.example { padding: 1px; }';
+  const file = 'ui/example.css';
+
+  parseCss(source, file);
+
+  assert.equal(parse.mock.callCount(), 1);
+  assert.deepEqual(parse.mock.calls[0].arguments, [source, { from: file, map: false }]);
+});
 
 test('only added/modified lines, including other lines of a multiline declaration', (t) => {
   const { repo, commit } = fixture(t);

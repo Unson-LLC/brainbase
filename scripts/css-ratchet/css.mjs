@@ -117,7 +117,8 @@ export function fontStylesheet(url) {
 }
 
 export function parseCss(source, file) {
-  return postcss.parse(source, { from: file });
+  // Keep positions relative to the supplied Git blob.
+  return postcss.parse(source, { from: file, map: false });
 }
 
 export function scanCss(root, { emit, waiver, map, canonical, inline, attribute = false, sheet, active }) {
