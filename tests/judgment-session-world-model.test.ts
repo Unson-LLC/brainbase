@@ -2013,11 +2013,50 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       ['line break', '指標は < 5。', '指標は < 5\nケルビン', 'keep'],
       ['particle before comparator', '件数は5。', '件数は5 件の以下の表', 'keep'],
       ['another word before comparator', '件数は5。', '件数は5 ケルビン 程度 以下', 'keep'],
+      // Conjuncts close independently. Drift of one key leaves the other comparison intact.
+      ['R7 known prefix then suffix', '処理時間は < 5 msかつ試行回数は3回以下。', '処理時間は < 5 msかつ試行回数は3回以下', 'keep'],
+      ['unitless prefix then prefix', '指標は5未満。頻度は3回以上。', '指標は <5かつ頻度は ≥3回', 'keep'],
+      ['known alias then unitless suffix', '経過は2時間未満。回数は3以下。', '経過は <\t2\u3000h かつ回数は3以下', 'keep'],
+      ['first conjunct direction drifts', '処理時間は > 5 msかつ試行回数は3回以下。', '処理時間は < 5 msかつ試行回数は3回以下',
+        'rewrite:処理時間は 5 ms(境界要原典確認)かつ試行回数は3回以下'],
+      ['second conjunct inclusion drifts', '処理時間は < 5 msかつ試行回数は3回未満。', '処理時間は < 5 msかつ試行回数は3回以下',
+        'rewrite:処理時間は < 5 msかつ試行回数は3回(境界要原典確認)'],
+      ['unknown prefix unit before conjunction', '処理時間は < 5 msecかつ試行回数は3回以下。', '処理時間は < 5 msecかつ試行回数は3回以下', 'quarantine'],
+      ['unknown suffix unit before conjunction', '在庫は5つ以下かつ試行回数は3回以下。', '在庫は5つ以下かつ試行回数は3回以下', 'quarantine'],
+      ['unknown suffix unit containing a clause opener', '試料は5ミカかつ玉以下。', '試料は5ミカかつ玉以下', 'quarantine'],
+      ['suffix cannot cross a conjunction', '処理時間は5 ms。', '処理時間は5 msかつ以下は別紙', 'keep'],
+      ['suffix cannot cross a condition', '処理時間は5 ms。', '処理時間は5 msなら以下を参照', 'keep'],
+      ['suffix cannot cross a separate clause', '処理時間は5 ms。', '処理時間は5 msただし以下は別紙', 'keep'],
+      ['suffix cannot cross a bracket', '処理時間は5 ms。', '処理時間は5 ms（以下は別紙）', 'keep'],
+      ['suffix cannot cross a newline', '処理時間は5 ms。', '処理時間は5 ms\n以下は別紙', 'keep'],
+      ['suffix cannot cross punctuation', '処理時間は5 ms。', '処理時間は5 ms、以下は別紙', 'keep'],
       // A malformed number inside a comparison.
       ['malformed number', '指標は < 1..5。', '指標は < 1..5', 'quarantine'],
     ];
     for (const [name, source, item, expected] of table) {
       expect({ name, got: judge(source, item) }).toEqual({ name, got: expected });
+    }
+  });
+
+  it('P2 applies existing bucket actions to a comparison in a conjunction', () => {
+    const source = '処理時間は5 ms未満かつ試行回数は3回未満。';
+    const drift = '処理時間は < 5 msかつ試行回数は3回以下';
+    const rewritten = '処理時間は < 5 msかつ試行回数は3回(境界要原典確認)';
+    const unresolved = '処理時間は < 5 msecかつ試行回数は3回未満';
+    const plans = [
+      ['invariant_constraints', [rewritten], []],
+      ['confirmed_edges', [], []],
+      ['superseded_edges', [rewritten], []],
+      ['open_edges', [rewritten], [unresolved]],
+      ['rejected_false_premises', [rewritten], [unresolved]],
+    ] as const;
+    for (const [bucket, onDrift, onUnresolved] of plans) {
+      for (const [item, expected] of [[drift, onDrift], [unresolved, onUnresolved]] as const) {
+        const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), `${source}\n${unresolved}。`, null);
+        // open_edges also receives fixed, text-free quarantine notes.
+        const kept = result.state[bucket].filter((entry) => !entry.startsWith('[汚染検疫P2]'));
+        expect({ item, bucket, kept }).toEqual({ item, bucket, kept: expected });
+      }
     }
   });
 
@@ -2112,6 +2151,9 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     // R6: a unitless prefix comparison followed by a conditional clause is kept through turn 2.
     const r6 = await throughTurnTwo('r6-conditional', '指標は < 5 なら再計算する。', '指標は < 5 なら再計算する');
     expect(r6).toEqual({ stored: ['指標は < 5 なら再計算する'], pinLine: pinOf(['指標は < 5 なら再計算する']), carried: ['指標は < 5 なら再計算する'] });
+    const conjunction = '処理時間は < 5 msかつ試行回数は3回以下';
+    const r7 = await throughTurnTwo('r7-conjunction', `${conjunction}。`, conjunction);
+    expect(r7).toEqual({ stored: [conjunction], pinLine: pinOf([conjunction]), carried: [conjunction] });
     const r6Terminal = await throughTurnTwo('r6-terminal-source', '指標は < 5。', '指標は < 5 なら再計算する');
     expect(r6Terminal.carried).toEqual(['指標は < 5 なら再計算する']);
     // Unitless and explicit units, ambiguous and unknown words, and separated forms through turn 2.

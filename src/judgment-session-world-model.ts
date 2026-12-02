@@ -826,6 +826,9 @@ const WM_V21_PREFIX_COMPARATOR = /(<=|>=|≦|≧|≤|≥|<|>) *$/u;
 const WM_V21_SLOT_STOP_CLASS = String.raw`\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや`;
 /** Hard delimiters (and the end of text) that close a comparison. */
 const WM_V21_HARD_DELIMITER = /^(?:$|[\r\n。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’])/u;
+// A clause opener after the number or a known unit separates comparisons.
+const WM_V21_COMPARISON_CLAUSE_OPENERS = 'なら|であれば|の場合|のとき|の時|かつ|ただし|但し|しかし|だが|けれど|けど|ものの|一方で';
+const WM_V21_COMPARISON_CLAUSE_OPENER = new RegExp(`^(?:${WM_V21_COMPARISON_CLAUSE_OPENERS})`, 'u');
 /**
  * Suffix comparison grammar after a number token: `␣* (slot ␣*)? comparator`. The comparator word
  * closes the comparison, so the slot between the number and the comparator is the unit position.
@@ -837,11 +840,6 @@ const WM_V21_SUFFIX_GRAMMAR = new RegExp(
 );
 /** A slot is a known unit only when the whole slot is one known unit (longest full match). */
 const WM_V21_KNOWN_UNIT_EXACT = new RegExp(String.raw`^(?:${WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|')})$`, 'u');
-/**
- * Closed grammar of conditional-clause openers that may follow a unitless prefix comparison
- * (`指標は < 5 なら再計算する`). The clause after the opener is not part of the comparison key.
- */
-const WM_V21_CONDITIONAL_CLAUSE_OPENER = /^(?:ならば|なら|であれば|の場合|のとき|の時)/u;
 /** Closed set of case particles that end the noun phrase of a unitless prefix comparison. */
 const WM_V21_CASE_PARTICLE = /^[のはがをにでともへや]/u;
 /** A known unit right after a prefix-compared number, longest first, ASCII units with a right boundary. */
@@ -1044,30 +1042,37 @@ type PrefixTail =
 function closesComparison(rest: string): boolean {
   return WM_V21_HARD_DELIMITER.test(rest)
     || rest.startsWith(' ')
-    || WM_V21_CONDITIONAL_CLAUSE_OPENER.test(rest)
+    || WM_V21_COMPARISON_CLAUSE_OPENER.test(rest)
     || WM_V21_CASE_PARTICLE.test(rest);
 }
 
 /**
- * Decides what follows a prefix-compared number, in this fixed order (horizontal spaces skipped):
- * 1. end of text or a hard delimiter -> unitless;
- * 2. a conditional-clause opener (`なら`, `の場合`, ...) -> unitless, the clause is not in the key;
- * 3. a case particle -> unitless;
- * 4. a known unit (longest match, ASCII right boundary) that is itself closed -> known unit;
- * 5. anything else -> unresolved (an explicit unknown unit such as `ケルビン`, or an ambiguous
- *    word such as `つ` or `程度`), which the caller quarantines.
+ * After horizontal spaces, a delimiter, clause opener, or case particle closes a unitless comparison.
+ * A known unit needs the same closure or the existing horizontal-space boundary.
+ * Any other tail is unresolved, including unknown counters and unclosed unit prefixes.
  */
 function classifyPrefixTail(after: string): PrefixTail {
   const spaces = /^ */u.exec(after)![0].length;
   const rest = after.slice(spaces);
-  if (WM_V21_HARD_DELIMITER.test(rest)) return { kind: 'unitless' };
-  if (WM_V21_CONDITIONAL_CLAUSE_OPENER.test(rest)) return { kind: 'unitless' };
-  if (WM_V21_CASE_PARTICLE.test(rest)) return { kind: 'unitless' };
+  if (closesComparison(rest)) return { kind: 'unitless' };
   const unit = WM_V21_KNOWN_UNIT_PREFIX.exec(rest);
   if (unit && closesComparison(rest.slice(unit[0].length))) {
     return { kind: 'known', unit: unit[1], length: spaces + unit[0].length };
   }
   return { kind: 'unresolved' };
+}
+
+function matchSuffixComparison(after: string): RegExpExecArray | null {
+  const match = WM_V21_SUFFIX_GRAMMAR.exec(after);
+  const slot = match?.[1];
+  if (!slot) return match;
+  // A clause opener in the middle of an unknown unit does not make that unit safe.
+  const unit = WM_V21_KNOWN_UNIT_PREFIX.exec(slot);
+  if (WM_V21_COMPARISON_CLAUSE_OPENER.test(slot)
+      || (unit && WM_V21_COMPARISON_CLAUSE_OPENER.test(slot.slice(unit[0].length)))) {
+    return null;
+  }
+  return match;
 }
 
 /**
@@ -1089,7 +1094,7 @@ function analyzeBoundaries(text: string): BoundaryAnalysis {
   let parseFailed = false;
   for (const token of numberTokens(masked)) {
     const after = masked.slice(token.end);
-    const suffix = WM_V21_SUFFIX_GRAMMAR.exec(after);
+    const suffix = matchSuffixComparison(after);
     if (suffix) {
       const slot = suffix[1] ?? '';
       if (token.canonical === null || (slot !== '' && !WM_V21_KNOWN_UNIT_EXACT.test(slot))) {
