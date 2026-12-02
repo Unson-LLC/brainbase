@@ -1972,6 +1972,55 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     }
   });
 
+  it('P2 comparison grammar: one table for unitless, known, unknown, ambiguous, and separated forms', () => {
+    const judge = (source: string, item: string) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ invariant_constraints: [item] }), source, null);
+      if (result.state.invariant_constraints.length === 0) return 'quarantine';
+      return result.state.invariant_constraints[0] === item ? 'keep' : `rewrite:${result.state.invariant_constraints[0]}`;
+    };
+    const table: ReadonlyArray<readonly [string, string, string, string]> = [
+      // Unitless prefix closed by the end, a conditional clause, or a case particle.
+      ['R6 conditional, same source', '指標は < 5 なら再計算する。', '指標は < 5 なら再計算する', 'keep'],
+      ['conditional, source ends the comparison', '指標は < 5。', '指標は < 5 なら再計算する', 'keep'],
+      ['conditional without spaces', '指標は < 5。', '指標は <5なら再計算する', 'keep'],
+      ['conditional であれば', '指標は < 5。', '指標は < 5 であれば再計算する', 'keep'],
+      ['conditional の場合', '指標は < 5。', '指標は < 5 の場合は再計算する', 'keep'],
+      ['case particle', '指標は < 5。', '指標は < 5 を目安にする', 'keep'],
+      // Unitless and an explicit unit are different keys.
+      ['unitless candidate, unit in source', '指標は < 5 ms。', '指標は < 5 なら再計算する', 'rewrite:指標は 5(境界要原典確認) なら再計算する'],
+      ['unit candidate, unitless source', '指標は < 5。', '指標は < 5 度', 'rewrite:指標は 5 度(境界要原典確認)'],
+      // Known units: aliases, longest full match, right boundary, and spaces inside the comparison.
+      ['known prefix with space', '上限は< 5度。', '上限は< 5 度', 'keep'],
+      ['known prefix, other boundary', '上限は< 5度。', '上限は<= 5 度', 'rewrite:上限は5 度(境界要原典確認)'],
+      ['known prefix + conditional', '上限は< 5度。', '上限は< 5度なら停止', 'keep'],
+      ['known suffix with spaces', '上限は5度未満。', '上限は5 度 未満', 'keep'],
+      ['alias 年間 -> 年', '保存は3年間以上。', '保存は3 年 以上', 'keep'],
+      ['longest full match 万円', '予算は5万円以下。', '予算は5円以下', 'rewrite:予算は5円(境界要原典確認)'],
+      ['ASCII right boundary', '応答は5ms以下。', '応答は5 msec以下', 'quarantine'],
+      ['known unit not closed (度目)', '上限は< 5度。', '上限は< 5 度目', 'quarantine'],
+      // Explicit unknown units, prefix and suffix, with horizontal spaces.
+      ['unknown suffix, spaces', '上限は5ケルビン未満。', '上限は5 ケルビン 以下', 'quarantine'],
+      ['unknown prefix, tab', '上限は< 5ケルビン。', '上限は<\t5\tケルビン', 'quarantine'],
+      // Unknown hiragana counters are not matched by the number alone.
+      ['hiragana counter, prefix', '在庫は < 5つ。', '在庫は < 5 つ', 'quarantine'],
+      ['hiragana counter, suffix', '在庫は5つ以下。', '在庫は5つ以下', 'quarantine'],
+      // Ambiguous words after a unitless prefix are quarantined.
+      ['ambiguous 程度', '指標は < 5。', '指標は < 5 程度', 'quarantine'],
+      ['ambiguous まで', '指標は < 5。', '指標は < 5 まで', 'quarantine'],
+      // Separated forms are not comparisons and keep the unitless key.
+      ['separate sentence', '指標は < 5。', '指標は < 5。ケルビン以下は別紙', 'keep'],
+      ['bracket', '指標は < 5。', '指標は < 5 (ケルビン)', 'keep'],
+      ['line break', '指標は < 5。', '指標は < 5\nケルビン', 'keep'],
+      ['particle before comparator', '件数は5。', '件数は5 件の以下の表', 'keep'],
+      ['another word before comparator', '件数は5。', '件数は5 ケルビン 程度 以下', 'keep'],
+      // A malformed number inside a comparison.
+      ['malformed number', '指標は < 1..5。', '指標は < 1..5', 'quarantine'],
+    ];
+    for (const [name, source, item, expected] of table) {
+      expect({ name, got: judge(source, item) }).toEqual({ name, got: expected });
+    }
+  });
+
   it('P4 v2.1.2: only a finite terminal direct negation cancels a permission', () => {
     const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
       groundingCandidate({ invariant_constraints: [item] }),
@@ -2059,6 +2108,28 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     // A known unit with a space keeps the boundary rewrite through turn 2.
     const knownSpaced = await throughTurnTwo('known-spaced', '上限は5度未満。', '上限は5 度以下');
     expect(knownSpaced).toEqual({ stored: ['上限は5 度(境界要原典確認)'], pinLine: pinOf(['上限は5 度(境界要原典確認)']), carried: ['上限は5 度(境界要原典確認)'] });
+
+    // R6: a unitless prefix comparison followed by a conditional clause is kept through turn 2.
+    const r6 = await throughTurnTwo('r6-conditional', '指標は < 5 なら再計算する。', '指標は < 5 なら再計算する');
+    expect(r6).toEqual({ stored: ['指標は < 5 なら再計算する'], pinLine: pinOf(['指標は < 5 なら再計算する']), carried: ['指標は < 5 なら再計算する'] });
+    const r6Terminal = await throughTurnTwo('r6-terminal-source', '指標は < 5。', '指標は < 5 なら再計算する');
+    expect(r6Terminal.carried).toEqual(['指標は < 5 なら再計算する']);
+    // Unitless and explicit units, ambiguous and unknown words, and separated forms through turn 2.
+    for (const [label, source, item, expected] of [
+      ['unitless-vs-unit', '指標は < 5 ms。', '指標は < 5 なら再計算する', ['指標は 5(境界要原典確認) なら再計算する']],
+      ['known-spaced-prefix', '上限は< 5度。', '上限は< 5 度', ['上限は< 5 度']],
+      ['known-other-boundary', '上限は< 5度。', '上限は<= 5 度', ['上限は5 度(境界要原典確認)']],
+      ['hiragana-counter', '在庫は < 5つ。', '在庫は < 5 つ', []],
+      ['ambiguous-word', '指標は < 5。', '指標は < 5 程度', []],
+      ['unknown-prefix-tab', '上限は< 5ケルビン。', '上限は<\t5\tケルビン', []],
+      ['bracket-separated', '指標は < 5。', '指標は < 5 (ケルビン)', ['指標は < 5 (ケルビン)']],
+      ['line-separated', '指標は < 5。', '指標は < 5\nケルビン', ['指標は < 5\nケルビン']],
+    ] as const) {
+      const got = await throughTurnTwo(label, source, item);
+      // The pin renderer turns control characters (the line break) into spaces; the stored text keeps them.
+      const pinned = expected.map((value) => value.replace(/\n/gu, ' '));
+      expect({ label, ...got }).toEqual({ label, stored: [...expected], pinLine: pinOf(pinned), carried: [...expected] });
+    }
 
     const decimalControl = await throughTurnTwo('decimal-control', '試作品の厚さは.5 mm。', '試作品の厚さは.5 mm');
     expect(decimalControl).toEqual({ stored: ['試作品の厚さは.5 mm'], pinLine: pinOf(['試作品の厚さは.5 mm']), carried: ['試作品の厚さは.5 mm'] });

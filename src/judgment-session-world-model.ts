@@ -820,29 +820,32 @@ const WM_V21_ID_PATTERN = new RegExp(
   String.raw`(?<![A-Za-z0-9_#-])(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Za-z0-9]+)+|WM-?\d{3,}|wm_\d{3,}|(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:-[A-Za-z0-9_]+)*(?![A-Za-z0-9_#]|-[A-Za-z0-9_#])`,
   'gu',
 );
-/** Suffix comparison right after a number token: `<unit?><word comparator>`, horizontal spaces only. */
-const WM_V21_SUFFIX_COMPARISON = new RegExp(String.raw`^ *(${WM_V21_UNIT_ALTERNATION})? *(割れ|未満|以下|超え|超|以上)`, 'u');
 /** Prefix comparison right before a number token (and its sign): `<symbol comparator>`. */
 const WM_V21_PREFIX_COMPARATOR = /(<=|>=|≦|≧|≤|≥|<|>) *$/u;
-/** A known unit right after a number token. */
-const WM_V21_UNIT_AFTER_NUMBER = new RegExp(String.raw`^ *(${WM_V21_UNIT_ALTERNATION})`, 'u');
-const WM_V21_COMPARATOR_WORD = /割れ|未満|以下|超え|超|以上/u;
+/** Characters that can never be inside a unit slot: whitespace, punctuation, brackets, quotes, particles. */
+const WM_V21_SLOT_STOP_CLASS = String.raw`\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや`;
+/** Hard delimiters (and the end of text) that close a comparison. */
+const WM_V21_HARD_DELIMITER = /^(?:$|[\r\n。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’])/u;
 /**
- * Characters that end the short window after a number used to detect an unknown unit or a malformed
- * comparison: whitespace, punctuation, brackets, quotes, line breaks, and particles. Comparisons are
- * never assembled across them, so a distant comparator word does not attach to the number.
+ * Suffix comparison grammar after a number token: `␣* (slot ␣*)? comparator`. The comparator word
+ * closes the comparison, so the slot between the number and the comparator is the unit position.
+ * Only horizontal spaces may separate the parts; the slot is one word without stop characters.
  */
-const WM_V21_WINDOW_STOP = /[\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや]/u;
-const WM_V21_WINDOW_MAX_CHARS = 8;
-/** One contiguous unit word: no whitespace, punctuation, bracket, quote, line break, or particle. */
-const WM_V21_UNIT_WORD = String.raw`[^\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや]{1,8}`;
+const WM_V21_SUFFIX_GRAMMAR = new RegExp(
+  String.raw`^ *(?:([^${WM_V21_SLOT_STOP_CLASS}]{1,8}?) *)?(割れ|未満|以下|超え|超|以上)`,
+  'u',
+);
+/** A slot is a known unit only when the whole slot is one known unit (longest full match). */
+const WM_V21_KNOWN_UNIT_EXACT = new RegExp(String.raw`^(?:${WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|')})$`, 'u');
 /**
- * A suffix comparison with an unknown unit, where only horizontal spaces may separate the number,
- * one unit word, and the adjacent comparator (`5 ケルビン以下`, `5ケルビン 以下`, `5 ケルビン 以下`).
+ * Closed grammar of conditional-clause openers that may follow a unitless prefix comparison
+ * (`指標は < 5 なら再計算する`). The clause after the opener is not part of the comparison key.
  */
-const WM_V21_UNKNOWN_SUFFIX_COMPARISON = new RegExp(String.raw`^ *${WM_V21_UNIT_WORD.replace('{1,8}', '{1,8}?')} *(?:割れ|未満|以下|超え|超|以上)`, 'u');
-/** One unit word after a prefix-compared number, after horizontal spaces only (`< 5 ケルビン`). */
-const WM_V21_UNIT_WORD_AFTER_NUMBER = new RegExp(String.raw`^ *${WM_V21_UNIT_WORD}`, 'u');
+const WM_V21_CONDITIONAL_CLAUSE_OPENER = /^(?:ならば|なら|であれば|の場合|のとき|の時)/u;
+/** Closed set of case particles that end the noun phrase of a unitless prefix comparison. */
+const WM_V21_CASE_PARTICLE = /^[のはがをにでともへや]/u;
+/** A known unit right after a prefix-compared number, longest first, ASCII units with a right boundary. */
+const WM_V21_KNOWN_UNIT_PREFIX = new RegExp(String.raw`^(${WM_V21_UNIT_ALTERNATION})`, 'u');
 /** Strict and inclusive comparators are never equivalent to each other. */
 const WM_V21_COMPARATOR_CLASS: Readonly<Record<string, 'lt' | 'le' | 'gt' | 'ge'>> = {
   割れ: 'lt', 未満: 'lt', '<': 'lt',
@@ -1032,24 +1035,53 @@ interface BoundaryAnalysis {
   readonly parseFailed: boolean;
 }
 
-/** The short window right after a number, cut at the first stop character. */
-function windowAfterNumber(masked: string, end: number): string {
-  let out = '';
-  for (const ch of masked.slice(end)) {
-    if (WM_V21_WINDOW_STOP.test(ch) || [...out].length >= WM_V21_WINDOW_MAX_CHARS) break;
-    out += ch;
-  }
-  return out;
+type PrefixTail =
+  | { readonly kind: 'unitless' }
+  | { readonly kind: 'known'; readonly unit: string; readonly length: number }
+  | { readonly kind: 'unresolved' };
+
+/** True when a prefix comparison (and its unit, if any) is closed at the start of `rest`. */
+function closesComparison(rest: string): boolean {
+  return WM_V21_HARD_DELIMITER.test(rest)
+    || rest.startsWith(' ')
+    || WM_V21_CONDITIONAL_CLAUSE_OPENER.test(rest)
+    || WM_V21_CASE_PARTICLE.test(rest);
 }
 
 /**
- * Boundary expressions as `(number, unit, comparator class)` tokens over the shared number tokens.
- * Indices refer to the original text because alignment and masking both preserve length.
- * - Suffix: `<number><unit?><word comparator>` (`95%割れ`, `-5度未満`).
- * - Prefix: `<symbol comparator><sign?><number><unit?>` (`< 95%`, `>= 4GB`).
- * A comparison-like form that cannot be parsed sets `parseFailed`: a word comparator in the short
- * window after a number behind an unknown unit, a prefix comparator followed by an unknown unit, or a
- * malformed number inside a comparison.
+ * Decides what follows a prefix-compared number, in this fixed order (horizontal spaces skipped):
+ * 1. end of text or a hard delimiter -> unitless;
+ * 2. a conditional-clause opener (`なら`, `の場合`, ...) -> unitless, the clause is not in the key;
+ * 3. a case particle -> unitless;
+ * 4. a known unit (longest match, ASCII right boundary) that is itself closed -> known unit;
+ * 5. anything else -> unresolved (an explicit unknown unit such as `ケルビン`, or an ambiguous
+ *    word such as `つ` or `程度`), which the caller quarantines.
+ */
+function classifyPrefixTail(after: string): PrefixTail {
+  const spaces = /^ */u.exec(after)![0].length;
+  const rest = after.slice(spaces);
+  if (WM_V21_HARD_DELIMITER.test(rest)) return { kind: 'unitless' };
+  if (WM_V21_CONDITIONAL_CLAUSE_OPENER.test(rest)) return { kind: 'unitless' };
+  if (WM_V21_CASE_PARTICLE.test(rest)) return { kind: 'unitless' };
+  const unit = WM_V21_KNOWN_UNIT_PREFIX.exec(rest);
+  if (unit && closesComparison(rest.slice(unit[0].length))) {
+    return { kind: 'known', unit: unit[1], length: spaces + unit[0].length };
+  }
+  return { kind: 'unresolved' };
+}
+
+/**
+ * Boundary expressions as `(value, unit or none, direction and boundary)` keys over the shared number
+ * tokens, for the source and the candidate alike. Indices refer to the original text because
+ * alignment and masking both preserve length.
+ * - Suffix: `<number> ␣* (<slot> ␣*)? <word comparator>`, closed by the comparator word. An empty
+ *   slot is unitless, a slot equal to one known unit is that unit, and any other slot is an unknown
+ *   unit (`95%割れ`, `-5度未満`, `5 ケルビン 以下`).
+ * - Prefix: `<symbol comparator> ␣* <sign?><number>` closed by `classifyPrefixTail`
+ *   (`< 95%`, `>= 4GB`, `< 5 なら`).
+ * Unknown units, unresolved prefix tails, and malformed numbers inside a comparison set
+ * `parseFailed`. A comparison is never assembled across particles, other words, brackets,
+ * punctuation, or line breaks.
  */
 function analyzeBoundaries(text: string): BoundaryAnalysis {
   const masked = maskStructuralIds(alignGroundingText(text));
@@ -1057,41 +1089,37 @@ function analyzeBoundaries(text: string): BoundaryAnalysis {
   let parseFailed = false;
   for (const token of numberTokens(masked)) {
     const after = masked.slice(token.end);
-    const suffix = WM_V21_SUFFIX_COMPARISON.exec(after);
-    const prefix = WM_V21_PREFIX_COMPARATOR.exec(masked.slice(0, token.signStart));
-    const window = windowAfterNumber(masked, token.end);
+    const suffix = WM_V21_SUFFIX_GRAMMAR.exec(after);
     if (suffix) {
-      if (token.canonical === null) {
+      const slot = suffix[1] ?? '';
+      if (token.canonical === null || (slot !== '' && !WM_V21_KNOWN_UNIT_EXACT.test(slot))) {
         parseFailed = true;
-        continue;
+      } else {
+        const unitEnd = slot ? token.end + after.indexOf(slot) + slot.length : token.end;
+        spans.push({
+          start: token.signStart,
+          end: token.end + suffix[0].length,
+          keepStart: token.signStart,
+          keepEnd: unitEnd,
+          key: `${token.canonical}|${canonicalUnit(slot || undefined)}|${WM_V21_COMPARATOR_CLASS[suffix[2]]}`,
+        });
       }
-      const unitEnd = suffix[1] ? token.end + after.indexOf(suffix[1]) + suffix[1].length : token.end;
-      spans.push({
-        start: token.signStart,
-        end: token.end + suffix[0].length,
-        keepStart: token.signStart,
-        keepEnd: unitEnd,
-        key: `${token.canonical}|${canonicalUnit(suffix[1])}|${WM_V21_COMPARATOR_CLASS[suffix[2]]}`,
-      });
-    } else if (WM_V21_COMPARATOR_WORD.test(window) || WM_V21_UNKNOWN_SUFFIX_COMPARISON.test(after)) {
-      // An unknown unit between the number and an adjacent comparator, with or without
-      // horizontal spaces inside the comparison, cannot be checked against the source.
-      parseFailed = true;
     }
+    const prefix = WM_V21_PREFIX_COMPARATOR.exec(masked.slice(0, token.signStart));
     if (prefix) {
-      const unit = WM_V21_UNIT_AFTER_NUMBER.exec(after);
-      if (token.canonical === null || (!unit && (window.length > 0 || WM_V21_UNIT_WORD_AFTER_NUMBER.test(after)))) {
+      const tail = classifyPrefixTail(after);
+      if (token.canonical === null || tail.kind === 'unresolved') {
         parseFailed = true;
         continue;
       }
       const start = token.signStart - prefix[0].length;
-      const keepEnd = unit ? token.end + unit[0].length : token.end;
+      const keepEnd = tail.kind === 'known' ? token.end + tail.length : token.end;
       spans.push({
         start,
         end: keepEnd,
         keepStart: token.signStart,
         keepEnd,
-        key: `${token.canonical}|${canonicalUnit(unit?.[1])}|${WM_V21_COMPARATOR_CLASS[prefix[1]]}`,
+        key: `${token.canonical}|${tail.kind === 'known' ? canonicalUnit(tail.unit) : ''}|${WM_V21_COMPARATOR_CLASS[prefix[1]]}`,
       });
     }
   }
