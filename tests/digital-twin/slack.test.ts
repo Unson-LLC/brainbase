@@ -22,9 +22,44 @@ it('reads back a posted Slack message and thread, paginates users and enforces w
       .toMatchObject({ members: [{ id: 'USECOND' }], response_metadata: { next_cursor: '' } });
 
     expect(await (await slack(twin, 'chat.postMessage', message, 'unknown')).json()).toEqual({ ok: false, error: 'invalid_auth' });
-    expect(await (await slack(twin, 'chat.postMessage', message, 'fixture-narrow')).json()).toEqual({ ok: false, error: 'missing_scope' });
+    expect(await (await slack(twin, 'chat.postMessage', message, 'fixture-narrow')).json()).toEqual({ ok: false, error: 'missing_scope', needed: 'chat:write', provided: '' });
     expect(await (await slack(twin, 'chat.postMessage', { ...message, channel: 'COTHER' })).json()).toEqual({ ok: false, error: 'channel_not_found' });
     expect(twin.control.slack.history('COTHER')).toEqual([]);
+  } finally {
+    await twin.close();
+  }
+});
+
+it('opens one workspace-local DM and reads its history and replies through either ID', async () => {
+  const twin = await startDigitalTwin({ seed });
+  try {
+    const userId = 'UFIRST';
+    const dmId = 'DUFIRST';
+    const postTo = (channel: string, thread_ts?: string) =>
+      slack(twin, 'chat.postMessage', { ...message, channel, thread_ts });
+    const posted = await (await postTo(userId)).json();
+    expect(posted).toMatchObject({ ok: true, channel: dmId });
+    const reply = await (await postTo(dmId, posted.ts)).json();
+    expect(reply).toMatchObject({ ok: true, channel: dmId });
+
+    const history = async (channel: string) =>
+      (await slack(twin, `conversations.history?channel=${channel}`)).json();
+    const replies = async (channel: string) =>
+      (await slack(twin, `conversations.replies?channel=${channel}&ts=${posted.ts}`)).json();
+    const readback = await history(userId);
+    expect(readback).toMatchObject({ ok: true, messages: [{ ts: posted.ts, text: message.text }] });
+    expect(await history(dmId)).toEqual(readback);
+    const thread = await replies(userId);
+    expect(thread).toMatchObject({ ok: true, messages: [{ ts: posted.ts }, { ts: reply.ts, thread_ts: posted.ts }] });
+    expect(await replies(dmId)).toEqual(thread);
+
+    for (const unknown of ['UOTHER', 'UUNKNOWN']) {
+      const notFound = { ok: false, error: 'channel_not_found' };
+      expect(await (await postTo(unknown)).json()).toEqual(notFound);
+      expect(await history(unknown)).toEqual(notFound);
+      expect(await replies(unknown)).toEqual(notFound);
+    }
+    expect(twin.state.snapshot().seed.slack?.workspaces[0].channels.map(channel => channel.id)).toEqual(['CFIXTURE', dmId]);
   } finally {
     await twin.close();
   }

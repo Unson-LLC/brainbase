@@ -22,7 +22,7 @@ export const seed: DigitalTwinSeed = {
       },
       codes: { 'fixture-oidc': slackCode, 'fixture-oauth': slackCode },
     },
-    { id: 'TOTHER', users: [], channels: [{ id: 'COTHER' }], tokens: {} },
+    { id: 'TOTHER', users: [{ id: 'UOTHER' }], channels: [{ id: 'COTHER' }], tokens: {} },
   ] },
   google: {
     clients: [{ id: authorization.clientId, secret: clientSecret }],

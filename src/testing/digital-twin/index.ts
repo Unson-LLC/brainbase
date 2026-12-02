@@ -15,9 +15,17 @@ export type {
   DigitalTwinSeed, FaultResponse, FaultRule, GoogleAccountSeed, GoogleAuthorization, MeetingProvider, MeetingSeed,
   MeetingUserSeed, SlackMessage, SlackUserSeed, SlackWorkspaceSeed, TwinProvider, TwinRequestLog,
 } from './state.js';
+/** Loopback test fixture. See {@link startDigitalTwin} for clock and routing details. */
 export type DigitalTwin = Awaited<ReturnType<typeof startDigitalTwin>>;
 
-/** Start an isolated, loopback-only HTTP fixture. All provider credentials must be synthetic. */
+/**
+ * Start an isolated, loopback-only HTTP fixture. Use synthetic provider credentials.
+ * Slack ID token iat/exp use the Twin clock. Set the JWT verifier's wall clock
+ * to the Twin clock when testing age and expiry.
+ * Use twin.urls.tactiqMcp or twin.urls.plaudMcp with ordinary fetch for MCP OAuth
+ * discovery, which returns loopback URLs.
+ * Phase 1 routes fail closed for unsupported services such as Google Meet.
+ */
 export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
   seed?: DigitalTwinSeed;
   host?: '127.0.0.1';
@@ -42,7 +50,7 @@ export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
         const body = await readBody(req);
         if (path === '/__twin/seed') reset(body as DigitalTwinSeed);
         else if (path === '/__twin/reset') reset();
-        else if (path === '/__twin/faults') inject({ ...body, times: body.times === 'Infinity' ? Infinity : body.times } as FaultRule);
+        else if (path === '/__twin/faults') state.inject({ ...body, times: body.times === 'Infinity' ? Infinity : body.times });
         else return json(res, { error: 'not_found' }, 404);
         return json(res, { ok: true });
       }

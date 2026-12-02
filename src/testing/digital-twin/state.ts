@@ -93,6 +93,43 @@ export function digest(value: unknown): string {
   return createHash('sha256').update(canonicalJson(value)).digest('hex');
 }
 
+function isObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validFaultResponse(provider: TwinProvider, value: unknown): value is FaultResponse {
+  if (!isObject(value)) return false;
+  const keys = Object.keys(value).length;
+  if (value.status === 429) {
+    return keys === 2 && typeof value.retryAfter === 'number'
+      && Number.isSafeInteger(value.retryAfter) && value.retryAfter >= 0;
+  }
+  if (keys !== 1) return false;
+  if (value.status === 500 || value.status === 401) return true;
+  if (provider === 'slack') return nonEmptyString(value.slackError);
+  return (provider === 'tactiq' || provider === 'plaud')
+    && (nonEmptyString(value.mcpToolError) || value.emptyList === true || value.duplicateIds === true);
+}
+
+function assertFaultRule(rule: unknown): asserts rule is FaultRule {
+  if (!isObject(rule)) throw new TypeError('Expected a Twin fault rule object');
+  const { provider, match, respond, times } = rule;
+  if (provider !== 'slack' && provider !== 'google' && provider !== 'tactiq' && provider !== 'plaud') {
+    throw new TypeError('Unknown Twin fault provider');
+  }
+  if (!nonEmptyString(match) || !validFaultResponse(provider, respond)) {
+    throw new TypeError('Invalid Twin fault match or response');
+  }
+  if (times !== undefined && !(typeof times === 'number'
+    && (times === Infinity || (Number.isSafeInteger(times) && times > 0)))) {
+    throw new RangeError('Fault times must be a positive integer or Infinity');
+  }
+}
+
 export class TwinState {
   readonly seed: DigitalTwinSeed;
   now: number;
@@ -118,12 +155,11 @@ export class TwinState {
     return `${prefix}-${this.sequence}`;
   }
 
-  inject(rule: FaultRule) {
-    const times = rule.times ?? 1;
-    if (!(times === Infinity || (Number.isSafeInteger(times) && times > 0))) {
-      throw new RangeError('Fault times must be a positive integer or Infinity');
-    }
-    this.faults.push({ ...structuredClone(rule), times });
+  inject(rule: unknown) {
+    assertFaultRule(rule);
+    this.faults.push({
+      provider: rule.provider, match: rule.match, respond: structuredClone(rule.respond), times: rule.times ?? 1,
+    });
   }
 
   takeFault(provider: TwinProvider, operation: string) {

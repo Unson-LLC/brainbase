@@ -1,6 +1,7 @@
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { expect, it } from 'vitest';
+import type { FaultRule } from '../../src/testing/digital-twin/index.js';
 import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { message, seed, slack } from './fixtures.js';
 
@@ -47,6 +48,39 @@ it('requires each instance nonce for all control routes', async () => {
       expect((await fetch(url, { ...options, headers: { 'x-twin-nonce': twin.nonce } })).status).toBe(200);
     }
     expect((await (await slack(twin, 'auth.test')).json()).ok).toBe(true);
+  } finally {
+    await twin.close();
+  }
+});
+
+it('rejects malformed fault rules through HTTP and direct injection without changing state', async () => {
+  const twin = await startDigitalTwin({ seed });
+  try {
+    const rule = { provider: 'slack', match: 'chat.postMessage', respond: { status: 500 } };
+    const install = (body: object) => fetch(`${twin.origin}/__twin/faults`, {
+      method: 'POST', headers: { 'x-twin-nonce': twin.nonce, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    for (const invalid of [
+      { ...rule, provider: 'unknown' },
+      { ...rule, match: '' },
+      { ...rule, respond: undefined },
+      { ...rule, respond: null },
+      { ...rule, respond: { status: 429 } },
+      { ...rule, respond: { status: 429, retryAfter: -1 } },
+      { ...rule, respond: { status: 500, slackError: 'invalid_auth' } },
+      { ...rule, respond: { slackError: '' } },
+      { ...rule, respond: { duplicateIds: true } },
+      { ...rule, times: 0 },
+    ]) {
+      const response = await install(invalid);
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ error: 'invalid_request' });
+      expect(() => twin.inject(invalid as FaultRule)).toThrow();
+    }
+    expect(twin.state.snapshot().faults).toEqual([]);
+    expect((await install(rule)).status).toBe(200);
+    expect((await slack(twin, 'chat.postMessage', message)).status).toBe(500);
   } finally {
     await twin.close();
   }

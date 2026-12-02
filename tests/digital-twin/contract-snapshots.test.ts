@@ -75,6 +75,8 @@ type Exercise = (twin: DigitalTwin, check: Check) => Promise<void>;
 
 const slackContracts: Exercise = async (twin, check) => {
   const posted = await check('chat.postMessage', slack(twin, 'chat.postMessage', message)) as { ts: string };
+  const dm = await check('chat.postMessage', slack(twin, 'chat.postMessage', { ...message, channel: 'UFIRST' }));
+  expect(dm).toMatchObject({ channel: 'DUFIRST' });
   for (const [error, token, channel] of [
     ['invalid_auth', 'unknown', message.channel], ['missing_scope', 'fixture-narrow', message.channel],
     ['channel_not_found', 'fixture-slack', 'COTHER'],
@@ -105,6 +107,10 @@ const googleContracts: Exercise = async (twin, check) => {
   const get = (url: string) => google(twin, url, grant.access_token);
   const userinfo = 'openidconnect.googleapis.com/v1/userinfo';
   await check('userinfo', get(userinfo));
+  for (const respond of [{ status: 429, retryAfter: 11 }, { status: 500 }] as const) {
+    twin.inject({ provider: 'google', match: 'userinfo', respond });
+    await check('userinfo', get(userinfo), String(respond.status));
+  }
   const mailbox = 'gmail.googleapis.com/gmail/v1/users/me';
   await check('drafts.create', google(twin, `${mailbox}/drafts`, grant.access_token, 'POST', { message: { raw: 'c3ludGhldGlj' } }));
   await check('messages.list', get(`${mailbox}/messages?maxResults=1`));

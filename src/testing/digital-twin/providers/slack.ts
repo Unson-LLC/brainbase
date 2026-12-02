@@ -2,7 +2,7 @@ import { createHash, generateKeyPair, sign } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { bearer, field, json, page, readBody, record } from '../http.js';
-import type { SlackMessage, TwinState } from '../state.js';
+import type { SlackMessage, SlackWorkspaceSeed, TwinState } from '../state.js';
 
 const scopes = new Map([
   ['chat.postMessage', ['chat:write']],
@@ -12,6 +12,18 @@ const scopes = new Map([
   ['users.list', ['users:read']], ['users.info', ['users:read']],
   ['auth.test', []], ['openid.connect.userInfo', ['openid']],
 ]);
+
+function resolveChannel(team: SlackWorkspaceSeed, id: string) {
+  if (!id.startsWith('U')) return team.channels.find(channel => channel.id === id);
+  if (!team.users.some(user => user.id === id)) return undefined;
+
+  const dmId = `D${id}`;
+  const existing = team.channels.find(channel => channel.id === dmId);
+  if (existing) return existing;
+  const dm: SlackWorkspaceSeed['channels'][number] = { id: dmId };
+  team.channels.push(dm);
+  return dm;
+}
 
 export async function createSlackHandler() {
   const { privateKey, publicKey } = await promisify(generateKeyPair)('rsa', { modulusLength: 2048 });
@@ -38,12 +50,21 @@ export async function createSlackHandler() {
       if (fault.status === 429) return error('ratelimited', 429, { 'retry-after': String(fault.retryAfter) });
       return error(fault.status === 401 ? 'invalid_auth' : 'internal_error', fault.status);
     }
-    if (fault && 'slackError' in fault) return error(fault.slackError);
+    const slackError = fault && 'slackError' in fault ? fault.slackError : undefined;
+    if (slackError && slackError !== 'missing_scope') return error(slackError);
     if (method === 'openid.connect.keys') return json(res, { keys: [jwk] });
 
     const params = { ...Object.fromEntries(url.searchParams), ...await readBody(req) };
     const workspaces = state.seed.slack?.workspaces ?? [];
+    const key = bearer(req) || field(params, 'token');
     // Look up credentials only by own keys, including when seed objects came from JSON.
+    const team = workspaces.find(workspace => Object.hasOwn(workspace.tokens, key));
+    const token = team?.tokens[key];
+    const required = scopes.get(method) ?? [];
+    if (slackError === 'missing_scope' || (token && required.length && !required.some(scope => token.scopes.includes(scope)))) {
+      return json(res, { ok: false, error: 'missing_scope', needed: required.join(','), provided: token?.scopes.join(',') ?? '' });
+    }
+
     if (exchange) {
       const code = field(params, 'code');
       const team = workspaces.find(workspace => Object.hasOwn(workspace.codes ?? {}, code));
@@ -74,12 +95,7 @@ export async function createSlackHandler() {
       return json(res, { ok: true, access_token: grant.token, token_type: 'Bearer', scope, id_token });
     }
 
-    const key = bearer(req) || field(params, 'token');
-    const team = workspaces.find(workspace => Object.hasOwn(workspace.tokens, key));
-    if (!team) return error('invalid_auth');
-    const token = team.tokens[key];
-    const required = scopes.get(method) ?? [];
-    if (required.length && !required.some(scope => token.scopes.includes(scope))) return error('missing_scope');
+    if (!team || !token) return error('invalid_auth');
 
     const user = team.users.find(person => person.id === token.user);
     const identity = { team_id: team.id, user_id: token.user, bot_id: token.bot };
@@ -108,7 +124,7 @@ export async function createSlackHandler() {
       }
     }
 
-    const channel = team.channels.find(item => item.id === field(params, 'channel'));
+    const channel = resolveChannel(team, field(params, 'channel'));
     if (!channel) return error('channel_not_found');
     const messages = channel.messages ?? [];
     if (method === 'chat.postMessage') {

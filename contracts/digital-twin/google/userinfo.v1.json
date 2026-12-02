@@ -22,10 +22,33 @@
     "401": {
       "shape": {
         "error": {
+          "code": "literal:401",
+          "message": "string",
           "status": "enum:UNAUTHENTICATED"
+        }
+      }
+    },
+    "429": {
+      "shape": {
+        "error": {
+          "code": "literal:429",
+          "message": "string",
+          "status": "enum:RESOURCE_EXHAUSTED"
+        }
+      },
+      "headers": [
+        "retry-after"
+      ]
+    },
+    "500": {
+      "shape": {
+        "error": {
+          "code": "literal:500",
+          "message": "string",
+          "status": "enum:INTERNAL"
         }
       }
     }
   },
-  "sha256": "ea14704cc57a4eaf29b5e40962cfdc1d80e9b94bb0cd58daea9a7291c06f1b45"
+  "sha256": "d9573d5fc0179499aaace9fb98dbdb3ad776e39e91f95eca3170630e4453ba85"
 }

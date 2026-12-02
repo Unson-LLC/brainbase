@@ -18,7 +18,9 @@ it('consumes codes once, expires and revokes access, and issues fresh credential
     twin.advanceClock(granted.expires_in * 1000);
     const expired = await google(twin, userinfo, granted.access_token);
     expect(expired.status).toBe(401);
-    expect(await expired.json()).toEqual({ error: { status: 'UNAUTHENTICATED' } });
+    expect(await expired.json()).toEqual({
+      error: { code: 401, message: 'Request had invalid authentication credentials.', status: 'UNAUTHENTICATED' },
+    });
 
     const { access_token } = await (await refresh()).json();
     twin.control.google.expireAccess(access_token);

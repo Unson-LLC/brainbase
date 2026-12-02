@@ -49,8 +49,19 @@ function access(state: TwinState, refresh: string) {
   return { access_token, token_type: 'Bearer', expires_in: expiresIn };
 }
 
+const apiErrorMessages = {
+  UNAUTHENTICATED: 'Request had invalid authentication credentials.',
+  NOT_FOUND: 'Requested entity was not found.',
+  INVALID_ARGUMENT: 'Request contains an invalid argument.',
+  RESOURCE_EXHAUSTED: 'Quota exceeded.',
+  INTERNAL: 'Internal error encountered.',
+  ALREADY_EXISTS: 'Requested entity already exists.',
+  FAILED_PRECONDITION: 'Request precondition failed.',
+} as const;
+
 export async function handleGoogle(state: TwinState, url: URL, req: IncomingMessage, res: ServerResponse) {
-  const error = (status: number, reason: string) => json(res, { error: { status: reason } }, status);
+  const error = (code: number, status: keyof typeof apiErrorMessages, headers?: Record<string, string>) =>
+    json(res, { error: { code, message: apiErrorMessages[status], status } }, code, headers);
   const missing = () => error(404, 'NOT_FOUND');
   if (url.pathname === '/google/oauth2/token' && req.method === 'POST') {
     const body = await readBody(req);
@@ -90,7 +101,7 @@ export async function handleGoogle(state: TwinState, url: URL, req: IncomingMess
     const fault = state.takeFault('google', operation);
     if (fault && 'status' in fault) {
       if (fault.status === 429) {
-        return json(res, { error: { status: 'RESOURCE_EXHAUSTED' } }, 429, { 'retry-after': String(fault.retryAfter) });
+        return error(429, 'RESOURCE_EXHAUSTED', { 'retry-after': String(fault.retryAfter) });
       }
       return error(fault.status, fault.status === 401 ? 'UNAUTHENTICATED' : 'INTERNAL');
     }
