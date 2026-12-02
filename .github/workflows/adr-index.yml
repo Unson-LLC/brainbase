@@ -5,6 +5,11 @@ on:
   push:
     branches: [main, develop]
 
+concurrency:
+  # Only equivalent PR checkouts share a group. Older commits cannot cancel newer ones.
+  group: adr-index-${{ github.event_name }}-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.sha) || format('{0}-{1}', github.run_id, github.run_attempt) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
