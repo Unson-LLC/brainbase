@@ -1,0 +1,24 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "tactiq",
+  "method": "mcp.unauthorized",
+  "source": "vendor-docs",
+  "source_url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "401": {
+      "shape": {
+        "error": "enum:invalid_token"
+      },
+      "headers": [
+        "www-authenticate"
+      ]
+    }
+  },
+  "sha256": "4ea942d7d0998cf9a7c10c13295b635e0fa7b5ce79fbaccf924bab18578c8eed"
+}

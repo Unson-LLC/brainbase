@@ -1,0 +1,34 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "plaud",
+  "method": "get_note",
+  "source": "vendor-docs",
+  "source_url": "https://support.plaud.ai/hc/en-us/articles/57751078986265-Plaud-MCP",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "jsonrpc": "enum:2.0",
+        "id": "number",
+        "result": {
+          "content": [
+            {
+              "type": "enum:text",
+              "text": {
+                "json": {
+                  "data_content": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "sha256": "2faa1d8c8fb67f962d4cdb299eedcb9ef5bcb47c52ea439d55920b70992ac0d2"
+}
