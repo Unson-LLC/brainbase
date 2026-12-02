@@ -1,0 +1,24 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "plaud",
+  "method": "mcp.unauthorized",
+  "source": "vendor-docs",
+  "source_url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "401": {
+      "shape": {
+        "error": "enum:invalid_token"
+      },
+      "headers": [
+        "www-authenticate"
+      ]
+    }
+  },
+  "sha256": "8e4e523fa6d2128e6c9cc1e060e19b297642ebf9c47d23e5d827e9ba62539d94"
+}
