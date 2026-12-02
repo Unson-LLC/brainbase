@@ -21,6 +21,41 @@ Mana委任UI（`ui/outcome-mana`、そのCSSと`ui/icons/mana`）は、0.8.0の�
 - OSS機能を組織版で削除しない。
 
 
+## CSS の差分検査
+
+共通の見た目は OSS の [トークン](../../ui/brainbase-tokens.css)、[workspace-kit](../../ui/workspace-kit.js)、[Graph 共通 CSS](../../ui/graph-view-shared.css)、[ローカル Web 外枠](../../ui/local-web-shell.css)を使う。[標準テーマ](#標準テーマ2026-10-30)の紺、ミント、グレーと Noto Sans JP（本文400、見出し・操作500）を新規 UI の基準にする。既存コンポーネントの書体・ウェイト契約を変更する場合は影響する画面を確認する。組織版は OSS の正式 npm を exact pin し、lockfile で再現する。配布コピーから共通 UI や判定器の別正本を作らない。
+
+| 規則 | 強制する検査 |
+| --- | --- |
+| 色の直書きとリテラルの `var()` フォールバックを避ける | `color`。既定値の例外は OSS の `ui/brainbase-tokens.css` の単一のトップレベル `:root` にある `--bb-*` 定義 |
+| 共通 CSS を拡張し、ページ専用スタイルシートの追加と共有トークンの上書きを避ける | `page-css`、`token`。文書化済みの色注入点と計測用の数値プロパティを利用できる |
+| 承認済みフォントと通常の cascade を使う | `font`、`important`。テーマのフォント参照を使う |
+| インラインで見た目を組み立てない | `inline`。DOM 計測の指定値は CSS カスタムプロパティで渡せる |
+
+### ローカルと CI の契約
+
+```sh
+npm ci --prefix scripts/css-ratchet --ignore-scripts --no-audit --no-fund
+node scripts/css-ratchet/check.mjs --repo . --scope oss --base "$BASE_SHA" --head "$HEAD_SHA"
+node --test tests/ui/css-ratchet.node.mjs
+```
+
+Node 20 以降。両 SHA は完全な40桁のコミット ID を渡す。Git の一意な merge-base と head を比較し、追加・変更行に交差する宣言を head の blob から読む。行の途中を変更した場合も宣言全体を読む。同一行に複数宣言があればすべて交差する。通常の改名は既存行を引き継ぎ、コピー、対象スコープに入る移動、OSS の共通スタイルシート境界をまたぐ改名を追加扱いにする。終了コードは合格が 0、違反やソースの読取・解析失敗が 1、引数や Git 履歴の異常が 2。CI の `check-pr-brainbase-line` は同一 repo から develop への PR で同じ入口を実行する。
+
+OSS の `ui/` と `src/`、組織スコープの `apps/web/public/`、`apps/web/server.mjs`、Basecoat の入力 CSS を対象とする。CSS、HTML、JS/TS/JSX/TSX を読み、HTML の `style` 属性と `<style>`、静的な HTML 文字列・テンプレート、`css` タグ付きテンプレート、JSX の style prop、DOM/CSSOM の直接代入と `setAttribute` / `setProperty`、静的な canvas の fill/stroke 色を検査する。OSS の二つの生成済み vendor JS と組織の生成済み Basecoat CSS は対象外。Basecoat は組織の再生成一致テストで確認する。docs、fixture、SVG、実行時データ・文字列連結・DOM API の別名経由で組み立てられる見た目はレビュー対象とする。ウェイトの役割、共通部品の適合、ローカルの動的 stylesheet 登録も実装を見て確認する。
+
+### 例外
+
+CSS では対象の直前に `/* bb-css-allow important reason="OSの動き抑制を保つため既存ライブラリの指定に優先する" until=2027-01-15 approval=UNS-123 */` の形で置く。HTML は要素の直前に同内容の HTML コメント、JavaScript は対象文の直前に同内容のコメントを置く。新しいスタイルシートの `page-css` 例外は先頭コメントに置く。各コメントは一規則、一対象に適用する。理由には必要な振る舞いと共通部品で満たせない点を書き、期限の最終日は UTC で数える。承認は UNS または GitHub PR／レビューへの参照を記載し、レビュー時に人の承認と範囲を確認する。
+
+### 検査 CLI の配布と撤回
+
+正式 npm に含まれる入口は `node_modules/@unson/brainbase-mcp/scripts/css-ratchet/check.mjs`。そのディレクトリを `npm ci --prefix <dir> --ignore-scripts --no-audit --no-fund` で初期化し、組織側は `--repo <worktree-root> --scope organization --base <sha> --head <sha>` を渡す。
+
+正式公開前に CI で取り込む場合は OSS develop にマージされたコミットの完全 SHA を固定する。信頼済みの取得経路でコミット ID とツリーに照合した `scripts/css-ratchet/` の4つの `.mjs`、`package.json`、`npm-shrinkwrap.json` だけを CI の一時ディレクトリに配置し、同じ手順で初期化する。正式 npm の同等版に切り替えたら暫定取得を外す。先に consumer の接続を戻せば OSS の CI と判定器を独立して撤回できる。
+
+公開 fork の PR ではこの self-hosted ジョブをスキップする。既存の権限で fork に広げるには、メンテナーが差分をレビューして信頼済みの同一 repo の head へ移す運用が必要。fork からの直接検査には、信頼済みの CLI が fork の blob をデータとして読む隔離 CI 経路の別途承認が必要。
+
 ## 共通パーツを使うときの原則
 
 **不要なセカンダリラベルや説明を避ける。レイアウトに説明させる。**
@@ -43,7 +78,7 @@ Mana委任UI（`ui/outcome-mana`、そのCSSと`ui/icons/mana`）は、0.8.0の�
 
 - 主ボタン（`.bb-ws-button.is-primary`）は `--bb-color-action` の地と枠、`--bb-color-action-text` の文字、hoverは `--bb-color-action-hover`。白い面の上でも普通のボタンより強く見える。画面のCSSで主ボタンの色を上書きしない。
 - 11〜13pxの文字は、背景に対して4.5:1以上の色を使う。パンくずは `--bb-color-muted`。`--bb-color-quiet` は #f6f6f8 の上で4.17:1と4.5:1に届かないので、読ませる文字に新しく使わない（既存の28か所は画面ごとに直す）。淡い危険の面（`--bb-color-danger-soft`）の上の文字は `--bb-color-inline-error`。
-- 色を直すときは、トークンの値ではなく使うトークンを替える（値の正本は組織版のデザイン）。
+- 色を直すときは、トークンの値ではなく使うトークンを替える（共通トークンの既定値は OSS のトークン正本を参照）。
 - `workspaceErrorCard` は既定で閉じた通知。画面の中身の代わりに置く失敗（一覧全体を読めなかった、など）には `open: true` を渡し、理由と「0件ではありません」を最初から見せる。
 
 ### 詳細パネル

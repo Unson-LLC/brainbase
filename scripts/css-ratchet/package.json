@@ -1,0 +1,16 @@
+{
+  "name": "@unson/brainbase-css-ratchet",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "color-name": "2.1.0",
+    "parse5": "7.3.0",
+    "postcss": "8.5.15",
+    "postcss-value-parser": "4.2.0",
+    "typescript": "5.9.3"
+  }
+}
