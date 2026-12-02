@@ -42,7 +42,7 @@ node --test tests/ui/css-ratchet.node.mjs
 
 Node 20 以降。両 SHA は完全な40桁のコミット ID を渡す。Git の一意な merge-base と head を比較し、追加・変更行に交差する宣言を head の blob から読む。行の途中を変更した場合も宣言全体を読む。同一行に複数宣言があればすべて交差する。通常の改名は既存行を引き継ぎ、コピー、対象スコープに入る移動、OSS の共通スタイルシート境界をまたぐ改名を追加扱いにする。終了コードは合格が 0、違反やソースの読取・解析失敗が 1、引数や Git 履歴の異常が 2。CI の `check-pr-brainbase-line` は同一 repo から develop への PR で同じ入口を実行する。
 
-OSS の `ui/` と `src/`、組織スコープの `apps/web/public/`、`apps/web/server.mjs`、Basecoat の入力 CSS を対象とする。CSS、HTML、JS/TS/JSX/TSX を読み、HTML の `style` 属性と `<style>`、静的な HTML 文字列・テンプレート、`css` タグ付きテンプレート、JSX の style prop、DOM/CSSOM の直接代入と `setAttribute` / `setProperty`、静的な canvas の fill/stroke 色を検査する。OSS の二つの生成済み vendor JS と組織の生成済み Basecoat CSS は対象外。Basecoat は組織の再生成一致テストで確認する。docs、fixture、SVG、実行時データ・文字列連結・DOM API の別名経由で組み立てられる見た目はレビュー対象とする。ウェイトの役割、共通部品の適合、ローカルの動的 stylesheet 登録も実装を見て確認する。
+OSS の `ui/` と `src/`、組織スコープの `apps/web/public/`、`apps/web/server.mjs`、Basecoat の入力 CSS を対象とする。Unson スコープは `public/`、`server.js`、`server/bootstrap/static-routes.js` を対象とする。Unson のルートのフォールバック HTML はこのルート実装にあり、デバイス認証画面は組織版パッケージが所有する。Unson の `vendor/` と `docs/` の生成物は対象外で、そこから `public/` にコピー・移動したソースは追加扱いになる。CSS、HTML、JS/TS/JSX/TSX を読み、HTML の `style` 属性と `<style>`、静的な HTML 文字列・テンプレート、`css` タグ付きテンプレート、JSX の style prop、DOM/CSSOM の直接代入と `setAttribute` / `setProperty`、静的な canvas の fill/stroke 色を検査する。OSS の二つの生成済み vendor JS と組織の生成済み Basecoat CSS は対象外。Basecoat は組織の再生成一致テストで確認する。docs、fixture、SVG、実行時データ・文字列連結・DOM API の別名経由で組み立てられる見た目はレビュー対象とする。ウェイトの役割、共通部品の適合、ローカルの動的 stylesheet 登録も実装を見て確認する。
 
 ### 例外
 
@@ -52,7 +52,7 @@ CSS では対象の直前に `/* bb-css-allow important reason="OSの動き抑�
 
 現行の npm パッケージは従来の公開物を配布する。検査 CLI を先行導入する CI は、OSS develop にマージされたコミットの完全 SHA を固定する。信頼済みの取得経路でコミット ID とツリーに照合した `scripts/css-ratchet/` の4つの `.mjs`、`package.json`、`npm-shrinkwrap.json` だけを CI の一時ディレクトリに配置する。
 
-配置先を `npm ci --prefix <dir> --ignore-scripts --no-audit --no-fund` で初期化し、`node <dir>/check.mjs --repo <worktree-root> --scope organization --base <sha> --head <sha>` を実行する。正式 npm への CLI 収録は別のリリースで扱う。正式版を取り込む場合は exact pin に切り替え、暫定取得を外す。先に consumer の接続を戻せば OSS の CI と判定器を独立して撤回できる。
+配置先を `npm ci --prefix <dir> --ignore-scripts --no-audit --no-fund` で初期化し、`node <dir>/check.mjs --repo <worktree-root> --scope organization --base <sha> --head <sha>` を実行する。Unson の consumer は同じ CLI に `--scope unson` を渡す。正式 npm への CLI 収録は別のリリースで扱う。正式版を取り込む場合は exact pin に切り替え、暫定取得を外す。先に consumer の接続を戻せば OSS の CI と判定器を独立して撤回できる。
 
 公開 fork の PR ではこの self-hosted ジョブをスキップする。既存の権限で fork に広げるには、メンテナーが差分をレビューして信頼済みの同一 repo の head へ移す運用が必要。fork からの直接検査には、信頼済みの CLI が fork の blob をデータとして読む隔離 CI 経路の別途承認が必要。
 

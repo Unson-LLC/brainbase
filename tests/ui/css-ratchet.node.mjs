@@ -272,6 +272,49 @@ test('organization scope shares the rules and scans the exact host source paths'
     /public\/brainbase-tokens\.css":1: token:/, /apps\/web\/server\.mjs":1: inline:/, /files=2/);
 });
 
+test('Unson scope scans public browser assets and host entry points, preserving unchanged lines', (t) => {
+  const { repo, commit } = fixture(t);
+  const route = 'server/bootstrap/static-routes.js';
+  const fallback = 'const page = `\n<style>\np { color: red; }\n</style>\n<p>Legacy</p>\n`;\n';
+  const generated = 'docs/architecture/diagrams/generated/current.html';
+  const diagram = '<style>body { color: #fff; }</style>\n';
+  const base = commit({
+    [route]: fallback,
+    'public/legacy.css': '.old { color: red; }\n.ok { gap: 0; }\n',
+    [generated]: diagram,
+  });
+  const safe = commit({
+    [route]: fallback.replace('Legacy', 'Status'),
+    'public/legacy.css': '.old { color: red; }\n.ok { gap: 1px; }\n',
+    [generated]: diagram.replace('#fff', '#abc'),
+    'vendor/brainbase-organization-auth/SOURCE.json': '{}\n',
+    'vendor/brainbase-organization-auth/package.tgz': '\0archive',
+    'vendor/brainbase-organization-auth/public/device.css': '.vendored { color: red; }\n',
+  });
+  expect(run(repo, base, safe, 'unson'), 0, /files=2, diagnostics=0/);
+  expect(run(repo, base, safe, 'constructor'), 2, /<oss\|organization\|unson>/);
+
+  const newUi = commit({
+    [route]: fallback.replace('color: red', 'color: blue'),
+    'server.js': 'export const page = "<p style=\'color: red\'>New</p>";\n',
+    'public/tenant.css': '.tenant { color: red; }\n',
+    'public/nested/token-only.css': '.tenant { color: var(--bb-color-ink); }\n',
+    'public/app.js': 'element.style.color = "red";\n',
+    'public/diagram-copy.html': diagram.replace('#fff', '#abc'),
+  });
+  expect(run(repo, safe, newUi, 'unson'), 1,
+    /static-routes\.js":3: color:/, /server\.js":1: inline:/, /public\/tenant\.css":1: color:/,
+    /public\/nested\/token-only\.css":1: page-css:/, /public\/app\.js":1: inline:/,
+    /public\/diagram-copy\.html":1: inline:/);
+  expect(run(repo, safe, newUi, 'oss'), 0, /files=0, diagnostics=0/);
+  expect(run(repo, safe, newUi, 'organization'), 0, /files=0, diagnostics=0/);
+
+  renameSync(join(repo, generated), join(repo, 'public', 'diagram.html'));
+  const moved = commit();
+  assert.match(git(repo, 'diff', '--name-status', newUi, moved), /^R100\s+docs\//);
+  expect(run(repo, newUi, moved, 'unson'), 1, /public\/diagram\.html":1: inline:/);
+});
+
 test('the real #964 repair passes and its reversed CSS fails; the real #1128 recurrence fails', (t) => {
   const parent = git(root, 'rev-parse', `${fixed}^`);
   const repaired = run(root, parent, fixed);

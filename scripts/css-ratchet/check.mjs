@@ -13,14 +13,16 @@ const sharedSheets = new Set([
 ]);
 const ossGenerated = new Set(['ui/project-graph-vendor.js', 'ui/world/world-vendor.js']);
 const orgBasecoatInput = 'apps/web/meeting-triage-basecoat/input.css';
+const scopes = {
+  oss: (path) => /^(?:ui|src)\//.test(path) && !ossGenerated.has(path),
+  organization: (path) => path === 'apps/web/server.mjs' || path === orgBasecoatInput ||
+    (path.startsWith('apps/web/public/') && path !== 'apps/web/public/meeting-triage-basecoat.css'),
+  unson: (path) => path.startsWith('public/') ||
+    path === 'server.js' || path === 'server/bootstrap/static-routes.js',
+};
 
 function sourceKind(path, scope) {
-  const oss = scope === 'oss';
-  const inScope = oss
-    ? /^(?:ui|src)\//.test(path) && !ossGenerated.has(path)
-    : path === 'apps/web/server.mjs' || path === orgBasecoatInput ||
-      (path.startsWith('apps/web/public/') && path !== 'apps/web/public/meeting-triage-basecoat.css');
-  if (!inScope) return;
+  if (!scopes[scope](path)) return;
   if (/\.css$/i.test(path)) return 'css';
   if (/\.html?$/i.test(path)) return 'html';
   if (/\.(?:[cm]?[jt]s|[jt]sx)$/i.test(path)) return 'script';
@@ -130,8 +132,8 @@ try {
     repo: { type: 'string' }, base: { type: 'string' },
     head: { type: 'string' }, scope: { type: 'string' },
   } });
-  if (!values.repo || !values.base || !values.head || !['oss', 'organization'].includes(values.scope)) {
-    throw new Error('Usage: node check.mjs --repo <worktree-root> --scope <oss|organization> --base <full-sha> --head <full-sha>');
+  if (!values.repo || !values.base || !values.head || !Object.hasOwn(scopes, values.scope)) {
+    throw new Error(`Usage: node check.mjs --repo <worktree-root> --scope <${Object.keys(scopes).join('|')}> --base <full-sha> --head <full-sha>`);
   }
   process.exitCode = await check(values);
 } catch (error) {
