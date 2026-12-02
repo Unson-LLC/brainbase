@@ -834,6 +834,15 @@ const WM_V21_COMPARATOR_WORD = /割れ|未満|以下|超え|超|以上/u;
  */
 const WM_V21_WINDOW_STOP = /[\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや]/u;
 const WM_V21_WINDOW_MAX_CHARS = 8;
+/** One contiguous unit word: no whitespace, punctuation, bracket, quote, line break, or particle. */
+const WM_V21_UNIT_WORD = String.raw`[^\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや]{1,8}`;
+/**
+ * A suffix comparison with an unknown unit, where only horizontal spaces may separate the number,
+ * one unit word, and the adjacent comparator (`5 ケルビン以下`, `5ケルビン 以下`, `5 ケルビン 以下`).
+ */
+const WM_V21_UNKNOWN_SUFFIX_COMPARISON = new RegExp(String.raw`^ *${WM_V21_UNIT_WORD.replace('{1,8}', '{1,8}?')} *(?:割れ|未満|以下|超え|超|以上)`, 'u');
+/** One unit word after a prefix-compared number, after horizontal spaces only (`< 5 ケルビン`). */
+const WM_V21_UNIT_WORD_AFTER_NUMBER = new RegExp(String.raw`^ *${WM_V21_UNIT_WORD}`, 'u');
 /** Strict and inclusive comparators are never equivalent to each other. */
 const WM_V21_COMPARATOR_CLASS: Readonly<Record<string, 'lt' | 'le' | 'gt' | 'ge'>> = {
   割れ: 'lt', 未満: 'lt', '<': 'lt',
@@ -1064,12 +1073,14 @@ function analyzeBoundaries(text: string): BoundaryAnalysis {
         keepEnd: unitEnd,
         key: `${token.canonical}|${canonicalUnit(suffix[1])}|${WM_V21_COMPARATOR_CLASS[suffix[2]]}`,
       });
-    } else if (WM_V21_COMPARATOR_WORD.test(window)) {
+    } else if (WM_V21_COMPARATOR_WORD.test(window) || WM_V21_UNKNOWN_SUFFIX_COMPARISON.test(after)) {
+      // An unknown unit between the number and an adjacent comparator, with or without
+      // horizontal spaces inside the comparison, cannot be checked against the source.
       parseFailed = true;
     }
     if (prefix) {
       const unit = WM_V21_UNIT_AFTER_NUMBER.exec(after);
-      if (token.canonical === null || (!unit && window.length > 0)) {
+      if (token.canonical === null || (!unit && (window.length > 0 || WM_V21_UNIT_WORD_AFTER_NUMBER.test(after)))) {
         parseFailed = true;
         continue;
       }

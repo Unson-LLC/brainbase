@@ -1932,6 +1932,46 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     }
   });
 
+  it('P2: an unknown-unit comparison separated by horizontal spaces is still quarantined, even when its value is grounded', () => {
+    const analyze = (source: string, item: string, bucket: 'invariant_constraints' | 'confirmed_edges' = 'invariant_constraints') => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      return { rules: result.findings.map((f) => f.rule), kept: result.state[bucket], notes: result.state.open_edges };
+    };
+    const quarantined = (item: string, source = '上限は5ケルビン未満。') => {
+      for (const bucket of ['invariant_constraints', 'confirmed_edges'] as const) {
+        const result = analyze(source, item, bucket);
+        expect({ item, bucket, rules: result.rules, kept: result.kept }).toEqual({ item, bucket, rules: ['P2_boundary_drift'], kept: [] });
+        // The note is the fixed, body-free P2 note.
+        expect(result.notes).toEqual(['[汚染検疫P2] 原典と一致しない境界表現を検疫（境界値は原典の表記を優先せよ）']);
+      }
+    };
+    // Suffix comparisons: spaces on the number side, the comparator side, or both (half-width and U+3000).
+    quarantined('上限は5 ケルビン以下');
+    quarantined('上限は5ケルビン 以下');
+    quarantined('上限は5 ケルビン 以下');
+    quarantined('上限は5　ケルビン　以下');
+    // The same wording as the source does not make an unknown-unit comparison grounded.
+    quarantined('上限は5 ケルビン 未満', '上限は5 ケルビン 未満。');
+    // Prefix comparisons with an unknown unit after spaces.
+    quarantined('上限は< 5 ケルビン', '上限は< 5ケルビン。');
+    quarantined('上限は>= 5\tケルビン', '上限は>= 5ケルビン。');
+
+    // Known units with or without spaces keep the (value, unit, direction, boundary) check.
+    expect(analyze('上限は5度未満。', '上限は5 度 未満').rules).toEqual([]);
+    expect(analyze('上限は5度未満。', '上限は5 度以下').kept).toEqual(['上限は5 度(境界要原典確認)']);
+    expect(analyze('上限は< 5度。', '上限は< 5 度').rules).toEqual([]);
+    expect(analyze('上限は< 5度。', '上限は<= 5 度').kept).toEqual(['上限は5 度(境界要原典確認)']);
+    expect(analyze('保存は3年間以上。', '保存は3 年 以上').rules).toEqual([]);
+
+    // Not comparisons: a particle, punctuation, bracket, line break, or another word separates them.
+    for (const item of [
+      '上限は5 ケルビンの以下の表', '上限は5 ケルビン、以下は別紙', '上限は5 (ケルビン) 以下', '上限は5 ケルビン\n以下は別紙',
+      '上限は5 ケルビン 程度 以下の範囲', '上限は5 件数で以下同様',
+    ]) {
+      expect({ item, rules: analyze('上限は5。件数は5。', item).rules }).toEqual({ item, rules: [] });
+    }
+  });
+
   it('P4 v2.1.2: only a finite terminal direct negation cancels a permission', () => {
     const rules = (item: string) => sanitizeSessionMiniWorldModelV21(
       groundingCandidate({ invariant_constraints: [item] }),
@@ -2006,6 +2046,19 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
 
     const control = await throughTurnTwo('negation-control', '展示台は開放禁止。', '展示台の開放可を否定');
     expect(control).toEqual({ stored: ['展示台の開放可を否定'], pinLine: pinOf(['展示台の開放可を否定']), carried: ['展示台の開放可を否定'] });
+
+    // Unknown units separated by horizontal spaces leak neither into the pin nor into turn 2.
+    for (const [label, source, item] of [
+      ['space-number-side', '上限は5ケルビン未満。', '上限は5 ケルビン以下'],
+      ['space-comparator-side', '上限は5ケルビン未満。', '上限は5ケルビン 以下'],
+      ['space-both', '上限は5ケルビン未満。', '上限は5 ケルビン 以下'],
+      ['space-prefix', '上限は< 5ケルビン。', '上限は< 5 ケルビン'],
+    ] as const) {
+      expect({ label, ...(await throughTurnTwo(label, source, item)) }).toEqual({ label, stored: [], pinLine: pinOf([]), carried: [] });
+    }
+    // A known unit with a space keeps the boundary rewrite through turn 2.
+    const knownSpaced = await throughTurnTwo('known-spaced', '上限は5度未満。', '上限は5 度以下');
+    expect(knownSpaced).toEqual({ stored: ['上限は5 度(境界要原典確認)'], pinLine: pinOf(['上限は5 度(境界要原典確認)']), carried: ['上限は5 度(境界要原典確認)'] });
 
     const decimalControl = await throughTurnTwo('decimal-control', '試作品の厚さは.5 mm。', '試作品の厚さは.5 mm');
     expect(decimalControl).toEqual({ stored: ['試作品の厚さは.5 mm'], pinLine: pinOf(['試作品の厚さは.5 mm']), carried: ['試作品の厚さは.5 mm'] });
