@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.51.11",
+  "version": "0.51.12",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -580,6 +580,10 @@
     "./queue-task-tools": {
       "types": "./dist/queue-task-tools.d.ts",
       "import": "./dist/queue-task-tools.js"
+    },
+    "./testing/digital-twin": {
+      "types": "./dist/testing/digital-twin/index.d.ts",
+      "import": "./dist/testing/digital-twin/index.js"
     },
     "./testing/queue-task-tools-contract": {
       "types": "./dist/testing/queue-task-tools-contract.d.ts",
