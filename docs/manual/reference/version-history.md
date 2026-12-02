@@ -2,6 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.12 candidate — npm公開前
+
+- `0.51.11`（`main` / `560d58fe2`）に #1133（`883312017`、Item #933）を単独で cherry-pick したパッチ候補。
+- Slack、Google、Plaud、Tactiq の状態付き Digital Twin をテスト用に追加します。詳細は `docs/releases/0.51.12.md` を参照してください。
+
 ## 0.51.11 candidate — npm公開前
 
 - `0.51.10`（`main` / `4f0cd113a`）に、`cross-spawn` のロック更新 #1129 と World View Step 1 #1128 を順に cherry-pick したパッチ候補。
