@@ -50,9 +50,9 @@ CSS では対象の直前に `/* bb-css-allow important reason="OSの動き抑�
 
 ### 検査 CLI の配布と撤回
 
-正式 npm に含まれる入口は `node_modules/@unson/brainbase-mcp/scripts/css-ratchet/check.mjs`。そのディレクトリを `npm ci --prefix <dir> --ignore-scripts --no-audit --no-fund` で初期化し、組織側は `--repo <worktree-root> --scope organization --base <sha> --head <sha>` を渡す。
+現行の npm パッケージは従来の公開物を配布する。検査 CLI を先行導入する CI は、OSS develop にマージされたコミットの完全 SHA を固定する。信頼済みの取得経路でコミット ID とツリーに照合した `scripts/css-ratchet/` の4つの `.mjs`、`package.json`、`npm-shrinkwrap.json` だけを CI の一時ディレクトリに配置する。
 
-正式公開前に CI で取り込む場合は OSS develop にマージされたコミットの完全 SHA を固定する。信頼済みの取得経路でコミット ID とツリーに照合した `scripts/css-ratchet/` の4つの `.mjs`、`package.json`、`npm-shrinkwrap.json` だけを CI の一時ディレクトリに配置し、同じ手順で初期化する。正式 npm の同等版に切り替えたら暫定取得を外す。先に consumer の接続を戻せば OSS の CI と判定器を独立して撤回できる。
+配置先を `npm ci --prefix <dir> --ignore-scripts --no-audit --no-fund` で初期化し、`node <dir>/check.mjs --repo <worktree-root> --scope organization --base <sha> --head <sha>` を実行する。正式 npm への CLI 収録は別のリリースで扱う。正式版を取り込む場合は exact pin に切り替え、暫定取得を外す。先に consumer の接続を戻せば OSS の CI と判定器を独立して撤回できる。
 
 公開 fork の PR ではこの self-hosted ジョブをスキップする。既存の権限で fork に広げるには、メンテナーが差分をレビューして信頼済みの同一 repo の head へ移す運用が必要。fork からの直接検査には、信頼済みの CLI が fork の blob をデータとして読む隔離 CI 経路の別途承認が必要。
 
