@@ -59,6 +59,13 @@ const nodeList = (nodes) => (Array.isArray(nodes) ? nodes : [nodes]).filter((nod
  * remains in help. No summary is inferred from a long or nonurgent notice.
  * A quest with a `link` or an `action` is pressable as a whole row; one without
  * is drawn flat and may say its `reason` (why nothing opens from it).
+ *
+ * Tiers (story-world-agents-step1-v1): a quest with `tier: 'constraint'` is a standing limit of what the
+ * screen is connected to (未接続, 一部だけ読めた); it is never hidden, but gathered behind one chip
+ * (`計器の制約 N件 ▾`) that opens every row in one press.  Other quests are the actionable exceptions; at
+ * most `questLimit` of them stand at the top and the rest are counted on the same chip.  A quest with
+ * `incident: true` (a read that failed now) opens the chip by itself until the viewer folds it.
+ * @param {number} [options.questLimit] At most this many actionable rows stand at the top (default: all).
  */
 export function createWorldCanvasUI({
   doc,
@@ -69,6 +76,7 @@ export function createWorldCanvasUI({
   onSky,
   onDismissTask,
   context = {},
+  questLimit = Number.POSITIVE_INFINITY,
 }) {
   const id = `bb-world-canvas-${++instanceId}`;
   const listeners = [];
@@ -174,6 +182,30 @@ export function createWorldCanvasUI({
   });
   contextRoot.append(contextNextAction);
   const quests = element('div', 'bb-world-canvas-quests', null, { 'aria-live': 'polite', 'aria-label': '確認が必要なこと' });
+  // Tier B: the standing limits (and the actionable rows past the limit) behind one chip, never hidden.
+  const constraints = element('div', 'bb-world-canvas-constraints');
+  const constraintsToggle = element('button', 'bb-world-canvas-constraints-toggle', '', { type: 'button', 'aria-expanded': 'false', 'aria-controls': `${id}-constraints` });
+  const constraintsList = element('div', 'bb-world-canvas-constraints-list', null, { id: `${id}-constraints` });
+  constraintsList.hidden = true;
+  constraints.append(constraintsToggle, constraintsList);
+  const tiers = { actionable: 0, constraint: 0, overflow: 0, incident: 0 };
+  let constraintsOpen = null;
+  function renderConstraints() {
+    const count = tiers.constraint + tiers.overflow;
+    if (count === 0) {
+      constraints.remove();
+      return;
+    }
+    const open = constraintsOpen ?? tiers.incident > 0;
+    const parts = [tiers.constraint ? `計器の制約 ${tiers.constraint}件` : null, tiers.overflow ? `ほかの確認 ${tiers.overflow}件` : null].filter(Boolean);
+    constraintsToggle.textContent = `${parts.join('・')} ${open ? '▴' : '▾'}`;
+    constraintsToggle.setAttribute('aria-expanded', String(open));
+    constraintsToggle.setAttribute('aria-label', `${parts.join('・')}（${open ? 'たたむ' : '理由を全部見る'}）`);
+    constraints.classList.toggle('is-open', open);
+    constraints.classList.toggle('has-incident', tiers.incident > 0);
+    constraintsList.hidden = !open;
+    quests.append(constraints);
+  }
 
   const edge = button('bb-world-canvas-edge', '都市の詳細を開く', '');
   edge.setAttribute('aria-controls', `${id}-rail`);
@@ -376,7 +408,7 @@ export function createWorldCanvasUI({
     activate('help', help);
     focus(helpTitle);
   }
-  function addNote({ label = '', text = '', tone = '', summary, link = null, action = null, reason = null } = {}) {
+  function addNote({ label = '', text = '', tone = '', summary, link = null, action = null, reason = null, tier = null, incident = false } = {}) {
     if (disposed) return;
     const note = element('section', 'bb-world-canvas-note');
     if (label) note.append(element('h3', '', label));
@@ -405,11 +437,25 @@ export function createWorldCanvasUI({
       // Why nothing opens from here (未接続 and the like), said in the row instead of only in help.
       quest.append(element('span', 'bb-world-canvas-quest-reason', reason.trim()));
     }
-    quests.append(quest);
+    if (incident) tiers.incident += 1;
+    if (tier === 'constraint') {
+      tiers.constraint += 1;
+      quest.classList.add('is-constraint');
+      constraintsList.append(quest);
+    } else if (tiers.actionable >= questLimit) {
+      tiers.overflow += 1;
+      constraintsList.append(quest);
+    } else {
+      tiers.actionable += 1;
+      quests.append(quest);
+    }
+    renderConstraints();
   }
   function clearNotes() {
     if (disposed) return;
     quests.replaceChildren();
+    constraintsList.replaceChildren();
+    Object.assign(tiers, { actionable: 0, constraint: 0, overflow: 0, incident: 0 });
     notes.replaceChildren();
   }
   function dismissOverlay() {
@@ -448,6 +494,10 @@ export function createWorldCanvasUI({
   listen(railClose, 'click', closeRail);
   listen(taskClose, 'click', dismissTask);
   listen(helpButton, 'click', toggleHelp);
+  listen(constraintsToggle, 'click', () => {
+    constraintsOpen = !(constraintsOpen ?? tiers.incident > 0);
+    renderConstraints();
+  });
   listen(helpClose, 'click', closeHelp);
   listen(root, 'keydown', (event) => {
     if (event.key === 'Escape' && !event.defaultPrevented && dismissOverlay()) {

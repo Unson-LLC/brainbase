@@ -1,0 +1,27 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "tactiq",
+  "method": "oauth.resource",
+  "source": "vendor-docs",
+  "source_url": "https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "resource": "string",
+        "authorization_servers": [
+          "string"
+        ],
+        "bearer_methods_supported": [
+          "enum:header"
+        ]
+      }
+    }
+  },
+  "sha256": "d43bfee9acec4cb7a3a9c2f530fe5c88a019f086f445384d7a777dc9ae19520e"
+}

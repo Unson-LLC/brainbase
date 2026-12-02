@@ -1,0 +1,32 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "users.info",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/reference/methods/users.info/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": [
+      "user"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "ok": "true",
+        "user": {
+          "id": "string:/^U[A-Z0-9]+$/",
+          "name?": "string",
+          "real_name?": "string",
+          "profile?": {
+            "email?": "string",
+            "display_name?": "string"
+          }
+        }
+      }
+    }
+  },
+  "sha256": "7215649913177099675e87d2ecf1094cfe3ec662fee1ce7acc4b06e8a350ed71"
+}
