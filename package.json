@@ -684,6 +684,42 @@
     "./contracts/judgment-dag/digest.json": "./contracts/judgment-dag/digest.json",
     "./contracts/judgment-value-proof/schema.json": "./contracts/judgment-value-proof/schema.json",
     "./contracts/judgment-value-proof/fixture.json": "./contracts/judgment-value-proof/fixture.json",
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js"
+    },
+    "./runtime-version": {
+      "types": "./dist/runtime-version.d.ts",
+      "import": "./dist/runtime-version.js"
+    },
+    "./stdio-facade": {
+      "types": "./dist/stdio-facade.d.ts",
+      "import": "./dist/stdio-facade.js"
+    },
+    "./indexer": {
+      "types": "./dist/indexer/index.d.ts",
+      "import": "./dist/indexer/index.js"
+    },
+    "./retrieval/engine": {
+      "types": "./dist/retrieval/engine.d.ts",
+      "import": "./dist/retrieval/engine.js"
+    },
+    "./retrieval/embedding": {
+      "types": "./dist/retrieval/embedding.d.ts",
+      "import": "./dist/retrieval/embedding.js"
+    },
+    "./retrieval/evidence": {
+      "types": "./dist/retrieval/evidence.d.ts",
+      "import": "./dist/retrieval/evidence.js"
+    },
+    "./sources/entity-source": {
+      "types": "./dist/sources/entity-source.d.ts",
+      "import": "./dist/sources/entity-source.js"
+    },
+    "./sources/graphapi-source": {
+      "types": "./dist/sources/graphapi-source.d.ts",
+      "import": "./dist/sources/graphapi-source.js"
+    },
     "./package.json": "./package.json",
     "./problem-candidates": {
       "types": "./dist/problem-candidates.d.ts",
@@ -810,6 +846,14 @@
     "js-yaml": "^4.1.1",
     "sigma": "3.0.3",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/transformers": {
+      "optional": true
+    }
   },
   "overrides": {
     "ip-address": "^10.4.0",
