@@ -114,6 +114,30 @@ describe('portable meeting automation components', () => {
         }), 'owner');
     });
 
+    it('distinguishes timed and all-day calendar events on different dates', async () => {
+        const service = new GoogleCalendarService({
+            calendarIds: ['primary'],
+            execFileImpl: async (_command, args) => {
+                if (args[0] === '--version') return { stdout: 'gog v1' };
+                if (args[0] === 'auth') return { stdout: '{"account":{"credentials_exists":true,"email":"owner@example.com"}}' };
+                return { stdout: JSON.stringify({ items: [
+                    { id: 'timed-1', summary: 'Planning', start: { dateTime: '2026-12-03T01:00:00Z' } },
+                    { id: 'timed-2', summary: 'Planning', start: { dateTime: '2026-12-10T01:00:00Z' } },
+                    { id: 'all-day-1', summary: 'Offsite', start: { date: '2026-12-03' } },
+                    { id: 'all-day-2', summary: 'Offsite', start: { date: '2026-12-10' } },
+                ] }) };
+            },
+        });
+        const events = await service.listEvents({ from: '2026-12-03', to: '2026-12-11' });
+        expect(events).toHaveLength(4);
+        for (const title of ['Planning', 'Offsite']) {
+            const [first, second] = events.filter(event => event.title === title);
+            expect(first.start).toEqual(second.start);
+            expect(isGoogleCalendarDuplicate([first], first)).toBe(true);
+            expect(isGoogleCalendarDuplicate([first], second)).toBe(false);
+        }
+    });
+
     it('normalizes injected calendar responses and surfaces calendar failures', async () => {
         const execFileImpl = vi.fn(async (_command: string, args: string[]) => {
             if (args[0] === '--version') return { stdout: 'gog v1' };
