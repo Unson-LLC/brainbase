@@ -323,6 +323,10 @@
       "types": "./dist/canonical-document-writer.d.ts",
       "import": "./dist/canonical-document-writer.js"
     },
+    "./knowledge-bedrock-adapter": {
+      "types": "./dist/knowledge-bedrock-adapter.d.ts",
+      "import": "./dist/knowledge-bedrock-adapter.js"
+    },
     "./knowledge-capture-preview": {
       "types": "./dist/knowledge-capture-preview.d.ts",
       "import": "./dist/knowledge-capture-preview.js"
@@ -648,6 +652,7 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
