@@ -1868,7 +1868,10 @@ async function recordToolUse(
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
     const toolInput = payload.tool_input ?? null;
-    const toolResponse = payload.tool_response ?? null;
+    const eventName = payload.hook_event_name ?? payload.hookEventName;
+    const toolResponse = eventName === 'PostToolUseFailure'
+      ? { isError: true, content: [] }
+      : payload.tool_response ?? null;
     const responseStatus = callResultStatus(toolResponse);
     const eventFingerprint = sha256(canonicalJson({ tool_use_id: toolUseId, tool_name: toolName, tool_input: toolInput, tool_response: toolResponse }));
     const events = readEvents(paths.events);
@@ -2456,7 +2459,7 @@ export async function processJudgmentHook(
   const env = options.env ?? process.env;
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
   if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
-  if (eventName === 'PostToolUse') {
+  if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
     const event = await recordToolUse(payload, env, expectedHostBinding);
     return event ? { systemMessage: event.display_line } : {};
   }

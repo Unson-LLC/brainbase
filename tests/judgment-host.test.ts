@@ -601,6 +601,29 @@ describe('portable Judgment Resolver Host contract', () => {
     await expect(readdir(invalidOutbox.outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('audits a native tool failure without treating its response as evidence', async () => {
+    const journal = await tempDir();
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
+    const identity = { session_id: 'session-tool-failure', turn_id: 'turn-1' };
+    await processJudgmentHook({ prompt: 'Search for relevant context', ...identity }, { env });
+    const payload = {
+      hook_event_name: 'PostToolUseFailure',
+      tool_use_id: 'failed-search',
+      toolName: 'search',
+      tool_input: { query: 'project' },
+      tool_response: { content: [{ type: 'text', text: 'untrusted response' }] },
+      ...identity
+    };
+    const output = await processJudgmentHook(payload, { env });
+    expect(output).toMatchObject({ systemMessage: expect.stringContaining('失敗応答') });
+    await expect(processJudgmentHook(payload, { env })).resolves.toEqual(output);
+    const paths = episodePaths(journal, identity.session_id, identity.turn_id);
+    const events = await readdir(paths.events);
+    expect(events).toHaveLength(1);
+    const event = JSON.parse(await readFile(join(paths.events, events[0]), 'utf8'));
+    expect(event.tool_response).toEqual({ isError: true, content: [] });
+  });
+
   it('replays an identical tool_use_id idempotently', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
