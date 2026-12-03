@@ -34,7 +34,11 @@ import {
   AUDIT_LINE_STRIP_PREFIX,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V2,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V3,
+  COMPACT_NON_EXPOSED_GATE_PROMPT_V32,
+  COMPACT_NON_EXPOSED_V32_MODE,
   REASONING_GATE_MODES,
+  SUPPORTED_REASONING_GATE_MODES,
+  reasoningGatePrompt,
   resolveReasoningGateMode,
   shouldApplyReasoningGate,
   type ReasoningGateHostConfig,
@@ -68,8 +72,11 @@ export {
   AUDIT_LINE_STRIP_PREFIX,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V2,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V3,
+  COMPACT_NON_EXPOSED_GATE_PROMPT_V32,
+  COMPACT_NON_EXPOSED_V32_MODE,
   DEFAULT_SESSION_WORLD_MODEL_UPDATE_TIMEOUT_MS,
   REASONING_GATE_MODES,
+  SUPPORTED_REASONING_GATE_MODES,
   SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2,
   SESSION_WORLD_MODEL_FILENAME,
   SESSION_WORLD_MODEL_LOCK_FILENAME,
@@ -1601,7 +1608,7 @@ function successOutput(
       : `If no portable Brainbase MCP call occurs, put this exact line immediately after the judgment line:\n${ZERO_CALL_DISPLAY_LINE}`,
     `Execution plan: ${JSON.stringify(executionPlan)}`,
     `audit_contract: ${JSON.stringify(auditContract)}`,
-    ...(applyReasoningGate ? ['', COMPACT_FOUR_BLOCK_GATE_PROMPT_V3] : []),
+    ...(applyReasoningGate ? ['', reasoningGatePrompt(reasoningGateMode)] : []),
     ...(sessionWmPin ? ['', sessionWmPin] : [])
   ].join('\n');
   return {
