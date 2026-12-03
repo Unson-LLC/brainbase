@@ -60,6 +60,10 @@ describe('Stage 3 common contract package exports', () => {
             types: './dist/run-receipt-port.d.ts',
             import: './dist/run-receipt-port.js'
         });
+        expect(manifest.exports['./run-receipt-scheduler']).toEqual({
+            types: './dist/run-receipt-scheduler.d.ts',
+            import: './dist/run-receipt-scheduler.js'
+        });
         expect(manifest.exports['./routines']).toEqual({
             types: './dist/routines.d.ts',
             import: './dist/routines.js'
@@ -99,6 +103,15 @@ describe('Stage 3 common contract package exports', () => {
 
         const runReceiptPort = await importExport(manifest, './run-receipt-port');
         expect(typeof runReceiptPort.assertRunReceiptPort).toBe('function');
+
+        const scheduler = await importExport(manifest, './run-receipt-scheduler');
+        expect(typeof scheduler.scheduleReceiptDelivery).toBe('function');
+        expect(typeof scheduler.partitionReceiptQueue).toBe('function');
+        expect(typeof scheduler.receiptRetryAfterMs).toBe('function');
+        const declarations = await readFile(path.join(root, 'dist/run-receipt-scheduler.d.ts'), 'utf8');
+        expect(declarations).toContain('export type ReceiptSendResult');
+        expect(declarations).toContain('export interface ReceiptSenderPort');
+        expect(declarations).not.toMatch(/(?:from\s*|import\s*\()\s*['"]/);
 
         const routines = await importExport(manifest, './routines');
         expect(typeof routines.buildRoutines).toBe('function');

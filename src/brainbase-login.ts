@@ -462,16 +462,20 @@ async function postForm(
 async function csrfHeaders(fetchImpl: FetchLike, serverUrl: string, deadline?: number): Promise<Record<string, string>> {
   const sessionId = `brainbase-login-${randomUUID()}`;
   const timeoutMs = readTimeout(deadline);
+  const signal = AbortSignal.timeout(timeoutMs);
   let result: JsonResult;
   try {
     result = await readJson(await fetchImpl(`${serverUrl}/api/csrf-token`, {
       method: 'GET',
       headers: { 'x-session-id': sessionId },
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     }));
   } catch {
-    if (timeLeft(deadline) <= 0) throw deadlineReached();
+    // A deadline-limited request can abort before Date.now() reaches the deadline.
+    if ((timeoutMs < REQUEST_TIMEOUT_MS && signal.aborted) || timeLeft(deadline) <= 0) {
+      throw deadlineReached();
+    }
     throw new BrainbaseLoginError('login_refresh_unreachable', `Cannot reach ${serverUrl} to renew the login.`);
   }
   if (result.status === 404) return {};
