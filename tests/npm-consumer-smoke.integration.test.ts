@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -39,6 +39,17 @@ describe('npm tarball consumer smoke', () => {
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const version = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
     const artifact = await getConsumerReleaseArtifact(root, artifactRoot, version, sha, execute);
+
+    const packageDirectory = path.join(artifactRoot, 'node_modules/@unson/brainbase-mcp');
+    const consumerSource = path.join(artifactRoot, 'judgment-runtime-package-consumer.mts');
+    await mkdir(packageDirectory, { recursive: true });
+    await copyFile(path.join(root, 'tests/fixtures/judgment-runtime-package-consumer.mts'), consumerSource);
+    execute('tar', ['-xzf', artifact.tarballPath, '-C', packageDirectory, '--strip-components=1']);
+    execute(process.execPath, [
+      path.join(root, 'node_modules/typescript/bin/tsc'),
+      '--strict', '--target', 'es2022', '--module', 'nodenext', consumerSource
+    ]);
+    execute(process.execPath, [path.join(artifactRoot, 'judgment-runtime-package-consumer.mjs')]);
 
     const smokeEnvironment = {
       ...environment,

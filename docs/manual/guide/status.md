@@ -4,9 +4,9 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.51.12（npm公開前）
+## Candidate — v0.51.13（npm公開前）
 
-`0.51.11`（`main` / `560d58fe2`）に #1133（`883312017`、Item #933）を単独で cherry-pick したパッチ候補です。Slack、Google、Plaud、Tactiq の状態付き Digital Twin をテスト用に追加します。詳細は `docs/releases/0.51.12.md` を参照してください。
+`0.51.12`（`main` / `6e99b4eac`）に #1154（`cab43c808`）を取り込んだパッチ候補です。判断ランタイムで、対応する manifest を使うホストは過去の判断と本人の知識を参照する分類を選べます。詳細は `docs/releases/0.51.13.md` を参照してください。
 
 ## Candidate — v0.51.9（npm公開前）
 
