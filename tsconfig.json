@@ -14,6 +14,8 @@
   },
   "include": [
     "src/**/*.ts",
+    "src/judgment-value-proof-adapter.js",
+    "src/judgment-event-outbox-http.js",
     "src/automation-run-core/**/*.js"
   ],
   "exclude": [
