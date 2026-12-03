@@ -71,6 +71,10 @@
       "types": "./dist/judgment-state-tools.d.ts",
       "import": "./dist/judgment-state-tools.js"
     },
+    "./judgment-value-proof-adapter": {
+      "types": "./dist/judgment-value-proof-adapter.d.ts",
+      "import": "./dist/judgment-value-proof-adapter.js"
+    },
     "./judgment-value-proof-tools": {
       "types": "./dist/judgment-value-proof-tools.d.ts",
       "import": "./dist/judgment-value-proof-tools.js"

@@ -5,6 +5,7 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "declaration": true,
+    "allowJs": true,
     "outDir": "dist",
     "rootDir": "src",
     "esModuleInterop": true,
@@ -12,7 +13,8 @@
     "skipLibCheck": true
   },
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "src/judgment-value-proof-adapter.js"
   ],
   "exclude": [
     "dist",
