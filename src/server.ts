@@ -1,3 +1,4 @@
+import { handleKnowledgeEventToolCall, knowledgeEventTools, type KnowledgeEventToolDependencies } from './knowledge-event-tools.js';
 import { callFoundationPublicTool, foundationPublicToolDefinitions, type FoundationPublicConnection } from './foundation-public-provider.js';
 import { createOrganizationGraphConfig, createOrganizationGraphClient } from './organization-graph.js';
 import { createHash } from 'node:crypto';
@@ -499,11 +500,20 @@ function configuredPersonalKnowledgeMode(): 'local' | 'managed_cloud' {
   throw new Error(`Unsupported Personal Knowledge mode: ${configuredMode}.`);
 }
 
-function configuredToolDefinitions(foundation?: FoundationPublicConnection) {
+export interface BrainbaseToolOptions {
+  foundation?: FoundationPublicConnection;
+  knowledgeEvents?: KnowledgeEventToolDependencies;
+}
+
+function configuredToolDefinitions(options: BrainbaseToolOptions) {
   if (configuredPersonalKnowledgeMode() === 'managed_cloud') {
     return toolDefinitions.filter((tool) => isPersonalKnowledgeTool(tool.name));
   }
-  return [...toolDefinitions, ...(foundation ? foundationPublicToolDefinitions : [])];
+  return [
+    ...toolDefinitions,
+    ...(options.foundation ? foundationPublicToolDefinitions : []),
+    ...(options.knowledgeEvents ? knowledgeEventTools : []),
+  ];
 }
 
 let embeddingProvider: EmbeddingProvider | undefined;
@@ -597,10 +607,13 @@ async function callPersonalKnowledgeTool(name: string, rawArgs: unknown): Promis
   throw new Error(`Unknown Personal Knowledge tool: ${name}`);
 }
 
-export async function callBrainbaseTool(name: string, rawArgs: unknown = {}, options: { foundation?: FoundationPublicConnection } = {}): Promise<unknown> {
+export async function callBrainbaseTool(name: string, rawArgs: unknown = {}, options: BrainbaseToolOptions = {}): Promise<unknown> {
   const mode = configuredPersonalKnowledgeMode();
   if (mode === 'managed_cloud' && !isPersonalKnowledgeTool(name)) {
     throw new Error('managed_cloud Personal Knowledge MCP only permits personal_knowledge_context, personal_knowledge_register, personal_knowledge_reject, and personal_knowledge_search.');
+  }
+  if (options.knowledgeEvents && name === 'brainbase_knowledge_event_record') {
+    return handleKnowledgeEventToolCall(name, z.record(z.string(), z.unknown()).parse(rawArgs), options.knowledgeEvents);
   }
   if (name.startsWith('foundation_')) return callFoundationPublicTool(name, rawArgs, options.foundation);
   if (isPersonalKnowledgeTool(name)) {
@@ -962,7 +975,7 @@ function onboardingGuide(state: ConnectedOnboardingRun['state']): { current: str
   return guides[state];
 }
 
-export function createServer(options: { foundation?: FoundationPublicConnection; schemaProfile?: McpToolSchemaProfile } = {}): Server {
+export function createServer(options: BrainbaseToolOptions & { schemaProfile?: McpToolSchemaProfile } = {}): Server {
   const schemaProfile = options.schemaProfile ?? 'gemini';
   const server = new Server(
     {
@@ -977,7 +990,7 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: configuredToolDefinitions(options.foundation).map((tool) =>
+    tools: configuredToolDefinitions(options).map((tool) =>
       applyMcpToolSchemaProfile(tool as unknown as Tool, schemaProfile)
     )
   }));
