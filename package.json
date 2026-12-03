@@ -503,6 +503,18 @@
       "types": "./dist/meeting-automation-runtime.d.ts",
       "import": "./dist/meeting-automation-runtime.js"
     },
+    "./meeting-common-core-durable-ledger": {
+      "types": "./dist/meeting-common-core-durable-ledger.d.ts",
+      "import": "./dist/meeting-common-core-durable-ledger.js"
+    },
+    "./meeting-minutes-context-receipt-service": {
+      "types": "./dist/meeting-minutes-context-receipt-service.d.ts",
+      "import": "./dist/meeting-minutes-context-receipt-service.js"
+    },
+    "./meeting-minutes-context-tools": {
+      "types": "./dist/meeting-minutes-context-tools.d.ts",
+      "import": "./dist/meeting-minutes-context-tools.js"
+    },
     "./meeting-minutes-context-receipt": {
       "types": "./dist/meeting-minutes-context-receipt.d.ts",
       "import": "./dist/meeting-minutes-context-receipt.js"
