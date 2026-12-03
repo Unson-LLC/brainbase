@@ -1182,3 +1182,17 @@ it('cards retain the kind in the urgent badge as well as the deadline warning', 
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
   expect(badge.textContent).toBe('利用申請・期限切れ');
 });
+
+it('cards name bulk publication when a meeting triage item offers publish-suggested', async () => {
+  const entry = item('publish', { kind: 'meeting_triage', group: 'triage', actions: [{ id: 'publish-suggested', label: '公開', tone: 'primary' }] });
+  const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })), runAction: vi.fn(async () => ({ status: 'ok' })) }) });
+  const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge')[0];
+  expect(badge.textContent).toBe('会議の一括公開');
+});
+
+it('cards mark a deadline within a day as urgent with the kind kept in the badge', async () => {
+  const entry = item('soon-request', { kind: 'agent_connection_requests', group: 'approve', dueAt: new Date(NOW.getTime() + 5 * 3_600_000).toISOString() });
+  const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
+  const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
+  expect(badge.textContent).toBe('利用申請・期限迫る');
+});
