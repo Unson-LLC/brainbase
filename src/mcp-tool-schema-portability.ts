@@ -539,6 +539,7 @@ function normalizeSchemaNode(
     if (!isRoot) {
       const hasProperties = isPlainObject(working.properties) && Object.keys(working.properties).length > 0;
       if (!hasProperties && !isPlainObject(working.additionalProperties) && working.additionalProperties !== true) {
+        if (working.additionalProperties === false) working.maxProperties = 0;
         working.additionalProperties = true;
       }
     }
