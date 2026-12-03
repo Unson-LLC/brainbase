@@ -966,8 +966,19 @@ function onboardingGuide(state: ConnectedOnboardingRun['state']): { current: str
   return guides[state];
 }
 
-export function createServer(options: { foundation?: FoundationPublicConnection; schemaProfile?: McpToolSchemaProfile; toolProfile?: McpToolProfile } = {}): Server {
-  const schemaProfile = options.schemaProfile ?? 'gemini';
+interface BrainbaseToolOptions {
+  foundation?: FoundationPublicConnection;
+  schemaProfile?: McpToolSchemaProfile;
+  toolProfile?: McpToolProfile;
+}
+
+export function listBrainbaseTools(options: BrainbaseToolOptions = {}): Tool[] {
+  return configuredToolDefinitions(options.foundation)
+    .filter((tool) => toolInMcpToolProfile(tool.name, options.toolProfile ?? null))
+    .map((tool) => applyMcpToolSchemaProfile(tool as unknown as Tool, options.schemaProfile ?? 'gemini'));
+}
+
+export function createServer(options: BrainbaseToolOptions = {}): Server {
   const toolProfile = options.toolProfile === undefined
     ? parseMcpToolProfile(process.env.BRAINBASE_MCP_TOOL_PROFILE)
     : options.toolProfile;
@@ -984,9 +995,7 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: configuredToolDefinitions(options.foundation).filter((tool) => toolInMcpToolProfile(tool.name, toolProfile)).map((tool) =>
-      applyMcpToolSchemaProfile(tool as unknown as Tool, schemaProfile)
-    )
+    tools: listBrainbaseTools({ ...options, toolProfile })
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
