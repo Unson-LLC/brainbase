@@ -31,8 +31,8 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 
-import { toolDefinitions } from './server.js';
-import { applyMcpToolSchemaProfile, resolveMcpToolSchemaProfile } from './mcp-tool-schema-portability.js';
+import { listBrainbaseTools } from './server.js';
+import { resolveMcpToolSchemaProfile } from './mcp-tool-schema-portability.js';
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
@@ -738,7 +738,7 @@ export function createFacadeServer(
   options: FacadeOptions = {},
 ): Server {
   const schemaProfile = resolveMcpToolSchemaProfile();
-  const tools = options.tools ?? toolDefinitions.map((tool) => applyMcpToolSchemaProfile(tool, schemaProfile));
+  const tools = options.tools ?? listBrainbaseTools({ schemaProfile });
   const timeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   const server = new Server(
     { name: 'brainbase', version: '1.0.0' },
