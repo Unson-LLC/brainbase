@@ -66,7 +66,7 @@ export function createDurableMeetingClaimLedger(options: Options & { kind: 'rece
   MeetingMinutesContextReceiptPorts['repository'] & { readback: MeetingMinutesContextReceiptPorts['repository']['get'] };
 export function createDurableMeetingClaimLedger(options: Options & { kind: 'source' }): MeetingSourceSyncPorts['sink'];
 export function createDurableMeetingClaimLedger(options: Options & { kind: 'automation' }): MeetingAutomationRuntimePorts['ledger'];
-export function createDurableMeetingClaimLedger({ repository, namespace = 'meeting_common_claims', kind }: Options & { kind: Kind }) {
+export function createDurableMeetingClaimLedger({ repository, namespace = 'meeting_common_claims', kind }: Options & { kind: Kind }): unknown {
   if (!['receipt', 'source', 'automation'].includes(kind)) throw new TypeError('unsupported meeting claim kind');
   const active = new AsyncLocalStorage<{ value?: Saved; open: boolean }>();
   const payload = (entry: Entry) => entry.execution?.record ?? entry.result ?? entry.receipt ?? null;
