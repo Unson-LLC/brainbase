@@ -11,9 +11,14 @@ import {
   topologicallySortNodes,
   validateManifest,
   validateManifestLock,
+  validateRuntimeInput,
 } from '../src/judgment-runtime-resolution.js';
 
 const autonomy = {
+  schema_version: 'brainbase-autonomy-policy-v1',
+  continue_risks: ['low', 'medium'],
+  escalate_risks: [],
+  escalate_action_kinds: [],
   runtime_escalation_reasons: [
     'irreversible_action',
     'missing_authority',
@@ -48,7 +53,7 @@ const fixtureManifest = {
     domain_dags: {
       general: 'general.v1',
       knowledge: 'general.v1',
-      personal_judgment: 'general.v1',
+      personal_judgment: 'personal-judgment.v1',
       engineering: 'engineering.v1',
       organization: 'general.v1',
       operations: 'general.v1',
@@ -115,6 +120,7 @@ const fixtureManifest = {
   dags: [
     { id: 'general.v1', kind: 'domain', path: ['goal'], policy_ids: [] },
     { id: 'engineering.v1', kind: 'domain', path: ['engineering'], policy_ids: [] },
+    { id: 'personal-judgment.v1', kind: 'domain', path: ['engineering'], policy_ids: [] },
     { id: 'authority.v1', kind: 'constraint', path: ['authority'], policy_ids: [] },
     { id: 'clarification.v1', kind: 'fail_closed', path: ['clarification'], policy_ids: [] },
   ],
@@ -135,6 +141,63 @@ const resolvedInput = {
     signals: [],
   },
 };
+
+const readManifest = {
+  ...fixtureManifest,
+  runtime_version: 'judgment-runtime-test-2',
+  selectors: {
+    ...fixtureManifest.selectors,
+    domain_order: [...fixtureManifest.selectors.domain_order, 'judgment_history', 'personal_knowledge'],
+    domain_dags: {
+      ...fixtureManifest.selectors.domain_dags,
+      judgment_history: 'general.v1',
+      personal_knowledge: 'general.v1',
+    },
+  },
+  semantic_matchers: {
+    ...fixtureManifest.semantic_matchers,
+    domains: {
+      ...fixtureManifest.semantic_matchers.domains,
+      judgment_history: ['decision-history'],
+      personal_knowledge: ['my-notes'],
+    },
+  },
+};
+
+function readInput(request: string, domains: string[], priorDomains = ['personal_judgment']) {
+  const classification = {
+    intent: 'answer',
+    domains,
+    action_kind: 'read',
+    risk: 'low',
+    confidence: 'confirmed',
+    signals: [],
+  };
+  const context = {
+    schema_version: 'brainbase-conversation-context-v1',
+    session_ref: 'a'.repeat(64),
+    messages: [{ sequence: 0, turn_id: 'turn-2', role: 'user', phase: null, text: request }],
+    runtime: { host: 'codex', model: null, permission_mode: null, project_binding: 'demo' },
+    instruction_bindings: [],
+    completeness: 'complete',
+    prior_receipts: [{
+      turn_id: 'turn-1',
+      resolution_id: 'prior',
+      request_digest: 'b'.repeat(64),
+      context_digest: null,
+      plan_digest: 'c'.repeat(64),
+      classification: { ...classification, domains: priorDomains },
+      selected_dag_ids: ['personal-judgment.v1'],
+    }],
+  };
+  return {
+    request,
+    turn_id: 'turn-2',
+    project_code: 'demo',
+    model_interpretation: classification,
+    conversation_context: { ...context, source_digest: sha256Hex(canonicalJson(context)) },
+  };
+}
 
 const approvalPolicy = {
   id: 'approval.write',
@@ -221,6 +284,86 @@ describe('judgment runtime resolution core', () => {
     expect(missingClassification.status).toBe('needs_classification');
     expect(missingClassification.autonomy_reason_code).toBe('classification_missing');
     expect(missingClassification.applicable_policies).toEqual([]);
+  });
+
+  it('validates the original manifest and an opt-in read-domain manifest', () => {
+    const entries = [fixtureManifest, readManifest].map((manifest) => ({
+      runtime_version: manifest.runtime_version,
+      manifest_digest: sha256Hex(canonicalJson(manifest)),
+    }));
+    const schema_version = 'brainbase-judgment-manifest-lock-v1';
+    expect(validateManifest(fixtureManifest, { schema_version, entries: entries.slice(0, 1) }))
+      .toBe(entries[0].manifest_digest);
+    const lock = { schema_version, entries };
+    expect(validateManifest(readManifest, lock)).toBe(entries[1].manifest_digest);
+    expect(() => validateManifest({
+      ...readManifest,
+      selectors: { ...readManifest.selectors, domain_order: fixtureManifest.selectors.domain_order },
+    }, lock)).toThrow('judgment domain selectors');
+    expect(() => validateRuntimeInput(readInput('decision-history', ['judgment_history']), fixtureManifest))
+      .toThrow('model_interpretation.domains');
+  });
+
+  it.each([
+    ['decision-history', 'judgment_history', []],
+    ['my-notes', 'personal_knowledge', [{
+      capability: 'knowledge.resolve',
+      status: 'required',
+      input: { intent: 'lookup', audience: 'personal', content_type: 'personal_knowledge', project_code: 'demo' },
+      receipt_required: true,
+    }]],
+  ])('routes an explicit %s read after a personal judgment turn', (term, domain, capabilities) => {
+    const input = validateRuntimeInput(readInput(`Show this ${term}`, [domain]), readManifest);
+    const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
+    expect(plan.status).toBe('resolved');
+    expect(plan.reconciliation.classification?.domains).toEqual([domain]);
+    expect(plan.selected_dag_ids).toEqual(['general.v1']);
+    expect(plan.required_capabilities).toEqual(capabilities);
+  });
+
+  it.each([
+    ['Use personal_judgment and show this my-notes', ['personal_knowledge']],
+    ['Show this my-notes', ['personal_judgment', 'personal_knowledge']],
+    ['Explain this', ['personal_knowledge']],
+  ])('retains the owner-policy route for %s', (request, domains) => {
+    const input = validateRuntimeInput(readInput(request, domains), readManifest);
+    const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
+    expect(plan.reconciliation.classification?.domains).toContain('personal_judgment');
+    expect(plan.selected_dag_ids).toContain('personal-judgment.v1');
+  });
+
+  it('does not introduce a personal lookup from a prohibited mention', () => {
+    const input = validateRuntimeInput(readInput('my-notesを検索しないでください。', ['general']), readManifest);
+    const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
+    expect(plan.reconciliation.classification?.domains).toEqual(['general']);
+    expect(plan.required_capabilities).toEqual([]);
+  });
+
+  it.each([
+    [['personal_knowledge'], ['general']],
+    [['personal_knowledge', 'personal_judgment'], ['personal_judgment']],
+  ])('keeps a legacy follow-up compatible after a receipt with %j', (priorDomains, expectedDomains) => {
+    const raw = readInput('Explain this', ['general'], priorDomains);
+    expect(() => validateRuntimeInput(raw, fixtureManifest))
+      .toThrow('prior_receipts[0].classification.domains contains an invalid value');
+    const input = validateRuntimeInput(raw, readManifest);
+    const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
+    expect(plan.reconciliation.classification?.domains).toEqual(expectedDomains);
+    expect(plan.required_capabilities).toEqual([]);
+  });
+
+  it('preserves the legacy classification and capability contract on the expanded manifest', () => {
+    const raw = readInput('Show this my-notes and knowledge', ['knowledge', 'personal_judgment']);
+    const input = validateRuntimeInput(raw, readManifest);
+    const previous = resolveJudgmentRuntimeCore({
+      input: validateRuntimeInput(raw, fixtureManifest),
+      manifest: fixtureManifest,
+    });
+    const current = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
+    expect(sha256Hex(canonicalJson(current))).toBe(sha256Hex(canonicalJson(previous)));
+    expect(current.required_capabilities[0].input).toEqual({
+      intent: 'lookup', audience: 'personal', content_type: 'personal_knowledge', project_code: 'demo',
+    });
   });
 
   it('enforces append-only lock entries and the current digest pair', () => {
