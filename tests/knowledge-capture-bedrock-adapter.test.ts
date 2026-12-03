@@ -170,7 +170,7 @@ describe('knowledge Bedrock adapter', () => {
     const send = vi.fn().mockResolvedValueOnce(providerResponse({
       answer: 'Preview', citations: [offCandidate], evidence: [onCandidate]
     })).mockResolvedValueOnce(providerResponse({
-      answer: 'Preview', citations: [onCandidate], evidence: [offCandidate]
+      answer: 'Preview', citations: [onCandidate], evidence: [offCandidate], unknown: []
     }));
     const adapter = createKnowledgeBedrockAdapter({ bedrockClient: { send } });
     const input = { candidates: [onCandidate], exclusions: [offCandidate] };
