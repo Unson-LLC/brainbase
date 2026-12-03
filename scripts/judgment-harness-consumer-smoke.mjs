@@ -101,6 +101,7 @@ const importSpecs = [
   ['@unson/brainbase-mcp/judgment-execution-outcome', 'normalizeJudgmentExecutionOutcome'],
   ['@unson/brainbase-mcp/judgment-node-evidence', 'normalizeJudgmentNodeResult'],
   ['@unson/brainbase-mcp/judgment-event-adapter', 'sanitizeJudgmentAnswer'],
+  ['@unson/brainbase-mcp/judgment-event-outbox-http', 'createJudgmentKnowledgeEventOssDeliveryPort'],
   ['@unson/brainbase-mcp/judgment-event-outbox', 'enqueueJudgmentKnowledgeEvent'],
   ['@unson/brainbase-mcp/judgment-reasoning-audit', 'auditJudgmentReasoning']
 ];

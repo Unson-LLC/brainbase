@@ -119,6 +119,10 @@
       "types": "./dist/judgment-event-adapter.d.ts",
       "import": "./dist/judgment-event-adapter.js"
     },
+    "./judgment-event-outbox-http": {
+      "types": "./dist/judgment-event-outbox-http.d.ts",
+      "import": "./dist/judgment-event-outbox-http.js"
+    },
     "./judgment-event-outbox": {
       "types": "./dist/judgment-event-outbox.d.ts",
       "import": "./dist/judgment-event-outbox.js"
