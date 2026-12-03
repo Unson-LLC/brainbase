@@ -252,10 +252,18 @@ export interface SupportedReasoningGateTelemetryEvent extends Omit<ReasoningGate
   readonly reasoning_gate_mode: SupportedReasoningGateMode;
 }
 
+export interface JudgmentResolutionFailure {
+  readonly session_ref: string;
+  readonly turn_id: string;
+  readonly stage: 'resolver' | 'receipt_verification';
+}
+
 export interface JudgmentHostOptions {
   env?: Environment;
   taskProgress?: JudgmentTaskProgressAdapter;
   resolver?: (request: JudgmentRequest) => Promise<JudgmentReceipt>;
+  /** Optional host audit observer. A failed observer preserves the original resolution error. */
+  onResolutionFailure?: (failure: JudgmentResolutionFailure) => void | Promise<void>;
   /** Expected resolver binding; defaults to the built-in local adapter. */
   expectedHostBinding?: JudgmentHostBinding;
   autonomyResolver?: JudgmentAutonomyResolver;
@@ -1680,12 +1688,28 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       expectedHostBinding
     });
     const existing = adopted ?? existingAdoption(request, env, expectedHostBinding);
-    const adoption = existing ?? adoptReceipt(
-      request,
-      verifyReceipt(await (options.resolver ?? resolveLocalJudgment)(request), request, expectedHostBinding),
-      env,
-      expectedHostBinding
-    );
+    let adoption = existing;
+    if (!adoption) {
+      let stage: JudgmentResolutionFailure['stage'] = 'resolver';
+      let verifiedReceipt: JudgmentReceipt;
+      try {
+        const receipt = await (options.resolver ?? resolveLocalJudgment)(request);
+        stage = 'receipt_verification';
+        verifiedReceipt = verifyReceipt(receipt, request, expectedHostBinding);
+      } catch (error) {
+        try {
+          await options.onResolutionFailure?.({
+            session_ref: request.conversation_context.session_ref,
+            turn_id: request.turn_id,
+            stage
+          });
+        } catch {
+          // Preserve the original resolution error.
+        }
+        throw error;
+      }
+      adoption = adoptReceipt(request, verifiedReceipt, env, expectedHostBinding);
+    }
     const episodeWithoutDigest = {
       schema_version: 'brainbase-judgment-episode-v1' as const,
       session_ref: request.conversation_context.session_ref,
