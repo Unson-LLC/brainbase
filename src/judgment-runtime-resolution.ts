@@ -39,13 +39,15 @@ export type JudgmentRuntimeIntent =
     | 'implement'
     | 'review'
     | 'operate';
-export type JudgmentRuntimeDomain =
+type JudgmentRuntimeReadDomain = 'judgment_history' | 'personal_knowledge';
+type JudgmentRuntimeBaseDomain =
     | 'general'
     | 'knowledge'
     | 'personal_judgment'
     | 'engineering'
     | 'organization'
     | 'operations';
+export type JudgmentRuntimeDomain = JudgmentRuntimeBaseDomain | JudgmentRuntimeReadDomain;
 export type JudgmentRuntimeSignal =
     | 'cumulative_effect'
     | 'complexity_growth'
@@ -189,7 +191,7 @@ export interface JudgmentRuntimeDag {
 export interface JudgmentRuntimeSelectors {
     domain_order: JudgmentRuntimeDomain[];
     signal_order: JudgmentRuntimeSignal[];
-    domain_dags: Record<JudgmentRuntimeDomain, string>;
+    domain_dags: Record<JudgmentRuntimeBaseDomain, string> & Partial<Record<JudgmentRuntimeReadDomain, string>>;
     signal_dags: Record<JudgmentRuntimeSignal, string>;
     engineering_implementation_dag?: string;
     authority_dag: string;
@@ -199,7 +201,7 @@ export interface JudgmentRuntimeSelectors {
 
 export interface JudgmentRuntimeSemanticMatchers {
     intents: Record<JudgmentRuntimeIntent, string[]>;
-    domains: Record<Exclude<JudgmentRuntimeDomain, 'general'>, string[]>;
+    domains: Record<Exclude<JudgmentRuntimeBaseDomain, 'general'>, string[]> & Partial<Record<JudgmentRuntimeReadDomain, string[]>>;
     signals: Record<JudgmentRuntimeSignal, string[]>;
     safety: Record<'write' | 'external' | 'critical', string[]>;
     positive_commands: string[];
@@ -315,7 +317,7 @@ const RUNTIME_FIELDS = new Set(['host', 'entrypoint', 'model', 'permission_mode'
 const INSTRUCTION_BINDING_FIELDS = new Set(['scope', 'source_ref', 'digest']);
 const INTENTS = new Set(['answer', 'investigate', 'diagnose', 'design', 'implement', 'review', 'operate']);
 const INTENT_ORDER = ['operate', 'implement', 'review', 'diagnose', 'design', 'investigate', 'answer'];
-const DOMAINS = new Set(['general', 'knowledge', 'personal_judgment', 'engineering', 'organization', 'operations']);
+const BASE_DOMAINS = new Set<JudgmentRuntimeDomain>(['general', 'knowledge', 'personal_judgment', 'engineering', 'organization', 'operations']);
 const ACTIONS = ['none', 'read', 'write', 'external'];
 const RISKS = ['low', 'medium', 'high', 'critical'];
 const CONFIDENCES = new Set(['confirmed', 'inferred', 'unknown']);
@@ -325,7 +327,7 @@ const SCOPE_SPECIFICITY = { global: 0, organization: 1, project: 2, owner: 3 };
 const POLICY_VISIBILITIES = new Set(['organization', 'owner']);
 const NODE_KINDS = new Set(['common', 'judgment', 'capability', 'constraint', 'fail_closed']);
 const DAG_KINDS = new Set(['domain', 'constraint', 'fail_closed']);
-const DOMAIN_MATCHERS = new Set(['engineering', 'knowledge', 'personal_judgment', 'organization', 'operations']);
+const READ_DOMAINS = new Set<JudgmentRuntimeDomain>(['judgment_history', 'personal_knowledge']);
 const SAFETY_MATCHERS = new Set(['write', 'external', 'critical']);
 const AUTONOMY_DECISIONS = new Set(['continue', 'escalate']);
 const AUTONOMY_REASON_CODES = new Set([
@@ -653,7 +655,7 @@ function sortByOrder(values, order) {
 
 function validatedClassification(value, name, manifest) {
     exactFields(value, CLASSIFICATION_FIELDS, name);
-    const domains = uniqueEnumArray(value.domains, `${name}.domains`, DOMAINS);
+    const domains = uniqueEnumArray(value.domains, `${name}.domains`, new Set(manifest.selectors.domain_order));
     return {
         intent: enumValue(value.intent, `${name}.intent`, INTENTS),
         domains: sortByOrder(domains, manifest.selectors.domain_order),
@@ -810,9 +812,14 @@ export function validateManifest(manifest: JudgmentRuntimeManifest, lock: Judgme
     const selectors = manifest.selectors;
     validateStringTerms(selectors?.domain_order, 'judgment domain order');
     validateStringTerms(selectors?.signal_order, 'judgment signal order');
-    if (new Set(selectors.domain_order).size !== selectors.domain_order.length || selectors.domain_order.length !== DOMAINS.size || selectors.domain_order.some((value) => !DOMAINS.has(value))) throw new TypeError('judgment domain order is invalid');
+    const domains = new Set(selectors.domain_order);
+    if (domains.size !== selectors.domain_order.length
+        || [...BASE_DOMAINS].some((domain) => !domains.has(domain))
+        || [...domains].some((domain) => !BASE_DOMAINS.has(domain) && !READ_DOMAINS.has(domain))) {
+        throw new TypeError('judgment domain order is invalid');
+    }
     if (new Set(selectors.signal_order).size !== selectors.signal_order.length || selectors.signal_order.length !== SIGNALS.size || selectors.signal_order.some((value) => !SIGNALS.has(value))) throw new TypeError('judgment signal order is invalid');
-    validateExactKeys(selectors.domain_dags, DOMAINS, 'judgment domain selectors');
+    validateExactKeys(selectors.domain_dags, domains, 'judgment domain selectors');
     validateExactKeys(selectors.signal_dags, SIGNALS, 'judgment signal selectors');
     const selectorDagIds = [
         ...Object.values(selectors.domain_dags),
@@ -824,7 +831,7 @@ export function validateManifest(manifest: JudgmentRuntimeManifest, lock: Judgme
     for (const dagId of selectorDagIds) if (!dags.has(dagId)) throw new TypeError(`judgment selector references missing DAG ${dagId}`);
     const matchers = manifest.semantic_matchers;
     validateExactKeys(matchers?.intents, INTENT_MATCHERS, 'judgment intent matchers');
-    validateExactKeys(matchers?.domains, DOMAIN_MATCHERS, 'judgment domain matchers');
+    validateExactKeys(matchers?.domains, new Set([...domains].filter((domain) => domain !== 'general')), 'judgment domain matchers');
     validateExactKeys(matchers?.signals, SIGNALS, 'judgment signal matchers');
     validateExactKeys(matchers?.safety, SAFETY_MATCHERS, 'judgment safety matchers');
     for (const [key, terms] of Object.entries(matchers.intents)) validateStringTerms(terms, `judgment intent matcher ${key}`);
@@ -1112,7 +1119,7 @@ function includesFollowUpTerm(text, terms) {
     });
 }
 
-function classificationFromPriorContext(input, manifest) {
+function classificationFromPriorContext(input, manifest, domainOrder) {
     const context = input.conversation_context;
     if (!context) return null;
     const priorReceipts = [...context.prior_receipts].reverse().filter((receipt) => receipt.turn_id !== input.turn_id);
@@ -1121,7 +1128,7 @@ function classificationFromPriorContext(input, manifest) {
     for (let index = context.messages.length - 1; index >= 0; index -= 1) {
         const message = context.messages[index];
         if (message.role !== 'user' || message.turn_id === input.turn_id) continue;
-        const domains = matchingKeys(message.text, manifest.semantic_matchers.domains, manifest.selectors.domain_order.filter((domain) => domain !== 'general'));
+        const domains = matchingKeys(message.text, manifest.semantic_matchers.domains, domainOrder);
         if (domains.length === 0) continue;
         const signals = matchingKeys(message.text, manifest.semantic_matchers.signals, manifest.selectors.signal_order);
         const intent = matchingIntent(message.text, manifest) || 'answer';
@@ -1146,11 +1153,18 @@ function classificationFromPriorContext(input, manifest) {
 export function classify(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeManifest): JudgmentRuntimeReconciliation {
     const matchers = manifest.semantic_matchers;
     const request = positiveClassificationRequest(classificationRequest(input.request), manifest);
-    const detectedDomains = matchingKeys(request, matchers.domains, manifest.selectors.domain_order.filter((domain) => domain !== 'general'));
+    // A client that submits a read domain can consume the corresponding
+    // classification in the receipt. Keep the legacy matcher vocabulary for
+    // clients that only submit the original domains.
+    const requestedDomains = new Set(input.model_interpretation?.domains);
+    const domainOrder = manifest.selectors.domain_order.filter((domain) =>
+        domain !== 'general' && (!READ_DOMAINS.has(domain) || requestedDomains.has(domain))
+    );
+    const detectedDomains = matchingKeys(request, matchers.domains, domainOrder);
     const detectedSignals = matchingKeys(request, matchers.signals, manifest.selectors.signal_order);
     const detectedIntent = matchingIntent(request, manifest);
     const followsPrior = includesFollowUpTerm(request, matchers.follow_up);
-    const prior = followsPrior ? classificationFromPriorContext(input, manifest) : null;
+    const prior = followsPrior ? classificationFromPriorContext(input, manifest, domainOrder) : null;
     const inheritedDomains = detectedDomains.length === 0 && prior ? prior.classification.domains.filter((domain) => domain !== 'general') : [];
     const inheritedSignals = detectedSignals.length === 0 && prior ? prior.classification.signals : [];
     const domains = detectedDomains.length > 0
@@ -1418,18 +1432,21 @@ export function knowledgeCapabilities(
     input: JudgmentRuntimeInput,
     classification: JudgmentRuntimeClassification | null
 ): JudgmentRuntimeCapability[] {
-    if (!classification?.domains.includes('knowledge')) return [];
-    const contentType = classification.domains.includes('personal_judgment')
-        ? 'personal_knowledge'
-        : classification.domains.includes('operations')
-            ? 'operational_state'
+    const domains = classification?.domains;
+    const personalKnowledge = domains?.includes('personal_knowledge');
+    if (!personalKnowledge && !domains?.includes('knowledge')) return [];
+    // Personal lookup uses the existing authenticated-owner knowledge route.
+    // Preserve the legacy knowledge + personal_judgment capability shape.
+    const personal = personalKnowledge || domains?.includes('personal_judgment');
+    const contentType = personal ? 'personal_knowledge'
+        : domains?.includes('operations') ? 'operational_state'
             : 'unknown';
     return [{
         capability: 'knowledge.resolve',
         status: 'required',
         input: {
             intent: 'lookup',
-            audience: classification.domains.includes('personal_judgment') ? 'personal' : 'team',
+            audience: personal ? 'personal' : 'team',
             content_type: contentType,
             project_code: input.project_code
         },

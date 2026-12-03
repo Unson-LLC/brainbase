@@ -2,6 +2,7 @@ import {
   resolveJudgmentRuntimeCore,
   validateManifest,
   validateRuntimeInput,
+  type JudgmentRuntimeDomain,
   type JudgmentRuntimeInput,
   type JudgmentRuntimeManifest,
   type JudgmentRuntimeManifestLock,
@@ -24,5 +25,7 @@ const plan: JudgmentRuntimeResolutionPlan = resolveJudgmentRuntimeCore({
 });
 const status: JudgmentRuntimeStatus = plan.status;
 
+const readDomains: JudgmentRuntimeDomain[] = ['judgment_history', 'personal_knowledge'];
+void readDomains;
 void manifestDigest;
 void status;

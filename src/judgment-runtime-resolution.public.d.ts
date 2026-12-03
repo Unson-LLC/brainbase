@@ -8,13 +8,15 @@ export type JudgmentRuntimeIntent =
     | 'implement'
     | 'review'
     | 'operate';
-export type JudgmentRuntimeDomain =
+type JudgmentRuntimeReadDomain = 'judgment_history' | 'personal_knowledge';
+type JudgmentRuntimeBaseDomain =
     | 'general'
     | 'knowledge'
     | 'personal_judgment'
     | 'engineering'
     | 'organization'
     | 'operations';
+export type JudgmentRuntimeDomain = JudgmentRuntimeBaseDomain | JudgmentRuntimeReadDomain;
 export type JudgmentRuntimeSignal =
     | 'cumulative_effect'
     | 'complexity_growth'
@@ -130,7 +132,7 @@ export interface JudgmentRuntimeManifest {
     selectors: {
         domain_order: JudgmentRuntimeDomain[];
         signal_order: JudgmentRuntimeSignal[];
-        domain_dags: Record<JudgmentRuntimeDomain, string>;
+        domain_dags: Record<JudgmentRuntimeBaseDomain, string> & Partial<Record<JudgmentRuntimeReadDomain, string>>;
         signal_dags: Record<JudgmentRuntimeSignal, string>;
         engineering_implementation_dag?: string;
         authority_dag: string;
@@ -139,7 +141,7 @@ export interface JudgmentRuntimeManifest {
     };
     semantic_matchers: {
         intents: Record<JudgmentRuntimeIntent, string[]>;
-        domains: Record<Exclude<JudgmentRuntimeDomain, 'general'>, string[]>;
+        domains: Record<Exclude<JudgmentRuntimeBaseDomain, 'general'>, string[]> & Partial<Record<JudgmentRuntimeReadDomain, string[]>>;
         signals: Record<JudgmentRuntimeSignal, string[]>;
         safety: Record<'write' | 'external' | 'critical', string[]>;
         positive_commands: string[];
