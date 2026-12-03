@@ -365,12 +365,11 @@ export async function runMeetingAutomationRuntime(
   // contract after it returns so a resolver cannot replace the normalized
   // package with an invalid candidate shape before the review verification.
   assertMeetingCandidatesInput(reviewPackageWithOwners);
+  // Verify the owner-resolved package before persisting it.
+  const verifiedPackage = reviewPackageWithOwners as MeetingReviewPackage;
   const verified = verifyMeetingReviewPackage({
     repository: input.loop_intent_repository,
-    // Owner resolution changes the contract being persisted.  Verify the
-    // resolved package itself so an injected/host resolver cannot bypass the
-    // review-package contract.
-    reviewPackage: reviewPackageWithOwners as MeetingReviewPackage,
+    reviewPackage: verifiedPackage,
     orgId,
     projectId,
   });
@@ -401,7 +400,9 @@ export async function runMeetingAutomationRuntime(
         project_id: projectId,
         state: 'waiting_human',
         review_package: reviewPackageWithOwners,
-        verified_loop_intents: verified.loopIntents.map(({ loop_intent }) => String(loop_intent.id ?? '')),
+        verified_loop_intents: verified.loopIntents.map(({ key, loop_intent }) =>
+          loop_intent.id ?? String(verifiedPackage.loop_intent_ids[key]).trim(),
+        ),
         created_at: now,
         actor_id: input.actor_id ?? null,
       };
