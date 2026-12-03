@@ -1,3 +1,4 @@
+import { parseMcpToolProfile, toolInMcpToolProfile, type McpToolProfile } from './tools/mcp-tool-profile.js';
 import { callFoundationPublicTool, foundationPublicToolDefinitions, type FoundationPublicConnection } from './foundation-public-provider.js';
 import { createOrganizationGraphConfig, createOrganizationGraphClient } from './organization-graph.js';
 import { createHash } from 'node:crypto';
@@ -10,6 +11,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
   applyMcpToolSchemaProfile,
+  resolveMcpToolSchemaProfile,
   normalizeMcpToolInputSchemaForPortability,
   type McpToolSchemaProfile
 } from './mcp-tool-schema-portability.js';
@@ -962,8 +964,11 @@ function onboardingGuide(state: ConnectedOnboardingRun['state']): { current: str
   return guides[state];
 }
 
-export function createServer(options: { foundation?: FoundationPublicConnection; schemaProfile?: McpToolSchemaProfile } = {}): Server {
+export function createServer(options: { foundation?: FoundationPublicConnection; schemaProfile?: McpToolSchemaProfile; toolProfile?: McpToolProfile } = {}): Server {
   const schemaProfile = options.schemaProfile ?? 'gemini';
+  const toolProfile = options.toolProfile === undefined
+    ? parseMcpToolProfile(process.env.BRAINBASE_MCP_TOOL_PROFILE)
+    : options.toolProfile;
   const server = new Server(
     {
       name: 'brainbase-mcp',
@@ -977,12 +982,15 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: configuredToolDefinitions(options.foundation).map((tool) =>
+    tools: configuredToolDefinitions(options.foundation).filter((tool) => toolInMcpToolProfile(tool.name, toolProfile)).map((tool) =>
       applyMcpToolSchemaProfile(tool as unknown as Tool, schemaProfile)
     )
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    if (!toolInMcpToolProfile(request.params.name, toolProfile)) {
+      return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${request.params.name}` }] };
+    }
     const result = await callBrainbaseTool(request.params.name, request.params.arguments, options);
     return {
       content: [
@@ -998,6 +1006,8 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
 }
 
 export async function runMcpServer(): Promise<void> {
-  const server = createServer();
+  const configured = process.env.BRAINBASE_MCP_SCHEMA_PROFILE;
+  const schemaProfile = configured?.trim() ? resolveMcpToolSchemaProfile() : undefined;
+  const server = createServer({ schemaProfile });
   await server.connect(new StdioServerTransport());
 }
