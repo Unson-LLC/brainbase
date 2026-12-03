@@ -363,6 +363,10 @@
       "types": "./dist/canonical-document-writer.d.ts",
       "import": "./dist/canonical-document-writer.js"
     },
+    "./knowledge-bedrock-adapter": {
+      "types": "./dist/knowledge-bedrock-adapter.d.ts",
+      "import": "./dist/knowledge-bedrock-adapter.js"
+    },
     "./knowledge-capture-preview": {
       "types": "./dist/knowledge-capture-preview.d.ts",
       "import": "./dist/knowledge-capture-preview.js"
@@ -398,6 +402,14 @@
     "./personal-knowledge": {
       "types": "./dist/personal-knowledge.d.ts",
       "import": "./dist/personal-knowledge.js"
+    },
+    "./personal-knowledge-client": {
+      "types": "./dist/personal-knowledge-client.d.ts",
+      "import": "./dist/personal-knowledge-client.js"
+    },
+    "./personal-kg-identity": {
+      "types": "./dist/personal-kg-identity.d.ts",
+      "import": "./dist/personal-kg-identity.js"
     },
     "./knowledge-promotion": {
       "types": "./dist/knowledge-promotion.d.ts",
@@ -716,6 +728,7 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
