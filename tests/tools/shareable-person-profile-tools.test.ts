@@ -34,7 +34,7 @@ function successPayload() {
   return {
     status: 'ok',
     target_slack_user_id: targetSlackUserId,
-    fields: { name: '大田原雅之', affiliation: 'Unson', role: 'member' },
+    fields: { name: '山田太郎', affiliation: 'Example Organization', role: 'member' },
     disclosure: {
       digest: 'd'.repeat(64),
       workspace_id: 'T0882T8N9UH',
