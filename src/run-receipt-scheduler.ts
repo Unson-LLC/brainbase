@@ -117,7 +117,7 @@ export function partitionReceiptQueue<Entry extends ReceiptQueueEntry>(
   const archive: Entry[] = [];
   for (const group of hot.values()) {
     group.sort((left, right) => right.observedAtMs - left.observedAtMs || compareText(left.id, right.id));
-    archive.push(...group.splice(hotPerGroup));
+    for (const entry of group.splice(hotPerGroup)) archive.push(entry);
   }
   return { hot, archive };
 }

@@ -90,6 +90,20 @@ test('partition preserves the original payload and retains 12 entries per group'
   assert.ok(archive.every(item => input.includes(item) && item.observedAtMs < 2));
 });
 
+test('a large group archives every older entry in order without changing the input', () => {
+  const input = receipts(1, 150_001);
+  const original = input.slice();
+  const { hot, archive } = partitionReceiptQueue(input, 1);
+  assert.equal(hot.size, 1);
+  assert.deepEqual(hot.get('g00'), [original[150_000]]);
+  assert.equal(archive.length, 150_000);
+  for (let index = 0; index < archive.length; index += 1) {
+    assert.strictEqual(archive[index], original[149_999 - index]);
+  }
+  assert.deepEqual(input, original);
+  assert.ok(input.every((item, index) => item.observedAtMs === index));
+});
+
 test('90-second monotonic budget rolls priority forward despite new arrivals and wall jump', async () => {
   const f = fixture(receipts(15, 8), {
     post({ elapsed }) {
