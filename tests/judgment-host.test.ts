@@ -65,6 +65,36 @@ function capture() {
 }
 
 describe('portable Judgment Resolver Host contract', () => {
+
+  it.each(['resolver', 'receipt_verification'] as const)(
+    'reports %s failure without adopting an episode',
+    async (stage) => {
+      const root = await tempDir();
+      const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: root };
+      const payload = { prompt: 'Evaluate this request', session_id: 'session-1', turn_id: 'turn-1' };
+      const failure = new Error('resolver failed');
+      const resolver = async (request: ReturnType<typeof buildJudgmentRequest>) => {
+        if (stage === 'resolver') throw failure;
+        const receipt = await resolveLocalJudgment(request);
+        return { ...receipt, turn_id: 'different-turn' };
+      };
+      const onResolutionFailure = vi.fn(async () => { throw new Error('audit unavailable'); });
+      const result = runJudgmentHost(payload, { env, resolver, onResolutionFailure });
+      if (stage === 'resolver') {
+        await expect(result).rejects.toBe(failure);
+      } else {
+        await expect(result).rejects.toThrow(/receipt/u);
+      }
+      expect(onResolutionFailure).toHaveBeenCalledExactlyOnceWith({
+        session_ref: digest(payload.session_id),
+        turn_id: payload.turn_id,
+        stage
+      });
+      await expect(readFile(episodePaths(root, payload.session_id, payload.turn_id).episode))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  );
+
   it('builds canonical context from the complete transcript and includes the current turn once', async () => {
     const root = await tempDir();
     const transcript = join(root, 'session.jsonl');
@@ -569,6 +599,29 @@ describe('portable Judgment Resolver Host contract', () => {
     });
     expect(invalidFinal).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
     await expect(readdir(invalidOutbox.outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('audits a native tool failure without treating its response as evidence', async () => {
+    const journal = await tempDir();
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
+    const identity = { session_id: 'session-tool-failure', turn_id: 'turn-1' };
+    await processJudgmentHook({ prompt: 'Search for relevant context', ...identity }, { env });
+    const payload = {
+      hook_event_name: 'PostToolUseFailure',
+      tool_use_id: 'failed-search',
+      toolName: 'search',
+      tool_input: { query: 'project' },
+      tool_response: { content: [{ type: 'text', text: 'untrusted response' }] },
+      ...identity
+    };
+    const output = await processJudgmentHook(payload, { env });
+    expect(output).toMatchObject({ systemMessage: expect.stringContaining('失敗応答') });
+    await expect(processJudgmentHook(payload, { env })).resolves.toEqual(output);
+    const paths = episodePaths(journal, identity.session_id, identity.turn_id);
+    const events = await readdir(paths.events);
+    expect(events).toHaveLength(1);
+    const event = JSON.parse(await readFile(join(paths.events, events[0]), 'utf8'));
+    expect(event.tool_response).toEqual({ isError: true, content: [] });
   });
 
   it('replays an identical tool_use_id idempotently', async () => {
