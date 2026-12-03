@@ -39,15 +39,16 @@ export type JudgmentRuntimeIntent =
     | 'implement'
     | 'review'
     | 'operate';
-type JudgmentRuntimeReadDomain = 'judgment_history' | 'personal_knowledge';
-type JudgmentRuntimeBaseDomain =
+export type JudgmentRuntimeReadDomain = 'judgment_history' | 'personal_knowledge';
+export type JudgmentRuntimeDomain =
     | 'general'
     | 'knowledge'
     | 'personal_judgment'
     | 'engineering'
     | 'organization'
     | 'operations';
-export type JudgmentRuntimeDomain = JudgmentRuntimeBaseDomain | JudgmentRuntimeReadDomain;
+/** Domain vocabulary for runtimes that opt in to the read routes. */
+export type JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain | JudgmentRuntimeReadDomain;
 export type JudgmentRuntimeSignal =
     | 'cumulative_effect'
     | 'complexity_growth'
@@ -62,9 +63,9 @@ export type JudgmentRuntimeConfidence = 'confirmed' | 'inferred' | 'unknown';
 export type JudgmentRuntimeStatus = 'resolved' | 'needs_classification' | 'needs_policy_resolution';
 export type JudgmentRuntimeAutonomyDecision = 'continue' | 'escalate';
 
-export interface JudgmentRuntimeClassification {
+export interface JudgmentRuntimeClassification<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     intent: JudgmentRuntimeIntent;
-    domains: JudgmentRuntimeDomain[];
+    domains: Array<JudgmentRuntimeDomain | Domain>;
     action_kind: JudgmentRuntimeActionKind;
     risk: JudgmentRuntimeRisk;
     confidence: JudgmentRuntimeConfidence;
@@ -79,13 +80,13 @@ export interface JudgmentRuntimeMessage {
     text: string;
 }
 
-export interface JudgmentRuntimePriorReceipt {
+export interface JudgmentRuntimePriorReceipt<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     turn_id: string;
     resolution_id: string;
     request_digest: string;
     context_digest: string | null;
     plan_digest: string;
-    classification: JudgmentRuntimeClassification;
+    classification: JudgmentRuntimeClassification<Domain>;
     selected_dag_ids: string[];
 }
 
@@ -103,23 +104,23 @@ export interface JudgmentRuntimeInstructionBinding {
     digest: string;
 }
 
-export interface JudgmentRuntimeConversationContext {
+export interface JudgmentRuntimeConversationContext<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     schema_version: 'brainbase-conversation-context-v1';
     session_ref: string;
     messages: JudgmentRuntimeMessage[];
-    prior_receipts: JudgmentRuntimePriorReceipt[];
+    prior_receipts: JudgmentRuntimePriorReceipt<Domain>[];
     runtime: JudgmentRuntimeRuntimeContext;
     instruction_bindings: JudgmentRuntimeInstructionBinding[];
     completeness: 'complete' | 'partial';
     source_digest: string;
 }
 
-export interface JudgmentRuntimeInput {
+export interface JudgmentRuntimeInput<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     request: string;
     turn_id: string;
     project_code: string | null;
-    conversation_context: JudgmentRuntimeConversationContext;
-    model_interpretation: JudgmentRuntimeClassification | null;
+    conversation_context: JudgmentRuntimeConversationContext<Domain>;
+    model_interpretation: JudgmentRuntimeClassification<Domain> | null;
 }
 
 export interface JudgmentRuntimeManifestLockEntry {
@@ -188,10 +189,10 @@ export interface JudgmentRuntimeDag {
     [key: string]: unknown;
 }
 
-export interface JudgmentRuntimeSelectors {
-    domain_order: JudgmentRuntimeDomain[];
+export interface JudgmentRuntimeSelectors<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
+    domain_order: Array<JudgmentRuntimeDomain | Domain>;
     signal_order: JudgmentRuntimeSignal[];
-    domain_dags: Record<JudgmentRuntimeBaseDomain, string> & Partial<Record<JudgmentRuntimeReadDomain, string>>;
+    domain_dags: Record<JudgmentRuntimeDomain | Domain, string>;
     signal_dags: Record<JudgmentRuntimeSignal, string>;
     engineering_implementation_dag?: string;
     authority_dag: string;
@@ -199,9 +200,9 @@ export interface JudgmentRuntimeSelectors {
     [key: string]: unknown;
 }
 
-export interface JudgmentRuntimeSemanticMatchers {
+export interface JudgmentRuntimeSemanticMatchers<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     intents: Record<JudgmentRuntimeIntent, string[]>;
-    domains: Record<Exclude<JudgmentRuntimeBaseDomain, 'general'>, string[]> & Partial<Record<JudgmentRuntimeReadDomain, string[]>>;
+    domains: Record<Exclude<JudgmentRuntimeDomain | Domain, 'general'>, string[]>;
     signals: Record<JudgmentRuntimeSignal, string[]>;
     safety: Record<'write' | 'external' | 'critical', string[]>;
     positive_commands: string[];
@@ -218,7 +219,7 @@ export interface JudgmentRuntimeAutonomyPolicy {
     [key: string]: unknown;
 }
 
-export interface JudgmentRuntimeManifest {
+export interface JudgmentRuntimeManifest<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     schema_version: 'brainbase-judgment-runtime-v1';
     runtime_version: string;
     host_bindings: JudgmentRuntimeHostBinding[];
@@ -226,15 +227,15 @@ export interface JudgmentRuntimeManifest {
     nodes: JudgmentRuntimeNode[];
     dags: JudgmentRuntimeDag[];
     composition_edges: Array<[string, string]>;
-    selectors: JudgmentRuntimeSelectors;
-    semantic_matchers: JudgmentRuntimeSemanticMatchers;
+    selectors: JudgmentRuntimeSelectors<Domain>;
+    semantic_matchers: JudgmentRuntimeSemanticMatchers<Domain>;
     autonomy: JudgmentRuntimeAutonomyPolicy;
     [key: string]: unknown;
 }
 
-export interface JudgmentRuntimeReconciliation {
+export interface JudgmentRuntimeReconciliation<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
     status: 'resolved' | 'needs_classification';
-    classification: JudgmentRuntimeClassification | null;
+    classification: JudgmentRuntimeClassification<Domain> | null;
     assurance: 'verified' | 'bounded' | 'unknown';
     reasons: string[];
     evidence: Record<string, unknown>;
@@ -272,9 +273,9 @@ export interface JudgmentRuntimePolicyMerge {
     conflict: boolean;
 }
 
-export interface JudgmentRuntimeResolutionPlan extends JudgmentRuntimeAutonomyResolution, JudgmentRuntimeGraph {
+export interface JudgmentRuntimeResolutionPlan<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> extends JudgmentRuntimeAutonomyResolution, JudgmentRuntimeGraph {
     status: JudgmentRuntimeStatus;
-    reconciliation: JudgmentRuntimeReconciliation;
+    reconciliation: JudgmentRuntimeReconciliation<Domain>;
     selected_dag_ids: string[];
     applicable_policies: JudgmentRuntimePolicy[];
     suppressed_policies: JudgmentRuntimeSuppressedPolicy[];
@@ -285,9 +286,9 @@ export interface JudgmentRuntimeResolutionPlan extends JudgmentRuntimeAutonomyRe
     rationale: string[];
 }
 
-export interface JudgmentRuntimeCoreInput {
-    input: JudgmentRuntimeInput;
-    manifest: JudgmentRuntimeManifest;
+export interface JudgmentRuntimeCoreInput<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain> {
+    input: JudgmentRuntimeInput<Domain>;
+    manifest: JudgmentRuntimeManifest<Domain>;
     /** Policies already filtered by the Organization/Host authorization adapter. */
     applicablePolicies?: JudgmentRuntimePolicy[];
     ownerPersonId?: string | null;
@@ -317,7 +318,7 @@ const RUNTIME_FIELDS = new Set(['host', 'entrypoint', 'model', 'permission_mode'
 const INSTRUCTION_BINDING_FIELDS = new Set(['scope', 'source_ref', 'digest']);
 const INTENTS = new Set(['answer', 'investigate', 'diagnose', 'design', 'implement', 'review', 'operate']);
 const INTENT_ORDER = ['operate', 'implement', 'review', 'diagnose', 'design', 'investigate', 'answer'];
-const BASE_DOMAINS = new Set<JudgmentRuntimeDomain>(['general', 'knowledge', 'personal_judgment', 'engineering', 'organization', 'operations']);
+const BASE_DOMAINS = new Set<JudgmentRuntimeExtendedDomain>(['general', 'knowledge', 'personal_judgment', 'engineering', 'organization', 'operations']);
 const ACTIONS = ['none', 'read', 'write', 'external'];
 const RISKS = ['low', 'medium', 'high', 'critical'];
 const CONFIDENCES = new Set(['confirmed', 'inferred', 'unknown']);
@@ -327,7 +328,7 @@ const SCOPE_SPECIFICITY = { global: 0, organization: 1, project: 2, owner: 3 };
 const POLICY_VISIBILITIES = new Set(['organization', 'owner']);
 const NODE_KINDS = new Set(['common', 'judgment', 'capability', 'constraint', 'fail_closed']);
 const DAG_KINDS = new Set(['domain', 'constraint', 'fail_closed']);
-const READ_DOMAINS = new Set<JudgmentRuntimeDomain>(['judgment_history', 'personal_knowledge']);
+const READ_DOMAINS = new Set<JudgmentRuntimeExtendedDomain>(['judgment_history', 'personal_knowledge']);
 const RECEIPT_DOMAINS = new Set([...BASE_DOMAINS, ...READ_DOMAINS]);
 const SAFETY_MATCHERS = new Set(['write', 'external', 'critical']);
 const AUTONOMY_DECISIONS = new Set(['continue', 'escalate']);
@@ -768,7 +769,10 @@ export function validateManifestLock(
     return true;
 }
 
-export function validateManifest(manifest: JudgmentRuntimeManifest, lock: JudgmentRuntimeManifestLock): string {
+// Keep the legacy signatures last for consumers using Parameters and ReturnType.
+export function validateManifest<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(manifest: JudgmentRuntimeManifest<Domain>, lock: JudgmentRuntimeManifestLock): string;
+export function validateManifest(manifest: JudgmentRuntimeManifest, lock: JudgmentRuntimeManifestLock): string;
+export function validateManifest<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(manifest: JudgmentRuntimeManifest<Domain>, lock: JudgmentRuntimeManifestLock): string {
     if (!manifest || manifest.schema_version !== 'brainbase-judgment-runtime-v1' || typeof manifest.runtime_version !== 'string' || !manifest.runtime_version) throw new TypeError('judgment manifest schema is invalid');
     if (!Array.isArray(manifest.host_bindings) || !Array.isArray(manifest.policies) || !Array.isArray(manifest.nodes) || !Array.isArray(manifest.dags) || !Array.isArray(manifest.composition_edges)) throw new TypeError('judgment manifest collections are invalid');
     const hostIds = new Set();
@@ -878,10 +882,32 @@ function humanApprovalPolicyIds(classification, applicablePolicies) {
     return matched.sort(compareCodePoints);
 }
 
+export function autonomyResolution<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    status: JudgmentRuntimeStatus,
+    classification: JudgmentRuntimeClassification<Domain> | null,
+    manifest: JudgmentRuntimeManifest<Domain>,
+    applicablePolicies?: JudgmentRuntimePolicy[],
+): {
+    autonomy_decision: JudgmentRuntimeAutonomyDecision;
+    autonomy_reason_code: JudgmentRuntimeResolutionPlan['autonomy_reason_code'];
+    allowed_runtime_escalation_reasons: string[];
+    autonomy_policy_ids: string[];
+};
 export function autonomyResolution(
     status: JudgmentRuntimeStatus,
     classification: JudgmentRuntimeClassification | null,
     manifest: JudgmentRuntimeManifest,
+    applicablePolicies?: JudgmentRuntimePolicy[],
+): {
+    autonomy_decision: JudgmentRuntimeAutonomyDecision;
+    autonomy_reason_code: JudgmentRuntimeResolutionPlan['autonomy_reason_code'];
+    allowed_runtime_escalation_reasons: string[];
+    autonomy_policy_ids: string[];
+};
+export function autonomyResolution<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    status: JudgmentRuntimeStatus,
+    classification: JudgmentRuntimeClassification<Domain> | null,
+    manifest: JudgmentRuntimeManifest<Domain>,
     applicablePolicies: JudgmentRuntimePolicy[] = []
 ): JudgmentRuntimeAutonomyResolution {
     let decision;
@@ -916,7 +942,9 @@ export function autonomyResolution(
     };
 }
 
-export function validateRuntimeInput(rawInput: unknown, manifest: JudgmentRuntimeManifest): JudgmentRuntimeInput {
+export function validateRuntimeInput<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(rawInput: unknown, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeInput<Domain>;
+export function validateRuntimeInput(rawInput: unknown, manifest: JudgmentRuntimeManifest): JudgmentRuntimeInput;
+export function validateRuntimeInput<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(rawInput: unknown, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeInput<Domain> {
     exactFields(rawInput, INPUT_FIELDS, 'input');
     const request = requiredText(rawInput.request, 'request');
     const turnId = requiredString(rawInput.turn_id, 'turn_id');
@@ -1029,7 +1057,15 @@ export function validateRuntimeInput(rawInput: unknown, manifest: JudgmentRuntim
     };
 }
 
-export function reconcileModelInterpretation(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeManifest): JudgmentRuntimeReconciliation {
+export function reconcileModelInterpretation<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    input: JudgmentRuntimeInput<Domain>,
+    manifest: JudgmentRuntimeManifest<Domain>,
+): JudgmentRuntimeReconciliation<Domain>;
+export function reconcileModelInterpretation(
+    input: JudgmentRuntimeInput,
+    manifest: JudgmentRuntimeManifest,
+): JudgmentRuntimeReconciliation;
+export function reconcileModelInterpretation<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(input: JudgmentRuntimeInput<Domain>, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeReconciliation<Domain> {
     if (!input.model_interpretation) {
         return {
             status: 'needs_classification', classification: null, assurance: 'unknown',
@@ -1153,7 +1189,9 @@ function classificationFromPriorContext(input, manifest, domainOrder) {
     return null;
 }
 
-export function classify(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeManifest): JudgmentRuntimeReconciliation {
+export function classify<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(input: JudgmentRuntimeInput<Domain>, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeReconciliation<Domain>;
+export function classify(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeManifest): JudgmentRuntimeReconciliation;
+export function classify<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(input: JudgmentRuntimeInput<Domain>, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeReconciliation<Domain> {
     const matchers = manifest.semantic_matchers;
     const request = positiveClassificationRequest(classificationRequest(input.request), manifest);
     // A client that submits a read domain can consume the corresponding
@@ -1298,7 +1336,9 @@ export function mergePolicies(policies: JudgmentRuntimePolicy[]): JudgmentRuntim
     return { applicable: applicable.sort(policyComparator), suppressed, conflict };
 }
 
-export function selectedDags(classification: JudgmentRuntimeClassification, manifest: JudgmentRuntimeManifest): string[] {
+export function selectedDags<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(classification: JudgmentRuntimeClassification<Domain>, manifest: JudgmentRuntimeManifest<Domain>): string[];
+export function selectedDags(classification: JudgmentRuntimeClassification, manifest: JudgmentRuntimeManifest): string[];
+export function selectedDags<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(classification: JudgmentRuntimeClassification<Domain>, manifest: JudgmentRuntimeManifest<Domain>): string[] {
     const selected = [];
     for (const domain of classification.domains) {
         if (classification.intent === 'answer'
@@ -1319,9 +1359,19 @@ export function selectedDags(classification: JudgmentRuntimeClassification, mani
     return [...new Set(selected)];
 }
 
+export function buildGraph<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    dagIds: string[],
+    manifest: JudgmentRuntimeManifest<Domain>,
+    options?: { clarification?: boolean },
+): { active_nodes: string[]; active_edges: Array<[string, string]> };
 export function buildGraph(
     dagIds: string[],
     manifest: JudgmentRuntimeManifest,
+    options?: { clarification?: boolean },
+): { active_nodes: string[]; active_edges: Array<[string, string]> };
+export function buildGraph<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    dagIds: string[],
+    manifest: JudgmentRuntimeManifest<Domain>,
     { clarification = false }: JudgmentRuntimeGraphOptions = {}
 ): JudgmentRuntimeGraph {
     if (clarification) {
@@ -1355,9 +1405,19 @@ export function buildGraph(
     return { active_nodes: orderedNodes, active_edges: activeEdges };
 }
 
+export function materializeActiveNodeDefinitions<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    activeNodes: string[],
+    manifest: JudgmentRuntimeManifest<Domain>,
+    options?: { evidenceRequired?: boolean },
+): JudgmentRuntimeManifest['nodes'];
 export function materializeActiveNodeDefinitions(
     activeNodes: string[],
     manifest: JudgmentRuntimeManifest,
+    options?: { evidenceRequired?: boolean },
+): JudgmentRuntimeManifest['nodes'];
+export function materializeActiveNodeDefinitions<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    activeNodes: string[],
+    manifest: JudgmentRuntimeManifest<Domain>,
     { evidenceRequired = true }: JudgmentRuntimeActiveNodeOptions = {}
 ): JudgmentRuntimeNode[] {
     const nodeMap = new Map(manifest.nodes.map((node) => [node.id, node]));
@@ -1409,15 +1469,29 @@ export const JUDGMENT_FRAME_CAPABILITY = 'judgment.frame';
 const JUDGMENT_FRAME_INTENTS = new Set(['design', 'review', 'operate']);
 const JUDGMENT_FRAME_DOMAINS = new Set(['personal_judgment', 'organization']);
 
-export function isJudgmentBearing(classification: JudgmentRuntimeClassification | null): boolean {
+export function isJudgmentBearing<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(classification: JudgmentRuntimeClassification<Domain> | null): boolean;
+export function isJudgmentBearing(classification: JudgmentRuntimeClassification | null): boolean;
+export function isJudgmentBearing<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(classification: JudgmentRuntimeClassification<Domain> | null): boolean {
     if (!classification) return false;
     return JUDGMENT_FRAME_INTENTS.has(classification.intent)
         || classification.domains.some((domain) => JUDGMENT_FRAME_DOMAINS.has(domain));
 }
 
+export function frameCapabilities<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    input: JudgmentRuntimeInput<Domain>,
+    classification: JudgmentRuntimeClassification<Domain> | null,
+    clientCapabilities: ReadonlySet<string>,
+    status: JudgmentRuntimeStatus,
+): JudgmentRuntimeResolutionPlan['required_capabilities'];
 export function frameCapabilities(
     input: JudgmentRuntimeInput,
     classification: JudgmentRuntimeClassification | null,
+    clientCapabilities: ReadonlySet<string>,
+    status: JudgmentRuntimeStatus,
+): JudgmentRuntimeResolutionPlan['required_capabilities'];
+export function frameCapabilities<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    input: JudgmentRuntimeInput<Domain>,
+    classification: JudgmentRuntimeClassification<Domain> | null,
     clientCapabilities: ReadonlySet<string>,
     status: JudgmentRuntimeStatus
 ): JudgmentRuntimeCapability[] {
@@ -1433,9 +1507,17 @@ export function frameCapabilities(
     }];
 }
 
+export function knowledgeCapabilities<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    input: JudgmentRuntimeInput<Domain>,
+    classification: JudgmentRuntimeClassification<Domain> | null,
+): JudgmentRuntimeResolutionPlan['required_capabilities'];
 export function knowledgeCapabilities(
     input: JudgmentRuntimeInput,
-    classification: JudgmentRuntimeClassification | null
+    classification: JudgmentRuntimeClassification | null,
+): JudgmentRuntimeResolutionPlan['required_capabilities'];
+export function knowledgeCapabilities<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(
+    input: JudgmentRuntimeInput<Domain>,
+    classification: JudgmentRuntimeClassification<Domain> | null
 ): JudgmentRuntimeCapability[] {
     const domains = classification?.domains;
     const personalKnowledge = domains?.includes('personal_knowledge');
@@ -1459,19 +1541,21 @@ export function knowledgeCapabilities(
     }];
 }
 
+export function resolveJudgmentRuntimeCore<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(args: JudgmentRuntimeCoreInput<Domain>): JudgmentRuntimeResolutionPlan<Domain>;
+export function resolveJudgmentRuntimeCore(args: JudgmentRuntimeCoreInput): JudgmentRuntimeResolutionPlan;
 /**
  * Resolve the deterministic runtime plan from normalized, already-authorized
  * inputs. `applicablePolicies` must have been filtered by the Org/Host adapter;
  * this core deliberately has no access or tenant lookup and never broadens a
  * deny decision.
  */
-export function resolveJudgmentRuntimeCore({
+export function resolveJudgmentRuntimeCore<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>({
     input,
     manifest,
     applicablePolicies = [],
     ownerPersonId = null,
     clientCapabilities = []
-}: JudgmentRuntimeCoreInput): JudgmentRuntimeResolutionPlan {
+}: JudgmentRuntimeCoreInput<Domain>): JudgmentRuntimeResolutionPlan<Domain> {
     const reconciliation = reconcileModelInterpretation(input, manifest);
     const needsClassification = reconciliation.status === 'needs_classification';
     const dagIds = needsClassification
