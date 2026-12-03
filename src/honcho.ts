@@ -228,21 +228,18 @@ export class HonchoClient {
   }
 
   async search(query: string): Promise<unknown> {
-    return this.request('POST', `${await this.workspacePath()}/search`, { query: requiredText(query, 'query') });
+    const text = requiredText(query, 'query');
+    return this.request('POST', `${await this.workspacePath()}/search`, { query: text });
   }
 
   async scheduleDream(observerPeer: string, sessionId: string): Promise<unknown> {
-    return this.request('POST', `${await this.workspacePath()}/schedule_dream`, {
-      observer: requiredText(observerPeer, 'observer'),
-      session: requiredText(sessionId, 'session')
-    });
+    const body = { observer: requiredText(observerPeer, 'observer'), session: requiredText(sessionId, 'session') };
+    return this.request('POST', `${await this.workspacePath()}/schedule_dream`, body);
   }
 
   async queueStatus(observerPeer: string, sessionId: string): Promise<unknown> {
-    return this.request('GET', `${await this.workspacePath()}/queue/status`, undefined, {
-      observer: requiredText(observerPeer, 'observer'),
-      session: requiredText(sessionId, 'session')
-    });
+    const query = { observer: requiredText(observerPeer, 'observer'), session: requiredText(sessionId, 'session') };
+    return this.request('GET', `${await this.workspacePath()}/queue/status`, undefined, query);
   }
 
   /** True when the Honcho API answers its docs page; transport failures return false. */
@@ -259,8 +256,10 @@ export class HonchoClient {
     return honchoWorkspacePath(await this.init());
   }
 
+  /** Validates the session id before the workspace is initialised, so bad input never reaches fetch. */
   private async sessionPath(sessionId: string): Promise<string> {
-    return `${await this.workspacePath()}/sessions/${encodeURIComponent(requiredText(sessionId, 'session'))}`;
+    const segment = encodeURIComponent(requiredText(sessionId, 'session'));
+    return `${await this.workspacePath()}/sessions/${segment}`;
   }
 
   private async request<T = unknown>(

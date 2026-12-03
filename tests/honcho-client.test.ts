@@ -145,6 +145,26 @@ describe('HonchoClient over an injected fetch', () => {
     expect(calls).toEqual([]);
   });
 
+  it('rejects blank identifiers and queries on a fresh client without creating the workspace', async () => {
+    const invalidCalls: Array<[string, (client: HonchoClient) => Promise<unknown>]> = [
+      ['getOrCreateSession', (client) => client.getOrCreateSession(' ')],
+      ['addMessages', (client) => client.addMessages(' ', [{ peer: 'owner', content: 'hi' }])],
+      ['getMessages', (client) => client.getMessages(' ')],
+      ['getSessionContext', (client) => client.getSessionContext(' ')],
+      ['search', (client) => client.search(' ')],
+      ['scheduleDream observer', (client) => client.scheduleDream(' ', 's')],
+      ['scheduleDream session', (client) => client.scheduleDream('p', ' ')],
+      ['queueStatus observer', (client) => client.queueStatus(' ', 's')],
+      ['queueStatus session', (client) => client.queueStatus('p', ' ')]
+    ];
+    for (const [name, call] of invalidCalls) {
+      const { fetch, calls } = fakeHoncho();
+      const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+      await expect(call(client), name).rejects.toThrow(HonchoContractError);
+      expect(calls, name).toEqual([]);
+    }
+  });
+
   it('reports health from the injected fetch and treats transport failure as unhealthy', async () => {
     const healthy = new HonchoClient({ apiUrl: 'http://honcho.test', fetch: async () => json(200, undefined) });
     expect(await healthy.healthCheck()).toBe(true);
