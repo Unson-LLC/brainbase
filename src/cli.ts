@@ -64,11 +64,11 @@ import { renderGuidedFirstRun, type GuidedTarget } from './guided-onboarding.js'
 import {
   blockedJudgmentOutput,
   processJudgmentHook,
-  resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
   type JudgmentAutonomyMode,
   type JudgmentHookPayload,
-  type ReasoningGateHostConfig,
-  type ReasoningGateMode
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode
 } from './judgment-host.js';
 import { applyCanonicalWrites, buildCanonicalEdge } from './canonical-edge-builder.js';
 import { defaultJudgmentJournalRoot } from './judgment-value-proof-review.js';
@@ -272,7 +272,7 @@ function judgmentAutonomyOptions(parsed: ParsedArgs): {
   };
 }
 
-function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConfig {
+function judgmentReasoningGateOptions(parsed: ParsedArgs): SupportedReasoningGateHostConfig {
   const rawMode = first(parsed, 'reasoning-gate-mode')?.trim();
   const rawProjects = parsed.values.get('reasoning-gate-projects')
     ?? parsed.values.get('reasoning-gate-project');
@@ -280,7 +280,7 @@ function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConf
     ? [...new Set(rawProjects.flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean))]
     : undefined;
   const resolvedMode = rawMode !== undefined
-    ? resolveReasoningGateMode({ reasoningGateMode: rawMode as ReasoningGateMode }, {})
+    ? resolveSupportedReasoningGateMode({ reasoningGateMode: rawMode as SupportedReasoningGateMode }, {})
     : undefined;
   return {
     ...(resolvedMode !== undefined ? { reasoningGateMode: resolvedMode } : {}),

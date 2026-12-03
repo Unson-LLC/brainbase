@@ -18,13 +18,21 @@ export const REASONING_GATE_MODES = [
  */
 export const COMPACT_NON_EXPOSED_V32_MODE = 'compact_non_exposed_v32' as const;
 
-/** Every mode accepted by `resolveReasoningGateMode()`. */
+/** Every mode accepted by `resolveSupportedReasoningGateMode()` and the Host. */
 export const SUPPORTED_REASONING_GATE_MODES = [
   ...REASONING_GATE_MODES,
   COMPACT_NON_EXPOSED_V32_MODE,
 ] as const;
 
-export type ReasoningGateMode = (typeof SUPPORTED_REASONING_GATE_MODES)[number];
+/**
+ * Published v3.x mode union. Kept closed so TypeScript consumers that map
+ * every mode exhaustively (for example `Record<ReasoningGateMode, T>`) keep
+ * compiling. v3.2 selection uses the additive `SupportedReasoningGateMode`.
+ */
+export type ReasoningGateMode = (typeof REASONING_GATE_MODES)[number];
+
+/** Every mode the Host accepts, including the opt-in v3.2 non-exposed gate. */
+export type SupportedReasoningGateMode = (typeof SUPPORTED_REASONING_GATE_MODES)[number];
 
 /** Accepted legacy env/option alias mapped transparently to `compact_4block_v3`. */
 const LEGACY_MODE_ALIASES: Readonly<Record<string, ReasoningGateMode>> = Object.freeze({
@@ -36,15 +44,44 @@ export interface ReasoningGateHostConfig {
   readonly reasoningGateCanaryProjects?: readonly string[];
 }
 
+/** Additive config shape that may also select the v3.2 non-exposed gate. */
+export interface SupportedReasoningGateHostConfig {
+  readonly reasoningGateMode?: SupportedReasoningGateMode | 'compact_4block_v2';
+  readonly reasoningGateCanaryProjects?: readonly string[];
+}
+
+/** True when `mode` belongs to the published v3.x `ReasoningGateMode` union. */
+export function isReasoningGateMode(mode: string): mode is ReasoningGateMode {
+  return (REASONING_GATE_MODES as readonly string[]).includes(mode);
+}
+
 /**
- * Mirrors `resolveAutonomyMode()` in `src/judgment-host.ts`.
- * Throws `Error('judgment_reasoning_gate_mode_invalid')` on unknown mode strings.
+ * Legacy v3.x resolver. Signature and results are unchanged: it only returns
+ * `ReasoningGateMode` values and throws
+ * `Error('judgment_reasoning_gate_mode_invalid')` for any other mode string,
+ * including `compact_non_exposed_v32`. Use `resolveSupportedReasoningGateMode()`
+ * to accept the v3.2 gate.
  */
 export function resolveReasoningGateMode(
   options: ReasoningGateHostConfig,
   env: Readonly<Record<string, string | undefined>>,
   projectCode?: string,
 ): ReasoningGateMode {
+  const mode = resolveSupportedReasoningGateMode(options, env, projectCode);
+  if (!isReasoningGateMode(mode)) throw new Error('judgment_reasoning_gate_mode_invalid');
+  return mode;
+}
+
+/**
+ * Host resolver for every supported mode (v3.x plus opt-in v3.2). Mirrors
+ * `resolveAutonomyMode()` in `src/judgment-host.ts`: defaults to `'off'` and
+ * throws `Error('judgment_reasoning_gate_mode_invalid')` on unknown mode strings.
+ */
+export function resolveSupportedReasoningGateMode(
+  options: SupportedReasoningGateHostConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  projectCode?: string,
+): SupportedReasoningGateMode {
   const raw = options.reasoningGateMode ?? env.BRAINBASE_JUDGMENT_REASONING_GATE_MODE?.trim() ?? 'off';
   const normalized = Object.hasOwn(LEGACY_MODE_ALIASES, raw)
     ? LEGACY_MODE_ALIASES[raw]
@@ -52,7 +89,7 @@ export function resolveReasoningGateMode(
   if (!(SUPPORTED_REASONING_GATE_MODES as readonly string[]).includes(normalized)) {
     throw new Error('judgment_reasoning_gate_mode_invalid');
   }
-  const mode = normalized as ReasoningGateMode;
+  const mode = normalized as SupportedReasoningGateMode;
   if (mode === 'off') return 'off';
 
   const canary = options.reasoningGateCanaryProjects
@@ -139,7 +176,7 @@ export const COMPACT_NON_EXPOSED_GATE_PROMPT_V32 = [
 ].join('\n');
 
 /** Prompt injected for each non-off mode. */
-export function reasoningGatePrompt(mode: Exclude<ReasoningGateMode, 'off'>): string {
+export function reasoningGatePrompt(mode: Exclude<SupportedReasoningGateMode, 'off'>): string {
   return mode === COMPACT_NON_EXPOSED_V32_MODE
     ? COMPACT_NON_EXPOSED_GATE_PROMPT_V32
     : COMPACT_FOUR_BLOCK_GATE_PROMPT_V3;

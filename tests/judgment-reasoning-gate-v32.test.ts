@@ -12,6 +12,7 @@ import {
   SUPPORTED_REASONING_GATE_MODES,
   reasoningGatePrompt,
   resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
 } from '../src/judgment-reasoning-gate-prompt.js';
 import { processJudgmentHook, resolveLocalJudgment, runJudgmentHost } from '../src/judgment-host.js';
 import { runCli } from '../src/cli.js';
@@ -57,15 +58,30 @@ describe('RFC-004 PR-1 compact_non_exposed_v32 reasoning gate', () => {
     });
 
     it('stays off unless v32 is explicitly selected', () => {
-      expect(resolveReasoningGateMode({}, {})).toBe('off');
-      expect(resolveReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_v3' })).toBe('compact_4block_v3');
-      expect(resolveReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_v2' })).toBe('compact_4block_v3');
+      for (const resolve of [resolveReasoningGateMode, resolveSupportedReasoningGateMode]) {
+        expect(resolve({}, {})).toBe('off');
+        expect(resolve({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_v3' })).toBe('compact_4block_v3');
+        expect(resolve({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_v2' })).toBe('compact_4block_v3');
+        expect(resolve({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm' })).toBe('compact_4block_with_wm');
+      }
+    });
+
+    it('keeps the legacy resolver closed over the published v3.x modes', () => {
+      expect(() => resolveReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_non_exposed_v32' }))
+        .toThrow('judgment_reasoning_gate_mode_invalid');
+      expect(() => resolveReasoningGateMode(
+        { reasoningGateMode: 'compact_non_exposed_v32' as never }, {},
+      )).toThrow('judgment_reasoning_gate_mode_invalid');
+      expect(resolveReasoningGateMode({}, {
+        BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_non_exposed_v32',
+        BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      }, 'other-project')).toBe('off');
     });
 
     it('resolves v32 from env (trimmed) or options and honours canary projects', () => {
-      expect(resolveReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: ' compact_non_exposed_v32 ' })).toBe('compact_non_exposed_v32');
-      expect(resolveReasoningGateMode({ reasoningGateMode: 'compact_non_exposed_v32' }, {})).toBe('compact_non_exposed_v32');
-      expect(resolveReasoningGateMode(
+      expect(resolveSupportedReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: ' compact_non_exposed_v32 ' })).toBe('compact_non_exposed_v32');
+      expect(resolveSupportedReasoningGateMode({ reasoningGateMode: 'compact_non_exposed_v32' }, {})).toBe('compact_non_exposed_v32');
+      expect(resolveSupportedReasoningGateMode(
         { reasoningGateMode: 'off' },
         { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_non_exposed_v32' },
       )).toBe('off');
@@ -73,12 +89,14 @@ describe('RFC-004 PR-1 compact_non_exposed_v32 reasoning gate', () => {
         BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_non_exposed_v32',
         BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
       };
-      expect(resolveReasoningGateMode({}, env, 'brainbase')).toBe('compact_non_exposed_v32');
-      expect(resolveReasoningGateMode({}, env, 'other-project')).toBe('off');
+      expect(resolveSupportedReasoningGateMode({}, env, 'brainbase')).toBe('compact_non_exposed_v32');
+      expect(resolveSupportedReasoningGateMode({}, env, 'other-project')).toBe('off');
     });
 
     it('keeps the invalid-value contract for near-miss spellings', () => {
       for (const raw of ['compact_non_exposed_v3', 'compact_non_exposed_v31', 'COMPACT_NON_EXPOSED_V32', 'non_exposed', '']) {
+        expect(() => resolveSupportedReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: raw }))
+          .toThrow('judgment_reasoning_gate_mode_invalid');
         expect(() => resolveReasoningGateMode({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: raw }))
           .toThrow('judgment_reasoning_gate_mode_invalid');
       }
@@ -220,6 +238,40 @@ describe('RFC-004 PR-1 compact_non_exposed_v32 reasoning gate', () => {
         ...identity,
       }, { env });
       expect(finalized).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
+    });
+  });
+
+  describe('telemetry observers', () => {
+    it('reports v32 only to the additive observer and keeps v3.x events on the legacy observer', async () => {
+      const root = await tempDir();
+      const legacy: string[] = [];
+      const supported: string[] = [];
+      const observers = {
+        onReasoningGateTelemetry: (event: { reasoning_gate_mode: string }) => { legacy.push(event.reasoning_gate_mode); },
+        onSupportedReasoningGateTelemetry: (event: { reasoning_gate_mode: string }) => { supported.push(event.reasoning_gate_mode); },
+      };
+      const request = (sessionId: string) => ({
+        hook_event_name: 'UserPromptSubmit',
+        prompt: 'マイクロサービス分割仮説を検証して',
+        session_id: sessionId,
+        turn_id: 'turn-1',
+        cwd: root,
+      });
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      await runJudgmentHost(request('rg-v32-telemetry'), {
+        env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal-a') },
+        resolver: fixedResolver('res-telemetry-v32'),
+        reasoningGateMode: 'compact_non_exposed_v32',
+        ...observers,
+      });
+      await runJudgmentHost(request('rg-v31-telemetry'), {
+        env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal-b') },
+        resolver: fixedResolver('res-telemetry-v31'),
+        reasoningGateMode: 'compact_4block_v3',
+        ...observers,
+      });
+      expect(legacy).toEqual(['compact_4block_v3']);
+      expect(supported).toEqual(['compact_non_exposed_v32', 'compact_4block_v3']);
     });
   });
 
