@@ -4,6 +4,10 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.51.14（npm公開前）
+
+`0.51.13`（`main` / `74ec96254`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）を順に cherry-pick したパッチ候補です。会議の議事録 context の受領・MCP 部品、fetch を差し込む Honcho client、Canonical Task の追加 subpath を公開します。ほかの未公開の `develop` コミットは含みません。詳細は `docs/releases/0.51.14.md` を参照してください。
+
 ## Candidate — v0.51.13（npm公開前）
 
 `0.51.12`（`main` / `6e99b4eac`）に #1154（`cab43c808`）を取り込んだパッチ候補です。判断ランタイムで、対応する manifest を使うホストは過去の判断と本人の知識を参照する分類を選べます。詳細は `docs/releases/0.51.13.md` を参照してください。

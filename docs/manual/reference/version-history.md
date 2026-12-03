@@ -2,6 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.14 candidate — npm公開前
+
+- `0.51.13`（`main` / `74ec96254`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）を順に cherry-pick したパッチ候補。
+- 議事録 context の受領・MCP 部品、Honcho client、Canonical Task の追加 subpath を公開します。詳細は `docs/releases/0.51.14.md` を参照してください。
+
 ## 0.51.13 candidate — npm公開前
 
 - `0.51.12`（`main` / `6e99b4eac`）に #1154（`cab43c808`）を取り込んだパッチ候補。
