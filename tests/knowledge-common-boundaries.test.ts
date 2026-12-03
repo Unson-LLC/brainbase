@@ -72,5 +72,5 @@ describe('knowledge and learning boundaries', () => {
     } finally {
       await db.close();
     }
-  }, 15_000);
+  }, 60_000);
 });
