@@ -1,4 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { processJudgmentHook, runJudgmentHost } from '../src/judgment-host.js';
 import {
   remoteJudgmentHookHostFlags,
   handleRemoteJudgmentHookRequest,
@@ -29,6 +34,71 @@ function request(overrides: Record<string, unknown> = {}) {
 }
 
 describe('remote judgment Hook HTTP boundary', () => {
+  it('accepts native Resolver failures while recording an unsuccessful audit exactly once', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'remote-resolver-failure-'));
+    const options = { env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: root } };
+    const turn = { session_id: 'resolver-session', turn_id: 'resolver-turn' };
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    try {
+      await runJudgmentHost({ ...turn, prompt: 'Search Brainbase', cwd: root }, options);
+      const send = () => handleRemoteJudgmentHookRequest(request({
+        body: Buffer.from(JSON.stringify({
+          ...turn,
+          hook_event_name: 'PostToolUseFailure',
+          tool_name: 'mcp__brainbase__brainbase_resolve_turn',
+          tool_use_id: 'failed-resolver',
+          tool_input: { turn_input_path: '/private/turn-input.json' },
+          error: { message: 'private connection details' },
+        })),
+        dispatch: async (payload: Parameters<typeof processJudgmentHook>[0]) => ({
+          output: await processJudgmentHook(payload, options),
+        }),
+      }));
+      const accepted = await send();
+      expect(accepted).toMatchObject({
+        status: 200,
+        body: { accepted: true, output: { systemMessage: expect.stringContaining('brainbase_resolve_turn → 失敗') } },
+      });
+      expect(await send()).toEqual(accepted);
+      const eventDirectory = join(root, hash(turn.session_id), `${hash(turn.turn_id)}.events`);
+      const events = await readdir(eventDirectory);
+      expect(events).toHaveLength(1);
+      const event = await readFile(join(eventDirectory, events[0]), 'utf8');
+      expect(JSON.parse(event)).toMatchObject({ success: false, satisfies: [], tool_input: null });
+      expect(event).not.toContain('private connection details');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('dispatches remote toolName through the Host and returns its journal audit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'remote-judgment-hook-'));
+    const options = { env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal') } };
+    const turn = { session_id: 'test-session', turn_id: 'test-turn' };
+    try {
+      await runJudgmentHost({ ...turn, prompt: 'Search Brainbase', cwd: root }, options);
+      const result = await handleRemoteJudgmentHookRequest(request({
+        body: Buffer.from(JSON.stringify({
+          ...turn,
+          hook_event_name: 'PostToolUse',
+          toolName: 'mcp__brainbase__search',
+          tool_use_id: 'remote-search',
+          tool_input: { query: 'remote tool name' },
+          tool_response: { content: [{ type: 'text', text: 'Search result' }] },
+        })),
+        dispatch: async (payload: Parameters<typeof processJudgmentHook>[0]) => ({
+          output: await processJudgmentHook(payload, options),
+        }),
+      }));
+      expect(result).toMatchObject({
+        status: 200,
+        body: { accepted: true, output: { systemMessage: expect.stringMatching(/^📚 Brainbase検索:/u) } },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   for (const overrides of [{ method: 'GET' }, { url: '/other' }]) {
     it(`leaves unrelated requests unhandled: ${JSON.stringify(overrides)}`, async () => {
       expect(await handleRemoteJudgmentHookRequest(request({
