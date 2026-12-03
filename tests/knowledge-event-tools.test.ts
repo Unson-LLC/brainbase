@@ -89,7 +89,7 @@ function buildEvent(summary = 'A computed verification showed that exact Git-sta
       sensitivity: 'internal',
     },
     source_pointer: {
-      uri: `vibepro://Unson-LLC/vibepro/${STORY_ID}?sha=${HEAD_SHA}`,
+      uri: `vibepro://example-org/vibepro/${STORY_ID}?sha=${HEAD_SHA}`,
     },
     body_hash: bodyHash,
     parent_episode_id: PARENT_EPISODE_ID,
@@ -386,13 +386,13 @@ describe('host knowledge event relay (ADR-006)', () => {
 
   it('adds the organization of a service token, and refuses one without it', async () => {
     const upstream = recordingFetch();
-    const token = serviceToken({ organizationId: 'unson' });
+    const token = serviceToken({ organizationId: 'example-org' });
     await handleHostKnowledgeRelayRequest(relayRequest(), {
       apiUrl: RELAY_API_URL,
       getToken: async () => token,
       fetch: upstream.fetch,
     });
-    assert.equal((upstream.calls[0].init.headers as Record<string, string>)['x-brainbase-organization-id'], 'unson');
+    assert.equal((upstream.calls[0].init.headers as Record<string, string>)['x-brainbase-organization-id'], 'example-org');
 
     const withoutOrganization = await handleHostKnowledgeRelayRequest(relayRequest(), {
       apiUrl: RELAY_API_URL,
