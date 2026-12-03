@@ -128,6 +128,15 @@ export interface HonchoSessionContextOptions {
   tokens?: number;
 }
 
+/** Honcho v3 dream types. v3.0.0 accepts only `omni`; later servers add `card_refresh`. */
+export type HonchoDreamType = 'omni' | 'card_refresh';
+
+export interface HonchoScheduleDreamOptions {
+  dreamType?: HonchoDreamType;
+  /** Observed peer; Honcho defaults it to the observer when omitted. */
+  observed?: string;
+}
+
 export class HonchoApiError extends Error {
   readonly code = 'honcho_api_error';
 
@@ -182,7 +191,7 @@ export class HonchoClient {
     const peerName = requiredText(name, 'peer');
     const cached = this.peerCache.get(peerName);
     if (cached) return cached;
-    const peer = await this.request<HonchoRecord>('POST', `${await this.workspacePath()}/peers`, { name: peerName });
+    const peer = await this.request<HonchoRecord>('POST', `${await this.workspacePath()}/peers`, { id: peerName });
     this.peerCache.set(peerName, peer);
     return peer;
   }
@@ -201,7 +210,7 @@ export class HonchoClient {
   }
 
   async addMessages(sessionId: string, messages: HonchoMessageInput[]): Promise<unknown> {
-    const normalized = normalizeHonchoMessages(messages);
+    const normalized = normalizeHonchoMessages(messages).map(({ peer, content }) => ({ peer_id: peer, content }));
     return this.request('POST', `${await this.sessionPath(sessionId)}/messages`, { messages: normalized });
   }
 
@@ -219,12 +228,12 @@ export class HonchoClient {
   }
 
   async getMessages(sessionId: string, limit = 50): Promise<HonchoRecord[]> {
-    return listItems(await this.request('POST', `${await this.sessionPath(sessionId)}/messages/list`, { size: limit }));
+    return listItems(await this.request('POST', `${await this.sessionPath(sessionId)}/messages/list`, undefined, { size: limit }));
   }
 
   async getSessionContext(sessionId: string, options: HonchoSessionContextOptions = {}): Promise<unknown> {
     const { summary = true, tokens = 10000 } = options;
-    return this.request('POST', `${await this.sessionPath(sessionId)}/context`, { summary, tokens });
+    return this.request('GET', `${await this.sessionPath(sessionId)}/context`, undefined, { summary, tokens });
   }
 
   async search(query: string): Promise<unknown> {
@@ -232,13 +241,20 @@ export class HonchoClient {
     return this.request('POST', `${await this.workspacePath()}/search`, { query: text });
   }
 
-  async scheduleDream(observerPeer: string, sessionId: string): Promise<unknown> {
-    const body = { observer: requiredText(observerPeer, 'observer'), session: requiredText(sessionId, 'session') };
+  async scheduleDream(observerPeer: string, sessionId: string, options: HonchoScheduleDreamOptions = {}): Promise<unknown> {
+    const { dreamType = 'omni', observed } = options;
+    if (dreamType !== 'omni' && dreamType !== 'card_refresh') throw new HonchoContractError('dreamType');
+    const body: HonchoRecord = {
+      observer: requiredText(observerPeer, 'observer'),
+      session_id: requiredText(sessionId, 'session'),
+      dream_type: dreamType
+    };
+    if (observed !== undefined) body.observed = requiredText(observed, 'observed');
     return this.request('POST', `${await this.workspacePath()}/schedule_dream`, body);
   }
 
   async queueStatus(observerPeer: string, sessionId: string): Promise<unknown> {
-    const query = { observer: requiredText(observerPeer, 'observer'), session: requiredText(sessionId, 'session') };
+    const query = { observer_id: requiredText(observerPeer, 'observer'), session_id: requiredText(sessionId, 'session') };
     return this.request('GET', `${await this.workspacePath()}/queue/status`, undefined, query);
   }
 

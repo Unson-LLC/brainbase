@@ -34,8 +34,9 @@ function fakeHoncho(): { fetch: HonchoFetch; calls: Call[] } {
     const { pathname } = new URL(url);
     if (pathname === '/v3/workspaces') return json(200, { id: body.id });
     if (pathname === '/v3/workspaces/team-space/peers') {
-      const peer = peers.get(body.name) ?? { id: body.name, created: peers.size + 1 };
-      peers.set(body.name, peer);
+      if (typeof body.id !== 'string' || 'name' in body) return json(422, { detail: 'peer id required' });
+      const peer = peers.get(body.id) ?? { id: body.id, created: peers.size + 1 };
+      peers.set(body.id, peer);
       return json(200, peer);
     }
     if (pathname === '/v3/workspaces/team-space/peers/list') return json(200, { items: [...peers.values()] });
@@ -49,11 +50,26 @@ function fakeHoncho(): { fetch: HonchoFetch; calls: Call[] } {
     if (messagePath) {
       const sessionId = decodeURIComponent(messagePath[1]);
       if (!messagePath[2]) {
+        if (body.messages.some((m: Record<string, unknown>) => typeof m.peer_id !== 'string' || 'peer' in m)) {
+          return json(422, { detail: 'peer_id required' });
+        }
         const added = body.messages.map((message: Record<string, unknown>) => ({ ...message, session_id: sessionId }));
         messages.push(...added);
         return json(200, added);
       }
-      return json(200, { items: messages.filter((m) => m.session_id === sessionId).slice(0, body.size) });
+      if (body !== undefined) return json(422, { detail: 'size belongs in the query' });
+      const size = Number(new URL(url).searchParams.get('size') ?? 50);
+      return json(200, { items: messages.filter((m) => m.session_id === sessionId).slice(0, size) });
+    }
+    const contextPath = pathname.match(/^\/v3\/workspaces\/team-space\/sessions\/([^/]+)\/context$/u);
+    if (contextPath) {
+      if (init.method !== 'GET' || body !== undefined) return json(405, { detail: 'method not allowed' });
+      const params = Object.fromEntries(new URL(url).searchParams);
+      return json(200, { session: decodeURIComponent(contextPath[1]), params });
+    }
+    if (pathname === '/v3/workspaces/team-space/schedule_dream') {
+      if (typeof body.observer !== 'string' || !body.dream_type || 'session' in body) return json(422, { detail: 'invalid dream' });
+      return json(200, body);
     }
     if (pathname === '/v3/workspaces/team-space/search') {
       return json(200, messages.filter((m) => String(m.content).includes(body.query)));
@@ -79,11 +95,14 @@ describe('HonchoClient over an injected fetch', () => {
 
     await client.saveConversationTurn('chat/1', 'owner', 'assistant', 'ship the release', 'release notes drafted');
     expect(await client.getMessages('chat/1', 10)).toEqual([
-      { peer: 'owner', content: 'ship the release', session_id: 'chat/1' },
-      { peer: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+      { peer_id: 'owner', content: 'ship the release', session_id: 'chat/1' },
+      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+    ]);
+    expect(await client.getMessages('chat/1', 1)).toEqual([
+      { peer_id: 'owner', content: 'ship the release', session_id: 'chat/1' }
     ]);
     expect(await client.search('release notes')).toEqual([
-      { peer: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
     ]);
 
     expect(calls.map((call) => `${call.init.method} ${new URL(call.url).pathname}`)).toEqual([
@@ -95,8 +114,18 @@ describe('HonchoClient over an injected fetch', () => {
       'POST /v3/workspaces/team-space/sessions/list',
       'POST /v3/workspaces/team-space/sessions/chat%2F1/messages',
       'POST /v3/workspaces/team-space/sessions/chat%2F1/messages/list',
+      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages/list',
       'POST /v3/workspaces/team-space/search'
     ]);
+    expect(calls[1].body).toEqual({ id: 'owner' });
+    expect(calls[6].body).toEqual({
+      messages: [
+        { peer_id: 'owner', content: 'ship the release' },
+        { peer_id: 'assistant', content: 'release notes drafted' }
+      ]
+    });
+    expect(calls[7].url).toBe('http://honcho.test:8000/v3/workspaces/team-space/sessions/chat%2F1/messages/list?size=10');
+    expect(calls[7].init.body).toBeUndefined();
     for (const call of calls) {
       expect(call.url.startsWith('http://honcho.test:8000/v3/')).toBe(true);
       expect(call.init.headers).toEqual({ 'Content-Type': 'application/json' });
@@ -131,7 +160,37 @@ describe('HonchoClient over an injected fetch', () => {
     expect(failure).toMatchObject({ status: 404, body: JSON.stringify({ detail: 'not found' }) });
     const last = calls.at(-1)!;
     expect(last.init).toEqual({ method: 'GET', headers: { 'Content-Type': 'application/json' } });
-    expect(last.url).toBe('http://honcho.test/v3/workspaces/team-space/queue/status?observer=owner&session=chat-1');
+    expect(last.url).toBe('http://honcho.test/v3/workspaces/team-space/queue/status?observer_id=owner&session_id=chat-1');
+  });
+
+  it('reads session context with GET query parameters and no body', async () => {
+    const { fetch, calls } = fakeHoncho();
+    const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+    expect(await client.getSessionContext('chat-1')).toEqual({ session: 'chat-1', params: { summary: 'true', tokens: '10000' } });
+    expect(await client.getSessionContext('chat-1', { summary: false, tokens: 500 })).toEqual({
+      session: 'chat-1',
+      params: { summary: 'false', tokens: '500' }
+    });
+    const last = calls.at(-1)!;
+    expect(last.init).toEqual({ method: 'GET', headers: { 'Content-Type': 'application/json' } });
+    expect(last.url).toBe('http://honcho.test/v3/workspaces/team-space/sessions/chat-1/context?summary=false&tokens=500');
+  });
+
+  it('schedules a dream with the required dream_type and session_id', async () => {
+    const { fetch, calls } = fakeHoncho();
+    const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+    expect(await client.scheduleDream('owner', 'chat-1')).toEqual({ observer: 'owner', session_id: 'chat-1', dream_type: 'omni' });
+    expect(await client.scheduleDream('owner', 'chat-1', { dreamType: 'card_refresh', observed: 'assistant' })).toEqual({
+      observer: 'owner',
+      session_id: 'chat-1',
+      dream_type: 'card_refresh',
+      observed: 'assistant'
+    });
+    expect(calls.at(-1)!.init.method).toBe('POST');
+    const before = calls.length;
+    await expect(client.scheduleDream('owner', 'chat-1', { dreamType: 'nap' as never })).rejects.toThrow(HonchoContractError);
+    await expect(client.scheduleDream('owner', 'chat-1', { observed: ' ' })).rejects.toThrow(HonchoContractError);
+    expect(calls.length).toBe(before);
   });
 
   it('rejects missing fetch, invalid identifiers, and empty messages before any request', async () => {
