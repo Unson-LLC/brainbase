@@ -64,11 +64,11 @@ import { renderGuidedFirstRun, type GuidedTarget } from './guided-onboarding.js'
 import {
   blockedJudgmentOutput,
   processJudgmentHook,
-  resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
   type JudgmentAutonomyMode,
   type JudgmentHookPayload,
-  type ReasoningGateHostConfig,
-  type ReasoningGateMode
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode
 } from './judgment-host.js';
 import {
   resolveAutonomyConfig,
@@ -281,7 +281,7 @@ function judgmentAutonomyOptions(parsed: ParsedArgs): {
   };
 }
 
-function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConfig {
+function judgmentReasoningGateOptions(parsed: ParsedArgs): SupportedReasoningGateHostConfig {
   const rawMode = first(parsed, 'reasoning-gate-mode')?.trim();
   const rawProjects = parsed.values.get('reasoning-gate-projects')
     ?? parsed.values.get('reasoning-gate-project');
@@ -289,7 +289,7 @@ function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConf
     ? [...new Set(rawProjects.flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean))]
     : undefined;
   const resolvedMode = rawMode !== undefined
-    ? resolveReasoningGateMode({ reasoningGateMode: rawMode as ReasoningGateMode }, {})
+    ? resolveSupportedReasoningGateMode({ reasoningGateMode: rawMode as SupportedReasoningGateMode }, {})
     : undefined;
   return {
     ...(resolvedMode !== undefined ? { reasoningGateMode: resolvedMode } : {}),
@@ -2488,12 +2488,12 @@ function usage(): string {
   brainbase memory:register --id id [--id id...] [--dir path] [--write] [--format text|json]
   brainbase ontology:migrate [--dir path] [--write --expected-input-digest digest]
   brainbase world-model:revalidation-queue --catalog path [--top n] [--json]
-  brainbase judgment:install --target codex [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm] [--reasoning-gate-projects code,code] [--dry-run] [--output path]
+  brainbase judgment:install --target codex [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code] [--dry-run] [--output path]
   brainbase judgment:install --target claude-code --origin url [--server url] [--project code] [--repositories name,name] [--settings path] [--config path] [--dry-run] [--remove]
   brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
   brainbase judgment:antigravity-hook [--config path] [--registration id]
-  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm] [--reasoning-gate-projects code,code]
+  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
   brainbase login:status [--credentials path]
   brainbase logout [--credentials path]

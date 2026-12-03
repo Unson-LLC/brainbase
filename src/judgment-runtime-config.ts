@@ -1,9 +1,9 @@
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import {
-  resolveReasoningGateMode,
-  type ReasoningGateHostConfig,
-  type ReasoningGateMode
+  resolveSupportedReasoningGateMode,
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode
 } from './judgment-reasoning-gate-prompt.js';
 
 export type JudgmentRuntimeEnvironment = Readonly<Record<string, string | undefined>>;
@@ -46,7 +46,7 @@ export interface ResolveJudgmentJournalRootOptions {
   readonly dataDir?: string;
 }
 
-export interface JudgmentRuntimeConfigOptions extends ReasoningGateHostConfig {
+export interface JudgmentRuntimeConfigOptions extends SupportedReasoningGateHostConfig {
   readonly runtimeConfig?: JudgmentRuntimeConfig;
   readonly journalRoot?: string;
   readonly dataDir?: string;
@@ -70,7 +70,7 @@ export interface JudgmentRuntimeConfig {
   readonly expectedHostBinding: JudgmentHostBinding;
   readonly autonomyMode: JudgmentAutonomyMode;
   readonly autonomyCanaryProjects: readonly string[];
-  readonly reasoningGateMode: ReasoningGateMode;
+  readonly reasoningGateMode: SupportedReasoningGateMode;
   readonly reasoningGateTelemetry?: string;
   readonly reasoningGateCanaryProjects: readonly string[];
 }
@@ -273,10 +273,10 @@ export function resolveJudgmentRuntimeConfig(
     effectiveEnv
   );
 
-  // Delegate mode validation and legacy alias normalization to `resolveReasoningGateMode` (SSOT).
+  // Delegate mode validation and legacy alias normalization to `resolveSupportedReasoningGateMode` (SSOT).
   // Passing `reasoningGateCanaryProjects: []` validates and normalizes the configured mode
   // without project-level filtering; project filtering happens in `resolveEffectiveReasoningGateMode`.
-  const reasoningGateMode = resolveReasoningGateMode(
+  const reasoningGateMode = resolveSupportedReasoningGateMode(
     {
       reasoningGateMode: options.reasoningGateMode !== undefined
         ? options.reasoningGateMode
@@ -333,8 +333,8 @@ export function resolveJudgmentRuntimeConfig(
 export function resolveEffectiveReasoningGateMode(
   config: Pick<JudgmentRuntimeConfig, 'reasoningGateMode' | 'reasoningGateCanaryProjects'>,
   projectCode?: string
-): ReasoningGateMode {
-  return resolveReasoningGateMode(
+): SupportedReasoningGateMode {
+  return resolveSupportedReasoningGateMode(
     {
       reasoningGateMode: config.reasoningGateMode,
       reasoningGateCanaryProjects: config.reasoningGateCanaryProjects

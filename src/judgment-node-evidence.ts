@@ -394,3 +394,171 @@ export function evaluateJudgmentNodeEvidence(
   }
   return { required: true, ready: true, status: 'ready', next_node: null, next_action: null, results: latestResults };
 }
+
+/*
+ * RFC-004 plan A stage 1: how widely a supporting Host requires the node chain.
+ *
+ * `BRAINBASE_JUDGMENT_NODE_EVIDENCE` is read after trimming and lower-casing.
+ *   enabled     every turn (default; unset, empty and unknown values too)
+ *   scoped      only turns judgmentNodeEvidenceHighRiskCategory() matches
+ *   off         no turn
+ *   unsupported the Host cannot record node results (host_unsupported)
+ *
+ * These helpers are pure: they only read the given env-like object and route
+ * receipt.  They never change PreToolUse gates, permission/tenant boundaries
+ * or state/value-proof/outcome recording; a Host only uses them to decide
+ * whether to ask for node records.  evaluateJudgmentNodeEvidence() and its
+ * result type are unchanged; the exempt result is a separate type returned
+ * only by evaluateJudgmentNodeEvidenceForMode().
+ */
+
+export const JUDGMENT_NODE_EVIDENCE_MODE_ENV = 'BRAINBASE_JUDGMENT_NODE_EVIDENCE' as const;
+export const JUDGMENT_NODE_EVIDENCE_DEFAULT_MODE = 'enabled' as const;
+export const JUDGMENT_NODE_EVIDENCE_MODES = Object.freeze(['enabled', 'scoped', 'off', 'unsupported'] as const);
+
+export type JudgmentNodeEvidenceMode = typeof JUDGMENT_NODE_EVIDENCE_MODES[number];
+/** Modes that exempt a turn on a supporting Host. */
+export type JudgmentNodeEvidenceExemptMode = Extract<JudgmentNodeEvidenceMode, 'scoped' | 'off'>;
+export type JudgmentNodeEvidenceHighRiskCategory =
+  | 'critical_or_external'
+  | 'design_or_frame_adoption'
+  | 'schema_or_authority_change';
+
+export interface JudgmentNodeEvidenceModeExemptEvaluation {
+  required: false;
+  ready: true;
+  status: 'mode_exempt';
+  next_node: null;
+  next_action: null;
+  results: [];
+  node_evidence_mode: JudgmentNodeEvidenceExemptMode;
+  exempt_node_ids: string[];
+}
+
+export type JudgmentNodeEvidenceModeEvaluation =
+  | JudgmentNodeEvidenceEvaluation
+  | JudgmentNodeEvidenceModeExemptEvaluation;
+
+const MODE_SET = new Set<string>(JUDGMENT_NODE_EVIDENCE_MODES);
+const MUTATING_ACTION_KINDS = new Set(['write', 'external']);
+
+/** Normalize a raw mode value; unset, empty and unknown values are `enabled`. */
+export function normalizeJudgmentNodeEvidenceMode(value: unknown): JudgmentNodeEvidenceMode {
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return MODE_SET.has(text) ? text as JudgmentNodeEvidenceMode : JUDGMENT_NODE_EVIDENCE_DEFAULT_MODE;
+}
+
+/** Resolve the mode from an env-like object (for example `process.env`). */
+export function resolveJudgmentNodeEvidenceMode(env: unknown): JudgmentNodeEvidenceMode {
+  return normalizeJudgmentNodeEvidenceMode(isRecord(env) ? env[JUDGMENT_NODE_EVIDENCE_MODE_ENV] : undefined);
+}
+
+/** Whether the Host can record node results at all (only `unsupported` is false). */
+export function judgmentNodeEvidenceHostSupported(mode: JudgmentNodeEvidenceMode): boolean {
+  return mode !== 'unsupported';
+}
+
+function stringList(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/**
+ * Return the high-risk category of a turn from its route receipt alone, or
+ * null for an ordinary answer/investigate/implement turn.  Categories are
+ * checked in this order; the first match wins.
+ *   critical_or_external: risk=critical, an external action at high/critical
+ *     risk, or autonomy_reason_code=risk_or_external
+ *   design_or_frame_adoption: a write/external turn with intent=design, the
+ *     personal_judgment domain or the personal-judgment.v1 DAG
+ *   schema_or_authority_change: a write/external turn with the
+ *     authority_boundary signal, the authority.v1 DAG or intent=operate
+ */
+export function judgmentNodeEvidenceHighRiskCategory(receipt: unknown): JudgmentNodeEvidenceHighRiskCategory | null {
+  const record = isRecord(receipt) ? receipt : {};
+  const classification = isRecord(record.classification) ? record.classification : {};
+  const risk = classification.risk;
+  const actionKind = classification.action_kind;
+  const domains = stringList(classification.domains);
+  const signals = stringList(classification.signals);
+  const dagIds = stringList(record.selected_dag_ids);
+  if (
+    risk === 'critical'
+    || (actionKind === 'external' && (risk === 'high' || risk === 'critical'))
+    || record.autonomy_reason_code === 'risk_or_external'
+  ) return 'critical_or_external';
+  if (typeof actionKind !== 'string' || !MUTATING_ACTION_KINDS.has(actionKind)) return null;
+  if (
+    classification.intent === 'design'
+    || domains.includes('personal_judgment')
+    || dagIds.includes('personal-judgment.v1')
+  ) return 'design_or_frame_adoption';
+  if (
+    signals.includes('authority_boundary')
+    || dagIds.includes('authority.v1')
+    || classification.intent === 'operate'
+  ) return 'schema_or_authority_change';
+  return null;
+}
+
+/**
+ * Whether this turn must carry the node chain under the mode.  `unsupported`
+ * returns false here; callers that must tell it apart from an exemption use
+ * judgmentNodeEvidenceExemptMode() or judgmentNodeEvidenceHostSupported().
+ */
+export function judgmentNodeEvidenceRequiredForTurn(mode: JudgmentNodeEvidenceMode, receipt: unknown): boolean {
+  if (mode === 'enabled') return true;
+  if (mode === 'scoped') return judgmentNodeEvidenceHighRiskCategory(receipt) !== null;
+  return false;
+}
+
+/**
+ * The exempting mode for a turn on a supporting Host, or null when the turn
+ * is not exempt (required, or the Host is `unsupported`).
+ */
+export function judgmentNodeEvidenceExemptMode(
+  mode: JudgmentNodeEvidenceMode,
+  receipt: unknown
+): JudgmentNodeEvidenceExemptMode | null {
+  if (!judgmentNodeEvidenceHostSupported(mode) || judgmentNodeEvidenceRequiredForTurn(mode, receipt)) return null;
+  return mode as JudgmentNodeEvidenceExemptMode;
+}
+
+/**
+ * Whether PostToolUse keeps telling the model how to cite reference ids for
+ * node records.  PostToolUse does not read the receipt, so `scoped` keeps the
+ * guidance; only `off` and `unsupported` drop it.
+ */
+export function judgmentNodeEvidenceReferenceGuidanceEnabled(mode: JudgmentNodeEvidenceMode): boolean {
+  return judgmentNodeEvidenceHostSupported(mode) && mode !== 'off';
+}
+
+/**
+ * Evaluate the chain under a mode.  A receipt without opted-in nodes stays
+ * not_required, an exempt turn returns mode_exempt naming the exempted
+ * nodes, and every other case is exactly evaluateJudgmentNodeEvidence() with
+ * hostSupported derived from the mode.
+ */
+export function evaluateJudgmentNodeEvidenceForMode(
+  events: unknown,
+  receipt: unknown,
+  { mode = JUDGMENT_NODE_EVIDENCE_DEFAULT_MODE }: { mode?: JudgmentNodeEvidenceMode } = {}
+): JudgmentNodeEvidenceModeEvaluation {
+  const normalizedMode = normalizeJudgmentNodeEvidenceMode(mode);
+  const nodes = contractNodes(receipt);
+  const exemptMode = judgmentNodeEvidenceExemptMode(normalizedMode, receipt);
+  if (nodes.length > 0 && exemptMode !== null) {
+    return {
+      required: false,
+      ready: true,
+      status: 'mode_exempt',
+      next_node: null,
+      next_action: null,
+      results: [],
+      node_evidence_mode: exemptMode,
+      exempt_node_ids: nodes.map((node) => node.id)
+    };
+  }
+  return evaluateJudgmentNodeEvidence(events, receipt, {
+    hostSupported: judgmentNodeEvidenceHostSupported(normalizedMode)
+  });
+}

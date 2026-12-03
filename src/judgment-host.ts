@@ -33,11 +33,19 @@ import {
   AUDIT_LINE_STRIP_PREFIX,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V2,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V3,
+  COMPACT_NON_EXPOSED_GATE_PROMPT_V32,
+  COMPACT_NON_EXPOSED_V32_MODE,
   REASONING_GATE_MODES,
+  SUPPORTED_REASONING_GATE_MODES,
+  isReasoningGateMode,
+  reasoningGatePrompt,
   resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
   shouldApplyReasoningGate,
   type ReasoningGateHostConfig,
-  type ReasoningGateMode
+  type ReasoningGateMode,
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode
 } from './judgment-reasoning-gate-prompt.js';
 import {
   DEFAULT_SESSION_WORLD_MODEL_UPDATE_TIMEOUT_MS,
@@ -108,8 +116,11 @@ export {
   AUDIT_LINE_STRIP_PREFIX,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V2,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V3,
+  COMPACT_NON_EXPOSED_GATE_PROMPT_V32,
+  COMPACT_NON_EXPOSED_V32_MODE,
   DEFAULT_SESSION_WORLD_MODEL_UPDATE_TIMEOUT_MS,
   REASONING_GATE_MODES,
+  SUPPORTED_REASONING_GATE_MODES,
   SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2,
   SESSION_WORLD_MODEL_FILENAME,
   SESSION_WORLD_MODEL_LOCK_FILENAME,
@@ -117,7 +128,9 @@ export {
   parseSessionMiniWorldModelV2,
   readSessionMiniWorldModelV2,
   renderSessionMiniWorldModelPinV2,
+  isReasoningGateMode,
   resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
   sessionWorldModelPaths,
   shouldApplyReasoningGate,
   toLearningCandidateEvidenceDraftFromSessionWMV2,
@@ -125,6 +138,8 @@ export {
   writeSessionMiniWorldModelV2,
   type ReasoningGateHostConfig,
   type ReasoningGateMode,
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode,
   type SessionMiniWorldModelV2,
   type SessionWMLearningEvidenceDraftResultV2,
   type SessionWMLearningEvidenceDraftV2,
@@ -252,6 +267,14 @@ export interface ReasoningGateTelemetryEvent {
   readonly session_wm_injected: boolean;
 }
 
+/**
+ * Additive telemetry shape whose `reasoning_gate_mode` may also be the opt-in
+ * v3.2 gate. `ReasoningGateTelemetryEvent` keeps the published v3.x union.
+ */
+export interface SupportedReasoningGateTelemetryEvent extends Omit<ReasoningGateTelemetryEvent, 'reasoning_gate_mode'> {
+  readonly reasoning_gate_mode: SupportedReasoningGateMode;
+}
+
 export interface JudgmentHostOptions {
   env?: Environment;
   /** Pre-resolved immutable runtime config; when provided, lower-level code never falls back to `process.env`. */
@@ -277,6 +300,17 @@ export interface JudgmentHostOptions {
   trustedConversationMessages?: ConversationMessage[];
   /** Optional adapter-owned queue. The default Host lifecycle remains unchanged. */
   knowledgeEventSink?: JudgmentKnowledgeEventSink;
+}
+
+/**
+ * Additive Host options that may select the opt-in v3.2 non-exposed gate.
+ * Every `JudgmentHostOptions` value is assignable to this type. The legacy
+ * `onReasoningGateTelemetry` observer only receives v3.x modes; use
+ * `onSupportedReasoningGateTelemetry` to observe every supported mode.
+ */
+export interface SupportedJudgmentHostOptions extends Omit<JudgmentHostOptions, 'reasoningGateMode'> {
+  reasoningGateMode?: SupportedReasoningGateMode | 'compact_4block_v2';
+  onSupportedReasoningGateTelemetry?: (event: SupportedReasoningGateTelemetryEvent) => void;
 }
 
 interface LocalResolverOptions {
@@ -1512,11 +1546,15 @@ function invokeFailOpenObserver<T>(observer: ((event: T) => void) | undefined, e
 }
 
 function emitReasoningGateTelemetry(
-  options: JudgmentHostOptions,
+  options: SupportedJudgmentHostOptions,
   runtimeConfig: JudgmentRuntimeConfig,
-  telemetry: ReasoningGateTelemetryEvent
+  telemetry: SupportedReasoningGateTelemetryEvent
 ): void {
-  invokeFailOpenObserver(options.onReasoningGateTelemetry, telemetry);
+  const legacyMode = telemetry.reasoning_gate_mode;
+  if (isReasoningGateMode(legacyMode)) {
+    invokeFailOpenObserver(options.onReasoningGateTelemetry, { ...telemetry, reasoning_gate_mode: legacyMode });
+  }
+  invokeFailOpenObserver(options.onSupportedReasoningGateTelemetry, telemetry);
   const stderrMode = runtimeConfig.reasoningGateTelemetry;
   const shouldWriteStderr = stderrMode === 'stderr'
     || (telemetry.reasoning_gate_mode !== 'off' && stderrMode !== 'off');
@@ -1534,7 +1572,7 @@ function successOutput(
   receipt: JudgmentReceipt,
   ownerAudit: JudgmentOwnerAudit = buildOwnerAudit(request, receipt),
   runtimeConfig: JudgmentRuntimeConfig,
-  options: JudgmentHostOptions,
+  options: SupportedJudgmentHostOptions,
   replay = false
 ): JudgmentHookOutput {
   const ownerReferenceLine = ownerAudit.display_line;
@@ -1590,7 +1628,7 @@ function successOutput(
       : `If no portable Brainbase MCP call occurs, put this exact line immediately after the judgment line:\n${ZERO_CALL_DISPLAY_LINE}`,
     `Execution plan: ${JSON.stringify(executionPlan)}`,
     `audit_contract: ${JSON.stringify(auditContract)}`,
-    ...(applyReasoningGate ? ['', COMPACT_FOUR_BLOCK_GATE_PROMPT_V3] : []),
+    ...(applyReasoningGate ? ['', reasoningGatePrompt(reasoningGateMode)] : []),
     ...(sessionWmPin ? ['', sessionWmPin] : [])
   ].join('\n');
   return {
@@ -1601,7 +1639,7 @@ function successOutput(
   };
 }
 
-export async function runJudgmentHost(payload: JudgmentHookPayload, options: JudgmentHostOptions = {}): Promise<JudgmentHookOutput> {
+export async function runJudgmentHost(payload: JudgmentHookPayload, options: SupportedJudgmentHostOptions = {}): Promise<JudgmentHookOutput> {
   // Resolve and validate all runtime configuration once before acquiring locks or invoking a resolver.
   const runtimeConfig = resolveJudgmentRuntimeConfig(options, options.env ?? process.env);
   const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
@@ -1950,7 +1988,7 @@ async function autonomyStopSnapshot(
 }
 
 async function evaluateTaskProgressStop(
-  payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeConfig, options: JudgmentHostOptions
+  payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeConfig, options: SupportedJudgmentHostOptions
 ): Promise<JudgmentStopBlock | null> {
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
@@ -2043,7 +2081,7 @@ async function evaluateTaskProgressStop(
 async function evaluateAutonomyStop(
   payload: JudgmentHookPayload,
   runtimeConfig: JudgmentRuntimeConfig,
-  options: JudgmentHostOptions
+  options: SupportedJudgmentHostOptions
 ): Promise<JudgmentStopBlock | null> {
   if (runtimeConfig.autonomyMode === 'off') return null;
   const snapshot = await autonomyStopSnapshot(payload, runtimeConfig);
@@ -2107,7 +2145,7 @@ interface SessionWorldModelFinalizeCandidate {
 
 async function enqueueSessionWorldModelUpdateFailOpen(input: {
   runtimeConfig: JudgmentRuntimeConfig;
-  options: JudgmentHostOptions;
+  options: SupportedJudgmentHostOptions;
   sessionRef: string;
   turnId: string;
   candidate: SessionWorldModelFinalizeCandidate;
@@ -2155,7 +2193,7 @@ async function enqueueSessionWorldModelUpdateFailOpen(input: {
 async function finalizeEpisode(
   payload: JudgmentHookPayload,
   runtimeConfig: JudgmentRuntimeConfig,
-  options: JudgmentHostOptions
+  options: SupportedJudgmentHostOptions
 ): Promise<JudgmentFinalReceipt | JudgmentStopBlock> {
   const knowledgeEventSink = options.knowledgeEventSink;
   const { sessionRef, turnId } = hookIdentity(payload);
@@ -2345,7 +2383,7 @@ async function enqueueFinalizedKnowledgeEvent(
 
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
-  options: JudgmentHostOptions = {}
+  options: SupportedJudgmentHostOptions = {}
 ): Promise<JudgmentHookOutput | JudgmentFinalReceipt | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   const runtimeConfig = resolveJudgmentRuntimeConfig(options, options.env ?? process.env);
