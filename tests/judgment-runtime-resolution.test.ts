@@ -344,12 +344,12 @@ describe('judgment runtime resolution core', () => {
     [['personal_knowledge', 'personal_judgment'], ['personal_judgment']],
   ])('keeps a legacy follow-up compatible after a receipt with %j', (priorDomains, expectedDomains) => {
     const raw = readInput('Explain this', ['general'], priorDomains);
-    for (const manifest of [readManifest, fixtureManifest]) {
-      const input = validateRuntimeInput(raw, manifest);
-      const plan = resolveJudgmentRuntimeCore({ input, manifest });
-      expect(plan.reconciliation.classification?.domains).toEqual(expectedDomains);
-      expect(plan.required_capabilities).toEqual([]);
-    }
+    expect(() => validateRuntimeInput(raw, fixtureManifest))
+      .toThrow('prior_receipts[0].classification.domains contains an invalid value');
+    const input = validateRuntimeInput(raw, readManifest);
+    const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
+    expect(plan.reconciliation.classification?.domains).toEqual(expectedDomains);
+    expect(plan.required_capabilities).toEqual([]);
   });
 
   it('preserves the legacy classification and capability contract on the expanded manifest', () => {
