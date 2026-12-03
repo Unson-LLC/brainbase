@@ -11,6 +11,42 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
+    "./graph-maintenance-tools": {
+      "types": "./dist/tools/graph-maintenance-tools.d.ts",
+      "import": "./dist/tools/graph-maintenance-tools.js"
+    },
+    "./mcp-graph-retrieval": {
+      "types": "./dist/tools/graph-retrieval.d.ts",
+      "import": "./dist/tools/graph-retrieval.js"
+    },
+    "./mcp-schema-compat": {
+      "types": "./dist/tools/mcp-schema-compat.d.ts",
+      "import": "./dist/tools/mcp-schema-compat.js"
+    },
+    "./mcp-tool-profile": {
+      "types": "./dist/tools/mcp-tool-profile.d.ts",
+      "import": "./dist/tools/mcp-tool-profile.js"
+    },
+    "./shareable-person-profile-tools": {
+      "types": "./dist/tools/shareable-person-profile-tools.d.ts",
+      "import": "./dist/tools/shareable-person-profile-tools.js"
+    },
+    "./task-tools": {
+      "types": "./dist/tools/task-tools.d.ts",
+      "import": "./dist/tools/task-tools.js"
+    },
+    "./tool-annotations": {
+      "types": "./dist/tools/tool-annotations.d.ts",
+      "import": "./dist/tools/tool-annotations.js"
+    },
+    "./tool-dispatcher": {
+      "types": "./dist/tools/tool-dispatcher.d.ts",
+      "import": "./dist/tools/tool-dispatcher.js"
+    },
+    "./wiki-search": {
+      "types": "./dist/tools/wiki-search.d.ts",
+      "import": "./dist/tools/wiki-search.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -326,6 +362,10 @@
     "./canonical-document-writer": {
       "types": "./dist/canonical-document-writer.d.ts",
       "import": "./dist/canonical-document-writer.js"
+    },
+    "./knowledge-bedrock-adapter": {
+      "types": "./dist/knowledge-bedrock-adapter.d.ts",
+      "import": "./dist/knowledge-bedrock-adapter.js"
     },
     "./knowledge-capture-preview": {
       "types": "./dist/knowledge-capture-preview.d.ts",
@@ -660,6 +700,7 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
