@@ -328,6 +328,7 @@ const POLICY_VISIBILITIES = new Set(['organization', 'owner']);
 const NODE_KINDS = new Set(['common', 'judgment', 'capability', 'constraint', 'fail_closed']);
 const DAG_KINDS = new Set(['domain', 'constraint', 'fail_closed']);
 const READ_DOMAINS = new Set<JudgmentRuntimeDomain>(['judgment_history', 'personal_knowledge']);
+const RECEIPT_DOMAINS = new Set([...BASE_DOMAINS, ...READ_DOMAINS]);
 const SAFETY_MATCHERS = new Set(['write', 'external', 'critical']);
 const AUTONOMY_DECISIONS = new Set(['continue', 'escalate']);
 const AUTONOMY_REASON_CODES = new Set([
@@ -653,9 +654,9 @@ function sortByOrder(values, order) {
     return [...values].sort((left, right) => (indexes.get(left) ?? Number.MAX_SAFE_INTEGER) - (indexes.get(right) ?? Number.MAX_SAFE_INTEGER));
 }
 
-function validatedClassification(value, name, manifest) {
+function validatedClassification(value, name, manifest, domainsAllowed = new Set(manifest.selectors.domain_order)) {
     exactFields(value, CLASSIFICATION_FIELDS, name);
-    const domains = uniqueEnumArray(value.domains, `${name}.domains`, new Set(manifest.selectors.domain_order));
+    const domains = uniqueEnumArray(value.domains, `${name}.domains`, domainsAllowed);
     return {
         intent: enumValue(value.intent, `${name}.intent`, INTENTS),
         domains: sortByOrder(domains, manifest.selectors.domain_order),
@@ -958,7 +959,9 @@ export function validateRuntimeInput(rawInput: unknown, manifest: JudgmentRuntim
                 request_digest: receipt.request_digest,
                 context_digest: receipt.context_digest,
                 plan_digest: receipt.plan_digest,
-                classification: validatedClassification(receipt.classification, `conversation_context.prior_receipts[${index}].classification`, manifest),
+                classification: validatedClassification(
+                    receipt.classification, `conversation_context.prior_receipts[${index}].classification`, manifest, RECEIPT_DOMAINS
+                ),
                 selected_dag_ids: stringArray(receipt.selected_dag_ids, `conversation_context.prior_receipts[${index}].selected_dag_ids`)
             };
         });
@@ -1165,7 +1168,9 @@ export function classify(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeM
     const detectedIntent = matchingIntent(request, manifest);
     const followsPrior = includesFollowUpTerm(request, matchers.follow_up);
     const prior = followsPrior ? classificationFromPriorContext(input, manifest, domainOrder) : null;
-    const inheritedDomains = detectedDomains.length === 0 && prior ? prior.classification.domains.filter((domain) => domain !== 'general') : [];
+    const inheritedDomains = detectedDomains.length === 0 && prior
+        ? prior.classification.domains.filter((domain) => domainOrder.includes(domain))
+        : [];
     const inheritedSignals = detectedSignals.length === 0 && prior ? prior.classification.signals : [];
     const domains = detectedDomains.length > 0
         ? detectedDomains
