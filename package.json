@@ -63,6 +63,30 @@
       "types": "./dist/judgment-value-proof.d.ts",
       "import": "./dist/judgment-value-proof.js"
     },
+    "./judgment-node-tools": {
+      "types": "./dist/judgment-node-tools.d.ts",
+      "import": "./dist/judgment-node-tools.js"
+    },
+    "./judgment-state-tools": {
+      "types": "./dist/judgment-state-tools.d.ts",
+      "import": "./dist/judgment-state-tools.js"
+    },
+    "./judgment-value-proof-tools": {
+      "types": "./dist/judgment-value-proof-tools.d.ts",
+      "import": "./dist/judgment-value-proof-tools.js"
+    },
+    "./judgment-resolution-tools": {
+      "types": "./dist/judgment-resolution-tools.d.ts",
+      "import": "./dist/judgment-resolution-tools.js"
+    },
+    "./judgment-host-contract": {
+      "types": "./dist/judgment-host-contract.d.ts",
+      "import": "./dist/judgment-host-contract.js"
+    },
+    "./judgment-audit-tools": {
+      "types": "./dist/judgment-audit-tools.d.ts",
+      "import": "./dist/judgment-audit-tools.js"
+    },
     "./judgment-host": {
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
