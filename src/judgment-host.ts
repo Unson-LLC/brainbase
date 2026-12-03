@@ -1845,8 +1845,11 @@ async function recordToolUse(
   const rawToolName = payload.tool_name ?? payload.toolName;
   const toolName = typeof rawToolName === 'string' ? rawToolName.trim() : '';
   if (!toolUseId || !toolName) throw new TypeError('PostToolUse requires tool_use_id and tool_name');
+  const eventName = payload.hook_event_name ?? payload.hookEventName;
+  const resolverFailure = eventName === 'PostToolUseFailure'
+    && (toolName === 'brainbase_resolve_turn' || toolName === 'mcp__brainbase__brainbase_resolve_turn');
   const portableTool = portableKnowledgeTool(toolName);
-  if (!portableTool) return null;
+  if (!portableTool && !resolverFailure) return null;
   return withTurnLock(paths.lock, async () => {
     let episode: JudgmentEpisode;
     try {
@@ -1867,8 +1870,7 @@ async function recordToolUse(
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
-    const toolInput = payload.tool_input ?? null;
-    const eventName = payload.hook_event_name ?? payload.hookEventName;
+    const toolInput = resolverFailure ? null : payload.tool_input ?? null;
     const toolResponse = eventName === 'PostToolUseFailure'
       ? { isError: true, content: [] }
       : payload.tool_response ?? null;
@@ -1890,10 +1892,12 @@ async function recordToolUse(
       tool_name: toolName,
       tool_input: toolInput,
       tool_response: toolResponse,
-      audit_kind: PORTABLE_KNOWLEDGE_TOOLS[portableTool].auditKind,
+      audit_kind: portableTool ? PORTABLE_KNOWLEDGE_TOOLS[portableTool].auditKind : 'routing' as const,
       success: responseStatus === 'success',
       satisfies: responseStatus === 'success' ? ['knowledge.resolve'] : [],
-      display_line: toolDisplayLine(portableTool, toolInput, toolResponse, responseStatus),
+      display_line: portableTool
+        ? toolDisplayLine(portableTool, toolInput, toolResponse, responseStatus)
+        : '⚠️ Brainbase呼出: brainbase_resolve_turn → 失敗',
       event_fingerprint: eventFingerprint
     };
     const event: JudgmentToolEvent = {

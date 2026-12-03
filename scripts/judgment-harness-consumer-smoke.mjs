@@ -91,6 +91,8 @@ const reasoningAudit = await import('@unson/brainbase-mcp/judgment-reasoning-aud
 
 const importSpecs = [
   ['@unson/brainbase-mcp/judgment-host', 'buildJudgmentRequest'],
+  ['@unson/brainbase-mcp/remote-judgment-hook-http', 'handleRemoteJudgmentHookRequest'],
+  ['@unson/brainbase-mcp/judgment-lifecycle-core', 'createJudgmentLifecycleCore'],
   ['@unson/brainbase-mcp/judgment-host-contract', 'runManagedJudgmentTurn'],
   ['@unson/brainbase-mcp/judgment-audit-tools', 'handleJudgmentAuditToolCall'],
   ['@unson/brainbase-mcp/judgment-node-tools', 'handleJudgmentNodeToolCall'],
