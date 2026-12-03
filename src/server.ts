@@ -1,6 +1,14 @@
+import { handleGraphRetrievalToolCall, type GraphRetrievalDependencies } from './tools/graph-retrieval.js';
+import { buildIndex, getEntitiesByType, getEntity, getExtensionEntitiesByType, getExtensionTypeRegistrations, resolveEntities } from './indexer/index.js';
+import { CORE_ENTITY_TYPES, type EntityIndex, type EntitySource } from './entity-indexer.js';
+import { createLocalMcpServer, type LocalMcpRuntimeOptions, type LocalMcpRuntimeTool } from './mcp-runtime.js';
+import { parseMcpToolProfile, toolInMcpToolProfile, type McpToolProfile } from './tools/mcp-tool-profile.js';
 import { callFoundationPublicTool, foundationPublicToolDefinitions, type FoundationPublicConnection } from './foundation-public-provider.js';
 import { createOrganizationGraphConfig, createOrganizationGraphClient } from './organization-graph.js';
 import { createHash } from 'node:crypto';
+import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
+import { readRuntimeVersion, type RuntimeVersionReadback } from './runtime-version.js';
+import { createStreamableHttpServer, type StreamableHttpDependencies } from './streamable-http.js';
 import { retrieveGraph } from './graph-retrieval.js';
 import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from './embedding-provider.js';
 import { readFile } from 'node:fs/promises';
@@ -10,6 +18,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
   applyMcpToolSchemaProfile,
+  resolveMcpToolSchemaProfile,
   normalizeMcpToolInputSchemaForPortability,
   type McpToolSchemaProfile
 } from './mcp-tool-schema-portability.js';
@@ -962,8 +971,22 @@ function onboardingGuide(state: ConnectedOnboardingRun['state']): { current: str
   return guides[state];
 }
 
-export function createServer(options: { foundation?: FoundationPublicConnection; schemaProfile?: McpToolSchemaProfile } = {}): Server {
-  const schemaProfile = options.schemaProfile ?? 'gemini';
+interface BrainbaseToolOptions {
+  foundation?: FoundationPublicConnection;
+  schemaProfile?: McpToolSchemaProfile;
+  toolProfile?: McpToolProfile;
+}
+
+export function listBrainbaseTools(options: BrainbaseToolOptions = {}): Tool[] {
+  return configuredToolDefinitions(options.foundation)
+    .filter((tool) => toolInMcpToolProfile(tool.name, options.toolProfile ?? null))
+    .map((tool) => applyMcpToolSchemaProfile(tool as unknown as Tool, options.schemaProfile ?? 'gemini'));
+}
+
+export function createServer(options: BrainbaseToolOptions = {}): Server {
+  const toolProfile = options.toolProfile === undefined
+    ? parseMcpToolProfile(process.env.BRAINBASE_MCP_TOOL_PROFILE)
+    : options.toolProfile;
   const server = new Server(
     {
       name: 'brainbase-mcp',
@@ -977,12 +1000,13 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: configuredToolDefinitions(options.foundation).map((tool) =>
-      applyMcpToolSchemaProfile(tool as unknown as Tool, schemaProfile)
-    )
+    tools: listBrainbaseTools({ ...options, toolProfile })
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    if (!toolInMcpToolProfile(request.params.name, toolProfile)) {
+      return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${request.params.name}` }] };
+    }
     const result = await callBrainbaseTool(request.params.name, request.params.arguments, options);
     return {
       content: [
@@ -997,7 +1021,197 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
   return server;
 }
 
+/**
+ * Keep one lazy snapshot per host-selected authorization scope. Share this
+ * instance across requests only when they are allowed to read the same data.
+ */
+export function createMcpEntityIndex(source: EntitySource, ttlMs = 60_000) {
+  if (!Number.isFinite(ttlMs) || ttlMs < 0) {
+    throw new RangeError('Entity index TTL must be a finite non-negative number');
+  }
+  let snapshot: EntityIndex | undefined;
+  let builtAt = 0;
+  let generation = 0;
+  let pending: Promise<EntityIndex> | undefined;
+
+  return {
+    async read(): Promise<EntityIndex> {
+      if (snapshot && Date.now() - builtAt < ttlMs) return snapshot;
+      pending ??= (async () => {
+        for (;;) {
+          const startedGeneration = generation;
+          const next = await buildIndex(source);
+          if (startedGeneration !== generation) continue;
+          snapshot = next;
+          builtAt = Date.now();
+          return next;
+        }
+      })().finally(() => {
+        pending = undefined;
+      });
+      return pending;
+    },
+    invalidate() {
+      generation += 1;
+      snapshot = undefined;
+    },
+  };
+}
+
+export interface GraphMcpServerOptions extends Omit<LocalMcpRuntimeOptions, 'name' | 'version' | 'tools' | 'transport'> {
+  index: ReturnType<typeof createMcpEntityIndex>;
+  retrieval?: GraphRetrievalDependencies;
+  /** Additional tools selected by the host for the authenticated caller. */
+  tools?: readonly LocalMcpRuntimeTool[];
+}
+
+/** Build the common Graph index MCP surface with host-selected data and tools. */
+export function createGraphMcpServer({ index, retrieval, tools = [], ...options }: GraphMcpServerOptions): Server {
+  const coreType = z.enum(CORE_ENTITY_TYPES);
+  const coreTypeSchema = { type: 'string', enum: [...CORE_ENTITY_TYPES] };
+  const textSchema = { type: 'string', minLength: 1 };
+  const indexedTool = (
+    name: string,
+    description: string,
+    properties: Record<string, object>,
+    lookup: (snapshot: EntityIndex, args: Record<string, unknown>) => unknown,
+  ): LocalMcpRuntimeTool => ({
+    definition: { name, description, inputSchema: { type: 'object', properties, required: Object.keys(properties) } },
+    async handler(args) {
+      const snapshot = await index.read();
+      return graphToolResult(lookup(snapshot, args));
+    },
+  });
+
+  return createLocalMcpServer({
+    name: 'brainbase-mcp',
+    version: '0.1.0',
+    ...options,
+    tools: [
+      indexedTool('list_entities', 'List entities of a core Graph type.', { type: coreTypeSchema },
+        (snapshot, args) => getEntitiesByType(snapshot, coreType.parse(args.type))),
+      indexedTool('get_entity', 'Get a core Graph entity by ID.', { type: coreTypeSchema, id: textSchema },
+        (snapshot, args) => getEntity(snapshot, coreType.parse(args.type), z.string().min(1).parse(args.id)) ?? null),
+      {
+        definition: {
+          name: 'list_extension_types',
+          description: 'List registered extension Graph types.',
+          inputSchema: { type: 'object', properties: {} },
+        },
+        handler: () => graphToolResult(getExtensionTypeRegistrations()),
+      },
+      indexedTool('list_extension_entities', 'List entities of an extension Graph type.', { type: textSchema },
+        (snapshot, args) => getExtensionEntitiesByType(snapshot, z.string().min(1).parse(args.type))),
+      {
+        definition: {
+          name: 'resolve_entity',
+          description: 'Resolve a known name, alias, or ID to Graph candidates.',
+          inputSchema: {
+            type: 'object', required: ['query'],
+            properties: { query: textSchema, project: textSchema, types: { type: 'array', items: textSchema } },
+          },
+        },
+        async handler(args) {
+          const query = z.string().min(1).parse(args.query);
+          const project = z.string().min(1).optional().parse(args.project);
+          const types = z.array(z.string().min(1)).optional().parse(args.types);
+          return graphToolResult(resolveEntities(await index.read(), { query, project, types }));
+        },
+      },
+      ...(retrieval ? [graphSearchTool(retrieval)] : []),
+      ...tools,
+    ],
+  });
+}
+
+function graphSearchTool(retrieval: GraphRetrievalDependencies): LocalMcpRuntimeTool {
+  return {
+    definition: {
+      name: 'search',
+      description: 'Search authorized Graph entities with semantic retrieval and evidence. An explicit relation plan traverses observed Graph edges.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'The search query',
+          },
+          mode: { type: 'string', enum: ['semantic'], default: 'semantic', description: 'Compatibility field; semantic retrieval is the only supported mode.' },
+          top_k: { type: 'integer', minimum: 1, maximum: 100, default: 10 },
+          inspect_relations: { type: 'boolean', default: true, description: 'Inspect actual relation names around the first three semantic candidates for a subsequent model-selected plan.' },
+          types: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'string' } },
+          plan: {
+            type: 'object', additionalProperties: false,
+            properties: {
+              seed_ids: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'string' } },
+              steps: {
+                type: 'array', minItems: 1, maxItems: 3,
+                items: {
+                  type: 'object', additionalProperties: false,
+                  properties: {
+                    relation: { type: 'string', minLength: 1 },
+                    direction: { type: 'string', enum: ['incoming', 'outgoing'] },
+                    target_type: { type: 'string' },
+                  },
+                  required: ['relation', 'direction'],
+                },
+              },
+            },
+            required: ['seed_ids', 'steps'],
+          },
+          project: {
+            type: 'string',
+            description: 'Optional authorized project filter for semantic Graph retrieval.',
+          },
+        },
+        required: ['query'],
+      },
+    },
+    async handler(args) {
+      return graphToolResult(await handleGraphRetrievalToolCall('search', args, retrieval));
+    },
+  };
+}
+
+function graphToolResult(value: unknown) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] };
+}
+
+/** Serve version metadata from an explicitly authorized host route. */
+export function handleHealthVersionRequest(
+  request: Pick<IncomingMessage, 'method' | 'url'>,
+  response: Pick<ServerResponse, 'writeHead' | 'end'>,
+  readVersion: () => RuntimeVersionReadback = readRuntimeVersion,
+): boolean {
+  if (request.method !== 'GET' || request.url !== '/health/version') return false;
+  const { status, body } = readVersion();
+  response.writeHead(status, { 'Content-Type': 'application/json' });
+  response.end(JSON.stringify(body));
+  return true;
+}
+
+export interface McpHttpStartupOptions<Auth> extends Omit<StreamableHttpDependencies<Auth>, 'stateless'> {
+  port: number;
+  host?: string;
+}
+
+/** Start an HTTP MCP listener with the embedding host's request and server factories. */
+export async function startMcpHttpServer<Auth>(options: McpHttpStartupOptions<Auth>): Promise<HttpServer> {
+  const { host = '127.0.0.1', port, ...dependencies } = options;
+  const server = createStreamableHttpServer({ ...dependencies, stateless: true });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
+  return server;
+}
+
 export async function runMcpServer(): Promise<void> {
-  const server = createServer();
+  const configured = process.env.BRAINBASE_MCP_SCHEMA_PROFILE;
+  const schemaProfile = configured?.trim() ? resolveMcpToolSchemaProfile() : undefined;
+  const server = createServer({ schemaProfile });
   await server.connect(new StdioServerTransport());
 }

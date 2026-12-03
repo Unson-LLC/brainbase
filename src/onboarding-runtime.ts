@@ -27,6 +27,15 @@ export const FIRST_VALUE_PRESENTATION_CONTRACT = Object.freeze({
   humanReviewRequired: true
 });
 
+/** Check the exact version and section order before accepting a first-value receipt. */
+export function matchesFirstValuePresentation(version: unknown, sections: unknown): boolean {
+  const contract = FIRST_VALUE_PRESENTATION_CONTRACT;
+  return version === contract.version
+    && Array.isArray(sections)
+    && sections.length === contract.sections.length
+    && contract.sections.every((section, index) => sections[index] === section);
+}
+
 export type {
   CandidateInput,
   ConnectedOnboardingRun,
@@ -87,8 +96,8 @@ const PERMISSION_STRING_KEYS = new Set([
 const PERMISSION_STRING_LIST_KEYS = new Set(['scopes', 'roles', 'clearance']);
 const MAX_PERMISSION_ITEMS = 50;
 const MAX_PERMISSION_ITEM_LENGTH = 500;
-const MAX_FIRST_VALUE_ITEMS = 50;
-const MAX_FIRST_VALUE_ID_LENGTH = 200;
+export const MAX_FIRST_VALUE_ITEMS = 50;
+export const MAX_FIRST_VALUE_ID_LENGTH = 200;
 
 function requiredText(value: unknown, field: string, maxLength = 1000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {
