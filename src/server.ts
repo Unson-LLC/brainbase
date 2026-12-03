@@ -2,6 +2,8 @@ import { parseMcpToolProfile, toolInMcpToolProfile, type McpToolProfile } from '
 import { callFoundationPublicTool, foundationPublicToolDefinitions, type FoundationPublicConnection } from './foundation-public-provider.js';
 import { createOrganizationGraphConfig, createOrganizationGraphClient } from './organization-graph.js';
 import { createHash } from 'node:crypto';
+import type { Server as HttpServer } from 'node:http';
+import { createStreamableHttpServer, type StreamableHttpDependencies } from './streamable-http.js';
 import { retrieveGraph } from './graph-retrieval.js';
 import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from './embedding-provider.js';
 import { readFile } from 'node:fs/promises';
@@ -1002,6 +1004,25 @@ export function createServer(options: { foundation?: FoundationPublicConnection;
     };
   });
 
+  return server;
+}
+
+export interface McpHttpStartupOptions<Auth> extends Omit<StreamableHttpDependencies<Auth>, 'stateless'> {
+  port: number;
+  host?: string;
+}
+
+/** Start an HTTP MCP listener with the embedding host's request and server factories. */
+export async function startMcpHttpServer<Auth>(options: McpHttpStartupOptions<Auth>): Promise<HttpServer> {
+  const { host = '127.0.0.1', port, ...dependencies } = options;
+  const server = createStreamableHttpServer({ ...dependencies, stateless: true });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.removeListener('error', reject);
+      resolve();
+    });
+  });
   return server;
 }
 
