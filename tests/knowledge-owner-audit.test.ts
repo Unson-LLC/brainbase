@@ -74,8 +74,8 @@ describe('knowledge owner audit', () => {
   });
 
   it('binds Personal KG search output to the IDs and bodies actually returned', () => {
-    const result = '# Personal KG (佐藤圭吾) — "login" (1 hits)\n\n'
-      + '- **[decision conf=0.9]** 業務サービスはinfo@unson.jpを使う\n'
+    const result = '# Personal KG (サンプル利用者) — "login" (1 hits)\n\n'
+      + '- **[decision conf=0.9]** 業務サービスはsupport@example.comを使う\n'
       + '  _(brainbase · 2026-09-01 · pkg-account-policy)_';
     assert.deepStrictEqual(buildKnowledgeOwnerAudit('search_personal_kg', { query: 'login' }, result)?.retrieval, {
       status: 'retrieved', coverage: 'unknown', sufficiency: 'needs_model_verification',
@@ -108,7 +108,7 @@ describe('knowledge owner audit', () => {
       '取得',
     );
     assert.equal(
-      buildKnowledgeOwnerAudit('list_extension_entities', { type: 'contact', query: '佐藤' }, '# contacts')?.operation,
+      buildKnowledgeOwnerAudit('list_extension_entities', { type: 'contact', query: 'サンプル' }, '# contacts')?.operation,
       '検索',
     );
   });
@@ -216,7 +216,7 @@ describe('knowledge owner audit', () => {
     const result = JSON.stringify({
       status: 'ok',
       target_slack_user_id: 'U0123456789',
-      fields: { name: '大田原雅之' },
+      fields: { name: 'テスト利用者' },
       disclosure: {
         digest: 'd'.repeat(64), workspace_id: 'TWORKSPACE', channel_id: 'CCHANNEL',
         thread_ts: null, requester_person_id: 'per_requester', target_person_id: 'per_target',
