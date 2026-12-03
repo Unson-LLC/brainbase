@@ -23,9 +23,11 @@ interface Open {
 // Its next open deadline is persisted before the probe starts.
 export type ReceiptSenderState = Closed | Open;
 
-export type ReceiptSendResult =
+export type RecordedReceiptOutcome =
   | { kind: 'delivered' | 'permanent' }
   | { kind: 'retry'; retryAfterMs?: number };
+
+export type ReceiptSendResult = RecordedReceiptOutcome | { kind: 'fatal'; code: string };
 
 export interface ReceiptSenderPolicy {
   failureThreshold: number;
@@ -45,16 +47,19 @@ export interface ReceiptSenderPort<Entry extends ReceiptQueueEntry> {
   saveState(state: ReceiptSenderState): void;
   /** Read the current hot queue while the exclusive lock is held. */
   list(): Iterable<Entry>;
-  /** Use the stable entry ID on retries and settle promptly when the signal aborts. */
+  /** Use the stable entry ID and settle promptly on abort. Throws count as transport retries. */
   send(entry: Entry, signal: AbortSignal): Promise<ReceiptSendResult>;
   /** Commit the outcome. A retry must leave a deliverable payload and its stable ID. */
-  record(entry: Entry, outcome: ReceiptSendResult): void;
+  record(entry: Entry, outcome: RecordedReceiptOutcome): void;
 }
 
-export interface ReceiptSenderSummary {
+export type ReceiptSenderSummary = {
   attempted: number;
-  stop: 'open' | 'budget' | 'limit' | 'empty';
-}
+  recovered?: 'corrupt-state';
+} & (
+  | { stop: 'open' | 'budget' | 'limit' | 'empty' }
+  | { stop: 'fatal'; fatalCode: string }
+);
 
 function closed(cursor: string | null = null, failures = 0): Closed {
   return { phase: 'closed', failures, cursor };
@@ -67,14 +72,15 @@ function readState(value: unknown, policy: ReceiptSenderPolicy): ReceiptSenderSt
   if (cursor !== null && typeof cursor !== 'string') return null;
   if ('phase' in value && value.phase === 'closed' && 'failures' in value
     && typeof value.failures === 'number' && Number.isSafeInteger(value.failures)
-    && value.failures >= 0 && value.failures < policy.failureThreshold) {
-    return closed(cursor, value.failures);
+    && value.failures >= 0) {
+    return closed(cursor, Math.min(value.failures, policy.failureThreshold - 1));
   }
   if ('phase' in value && value.phase === 'open' && 'retryAtMs' in value && 'cooldownMs' in value
     && typeof value.retryAtMs === 'number' && Number.isSafeInteger(value.retryAtMs) && value.retryAtMs >= 0
     && typeof value.cooldownMs === 'number' && Number.isSafeInteger(value.cooldownMs)
-    && value.cooldownMs >= policy.baseCooldownMs && value.cooldownMs <= policy.maxCooldownMs) {
-    return { phase: 'open', cursor, retryAtMs: value.retryAtMs, cooldownMs: value.cooldownMs };
+    && value.cooldownMs > 0) {
+    const cooldownMs = Math.max(policy.baseCooldownMs, Math.min(value.cooldownMs, policy.maxCooldownMs));
+    return { phase: 'open', cursor, retryAtMs: value.retryAtMs, cooldownMs };
   }
   return null;
 }
@@ -87,7 +93,8 @@ export function receiptRetryAfterMs(header: string | null, nowMs: number): numbe
     return Math.min(Number(value) * 1000, Number.MAX_SAFE_INTEGER - nowMs);
   }
   if (!/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*[ ,]/i.test(value)) return undefined;
-  const stamp = Date.parse(value);
+  const asctime = /^[a-z]{3} [a-z]{3} {1,2}\d{1,2} \d{2}:\d{2}:\d{2} \d{4}$/i.test(value);
+  const stamp = Date.parse(asctime ? value + ' GMT' : value);
   return Number.isFinite(stamp) ? Math.max(0, stamp - nowMs) : undefined;
 }
 
@@ -130,13 +137,13 @@ function open(
   cursor: string,
   cooldownMs: number,
   nowMs: number,
-  retryAfterMs = 0
+  delayMs = cooldownMs
 ): Open {
   return {
     phase: 'open',
     cursor,
     cooldownMs,
-    retryAtMs: nowMs + Math.max(cooldownMs, Math.min(retryAfterMs, Number.MAX_SAFE_INTEGER - nowMs))
+    retryAtMs: nowMs + Math.min(delayMs, Number.MAX_SAFE_INTEGER - nowMs)
   };
 }
 
@@ -157,36 +164,59 @@ export async function scheduleReceiptDelivery<Entry extends ReceiptQueueEntry>(
     if (state?.phase === 'open' && clock.wall() < state.retryAtMs) {
       return { attempted: 0, stop: 'open' };
     }
+    const recovery = state === null ? { recovered: 'corrupt-state' as const } : {};
     let attempted = 0;
     for (const entry of byGroupRound(port.list(), state?.cursor ?? null)) {
-      if (attempted >= policy.limit) return { attempted, stop: 'limit' };
+      if (attempted >= policy.limit) return { attempted, stop: 'limit', ...recovery };
       const remainingMs = Math.floor(deadline - clock.monotonic());
-      if (remainingMs <= 0) return { attempted, stop: 'budget' };
+      if (remainingMs <= 0) return { attempted, stop: 'budget', ...recovery };
       const cooldownMs = state?.phase === 'open'
         ? Math.min(policy.maxCooldownMs, state.cooldownMs * 2)
         : policy.baseCooldownMs;
       const beforeSend = state?.phase === 'closed'
         ? closed(entry.group, state.failures)
         : open(entry.group, cooldownMs, clock.wall());
+      if (clock.monotonic() >= deadline) return { attempted, stop: 'budget', ...recovery };
       port.saveState(beforeSend);
       const sendMs = Math.min(policy.attemptMs, Math.floor(deadline - clock.monotonic()));
-      if (sendMs <= 0) return { attempted, stop: 'budget' };
+      if (sendMs <= 0) {
+        // A slow state write can consume the budget before the transport starts.
+        port.saveState(state ?? open(entry.group, policy.baseCooldownMs, clock.wall(), 0));
+        return { attempted, stop: 'budget', ...recovery };
+      }
       const signal = AbortSignal.timeout(sendMs);
-      const outcome = await port.send(entry, signal);
+      let outcome: ReceiptSendResult;
+      try {
+        outcome = await port.send(entry, signal);
+      } catch {
+        outcome = { kind: 'retry' };
+      }
       attempted += 1;
+      if (outcome.kind === 'fatal') {
+        return { attempted, stop: 'fatal', fatalCode: outcome.code, ...recovery };
+      }
       if (outcome.kind === 'retry') {
+        const advertised = outcome.retryAfterMs;
+        const retryAfter = typeof advertised === 'number' && Number.isFinite(advertised) && advertised >= 0
+          ? Math.ceil(advertised)
+          : undefined;
+        outcome = retryAfter === undefined ? { kind: 'retry' } : { kind: 'retry', retryAfterMs: retryAfter };
         const failures = beforeSend.phase === 'closed' ? beforeSend.failures + 1 : policy.failureThreshold;
-        state = failures >= policy.failureThreshold || outcome.retryAfterMs !== undefined
-          ? open(entry.group, cooldownMs, clock.wall(), outcome.retryAfterMs)
-          : closed(entry.group, failures);
+        if (failures >= policy.failureThreshold) {
+          state = open(entry.group, cooldownMs, clock.wall(), Math.max(cooldownMs, retryAfter ?? 0));
+        } else if (retryAfter !== undefined) {
+          state = open(entry.group, cooldownMs, clock.wall(), retryAfter);
+        } else {
+          state = closed(entry.group, failures);
+        }
       } else {
         state = closed(entry.group);
       }
       // Save circuit state before queue mutation. A crash can replay the same ID.
       port.saveState(state);
       port.record(entry, outcome);
-      if (state.phase === 'open') return { attempted, stop: 'open' };
+      if (state.phase === 'open') return { attempted, stop: 'open', ...recovery };
     }
-    return { attempted, stop: 'empty' };
+    return { attempted, stop: 'empty', ...recovery };
   });
 }

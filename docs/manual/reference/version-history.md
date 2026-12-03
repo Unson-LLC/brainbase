@@ -2,6 +2,10 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## Develop — 次回リリース候補
+
+- `@unson/brainbase-mcp/run-receipt-scheduler` を追加する。グループごとに最新の受領を優先し、送達件数・時間・再試行を制御する。キューと通信は利用側が用意する。公開版と利用側への取り込みは今後確認する。
+
 ## 0.50.1 candidate — npm公開前
 
 - `develop` bb2a2fa4 までをまとめて公開するpatch更新候補。

@@ -26,13 +26,14 @@ const receipts = (groups, windows) => Array.from({ length: groups }, (_, group) 
   Array.from({ length: windows }, (_, window) => entry(`g${String(group).padStart(2, '0')}`, window))
 ).flat();
 
-function fixture(entries, { initialState, post = () => delivered } = {}) {
+function fixture(entries, { initialState, post = () => delivered, save = () => {} } = {}) {
   let wall = Date.UTC(2026, 0, 1);
   let monotonic = 0;
   let state = initialState;
   let locked = false;
   const queue = new Map(entries.map(item => [item.id, item]));
   const attempts = [];
+  const records = [];
   const elapsed = ms => { monotonic += ms; wall += ms; };
   const port = {
     async withExclusive(run) {
@@ -45,18 +46,19 @@ function fixture(entries, { initialState, post = () => delivered } = {}) {
       }
     },
     loadState: () => state,
-    saveState: next => { state = JSON.parse(JSON.stringify(next)); },
+    saveState: next => { state = JSON.parse(JSON.stringify(next)); save(elapsed); },
     list: () => queue.values(),
     async send(item, signal) {
       attempts.push(item);
       return post({ item, signal, elapsed, wall: () => wall, state: () => state });
     },
     record(item, outcome) {
+      records.push(outcome);
       if (outcome.kind !== 'retry') queue.delete(item.id);
     }
   };
   return {
-    attempts, queue, elapsed,
+    attempts, records, queue, elapsed,
     jumpWall: ms => { wall += ms; },
     wall: () => wall,
     state: () => state,
@@ -134,18 +136,91 @@ test('Retry-After on the first attempt opens without clipping the server deadlin
   assert.equal(receiptRetryAfterMs('-3', f.wall()), undefined);
 });
 
-test('corrupt state admits one probe and persists its backoff before any external effect', async () => {
+test('corrupt state is diagnosed and admits one probe with a saved deadline', async () => {
   const f = fixture(receipts(15, 8), {
     initialState: { phase: 'open', retryAtMs: 'bad' },
     post({ state }) {
       assert.equal(state().phase, 'open');
-      throw new Error('interrupted after POST');
+      return retry;
     }
   });
-  await assert.rejects(f.run(), /interrupted/);
+  assert.deepEqual(await f.run(), { attempted: 1, stop: 'open', recovered: 'corrupt-state' });
   assert.deepEqual(await f.run(), { attempted: 0, stop: 'open' });
   assert.equal(f.queue.size, 120);
-  assert.equal(f.attempts.length, 1);
+});
+
+test('transport throws count as retryable failures and preserve every receipt', async () => {
+  const f = fixture(receipts(5, 1), { post() { throw new Error('connection lost'); } });
+  assert.deepEqual(await f.run(), { attempted: 3, stop: 'open' });
+  assert.deepEqual(f.records, [retry, retry, retry]);
+  assert.equal(f.queue.size, 5);
+});
+
+test('policy changes clamp the next cooldown while preserving the saved deadline', async () => {
+  const now = Date.UTC(2026, 0, 1);
+  const f = fixture(receipts(5, 1), {
+    initialState: { phase: 'open', cooldownMs: 1_800_000, retryAtMs: now + 3_600_000, cursor: null },
+    post: () => retry
+  });
+  assert.deepEqual(await f.run({ maxCooldownMs: 900_000 }), { attempted: 0, stop: 'open' });
+  f.elapsed(3_600_000);
+  assert.deepEqual(await f.run({ maxCooldownMs: 900_000 }), { attempted: 1, stop: 'open' });
+  assert.equal(f.state().retryAtMs - f.wall(), 900_000);
+});
+
+test('invalid retry delays are ignored and never persisted', async () => {
+  const delays = [NaN, -500, Infinity];
+  const f = fixture(receipts(5, 1), { post: () => ({ kind: 'retry', retryAfterMs: delays.shift() }) });
+  assert.deepEqual(await f.run(), { attempted: 3, stop: 'open' });
+  assert.equal(f.state().retryAtMs - f.wall(), 300_000);
+  assert.deepEqual(f.records, [retry, retry, retry]);
+});
+
+test('asctime HTTP dates are interpreted as UTC with a non-UTC local timezone', () => {
+  const priorTz = process.env.TZ;
+  process.env.TZ = 'Asia/Tokyo';
+  try {
+    assert.equal(receiptRetryAfterMs('Sun Nov  6 08:49:37 1994', Date.UTC(1994, 10, 6, 8)), 2_977_000);
+  } finally {
+    if (priorTz === undefined) delete process.env.TZ;
+    else process.env.TZ = priorTz;
+  }
+});
+
+test('budget expiry during the probe reservation restores the previous cooldown', async () => {
+  const previous = { phase: 'open', cooldownMs: 300_000, retryAtMs: Date.UTC(2026, 0, 1), cursor: null };
+  const f = fixture(receipts(1, 1), { initialState: previous, save: elapsed => elapsed(100) });
+  assert.deepEqual(await f.run({ budgetMs: 100 }), { attempted: 0, stop: 'budget' });
+  assert.deepEqual(f.state(), previous);
+  assert.deepEqual(f.attempts, []);
+});
+
+test('short Retry-After stops this run at its exact delay, then a failed probe backs off', async () => {
+  const replies = [{ kind: 'retry', retryAfterMs: 5_000 }, { kind: 'retry', retryAfterMs: 1_000 }];
+  const f = fixture(receipts(5, 1), { post: () => replies.shift() });
+  assert.deepEqual(await f.run(), { attempted: 1, stop: 'open' });
+  assert.equal(f.state().retryAtMs - f.wall(), 5_000);
+  f.elapsed(4_999);
+  assert.deepEqual(await f.run(), { attempted: 0, stop: 'open' });
+  f.elapsed(1);
+  assert.deepEqual(await f.run(), { attempted: 1, stop: 'open' });
+  assert.equal(f.state().retryAtMs - f.wall(), 600_000);
+});
+
+test('threshold uses the later of the exponential and server deadlines', async () => {
+  const replies = [retry, retry, { kind: 'retry', retryAfterMs: 1_000 }];
+  const f = fixture(receipts(5, 1), { post: () => replies.shift() });
+  assert.deepEqual(await f.run(), { attempted: 3, stop: 'open' });
+  assert.equal(f.state().retryAtMs - f.wall(), 300_000);
+});
+
+test('permanent resets failures, and fatal stops with the unsent queue untouched', async () => {
+  const replies = [retry, retry, { kind: 'permanent' }, retry, { kind: 'fatal', code: 'credential_rejected' }];
+  const f = fixture(receipts(6, 1), { post: () => replies.shift() });
+  assert.deepEqual(await f.run(), { attempted: 5, stop: 'fatal', fatalCode: 'credential_rejected' });
+  assert.equal(f.state().failures, 1);
+  assert.equal(f.records.length, 4);
+  assert.equal(f.queue.size, 5);
 });
 
 test('exclusive owner prevents parallel sends and transport receives an abort signal', async () => {
