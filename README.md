@@ -67,6 +67,8 @@ Brainbaseの価値は、情報を多く保存することではありません�
 
 `handleHostRoute` で専用入口を先に処理できます。その入口の認証と応答はホストが担当し、処理した場合に `true` を返します。起動関数は待ち受け開始後に Node.js の HTTP サーバーを返します。終了時はホストが `server.close()` を呼び出します。
 
+Graph API を使うホストは、認可範囲ごとに `createMcpEntityIndex` でインデックスを作り、`createGraphMcpServer` に渡せます。接続方法と検証手順は [Graph API integration](docs/mcp/graph-api-integration-complete.md) を参照してください。
+
 ## 10分で試す
 
 ```bash
