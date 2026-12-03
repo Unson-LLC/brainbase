@@ -499,6 +499,10 @@
       "types": "./dist/onboarding-runtime.d.ts",
       "import": "./dist/onboarding-runtime.js"
     },
+    "./onboarding-tools": {
+      "types": "./dist/onboarding-tools.d.ts",
+      "import": "./dist/onboarding-tools.js"
+    },
     "./connected-onboarding": {
       "types": "./dist/connected-onboarding.d.ts",
       "import": "./dist/connected-onboarding.js"
@@ -562,6 +566,34 @@
     "./meeting-automation": {
       "types": "./dist/meeting-automation.d.ts",
       "import": "./dist/meeting-automation.js"
+    },
+    "./meeting-task-owner-resolver": {
+      "types": "./dist/meeting-task-owner-resolver.d.ts",
+      "import": "./dist/meeting-task-owner-resolver.js"
+    },
+    "./meeting-review-context": {
+      "types": "./dist/meeting-review-context.d.ts",
+      "import": "./dist/meeting-review-context.js"
+    },
+    "./meeting-review-ledger": {
+      "types": "./dist/meeting-review-ledger.d.ts",
+      "import": "./dist/meeting-review-ledger.js"
+    },
+    "./meeting-knowledge-event-bridge": {
+      "types": "./dist/meeting-knowledge-event-bridge.d.ts",
+      "import": "./dist/meeting-knowledge-event-bridge.js"
+    },
+    "./meeting-workflow-pack": {
+      "types": "./dist/meeting-workflow-pack.d.ts",
+      "import": "./dist/meeting-workflow-pack.js"
+    },
+    "./google-calendar-service": {
+      "types": "./dist/google-calendar-service.d.ts",
+      "import": "./dist/google-calendar-service.js"
+    },
+    "./google-calendar-utils": {
+      "types": "./dist/google-calendar-utils.d.ts",
+      "import": "./dist/google-calendar-utils.js"
     },
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",

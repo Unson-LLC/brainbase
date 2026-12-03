@@ -36,9 +36,13 @@ export interface StreamableHttpHealthScope {
 }
 
 export interface StreamableHttpDependencies<Auth = AuthInfo> {
+  /** Handle a dedicated host route before standard MCP routing. The host authenticates that route. */
+  handleHostRoute?: (request: IncomingMessage, response: ServerResponse) => MaybePromise<boolean>;
   /** Return null to reject the request. Undefined means anonymous access. */
   authenticate?: (request: IncomingMessage) => MaybePromise<Auth | null>;
-  /** Build one MCP server for each initialized MCP session. */
+  /** Recreate the server for each request instead of persisting MCP sessions. */
+  stateless?: boolean;
+  /** Build a server for the current session or stateless request. */
   createServer: (scope: StreamableHttpRequestScope<Auth>) => MaybePromise<Server>;
   /** Add application request context without coupling the transport to an app. */
   requestScope?: (
@@ -211,7 +215,7 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
     const server = await dependencies.createServer(scope);
     let session!: Session;
     const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: randomUUID,
+      sessionIdGenerator: dependencies.stateless ? undefined : randomUUID,
       enableJsonResponse: true,
       onsessioninitialized: (id) => {
         session.id = id;
@@ -258,6 +262,18 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
     const path = requestPath(request);
     const requestId = randomUUID();
 
+    try {
+      if (await dependencies.handleHostRoute?.(request, response)) return;
+    } catch {
+      if (response.destroyed || response.writableEnded) return;
+      if (response.headersSent) {
+        response.destroy();
+        return;
+      }
+      writeJson(response, 500, jsonRpcError(-32603, 'Internal server error'));
+      return;
+    }
+
     if (path === healthPath && request.method === 'GET') {
       try {
         const result = await dependencies.health?.({ request, requestId });
@@ -296,7 +312,7 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       }
     }
 
-    const sessionId = headerValue(request, 'mcp-session-id');
+    const sessionId = dependencies.stateless ? undefined : headerValue(request, 'mcp-session-id');
     let session = sessionId ? sessions.get(sessionId) : undefined;
     if (sessionId && !session) {
       writeJson(response, 404, jsonRpcError(-32001, 'Session not found'));
@@ -320,11 +336,9 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
         await session.transport.handleRequest(assignAuth(request, auth), response, body);
       } finally {
         response.removeListener('close', onClose);
+        // Initialized sessions remain available for subsequent requests.
+        if (!session.transport.sessionId && !sessionId && !aborted) await disposeSession(session);
       }
-
-      // An uninitialized, stateless request creates no session and must not leak
-      // its server. Initialized sessions remain available for list/call/delete.
-      if (!session.transport.sessionId && !sessionId && !aborted) await disposeSession(session);
     } catch (error) {
       if (response.headersSent) {
         if (!response.writableEnded) response.destroy();
