@@ -57,6 +57,7 @@ describe('judgment harness tarball consumer smoke (AC-05)', () => {
         hostApi: 'passed',
         executionOutcome: 'passed',
         nodeEvidence: 'passed',
+        nodeEvidenceModes: 'passed',
         eventAdapter: 'passed',
         reasoningAudit: {
           status: 'passed',
