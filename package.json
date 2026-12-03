@@ -403,6 +403,14 @@
       "types": "./dist/personal-knowledge.d.ts",
       "import": "./dist/personal-knowledge.js"
     },
+    "./personal-knowledge-client": {
+      "types": "./dist/personal-knowledge-client.d.ts",
+      "import": "./dist/personal-knowledge-client.js"
+    },
+    "./personal-kg-identity": {
+      "types": "./dist/personal-kg-identity.d.ts",
+      "import": "./dist/personal-kg-identity.js"
+    },
     "./knowledge-promotion": {
       "types": "./dist/knowledge-promotion.d.ts",
       "import": "./dist/knowledge-promotion.js"
@@ -494,6 +502,18 @@
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",
       "import": "./dist/meeting-automation-runtime.js"
+    },
+    "./meeting-common-core-durable-ledger": {
+      "types": "./dist/meeting-common-core-durable-ledger.d.ts",
+      "import": "./dist/meeting-common-core-durable-ledger.js"
+    },
+    "./meeting-minutes-context-receipt-service": {
+      "types": "./dist/meeting-minutes-context-receipt-service.d.ts",
+      "import": "./dist/meeting-minutes-context-receipt-service.js"
+    },
+    "./meeting-minutes-context-tools": {
+      "types": "./dist/meeting-minutes-context-tools.d.ts",
+      "import": "./dist/meeting-minutes-context-tools.js"
     },
     "./meeting-minutes-context-receipt": {
       "types": "./dist/meeting-minutes-context-receipt.d.ts",
