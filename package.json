@@ -215,6 +215,10 @@
       "types": "./dist/routines.d.ts",
       "import": "./dist/routines.js"
     },
+    "./automation-run-core": {
+      "types": "./dist/automation-run-core/index.d.ts",
+      "import": "./dist/automation-run-core/index.js"
+    },
     "./automation-run": {
       "types": "./dist/automation-run.d.ts",
       "import": "./dist/automation-run.js"
