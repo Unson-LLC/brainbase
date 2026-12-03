@@ -195,6 +195,34 @@
       "types": "./dist/canonical-task-operations.d.ts",
       "import": "./dist/canonical-task-operations.js"
     },
+    "./canonical-task-cursor": {
+      "types": "./dist/canonical-task-cursor.d.ts",
+      "import": "./dist/canonical-task-cursor.js"
+    },
+    "./canonical-task-operation-repository": {
+      "types": "./dist/canonical-task-operation-repository.d.ts",
+      "import": "./dist/canonical-task-operation-repository.js"
+    },
+    "./canonical-task-postgres-repository": {
+      "types": "./dist/canonical-task-postgres-repository.d.ts",
+      "import": "./dist/canonical-task-postgres-repository.js"
+    },
+    "./canonical-task-readiness": {
+      "types": "./dist/canonical-task-readiness.d.ts",
+      "import": "./dist/canonical-task-readiness.js"
+    },
+    "./canonical-task-source-head-guard": {
+      "types": "./dist/canonical-task-source-head-guard.d.ts",
+      "import": "./dist/canonical-task-source-head-guard.js"
+    },
+    "./canonical-task-unavailable-repository": {
+      "types": "./dist/canonical-task-unavailable-repository.d.ts",
+      "import": "./dist/canonical-task-unavailable-repository.js"
+    },
+    "./canonical-task-sql": {
+      "types": "./dist/canonical-task-sql.d.ts",
+      "import": "./dist/canonical-task-sql.js"
+    },
     "./canonical-task-comment-tools": {
       "types": "./dist/canonical-task-comment-tools.d.ts",
       "import": "./dist/canonical-task-comment-tools.js"
