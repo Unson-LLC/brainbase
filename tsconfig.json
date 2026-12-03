@@ -4,6 +4,7 @@
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "strict": true,
+    "allowJs": true,
     "declaration": true,
     "outDir": "dist",
     "rootDir": "src",
@@ -12,7 +13,8 @@
     "skipLibCheck": true
   },
   "include": [
-    "src/**/*.ts"
+    "src/**/*.ts",
+    "src/automation-run-core/**/*.js"
   ],
   "exclude": [
     "dist",
