@@ -23,6 +23,16 @@
 
 メトリクスの `null` と 0 は区別して保持する。追加した `run` 直下の 3 キーは Orca 以外では `unknown_field` とする。共通のメトリクス型と禁止名、未知キーの拒否、confirmed 時の証拠必須、状態とアクションの規則、identity の算出は引き続き適用する。Orca 以外のメトリクスは共通規則で検証する。
 
+### Run receipt delivery scheduler — Develop
+
+`@unson/brainbase-mcp/run-receipt-scheduler` は、送信キューからグループごとに最新の受領を優先し、最後に試したグループの次から再開する。1回の件数と送達時間には呼び出し側が上限を指定する。`partitionReceiptQueue` は保管に回す古い受領を選ぶ。呼び出し側が排他、状態の永続化、HTTP、保管、既存IDでの再送を担当する。
+
+- `send` の例外は通信失敗として再試行する。個別の恒久エラーは連続失敗をリセットする。送信先全体の認証拒否などは `{ kind: 'fatal', code }` を返す。この場合、`stop: 'fatal'` と `fatalCode` を呼び出し側へ返し、該当する受領はキューに残す。
+- 失敗が閾値に達する前の有効な `Retry-After` は、指定された時刻を保存してその回を終える。閾値に達した場合や試しの送信が失敗した場合は、指数バックオフと受け手が指定した期限の遅い方まで待つ。
+- 保存状態が破損している場合は1件の試しの送信を許可し、結果の `recovered: 'corrupt-state'` で知らせる。ファイルがない場合は通常どおり送る。試す前に、再起動後の待機期限を保存する。
+
+この公開出口は開発候補。Released への移行は npm 公開版の確認後に記録する。利用側の取り込みと配備は別途検証する。
+
 ## Meeting automation
 
 `assertMeetingCandidatesInput`はTask/Decision候補を各最大5件、タイトル必須、任意文字列の長さ上限付きで検証する。`normalizeTaskCandidates`と`normalizeDecisionCandidates`は候補を`candidate`状態として正規化し、source evidenceを保持する。`normalizeFollowUpDraft`は`draft_only`と`external_send_required_approval: true`を必ず返す。
