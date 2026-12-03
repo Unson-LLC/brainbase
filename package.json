@@ -99,6 +99,34 @@
       "types": "./dist/judgment-value-proof.d.ts",
       "import": "./dist/judgment-value-proof.js"
     },
+    "./judgment-node-tools": {
+      "types": "./dist/judgment-node-tools.d.ts",
+      "import": "./dist/judgment-node-tools.js"
+    },
+    "./judgment-state-tools": {
+      "types": "./dist/judgment-state-tools.d.ts",
+      "import": "./dist/judgment-state-tools.js"
+    },
+    "./judgment-value-proof-adapter": {
+      "types": "./dist/judgment-value-proof-adapter.d.ts",
+      "import": "./dist/judgment-value-proof-adapter.js"
+    },
+    "./judgment-value-proof-tools": {
+      "types": "./dist/judgment-value-proof-tools.d.ts",
+      "import": "./dist/judgment-value-proof-tools.js"
+    },
+    "./judgment-resolution-tools": {
+      "types": "./dist/judgment-resolution-tools.d.ts",
+      "import": "./dist/judgment-resolution-tools.js"
+    },
+    "./judgment-host-contract": {
+      "types": "./dist/judgment-host-contract.d.ts",
+      "import": "./dist/judgment-host-contract.js"
+    },
+    "./judgment-audit-tools": {
+      "types": "./dist/judgment-audit-tools.d.ts",
+      "import": "./dist/judgment-audit-tools.js"
+    },
     "./judgment-host": {
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
@@ -130,6 +158,10 @@
     "./judgment-event-adapter": {
       "types": "./dist/judgment-event-adapter.d.ts",
       "import": "./dist/judgment-event-adapter.js"
+    },
+    "./judgment-event-outbox-http": {
+      "types": "./dist/judgment-event-outbox-http.d.ts",
+      "import": "./dist/judgment-event-outbox-http.js"
     },
     "./judgment-event-outbox": {
       "types": "./dist/judgment-event-outbox.d.ts",
@@ -198,6 +230,34 @@
     "./canonical-task-operations": {
       "types": "./dist/canonical-task-operations.d.ts",
       "import": "./dist/canonical-task-operations.js"
+    },
+    "./canonical-task-cursor": {
+      "types": "./dist/canonical-task-cursor.d.ts",
+      "import": "./dist/canonical-task-cursor.js"
+    },
+    "./canonical-task-operation-repository": {
+      "types": "./dist/canonical-task-operation-repository.d.ts",
+      "import": "./dist/canonical-task-operation-repository.js"
+    },
+    "./canonical-task-postgres-repository": {
+      "types": "./dist/canonical-task-postgres-repository.d.ts",
+      "import": "./dist/canonical-task-postgres-repository.js"
+    },
+    "./canonical-task-readiness": {
+      "types": "./dist/canonical-task-readiness.d.ts",
+      "import": "./dist/canonical-task-readiness.js"
+    },
+    "./canonical-task-source-head-guard": {
+      "types": "./dist/canonical-task-source-head-guard.d.ts",
+      "import": "./dist/canonical-task-source-head-guard.js"
+    },
+    "./canonical-task-unavailable-repository": {
+      "types": "./dist/canonical-task-unavailable-repository.d.ts",
+      "import": "./dist/canonical-task-unavailable-repository.js"
+    },
+    "./canonical-task-sql": {
+      "types": "./dist/canonical-task-sql.d.ts",
+      "import": "./dist/canonical-task-sql.js"
     },
     "./canonical-task-comment-tools": {
       "types": "./dist/canonical-task-comment-tools.d.ts",
@@ -367,6 +427,10 @@
       "types": "./dist/canonical-document-writer.d.ts",
       "import": "./dist/canonical-document-writer.js"
     },
+    "./knowledge-bedrock-adapter": {
+      "types": "./dist/knowledge-bedrock-adapter.d.ts",
+      "import": "./dist/knowledge-bedrock-adapter.js"
+    },
     "./knowledge-capture-preview": {
       "types": "./dist/knowledge-capture-preview.d.ts",
       "import": "./dist/knowledge-capture-preview.js"
@@ -402,6 +466,14 @@
     "./personal-knowledge": {
       "types": "./dist/personal-knowledge.d.ts",
       "import": "./dist/personal-knowledge.js"
+    },
+    "./personal-knowledge-client": {
+      "types": "./dist/personal-knowledge-client.d.ts",
+      "import": "./dist/personal-knowledge-client.js"
+    },
+    "./personal-kg-identity": {
+      "types": "./dist/personal-kg-identity.d.ts",
+      "import": "./dist/personal-kg-identity.js"
     },
     "./knowledge-promotion": {
       "types": "./dist/knowledge-promotion.d.ts",
@@ -494,6 +566,18 @@
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",
       "import": "./dist/meeting-automation-runtime.js"
+    },
+    "./meeting-common-core-durable-ledger": {
+      "types": "./dist/meeting-common-core-durable-ledger.d.ts",
+      "import": "./dist/meeting-common-core-durable-ledger.js"
+    },
+    "./meeting-minutes-context-receipt-service": {
+      "types": "./dist/meeting-minutes-context-receipt-service.d.ts",
+      "import": "./dist/meeting-minutes-context-receipt-service.js"
+    },
+    "./meeting-minutes-context-tools": {
+      "types": "./dist/meeting-minutes-context-tools.d.ts",
+      "import": "./dist/meeting-minutes-context-tools.js"
     },
     "./meeting-minutes-context-receipt": {
       "types": "./dist/meeting-minutes-context-receipt.d.ts",
@@ -692,6 +776,7 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
