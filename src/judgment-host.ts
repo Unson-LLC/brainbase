@@ -131,6 +131,7 @@ export interface JudgmentHookPayload {
   permission_mode?: string;
   tool_use_id?: string;
   tool_name?: string;
+  toolName?: string;
   tool_input?: unknown;
   tool_response?: unknown;
   last_assistant_message?: string;
@@ -1817,7 +1818,8 @@ async function recordToolUse(
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, env);
   const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
-  const toolName = typeof payload.tool_name === 'string' ? payload.tool_name.trim() : '';
+  const rawToolName = payload.tool_name ?? payload.toolName;
+  const toolName = typeof rawToolName === 'string' ? rawToolName.trim() : '';
   if (!toolUseId || !toolName) throw new TypeError('PostToolUse requires tool_use_id and tool_name');
   const portableTool = portableKnowledgeTool(toolName);
   if (!portableTool) return null;
