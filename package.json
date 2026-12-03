@@ -403,6 +403,14 @@
       "types": "./dist/personal-knowledge.d.ts",
       "import": "./dist/personal-knowledge.js"
     },
+    "./personal-knowledge-client": {
+      "types": "./dist/personal-knowledge-client.d.ts",
+      "import": "./dist/personal-knowledge-client.js"
+    },
+    "./personal-kg-identity": {
+      "types": "./dist/personal-kg-identity.d.ts",
+      "import": "./dist/personal-kg-identity.js"
+    },
     "./knowledge-promotion": {
       "types": "./dist/knowledge-promotion.d.ts",
       "import": "./dist/knowledge-promotion.js"
