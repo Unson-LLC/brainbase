@@ -331,6 +331,16 @@ function verifiedInterruptionCandidate(input, candidate, stopState) {
   };
 }
 
+/**
+ * @param {{
+ *   turnRef: string,
+ *   valueProofEvent: unknown,
+ *   events: readonly unknown[],
+ *   stopState?: unknown,
+ *   finalizedAt: string,
+ *   interruptionCandidate?: unknown
+ * }} options
+ */
 export function buildJudgmentValueProofProjection({
   turnRef,
   valueProofEvent,
@@ -527,6 +537,15 @@ async function resolveFeedbackTarget(targetTurnRef, sessionRef, journalRoot) {
  * Saves owner feedback for a judgment in the Host journal. The journal files are
  * never modified. The OSS store is loaded here, not at module load, so an older
  * runtime package only disables feedback instead of every hook event.
+ *
+ * @param {{
+ *   input: unknown,
+ *   sessionRef?: string | null,
+ *   journalRoot: string,
+ *   dataDir?: string | null,
+ *   now?: Date,
+ *   loadReviewModule?: () => Promise<Pick<typeof import('./judgment-value-proof-review.js'), 'recordJudgmentValueProofFeedback'>>
+ * }} options
  */
 export async function recordJudgmentValueProofFeedbackFromHost({
   input,
