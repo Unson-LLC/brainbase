@@ -958,14 +958,18 @@ describe('portable Judgment Resolver Host contract', () => {
       const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       const bin = join(root, 'bin');
       await mkdir(bin);
-      const calls = join(root, 'git-calls');
+      const calls = join(bin, 'git.calls');
       const config = join(root, 'gitconfig');
       await writeFile(config, '');
-      await writeFile(join(bin, 'git'), `#!${process.execPath}
+      // Keep the timeout fixture alive until Git discovery kills it, even if the
+      // runner delays the parent process past its timeout.
+      const gitScript = scenario === 'timeout' ? `#!/bin/sh
+printf 'call\\n' >> "$0.calls"
+exec sleep 60
+` : `#!${process.execPath}
 const { appendFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 appendFileSync(${JSON.stringify(calls)}, 'call\\n');
-if (${JSON.stringify(scenario)} === 'timeout') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
 const env = { ...process.env, GIT_CONFIG_GLOBAL: ${JSON.stringify(config)}, GIT_CONFIG_NOSYSTEM: '1',
   ...(${JSON.stringify(scenario)} === 'ownership' ? { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } : {}) };
 try {
@@ -974,7 +978,8 @@ try {
   process.stderr.write(error.stderr);
   process.exit(error.status || 1);
 }
-`, { mode: 0o755 });
+`;
+      await writeFile(join(bin, 'git'), gitScript, { mode: 0o755 });
       vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`);
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const request = buildJudgmentRequest({
