@@ -90,19 +90,19 @@ describe('HonchoClient over an injected fetch', () => {
     expect(await client.getOrCreatePeer('owner')).toEqual({ id: 'owner', created: 1 });
     expect((await client.listPeers()).map((peer) => peer.id)).toEqual(['owner', 'assistant']);
 
-    expect(await client.getOrCreateSession('chat/1', { topic: 'plan' })).toEqual({ id: 'chat/1', metadata: { topic: 'plan' } });
-    expect((await client.listSessions()).map((session) => session.id)).toEqual(['chat/1']);
+    expect(await client.getOrCreateSession('chat-1', { topic: 'plan' })).toEqual({ id: 'chat-1', metadata: { topic: 'plan' } });
+    expect((await client.listSessions()).map((session) => session.id)).toEqual(['chat-1']);
 
-    await client.saveConversationTurn('chat/1', 'owner', 'assistant', 'ship the release', 'release notes drafted');
-    expect(await client.getMessages('chat/1', 10)).toEqual([
-      { peer_id: 'owner', content: 'ship the release', session_id: 'chat/1' },
-      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+    await client.saveConversationTurn('chat-1', 'owner', 'assistant', 'ship the release', 'release notes drafted');
+    expect(await client.getMessages('chat-1', 10)).toEqual([
+      { peer_id: 'owner', content: 'ship the release', session_id: 'chat-1' },
+      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat-1' }
     ]);
-    expect(await client.getMessages('chat/1', 1)).toEqual([
-      { peer_id: 'owner', content: 'ship the release', session_id: 'chat/1' }
+    expect(await client.getMessages('chat-1', 1)).toEqual([
+      { peer_id: 'owner', content: 'ship the release', session_id: 'chat-1' }
     ]);
     expect(await client.search('release notes')).toEqual([
-      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat-1' }
     ]);
 
     expect(calls.map((call) => `${call.init.method} ${new URL(call.url).pathname}`)).toEqual([
@@ -112,9 +112,9 @@ describe('HonchoClient over an injected fetch', () => {
       'POST /v3/workspaces/team-space/peers/list',
       'POST /v3/workspaces/team-space/sessions',
       'POST /v3/workspaces/team-space/sessions/list',
-      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages',
-      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages/list',
-      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages/list',
+      'POST /v3/workspaces/team-space/sessions/chat-1/messages',
+      'POST /v3/workspaces/team-space/sessions/chat-1/messages/list',
+      'POST /v3/workspaces/team-space/sessions/chat-1/messages/list',
       'POST /v3/workspaces/team-space/search'
     ]);
     expect(calls[1].body).toEqual({ id: 'owner' });
@@ -124,7 +124,7 @@ describe('HonchoClient over an injected fetch', () => {
         { peer_id: 'assistant', content: 'release notes drafted' }
       ]
     });
-    expect(calls[7].url).toBe('http://honcho.test:8000/v3/workspaces/team-space/sessions/chat%2F1/messages/list?size=10');
+    expect(calls[7].url).toBe('http://honcho.test:8000/v3/workspaces/team-space/sessions/chat-1/messages/list?size=10');
     expect(calls[7].init.body).toBeUndefined();
     for (const call of calls) {
       expect(call.url.startsWith('http://honcho.test:8000/v3/')).toBe(true);
@@ -222,6 +222,36 @@ describe('HonchoClient over an injected fetch', () => {
       await expect(call(client), name).rejects.toThrow(HonchoContractError);
       expect(calls, name).toEqual([]);
     }
+  });
+
+  it('rejects ids outside the Honcho resource-id pattern and oversized batches with zero fetch calls', async () => {
+    expect(() => new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team/space', fetch: fakeHoncho().fetch })).toThrow(
+      HonchoContractError
+    );
+    const tooMany = Array.from({ length: 101 }, (_, index) => ({ peer: 'owner', content: `m${index}` }));
+    const invalidCalls: Array<[string, (client: HonchoClient) => Promise<unknown>]> = [
+      ['getOrCreatePeer', (client) => client.getOrCreatePeer('owner.v1')],
+      ['getOrCreateSession', (client) => client.getOrCreateSession('chat/1')],
+      ['addMessages session', (client) => client.addMessages('chat/1', [{ peer: 'owner', content: 'hi' }])],
+      ['addMessages batch', (client) => client.addMessages('chat-1', tooMany)],
+      ['getMessages', (client) => client.getMessages('chat/1')],
+      ['getSessionContext', (client) => client.getSessionContext('chat 1')],
+      ['scheduleDream session', (client) => client.scheduleDream('owner', 'chat/1')],
+      ['queueStatus session', (client) => client.queueStatus('owner', 'chat?1')]
+    ];
+    for (const [name, call] of invalidCalls) {
+      const { fetch, calls } = fakeHoncho();
+      const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+      const failure = await call(client).catch((error: unknown) => error);
+      expect(failure, name).toBeInstanceOf(HonchoContractError);
+      expect(failure, name).toMatchObject({ code: 'honcho_contract_invalid' });
+      expect(calls, name).toEqual([]);
+    }
+
+    const { fetch, calls } = fakeHoncho();
+    const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+    await client.addMessages('chat_1', tooMany.slice(0, 100));
+    expect(calls.at(-1)!.body).toMatchObject({ messages: expect.arrayContaining([{ peer_id: 'owner', content: 'm99' }]) });
   });
 
   it('reports health from the injected fetch and treats transport failure as unhealthy', async () => {

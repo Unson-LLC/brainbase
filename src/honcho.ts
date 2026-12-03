@@ -27,6 +27,24 @@ function requiredText(value: unknown, field: string): string {
   return value.trim();
 }
 
+/**
+ * Honcho v3 accepts new workspace, peer, and session ids only when they match this pattern
+ * (`RESOURCE_NAME_PATTERN` in the server schema, unchanged from v3.0.0). The length limit
+ * differs by server version, so the server keeps owning it.
+ */
+const HONCHO_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+
+/** Honcho v3 accepts at most this many messages in one batch create (v3.0.0 and later). */
+const HONCHO_MAX_MESSAGES_PER_BATCH = 100;
+
+function resourceId(value: unknown, field: string): string {
+  const id = requiredText(value, field);
+  if (!HONCHO_RESOURCE_ID_PATTERN.test(id)) {
+    throw new HonchoContractError(field, `Honcho ${field} id must contain only letters, digits, '_' or '-'`);
+  }
+  return id;
+}
+
 export function normalizeHonchoConfig(value: unknown): HonchoConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HonchoContractError('config');
   const candidate = value as Record<string, unknown>;
@@ -170,7 +188,8 @@ export class HonchoClient {
 
   constructor(options: HonchoClientOptions) {
     if (!options || typeof options.fetch !== 'function') throw new HonchoContractError('fetch');
-    this.config = normalizeHonchoConfig({ apiUrl: options.apiUrl, workspaceId: options.workspaceId });
+    const config = normalizeHonchoConfig({ apiUrl: options.apiUrl, workspaceId: options.workspaceId });
+    this.config = { ...config, workspaceId: resourceId(config.workspaceId, 'workspaceId') };
     this.fetchImpl = options.fetch;
   }
 
@@ -188,7 +207,7 @@ export class HonchoClient {
   }
 
   async getOrCreatePeer(name: string): Promise<HonchoRecord> {
-    const peerName = requiredText(name, 'peer');
+    const peerName = resourceId(name, 'peer');
     const cached = this.peerCache.get(peerName);
     if (cached) return cached;
     const peer = await this.request<HonchoRecord>('POST', `${await this.workspacePath()}/peers`, { id: peerName });
@@ -201,7 +220,7 @@ export class HonchoClient {
   }
 
   async getOrCreateSession(sessionId: string, metadata: Record<string, unknown> = {}): Promise<HonchoRecord> {
-    const id = requiredText(sessionId, 'session');
+    const id = resourceId(sessionId, 'session');
     return this.request<HonchoRecord>('POST', `${await this.workspacePath()}/sessions`, { id, metadata });
   }
 
@@ -211,6 +230,9 @@ export class HonchoClient {
 
   async addMessages(sessionId: string, messages: HonchoMessageInput[]): Promise<unknown> {
     const normalized = normalizeHonchoMessages(messages).map(({ peer, content }) => ({ peer_id: peer, content }));
+    if (normalized.length > HONCHO_MAX_MESSAGES_PER_BATCH) {
+      throw new HonchoContractError('messages', `Honcho accepts at most ${HONCHO_MAX_MESSAGES_PER_BATCH} messages per batch`);
+    }
     return this.request('POST', `${await this.sessionPath(sessionId)}/messages`, { messages: normalized });
   }
 
@@ -246,7 +268,7 @@ export class HonchoClient {
     if (dreamType !== 'omni' && dreamType !== 'card_refresh') throw new HonchoContractError('dreamType');
     const body: HonchoRecord = {
       observer: requiredText(observerPeer, 'observer'),
-      session_id: requiredText(sessionId, 'session'),
+      session_id: resourceId(sessionId, 'session'),
       dream_type: dreamType
     };
     if (observed !== undefined) body.observed = requiredText(observed, 'observed');
@@ -254,7 +276,7 @@ export class HonchoClient {
   }
 
   async queueStatus(observerPeer: string, sessionId: string): Promise<unknown> {
-    const query = { observer_id: requiredText(observerPeer, 'observer'), session_id: requiredText(sessionId, 'session') };
+    const query = { observer_id: requiredText(observerPeer, 'observer'), session_id: resourceId(sessionId, 'session') };
     return this.request('GET', `${await this.workspacePath()}/queue/status`, undefined, query);
   }
 
@@ -274,7 +296,7 @@ export class HonchoClient {
 
   /** Validates the session id before the workspace is initialised, so bad input never reaches fetch. */
   private async sessionPath(sessionId: string): Promise<string> {
-    const segment = encodeURIComponent(requiredText(sessionId, 'session'));
+    const segment = encodeURIComponent(resourceId(sessionId, 'session'));
     return `${await this.workspacePath()}/sessions/${segment}`;
   }
 
