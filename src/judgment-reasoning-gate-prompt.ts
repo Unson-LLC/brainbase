@@ -59,17 +59,17 @@ export function isReasoningGateMode(mode: string): mode is ReasoningGateMode {
  * Legacy v3.x resolver. Signature and results are unchanged: it only returns
  * `ReasoningGateMode` values and throws
  * `Error('judgment_reasoning_gate_mode_invalid')` for any other mode string,
- * including `compact_non_exposed_v32`. Use `resolveSupportedReasoningGateMode()`
- * to accept the v3.2 gate.
+ * including `compact_non_exposed_v32`. The mode is validated before the canary
+ * project fallback, so an out-of-range mode is rejected even for projects
+ * outside the canary list. Use `resolveSupportedReasoningGateMode()` to accept
+ * the v3.2 gate.
  */
 export function resolveReasoningGateMode(
   options: ReasoningGateHostConfig,
   env: Readonly<Record<string, string | undefined>>,
   projectCode?: string,
 ): ReasoningGateMode {
-  const mode = resolveSupportedReasoningGateMode(options, env, projectCode);
-  if (!isReasoningGateMode(mode)) throw new Error('judgment_reasoning_gate_mode_invalid');
-  return mode;
+  return resolveGateModeWithin(REASONING_GATE_MODES, options, env, projectCode);
 }
 
 /**
@@ -82,15 +82,29 @@ export function resolveSupportedReasoningGateMode(
   env: Readonly<Record<string, string | undefined>>,
   projectCode?: string,
 ): SupportedReasoningGateMode {
-  const raw = options.reasoningGateMode ?? env.BRAINBASE_JUDGMENT_REASONING_GATE_MODE?.trim() ?? 'off';
-  const normalized = Object.hasOwn(LEGACY_MODE_ALIASES, raw)
+  return resolveGateModeWithin(SUPPORTED_REASONING_GATE_MODES, options, env, projectCode);
+}
+
+/**
+ * Validates the configured mode against `allowed` first (throwing
+ * `judgment_reasoning_gate_mode_invalid` otherwise), then applies the canary
+ * project fallback to `'off'`.
+ */
+function resolveGateModeWithin<M extends SupportedReasoningGateMode>(
+  allowed: readonly M[],
+  options: SupportedReasoningGateHostConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  projectCode?: string,
+): M {
+  const raw: string = options.reasoningGateMode ?? env.BRAINBASE_JUDGMENT_REASONING_GATE_MODE?.trim() ?? 'off';
+  const normalized: string = Object.hasOwn(LEGACY_MODE_ALIASES, raw)
     ? LEGACY_MODE_ALIASES[raw]
     : raw;
-  if (!(SUPPORTED_REASONING_GATE_MODES as readonly string[]).includes(normalized)) {
+  if (!(allowed as readonly string[]).includes(normalized)) {
     throw new Error('judgment_reasoning_gate_mode_invalid');
   }
-  const mode = normalized as SupportedReasoningGateMode;
-  if (mode === 'off') return 'off';
+  const mode = normalized as M;
+  if (mode === 'off') return mode;
 
   const canary = options.reasoningGateCanaryProjects
     ? options.reasoningGateCanaryProjects.map((s) => s.trim()).filter(Boolean)
@@ -100,7 +114,7 @@ export function resolveSupportedReasoningGateMode(
 
   const normalizedProjectCode = projectCode?.trim();
   if (canary && canary.length > 0 && (!normalizedProjectCode || !canary.includes(normalizedProjectCode))) {
-    return 'off';
+    return 'off' as M;
   }
   return mode;
 }

@@ -72,10 +72,41 @@ describe('RFC-004 PR-1 compact_non_exposed_v32 reasoning gate', () => {
       expect(() => resolveReasoningGateMode(
         { reasoningGateMode: 'compact_non_exposed_v32' as never }, {},
       )).toThrow('judgment_reasoning_gate_mode_invalid');
-      expect(resolveReasoningGateMode({}, {
+    });
+
+    it('rejects compact_non_exposed_v32 in the legacy resolver inside and outside canary projects', () => {
+      const env = {
         BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_non_exposed_v32',
         BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      };
+      for (const project of ['brainbase', 'other-project', undefined]) {
+        expect(() => resolveReasoningGateMode({}, env, project)).toThrow('judgment_reasoning_gate_mode_invalid');
+        expect(() => resolveReasoningGateMode(
+          { reasoningGateMode: 'compact_non_exposed_v32' as never, reasoningGateCanaryProjects: ['brainbase'] },
+          {},
+          project,
+        )).toThrow('judgment_reasoning_gate_mode_invalid');
+      }
+      // Legacy modes still fall back to off outside the canary list.
+      expect(resolveReasoningGateMode({}, {
+        BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_v3',
+        BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
       }, 'other-project')).toBe('off');
+    });
+
+    it('accepts compact_non_exposed_v32 in the v3.2 resolver only inside canary projects', () => {
+      const env = {
+        BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_non_exposed_v32',
+        BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      };
+      expect(resolveSupportedReasoningGateMode({}, env, 'brainbase')).toBe('compact_non_exposed_v32');
+      expect(resolveSupportedReasoningGateMode({}, env, 'other-project')).toBe('off');
+      expect(resolveSupportedReasoningGateMode(
+        { reasoningGateMode: 'compact_non_exposed_v32', reasoningGateCanaryProjects: ['brainbase'] }, {}, 'brainbase',
+      )).toBe('compact_non_exposed_v32');
+      expect(resolveSupportedReasoningGateMode(
+        { reasoningGateMode: 'compact_non_exposed_v32', reasoningGateCanaryProjects: ['brainbase'] }, {}, 'other-project',
+      )).toBe('off');
     });
 
     it('resolves v32 from env (trimmed) or options and honours canary projects', () => {
