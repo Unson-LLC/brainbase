@@ -1,6 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
 import { Pool } from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
@@ -16,6 +14,7 @@ import {
   type CanonicalTaskRecord,
 } from '../src/canonical-task-service.js';
 import { CanonicalTaskPostgresRepository } from '../src/canonical-task-postgres.js';
+import { readCanonicalTaskSql, type CanonicalTaskSqlAsset } from '../src/canonical-task-sql.js';
 
 /**
  * With CANONICAL_TASK_PG_TEST_ADMIN_URL, creates and drops a disposable local
@@ -126,8 +125,8 @@ let service: CanonicalTaskService;
 const auditEntries = new Map<string, CanonicalTaskAuditEntry>();
 let auditCalls = 0;
 
-async function applySchema(file: string): Promise<void> {
-  const sql = await readFile(resolve(process.cwd(), file), 'utf8');
+async function applySchema(asset: CanonicalTaskSqlAsset): Promise<void> {
+  const sql = await readCanonicalTaskSql(asset);
   await pool.query(sql);
 }
 
@@ -192,8 +191,8 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       options: `-c search_path=${quotedSchemaName},public`,
     });
     await pool.query(`CREATE SCHEMA ${quotedSchemaName}`);
-    await applySchema('contracts/canonical-task/store-schema.sql');
-    await applySchema('contracts/canonical-task/operation-schema.sql');
+    await applySchema('store-schema');
+    await applySchema('operation-schema');
 
     operations = new CanonicalTaskOperationRepository({
       pool,
@@ -263,8 +262,8 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
     try {
       await pool.query(`INSERT INTO canonical_tasks (id, title, status, priority, idempotency_key)
         VALUES (gen_random_uuid(), 'Existing work', 'pending', 'medium', 'pre-ledger')`);
-      await applySchema('contracts/canonical-task/store-schema.sql');
-      await applySchema('contracts/canonical-task/store-schema.sql');
+      await applySchema('store-schema');
+      await applySchema('store-schema');
       const rows = await pool.query('SELECT record_kind, ledger_attributes, ledger_agreed FROM canonical_tasks');
       expect(rows.rows).toEqual([{ record_kind: 'work', ledger_attributes: null, ledger_agreed: null }]);
       const columns = await pool.query(`SELECT column_name, data_type, is_nullable, column_default
@@ -288,13 +287,13 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       const constraints = await pool.query(`SELECT oid, conname, convalidated FROM pg_constraint
         WHERE conrelid = 'canonical_tasks'::regclass
         AND conname IN ('canonical_tasks_record_kind_check', 'canonical_tasks_ledger_agreed_check') ORDER BY conname`);
-      await applySchema('contracts/canonical-task/store-schema.sql');
+      await applySchema('store-schema');
       expect((await pool.query(`SELECT oid, conname, convalidated FROM pg_constraint
         WHERE conrelid = 'canonical_tasks'::regclass
         AND conname IN ('canonical_tasks_record_kind_check', 'canonical_tasks_ledger_agreed_check') ORDER BY conname`)).rows)
         .toEqual(constraints.rows);
     } finally {
-      await applySchema('contracts/canonical-task/store-schema.sql');
+      await applySchema('store-schema');
     }
   });
 
@@ -345,6 +344,24 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
     }
     expect((await pool.query('SELECT COUNT(*)::int AS count FROM canonical_tasks')).rows[0].count).toBe(3);
     expect(auditEntries.size).toBe(3);
+  });
+
+  it('searches work across pages within one millisecond and excludes ledger records', async () => {
+    await pool.query(`
+      INSERT INTO canonical_tasks (id, title, status, priority, idempotency_key, created_at, record_kind)
+      VALUES
+        ('00000000-0000-4000-8000-000000000001', 'Cursor newest', 'pending', 'medium', 'newest',
+         '2026-11-01T00:00:00.123003Z', 'work'),
+        ('00000000-0000-4000-8000-000000000002', 'Cursor oldest', 'pending', 'medium', 'oldest',
+         '2026-11-01T00:00:00.123001Z', 'work'),
+        ('00000000-0000-4000-8000-000000000003', 'Cursor ledger', 'pending', 'medium', 'ledger',
+         '2026-11-01T00:00:00.123002Z', 'request')
+    `);
+
+    const first = await repository.search({ tokens: ['Cursor'], limit: 1 });
+    expect(first).toMatchObject({ items: [{ title: 'Cursor newest' }], hasMore: true });
+    const second = await repository.search({ tokens: ['Cursor'], limit: 1, cursor: first.nextCursor });
+    expect(second).toMatchObject({ items: [{ title: 'Cursor oldest' }], hasMore: false, nextCursor: null });
   });
 
   it('refuses general ledger updates, transitions, source appends and deletes with a distinct 409 and no mutation', async () => {
@@ -443,7 +460,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
     } finally {
       await pool.query(`UPDATE canonical_tasks SET record_kind = 'work' WHERE id = $1`, [rowId]);
       await pool.query('ALTER TABLE canonical_tasks ALTER COLUMN record_kind SET NOT NULL');
-      await applySchema('contracts/canonical-task/store-schema.sql');
+      await applySchema('store-schema');
     }
   });
 
