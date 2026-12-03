@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test } from 'vitest';
+import { test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -22,6 +22,7 @@ import {
   rejectLegacySearchSurface,
 } from '../src/stdio-facade.js';
 import type { BackendClient, BackendProcessParameters } from '../src/stdio-facade.js';
+import { createServer } from '../src/server.js';
 
 class FakeTransport implements Transport {
   closeCalls = 0;
@@ -202,6 +203,30 @@ test('initialize and tools/list do not wait for backend startup', async () => {
     release();
     await session.close();
     await closeFacade(facade.client, facade.server);
+  }
+});
+
+test('the facade advertises the same core tools as the backend', async () => {
+  vi.stubEnv('BRAINBASE_MCP_TOOL_PROFILE', 'core');
+  vi.stubEnv('BRAINBASE_MCP_SCHEMA_PROFILE', 'standard');
+  const backend = createServer({ schemaProfile: 'standard' });
+  const backendClient = new Client({ name: 'backend-profile-test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  try {
+    await backend.connect(serverTransport);
+    await backendClient.connect(clientTransport);
+    const facade = await connectFacade({ ensureReady: async () => backendClient });
+    try {
+      const catalog = await facade.client.listTools();
+      assert.deepEqual(catalog, await backendClient.listTools());
+      assert.ok(catalog.tools.some((tool) => tool.name === 'search'));
+      assert.ok(catalog.tools.every((tool) => tool.name !== 'list_entities'));
+    } finally {
+      await closeFacade(facade.client, facade.server);
+    }
+  } finally {
+    await closeFacade(backendClient, backend);
+    vi.unstubAllEnvs();
   }
 });
 
