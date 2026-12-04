@@ -28,19 +28,36 @@ function requiredText(value: unknown, field: string): string {
 }
 
 /**
- * Honcho v3 accepts new workspace, peer, and session ids only when they match this pattern
- * (`RESOURCE_NAME_PATTERN` in the server schema, unchanged from v3.0.0). The length limit
- * differs by server version, so the server keeps owning it.
+ * Honcho v3 accepts workspace, peer, and session ids only when they match this pattern
+ * (`RESOURCE_NAME_PATTERN` in the server schema, unchanged from v3.0.0).
  */
 const HONCHO_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+
+/**
+ * Longest id Honcho v3.0.0 accepts (`max_length=100` on workspace, peer, and session ids).
+ * Later servers (v3.7.0 and up) allow 512, so 100 is the limit every supported server accepts.
+ * Checking it here turns the v3.0.0 HTTP 422 (raised only after the workspace request) into a
+ * HonchoContractError before the first fetch.
+ */
+export const HONCHO_MAX_RESOURCE_ID_LENGTH = 100;
 
 /** Honcho v3 accepts at most this many messages in one batch create (v3.0.0 and later). */
 const HONCHO_MAX_MESSAGES_PER_BATCH = 100;
 
+/**
+ * Validates every id the client sends (workspace, peer, session, message peer_id, dream
+ * observer/observed, queue observer_id) before any fetch, including the workspace create.
+ */
 function resourceId(value: unknown, field: string): string {
   const id = requiredText(value, field);
   if (!HONCHO_RESOURCE_ID_PATTERN.test(id)) {
     throw new HonchoContractError(field, `Honcho ${field} id must contain only letters, digits, '_' or '-'`);
+  }
+  if (id.length > HONCHO_MAX_RESOURCE_ID_LENGTH) {
+    throw new HonchoContractError(
+      field,
+      `Honcho ${field} id must be at most ${HONCHO_MAX_RESOURCE_ID_LENGTH} characters (Honcho v3.0.0 limit)`
+    );
   }
   return id;
 }
@@ -229,7 +246,10 @@ export class HonchoClient {
   }
 
   async addMessages(sessionId: string, messages: HonchoMessageInput[]): Promise<unknown> {
-    const normalized = normalizeHonchoMessages(messages).map(({ peer, content }) => ({ peer_id: peer, content }));
+    const normalized = normalizeHonchoMessages(messages).map(({ peer, content }, index) => ({
+      peer_id: resourceId(peer, `messages.${index}.peer_id`),
+      content
+    }));
     if (normalized.length > HONCHO_MAX_MESSAGES_PER_BATCH) {
       throw new HonchoContractError('messages', `Honcho accepts at most ${HONCHO_MAX_MESSAGES_PER_BATCH} messages per batch`);
     }
@@ -267,16 +287,16 @@ export class HonchoClient {
     const { dreamType = 'omni', observed } = options;
     if (dreamType !== 'omni' && dreamType !== 'card_refresh') throw new HonchoContractError('dreamType');
     const body: HonchoRecord = {
-      observer: requiredText(observerPeer, 'observer'),
+      observer: resourceId(observerPeer, 'observer'),
       session_id: resourceId(sessionId, 'session'),
       dream_type: dreamType
     };
-    if (observed !== undefined) body.observed = requiredText(observed, 'observed');
+    if (observed !== undefined) body.observed = resourceId(observed, 'observed');
     return this.request('POST', `${await this.workspacePath()}/schedule_dream`, body);
   }
 
   async queueStatus(observerPeer: string, sessionId: string): Promise<unknown> {
-    const query = { observer_id: requiredText(observerPeer, 'observer'), session_id: resourceId(sessionId, 'session') };
+    const query = { observer_id: resourceId(observerPeer, 'observer_id'), session_id: resourceId(sessionId, 'session') };
     return this.request('GET', `${await this.workspacePath()}/queue/status`, undefined, query);
   }
 

@@ -19,6 +19,7 @@
 - peer identityはhostが決めた文字列をそのまま渡す。clientはSlack ID・メールなどへの対応付けをしない。
 - clientはworkspace idとpeerをインスタンス内に覚えるだけで、何も保存しない。会話の永続化・監査・削除の判断はhostとHonchoサーバー側の責務とする。
 - HTTPの非2xxは `HonchoApiError`（status、応答本文）で返す。入力不備は `HonchoContractError` で、fetchを呼ぶ前に止める。
+- 対象は Honcho v3.0.0。workspace・peer・session の id と、`addMessages`・`saveConversationTurn` の `peer_id`、`scheduleDream` の `observer`・`observed`、`queueStatus` の `observer_id` は、英数字・`_`・`-` だけの100文字以内でなければ、workspace 作成を含む最初の fetch より前に `HonchoContractError` で止める（v3.0.0 の上限100。v3.7.0 以降の512より狭く、どちらの版でも通る）。一括送信は100件まで。本文の大きさ、metadata、peer や session が実在するかはサーバーが判断する。
 - onboardingのpermission snapshotは許可キーだけを受け、source receiptのcontent hashは `sha256:<64 hex>`、first-value answer hashも同形式とする。
 - local MCPはstdio/local/hostedDependency=falseを要求する。tool receiptの `verified` は必須booleanとする。
 
