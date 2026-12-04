@@ -1079,6 +1079,7 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
 
 @media (max-width: 640px) {
   .bb-world-pulse { left: 8px; width: min(300px, calc(100% - 16px)); max-height: 46%; }
+  .bb-world-stage:has(.bb-world-canvas-drawer.is-open) .bb-world-pulse { z-index: 5; }
 }
 
 @media (prefers-reduced-motion: reduce) {

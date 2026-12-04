@@ -2118,7 +2118,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   function showRail(nodes, { agentDetail = false } = {}) {
     if (disposed) return;
     agentRailActive = agentDetail;
-    if (canvasUI) canvasUI.showRail(nodes);
+    if (canvasUI) canvasUI.showRail(nodes, { title: agentDetail ? 'AI の詳細' : undefined });
     else rail?.replaceChildren(...nodes);
   }
   /**
@@ -3070,7 +3070,9 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const back = workspaceButton(doc, { text: 'AI一覧に戻る', onClick: () => showAgentsRail('all', { focus: agent.id }) });
     showRail([...blocks, back], { agentDetail: true });
     canvasUI?.openRail();
-    back.focus?.();
+    const heading = blocks[0].querySelector('h2');
+    heading.setAttribute('tabindex', '-1');
+    heading.focus?.();
   }
 
   function agentList(agents, { showLocation = false } = {}) {
