@@ -1,5 +1,10 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 
+import {
+  judgmentNodeEvidenceHighRiskCategory,
+  type JudgmentNodeEvidenceHighRiskCategory,
+} from './judgment-node-evidence.js';
+
 export type JudgmentStopState = {
   schema_version: 'brainbase-stop-state-v1';
   status: 'completed' | 'pending' | 'waiting_human';
@@ -222,6 +227,107 @@ export async function handleJudgmentStateToolCall(
       runtime_reason_code: args.runtime_reason_code as string | null,
       ...(Object.hasOwn(args, 'remaining_work') ? { remaining_work: args.remaining_work as JudgmentRemainingWork } : {}),
       ...(Object.hasOwn(args, 'continuation_assessment') ? { continuation_assessment: args.continuation_assessment as ContinuationAssessment } : {}),
+    },
+  };
+}
+
+/*
+ * RFC-004B stage 1: whether a Host Stop may record a routine completion itself.
+ *
+ * `BRAINBASE_JUDGMENT_STOP_STATE` is read after trimming and lower-casing.
+ *   strict              every required turn needs an explicit state record
+ *                       (default; unset, empty and unknown values too)
+ *   implicit_completed  ordinary turns may be stamped completed by the Host;
+ *                       high-risk turns, escalations and confirmation
+ *                       markers still need an explicit state record
+ *
+ * These helpers are pure and never change the state record tool itself.
+ */
+
+export type JudgmentStopStateMode = 'strict' | 'implicit_completed';
+
+export const JUDGMENT_STOP_STATE_ENV = 'BRAINBASE_JUDGMENT_STOP_STATE';
+
+const CONFIRMATION_MARKER = '⚠️ 確認が必要[';
+
+export function resolveJudgmentStopStateMode(
+  env: Record<string, string | undefined> = process.env,
+): JudgmentStopStateMode {
+  const value = env[JUDGMENT_STOP_STATE_ENV];
+  const text = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  return text === 'implicit_completed' ? 'implicit_completed' : 'strict';
+}
+
+export type ImplicitCompletedStopStateRecord = {
+  schema_version: 'brainbase-stop-state-v1';
+  status: 'completed';
+  pending_safe_work: false;
+  runtime_reason_code: null;
+  implicit: true;
+};
+
+export type JudgmentStopStatePolicyReason =
+  | 'not_required'
+  | 'already_recorded'
+  | 'strict_mode'
+  | 'high_risk_turn'
+  | 'autonomy_escalate'
+  | 'confirmation_marker'
+  | 'implicit_completed';
+
+export type JudgmentStopStatePolicyEvaluation = {
+  mode: JudgmentStopStateMode;
+  explicit_required: boolean;
+  reason: JudgmentStopStatePolicyReason;
+  high_risk_category: JudgmentNodeEvidenceHighRiskCategory | null;
+  implicit_record: ImplicitCompletedStopStateRecord | null;
+};
+
+export function evaluateJudgmentStopStatePolicy(input: {
+  receipt: unknown;
+  baseStateRequired: boolean;
+  hasExplicitStateRecord: boolean;
+  assistantText?: string | null;
+  mode?: JudgmentStopStateMode;
+  env?: Record<string, string | undefined>;
+}): JudgmentStopStatePolicyEvaluation {
+  const mode = input.mode ?? resolveJudgmentStopStateMode(input.env);
+  if (!input.baseStateRequired) {
+    return { mode, explicit_required: false, reason: 'not_required', high_risk_category: null, implicit_record: null };
+  }
+  if (input.hasExplicitStateRecord) {
+    return { mode, explicit_required: false, reason: 'already_recorded', high_risk_category: null, implicit_record: null };
+  }
+  const highRiskCategory = judgmentNodeEvidenceHighRiskCategory(input.receipt);
+  const explicit = (reason: JudgmentStopStatePolicyReason): JudgmentStopStatePolicyEvaluation => ({
+    mode,
+    explicit_required: true,
+    reason,
+    high_risk_category: highRiskCategory,
+    implicit_record: null,
+  });
+  if (mode === 'strict') return explicit('strict_mode');
+  if (highRiskCategory !== null) return explicit('high_risk_turn');
+  const receipt = input.receipt;
+  if (
+    typeof receipt === 'object'
+    && receipt !== null
+    && (receipt as Record<string, unknown>).autonomy_decision === 'escalate'
+  ) return explicit('autonomy_escalate');
+  if (typeof input.assistantText === 'string' && input.assistantText.includes(CONFIRMATION_MARKER)) {
+    return explicit('confirmation_marker');
+  }
+  return {
+    mode,
+    explicit_required: false,
+    reason: 'implicit_completed',
+    high_risk_category: null,
+    implicit_record: {
+      schema_version: 'brainbase-stop-state-v1',
+      status: 'completed',
+      pending_safe_work: false,
+      runtime_reason_code: null,
+      implicit: true,
     },
   };
 }
