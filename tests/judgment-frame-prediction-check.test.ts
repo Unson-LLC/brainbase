@@ -34,6 +34,7 @@ async function record(check?: unknown, role = 'prediction') {
   const digest = (catalog as { data: { catalog_digest: string } }).data.catalog_digest;
   return handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
     record_version: 'judgment-frame-record.v1',
+    public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
     catalog_digest: digest,
     selections: [
       { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定するため' },
@@ -281,6 +282,7 @@ describe('prediction check balance and scope escalations (anti-cherry-picking)',
     const digest = (catalog as { data: { catalog_digest: string } }).data.catalog_digest;
     const rejectedAnecdotal = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
       record_version: 'judgment-frame-record.v1',
+      public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
       catalog_digest: digest,
       selections: [
         { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定するため' },
@@ -476,6 +478,7 @@ describe('prediction check balance and scope escalations (anti-cherry-picking)',
     for (const [label, check] of nonMismatchCases) {
       const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
         record_version: 'judgment-frame-record.v1',
+        public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
         catalog_digest: digest,
         selections: [
           { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定するため' },

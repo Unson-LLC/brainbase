@@ -190,6 +190,7 @@ describe('catalog and escalation with stored outcomes', () => {
     ];
     const args = {
       record_version: 'judgment-frame-record.v1',
+      public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
       catalog_digest: digest,
       selections: [
         { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定するため' },
@@ -351,6 +352,7 @@ describe('scope_metrics and structural vs anecdotal refutation separation', () =
 
     const frameResultAnecdotal = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
       record_version: 'judgment-frame-record.v1',
+      public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
       catalog_digest: anecdotalCatalog.catalog_digest,
       selections: [
         { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定' },
@@ -388,6 +390,7 @@ describe('scope_metrics and structural vs anecdotal refutation separation', () =
     const unknownCatalog = await catalogData(depsUnknown);
     const frameResultUnknown = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
       record_version: 'judgment-frame-record.v1',
+      public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
       catalog_digest: unknownCatalog.catalog_digest,
       selections: [
         { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定' },
@@ -421,6 +424,7 @@ describe('scope_metrics and structural vs anecdotal refutation separation', () =
 
     const frameResultMixed = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
       record_version: 'judgment-frame-record.v1',
+      public_frame: { summary: '選択肢を評価した', reason: '予測結果を判断に反映するため' },
       catalog_digest: mixedCatalog.catalog_digest,
       selections: [
         { ref: 'phi_purpose_first', kind: 'philosophy', why: '目的を先に固定' },
