@@ -91,9 +91,19 @@ const reasoningAudit = await import('@unson/brainbase-mcp/judgment-reasoning-aud
 
 const importSpecs = [
   ['@unson/brainbase-mcp/judgment-host', 'buildJudgmentRequest'],
+  ['@unson/brainbase-mcp/remote-judgment-hook-http', 'handleRemoteJudgmentHookRequest'],
+  ['@unson/brainbase-mcp/judgment-lifecycle-core', 'createJudgmentLifecycleCore'],
+  ['@unson/brainbase-mcp/judgment-host-contract', 'runManagedJudgmentTurn'],
+  ['@unson/brainbase-mcp/judgment-audit-tools', 'handleJudgmentAuditToolCall'],
+  ['@unson/brainbase-mcp/judgment-node-tools', 'handleJudgmentNodeToolCall'],
+  ['@unson/brainbase-mcp/judgment-resolution-tools', 'handleJudgmentResolutionToolCall'],
+  ['@unson/brainbase-mcp/judgment-state-tools', 'handleJudgmentStateToolCall'],
+  ['@unson/brainbase-mcp/judgment-value-proof-adapter', 'buildJudgmentValueProofProjection'],
+  ['@unson/brainbase-mcp/judgment-value-proof-tools', 'handleJudgmentValueProofToolCall'],
   ['@unson/brainbase-mcp/judgment-execution-outcome', 'normalizeJudgmentExecutionOutcome'],
   ['@unson/brainbase-mcp/judgment-node-evidence', 'normalizeJudgmentNodeResult'],
   ['@unson/brainbase-mcp/judgment-event-adapter', 'sanitizeJudgmentAnswer'],
+  ['@unson/brainbase-mcp/judgment-event-outbox-http', 'createJudgmentKnowledgeEventOssDeliveryPort'],
   ['@unson/brainbase-mcp/judgment-event-outbox', 'enqueueJudgmentKnowledgeEvent'],
   ['@unson/brainbase-mcp/judgment-reasoning-audit', 'auditJudgmentReasoning']
 ];
