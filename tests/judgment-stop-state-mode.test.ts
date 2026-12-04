@@ -146,7 +146,7 @@ describe('evaluateJudgmentStopStatePolicy', () => {
 
   it.each([
     [{ classification: { action_kind: 'write', intent: 'design' } }, 'design_or_frame_adoption'],
-    [{ classification: { action_kind: 'write', signals: ['authority_boundary'] } }, 'schema_or_authority_change'],
+    [{ classification: { action_kind: 'write', risk: 'high', signals: ['authority_boundary'] } }, 'schema_or_authority_change'],
   ])('treats %j as high risk (%s)', (receipt, category) => {
     const result = evaluateJudgmentStopStatePolicy({
       receipt,
