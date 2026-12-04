@@ -11,7 +11,7 @@ import { createWorldView, fetchWorldAgents, layoutWorld, worldBusinessesPath, WO
 import { createWorldCanvasUI } from '../../ui/world/world-canvas-ui.js';
 import {
   normalizeWorldAgents, placeWorldAgents, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentLook, worldAgentPulseLine,
-  worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT,
+  worldAgentStateText, worldAgentAvatar, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT,
 } from '../../ui/world/world-work-rail.js';
 import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 
@@ -89,7 +89,7 @@ describe('the four states and the asymmetric freshness (AC-04, AC-05)', () => {
     const doc = new FakeDocument();
     const text = (entry) => worldAgentCardBlocks(doc, entry).map((node) => node.textContent).join(' ');
     expect(text(by.a)).toContain('要決裁（鮮度注意：15分前時点・最新未確認）');
-    expect(text(by.b)).toContain('稼働灯消灯（最終確認 12分前・最新未確認）');
+    expect(text(by.b)).toContain('稼働期限切れ（最終確認 12分前・最新未確認）');
     expect(text(by.c)).toContain('稼働未確認／0件とは確認できません');
   });
 
@@ -103,24 +103,38 @@ describe('the four states and the asymmetric freshness (AC-04, AC-05)', () => {
   });
 });
 
-describe('the light hierarchy is the reverse of the district street (AC-06)', () => {
-  it('lights needs_you strongest, blocked second, working low and idle not at all', () => {
-    const { needs_you: needsYou, blocked, working, idle, stale, unconfirmed } = WORLD_AGENT_LOOKS;
-    expect(needsYou.light).toBeGreaterThan(blocked.light);
-    expect(blocked.light).toBeGreaterThan(working.light);
-    expect(working.light).toBeGreaterThan(0);
-    expect([idle.light, stale.light, unconfirmed.light]).toEqual([0, 0, 0]);
-    // The district's running: 1.6 must not be outshone by working in the overview.
-    expect(working.light).toBeLessThan(1.1);
+describe('the avatar pin', () => {
+  it('uses distinct signs for needs_you and blocked', () => {
+    expect(WORLD_AGENT_LOOKS.needs_you.badge).toBe('?');
+    expect(WORLD_AGENT_LOOKS.blocked.badge).toBe('!');
   });
 
-  it('separates the two strong signs by colour and by shape, and only needs_you breathes', () => {
-    const { needs_you: needsYou, blocked } = WORLD_AGENT_LOOKS;
-    expect(needsYou.color).not.toBe(blocked.color);
-    expect([needsYou.badge, needsYou.shape]).toEqual(['?', 'square']);
-    expect([blocked.badge, blocked.shape]).toEqual(['!', 'octagon']);
-    expect(Object.entries(WORLD_AGENT_LOOKS).filter(([, look]) => look.breathe).map(([key]) => key)).toEqual(['needs_you']);
-    expect([WORLD_AGENT_LOOKS.idle.badge, WORLD_AGENT_LOOKS.working.badge]).toEqual([null, null]);
+  it('keeps old and new v1 projections compatible and uses one safe fallback', () => {
+    const doc = new FakeDocument();
+    doc.location = { origin: 'https://world.example' };
+    const fallback = { text: 'BO', className: expect.stringContaining('is-tone-') };
+    const avatar = (extra) => worldAgentAvatar(doc, normalizeWorldAgents(answer([agent('bot', 'idle', extra)])).agents[0]);
+    const expectFallback = (node) => {
+      expect(node.textContent).toBe(fallback.text);
+      expect(node.className).toEqual(fallback.className);
+      expect(node.querySelector('img')).toBeNull();
+    };
+    for (const extra of [{}, { avatar_url: null }, ...[
+      'javascript:alert(1)', 'data:image/png,abc', '/icons/world-agents/bot.SVG', '/icons/world-agents/%2e/bot.png',
+      '/icons/world-agents/../bot.png', '/other/bot.png', '//other.example/icons/world-agents/bot.png',
+      'https://avatars.slack-edge.com.evil.example/bot.png', 'https://avatars.slack-edge.com@other.example/bot.png',
+    ].map((avatar_url) => ({ avatar_url }))]) expectFallback(avatar(extra));
+
+    for (const [url, expected] of [
+      ['/icons/world-agents/bot.webp', 'https://world.example/icons/world-agents/bot.webp'],
+      ['https://avatars.slack-edge.com/bot.png', 'https://avatars.slack-edge.com/bot.png'],
+    ]) {
+      const node = avatar({ avatar_url: url });
+      const image = node.querySelector('img');
+      expect(image.src).toBe(expected);
+      image.dispatch('error');
+      expectFallback(node);
+    }
   });
 
   it('lists the strongest first', () => {
