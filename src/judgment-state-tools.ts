@@ -299,16 +299,29 @@ export function evaluateJudgmentStopStatePolicy(input: {
     return { mode, explicit_required: false, reason: 'already_recorded', high_risk_category: null, implicit_record: null };
   }
   const highRiskCategory = judgmentNodeEvidenceHighRiskCategory(input.receipt);
-  const explicit = (reason: JudgmentStopStatePolicyReason): JudgmentStopStatePolicyEvaluation => ({
+  const explicit = (
+    reason: JudgmentStopStatePolicyReason,
+    category = highRiskCategory,
+  ): JudgmentStopStatePolicyEvaluation => ({
     mode,
     explicit_required: true,
     reason,
-    high_risk_category: highRiskCategory,
+    high_risk_category: category,
     implicit_record: null,
   });
   if (mode === 'strict') return explicit('strict_mode');
   if (highRiskCategory !== null) return explicit('high_risk_turn');
   const receipt = input.receipt;
+  const classification = isPlainObject(receipt) ? receipt.classification : null;
+  // A partial receipt can mark an authority change without a risk rating.
+  // Require a stop record here while keeping scoped evidence calibration intact.
+  if (
+    isPlainObject(classification)
+    && classification.risk === undefined
+    && (classification.action_kind === 'write' || classification.action_kind === 'external')
+    && Array.isArray(classification.signals)
+    && classification.signals.includes('authority_boundary')
+  ) return explicit('high_risk_turn', 'schema_or_authority_change');
   if (
     typeof receipt === 'object'
     && receipt !== null

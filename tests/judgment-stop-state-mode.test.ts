@@ -158,6 +158,23 @@ describe('evaluateJudgmentStopStatePolicy', () => {
     expect(result.high_risk_category).toBe(category);
   });
 
+  it.each([
+    [{ action_kind: 'write', signals: ['authority_boundary'] }, true],
+    [{ action_kind: 'external', signals: ['authority_boundary'] }, true],
+    [{ action_kind: 'read', signals: ['authority_boundary'] }, false],
+    [{ action_kind: 'write', risk: 'medium', signals: ['authority_boundary'] }, false],
+    [{ action_kind: 'write', signals: 'authority_boundary' }, false],
+  ])('requires an explicit stop record for a partial authority mutation only (%j)', (classification, required) => {
+    const result = evaluateJudgmentStopStatePolicy({
+      receipt: { classification },
+      baseStateRequired: true,
+      hasExplicitStateRecord: false,
+      mode: 'implicit_completed',
+    });
+    expect(result.explicit_required).toBe(required);
+    expect(result.implicit_record).toEqual(required ? null : IMPLICIT_RECORD);
+  });
+
   it('requires an explicit record when autonomy escalates', () => {
     expect(evaluateJudgmentStopStatePolicy({
       receipt: { ...ORDINARY_RECEIPT, autonomy_decision: 'escalate' },
