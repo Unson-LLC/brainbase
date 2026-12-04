@@ -2,10 +2,15 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.51.15 candidate — npm公開前
+
+- `0.51.14`（`main` / `d545e9ce1`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）を順に cherry-pick したパッチ候補。
+- 議事録 context の受領・MCP 部品、Honcho client、Canonical Task の追加 subpath を公開します。詳細は `docs/releases/0.51.15.md` を参照してください。
+
 ## 0.51.14 candidate — npm公開前
 
-- `0.51.13`（`main` / `74ec96254`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）を順に cherry-pick したパッチ候補。
-- 議事録 context の受領・MCP 部品、Honcho client、Canonical Task の追加 subpath を公開します。詳細は `docs/releases/0.51.14.md` を参照してください。
+- `0.51.13` の `main`（`74ec96254`）に #1150（`5e3a4b652`）の実行レシート送達スケジューラを移植しました。
+- 公開サブパス `run-receipt-scheduler` を追加します。送達する件数と時間の上限、再試行の待機を利用側から設定できます。詳しくは `docs/releases/0.51.14.md` を参照してください。
 
 ## 0.51.13 candidate — npm公開前
 
