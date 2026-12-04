@@ -131,7 +131,8 @@ const packageJson = JSON.parse(await read('package.json'));
 const candidateSchema = JSON.parse(await read('contracts/public-message-candidate.schema.json'));
 const docsWorkflow = await read('.github/workflows/docs-cloudflare-pages.yml');
 const promotionWorkflow = await read('.github/workflows/public-message-promotion.yml');
-const publicVerifier = await read('scripts/verify-public-site.mjs');
+const publicSiteChecksPath = 'scripts/lib/public-site-checks.mjs';
+const publicSiteChecks = await read(publicSiteChecksPath);
 const releaseState = checkReleaseHeadings(status, packageJson.version, versionHistory);
 checkDraftMarkers(versionHistory);
 
@@ -228,10 +229,10 @@ requireText(docsWorkflow, 'npm run docs:verify-public', '.github/workflows/docs-
 requireText(promotionWorkflow, 'brainbase-public-message-candidate', '.github/workflows/public-message-promotion.yml');
 requireText(promotionWorkflow, 'npm run docs:promotion:plan', '.github/workflows/public-message-promotion.yml');
 requireText(promotionWorkflow, 'gh pr create', '.github/workflows/public-message-promotion.yml');
-requireText(publicVerifier, "path: '/guide/architecture'", 'scripts/verify-public-site.mjs');
-requireText(publicVerifier, "path: '/guide/ontology'", 'scripts/verify-public-site.mjs');
-requireText(publicVerifier, "path: '/assets/brainbase-grand-design.svg'", 'scripts/verify-public-site.mjs');
-requireText(publicVerifier, "path: '/assets/brainbase-ontology.svg'", 'scripts/verify-public-site.mjs');
+requireText(publicSiteChecks, "path: '/guide/architecture'", publicSiteChecksPath);
+requireText(publicSiteChecks, "path: '/guide/ontology'", publicSiteChecksPath);
+requireText(publicSiteChecks, "path: '/assets/brainbase-grand-design.svg'", publicSiteChecksPath);
+requireText(publicSiteChecks, "path: '/assets/brainbase-ontology.svg'", publicSiteChecksPath);
 
 for (const path of [
   'docs/manual/index.md',

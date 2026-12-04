@@ -18,6 +18,10 @@ describe('@unson/brainbase-mcp/judgment-host reasoning gate types stay backwards
       types: './dist/judgment-host.d.ts',
       import: './dist/judgment-host.js'
     });
+    expect(manifest.exports['./remote-judgment-hook-http']).toEqual({
+      types: './dist/remote-judgment-hook-http.d.ts',
+      import: './dist/remote-judgment-hook-http.js'
+    });
     const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), 'brainbase-judgment-host-types-'));
     try {
       const packageRoot = path.join(isolatedRoot, 'node_modules', '@unson', 'brainbase-mcp');
@@ -37,7 +41,13 @@ import {
   type SupportedJudgmentHostOptions,
   type SupportedReasoningGateMode,
 } from '@unson/brainbase-mcp/judgment-host';
-import type { RemoteJudgmentHookDispatchResult } from '@unson/brainbase-mcp/remote-judgment-hook-http';
+import {
+  handleRemoteJudgmentHookRequest,
+  type RemoteJudgmentHookDispatchResult,
+  type RemoteJudgmentHookRequest,
+  type SupportedRemoteJudgmentHookDispatchResult,
+  type SupportedRemoteJudgmentHookRequest,
+} from '@unson/brainbase-mcp/remote-judgment-hook-http';
 
 // Verifier reproduction (issuecomment-7366701881): exhaustive v3.x mapping keeps compiling.
 export const descriptions: Record<ReasoningGateMode, string> = {
@@ -74,12 +84,35 @@ const v32Options: SupportedJudgmentHostOptions = {
   onSupportedReasoningGateTelemetry: (event) => { const mode: SupportedReasoningGateMode = event.reasoning_gate_mode; void mode; },
 };
 const v32Run: Promise<unknown> = runJudgmentHost({ prompt: 'x', session_id: 's', turn_id: 't' }, v32Options);
+
+// Remote HTTP Hook: legacy request/callback signatures still compile and are
+// accepted by the handler; v3.2 is opt-in through the additive Supported* types.
+const legacyRemoteRequest: RemoteJudgmentHookRequest = {
+  body: undefined as unknown as RemoteJudgmentHookRequest['body'],
+  bearerToken: 'token',
+  isAuthorized: () => true,
+  dispatch: async (): Promise<RemoteJudgmentHookDispatchResult> => ({ output: {}, reasoningGateMode: 'compact_4block_v3' }),
+  onReasoningGateTelemetry: (details) => { void descriptions[details.reasoning_gate_mode]; },
+};
+const legacyRemoteRun: Promise<unknown> = handleRemoteJudgmentHookRequest(legacyRemoteRequest);
+const widenedRequest: SupportedRemoteJudgmentHookRequest = legacyRemoteRequest;
+const widenedResult: SupportedRemoteJudgmentHookDispatchResult = remote;
+const v32RemoteRequest: SupportedRemoteJudgmentHookRequest = {
+  ...legacyRemoteRequest,
+  dispatch: async () => ({ output: {}, reasoningGateApplied: true, reasoningGateMode: 'compact_non_exposed_v32' }),
+  onSupportedReasoningGateTelemetry: (details) => { const mode: SupportedReasoningGateMode = details.reasoning_gate_mode; void mode; },
+};
+const v32RemoteRun: Promise<unknown> = handleRemoteJudgmentHookRequest(v32RemoteRequest);
 void listed; void legacyRun; void remote; void supported; void v32Run;
+void legacyRemoteRun; void widenedRequest; void widenedResult; void v32RemoteRun;
 `);
       await writeFile(path.join(isolatedRoot, 'v32-not-legacy.ts'), `
 import type { ReasoningGateMode } from '@unson/brainbase-mcp/judgment-host';
+import type { RemoteJudgmentHookDispatchResult } from '@unson/brainbase-mcp/remote-judgment-hook-http';
 // @ts-expect-error The published v3.x union must not include the opt-in v3.2 gate.
 export const notLegacy: ReasoningGateMode = 'compact_non_exposed_v32';
+// @ts-expect-error The published remote dispatch result must not accept the opt-in v3.2 gate.
+export const notLegacyRemote: RemoteJudgmentHookDispatchResult = { output: {}, reasoningGateMode: 'compact_non_exposed_v32' };
 `);
       execFileSync(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'),
         '--noEmit', '--strict', '--skipLibCheck', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext',
