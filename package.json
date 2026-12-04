@@ -789,6 +789,51 @@
     "./ownership-survey": {
       "types": "./dist/ownership-survey.d.ts",
       "import": "./dist/ownership-survey.js"
+    },
+    "./knowledge-event-tools": {
+      "types": "./dist/knowledge-event-tools.d.ts",
+      "import": "./dist/knowledge-event-tools.js"
+    },
+    "./knowledge-evidence-tools": {
+      "types": "./dist/knowledge-evidence-tools.d.ts",
+      "import": "./dist/knowledge-evidence-tools.js"
+    },
+    "./knowledge-owner-audit": {
+      "types": "./dist/knowledge-owner-audit.d.ts",
+      "import": "./dist/knowledge-owner-audit.js"
+    },
+    "./knowledge-retrieval-evidence": {
+      "types": "./dist/knowledge-retrieval-evidence.d.ts",
+      "import": "./dist/knowledge-retrieval-evidence.js"
+    },
+    "./private-preference-policy": {
+      "types": "./dist/private-preference-policy.d.ts",
+      "import": "./dist/private-preference-policy.js"
+    },
+    "./pii-scanner": {
+      "types": "./dist/pii-scanner.d.ts",
+      "import": "./dist/pii-scanner.js"
+    },
+    "./contracts/learning/learning-schema.sql": "./contracts/learning/learning-schema.sql",
+    "./learning-candidate": {
+      "types": "./dist/learning-candidate.d.ts",
+      "import": "./dist/learning-candidate.js"
+    },
+    "./knowledge-cycle-query-service": {
+      "types": "./dist/knowledge-cycle-query-service.d.ts",
+      "import": "./dist/knowledge-cycle-query-service.js"
+    },
+    "./promotion-gate": {
+      "types": "./dist/promotion-gate.d.ts",
+      "import": "./dist/promotion-gate.js"
+    },
+    "./learning-service": {
+      "types": "./dist/learning-service.d.ts",
+      "import": "./dist/learning-service.js"
+    },
+    "./knowledge-event-service": {
+      "types": "./dist/knowledge-event-service.d.ts",
+      "import": "./dist/knowledge-event-service.js"
     }
   },
   "bin": {

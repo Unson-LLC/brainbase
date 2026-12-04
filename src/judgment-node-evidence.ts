@@ -464,14 +464,17 @@ function stringList(value: unknown): unknown[] {
 
 /**
  * Return the high-risk category of a turn from its route receipt alone, or
- * null for an ordinary answer/investigate/implement turn.  Categories are
- * checked in this order; the first match wins.
- *   critical_or_external: risk=critical, an external action at high/critical
- *     risk, or autonomy_reason_code=risk_or_external
+ * null for an ordinary answer/investigate/implement/operate turn.
+ * Categories are checked in this order; the first match wins.
+ *   critical_or_external: risk=critical or
+ *     autonomy_reason_code=risk_or_external
  *   design_or_frame_adoption: a write/external turn with intent=design, the
  *     personal_judgment domain or the personal-judgment.v1 DAG
- *   schema_or_authority_change: a write/external turn with the
- *     authority_boundary signal, the authority.v1 DAG or intent=operate
+ *   schema_or_authority_change: a write/external turn at risk=high with the
+ *     authority_boundary signal or intent=operate
+ * Calibration A (RFC-004): the authority.v1 DAG alone and an external action
+ * at high risk alone do not make a turn high-risk, because resolve_turn
+ * attaches them to ordinary routine_in_scope turns.
  */
 export function judgmentNodeEvidenceHighRiskCategory(receipt: unknown): JudgmentNodeEvidenceHighRiskCategory | null {
   const record = isRecord(receipt) ? receipt : {};
@@ -483,7 +486,6 @@ export function judgmentNodeEvidenceHighRiskCategory(receipt: unknown): Judgment
   const dagIds = stringList(record.selected_dag_ids);
   if (
     risk === 'critical'
-    || (actionKind === 'external' && (risk === 'high' || risk === 'critical'))
     || record.autonomy_reason_code === 'risk_or_external'
   ) return 'critical_or_external';
   if (typeof actionKind !== 'string' || !MUTATING_ACTION_KINDS.has(actionKind)) return null;
@@ -493,9 +495,8 @@ export function judgmentNodeEvidenceHighRiskCategory(receipt: unknown): Judgment
     || dagIds.includes('personal-judgment.v1')
   ) return 'design_or_frame_adoption';
   if (
-    signals.includes('authority_boundary')
-    || dagIds.includes('authority.v1')
-    || classification.intent === 'operate'
+    risk === 'high'
+    && (signals.includes('authority_boundary') || classification.intent === 'operate')
   ) return 'schema_or_authority_change';
   return null;
 }

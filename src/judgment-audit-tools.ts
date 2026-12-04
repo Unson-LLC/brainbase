@@ -22,7 +22,7 @@ export type JudgmentAuditToolResult =
 
 export const judgmentAuditTools: Tool[] = [{
   name: JUDGMENT_AUDIT_TOOL_NAME,
-  description: 'Read-only check of the Host-confirmed owner-audit block for the current turn, as recorded in the Host journal. After all business tools, call this immediately before brainbase_judgment_state_record when that state tool is required (it remains the final tool call), or immediately before the final answer otherwise. Do not paste or copy data.prefix (the 🧠/📚/⚠️ audit block) into the user-facing answer or chat body: the Host projects the audit block separately through its Host-side projection. If any business tool is used after this call, call it again so the check reflects the latest Host journal. This tool does not record state or replace the Stop audit check.',
+  description: 'Read-only check of the Host-confirmed owner-audit block for the current turn, as recorded in the Host journal. On-demand diagnostic inspection only: do not call this in ordinary turns. The Host automatically projects the owner-audit block through its Host-side projection at Stop, so no per-turn call is required before brainbase_judgment_state_record or before the final answer. Do not paste or copy data.prefix (the 🧠/📚/⚠️ audit block) into the user-facing answer or chat body. This tool does not record state or replace the Stop audit check.',
   annotations: { readOnlyHint: true },
   inputSchema: {
     type: 'object',

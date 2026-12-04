@@ -225,7 +225,7 @@
   transform: translateX(calc(100% + 20px));
   transition: transform .24s var(--bb-ease-drawer, cubic-bezier(0.32, 0.72, 0, 1)), visibility .24s;
 }
-.bb-world-canvas-ui .bb-world-canvas-drawer.is-open { transform: translateX(0); }
+.bb-world-canvas-ui .bb-world-canvas-drawer.is-open { transform: translateX(0); transition-property: transform; }
 .bb-world-canvas-ui .bb-world-canvas-panel-top {
   display: flex;
   flex: none;

@@ -78,7 +78,8 @@ function runEnqueueWorker(directory: string, candidate: JudgmentKnowledgeEvent):
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.once('error', reject);
-    child.once('exit', (code) => {
+    // The child can exit before the parent finishes reading its output.
+    child.once('close', (code) => {
       if (code !== 0) {
         reject(new Error(`enqueue worker failed (${code}): ${stderr}`));
         return;
