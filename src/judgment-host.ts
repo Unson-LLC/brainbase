@@ -116,6 +116,7 @@ export interface JudgmentHookPayload {
   permission_mode?: string;
   tool_use_id?: string;
   tool_name?: string;
+  toolName?: string;
   tool_input?: unknown;
   tool_response?: unknown;
   last_assistant_message?: string;
@@ -228,10 +229,18 @@ export interface ReasoningGateTelemetryEvent {
   readonly session_wm_injected: boolean;
 }
 
+export interface JudgmentResolutionFailure {
+  readonly session_ref: string;
+  readonly turn_id: string;
+  readonly stage: 'resolver' | 'receipt_verification';
+}
+
 export interface JudgmentHostOptions {
   env?: Environment;
   taskProgress?: JudgmentTaskProgressAdapter;
   resolver?: (request: JudgmentRequest) => Promise<JudgmentReceipt>;
+  /** Optional host audit observer. A failed observer preserves the original resolution error. */
+  onResolutionFailure?: (failure: JudgmentResolutionFailure) => void | Promise<void>;
   /** Expected resolver binding; defaults to the built-in local adapter. */
   expectedHostBinding?: JudgmentHostBinding;
   autonomyResolver?: JudgmentAutonomyResolver;
@@ -1641,12 +1650,28 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Jud
       expectedHostBinding
     });
     const existing = adopted ?? existingAdoption(request, env, expectedHostBinding);
-    const adoption = existing ?? adoptReceipt(
-      request,
-      verifyReceipt(await (options.resolver ?? resolveLocalJudgment)(request), request, expectedHostBinding),
-      env,
-      expectedHostBinding
-    );
+    let adoption = existing;
+    if (!adoption) {
+      let stage: JudgmentResolutionFailure['stage'] = 'resolver';
+      let verifiedReceipt: JudgmentReceipt;
+      try {
+        const receipt = await (options.resolver ?? resolveLocalJudgment)(request);
+        stage = 'receipt_verification';
+        verifiedReceipt = verifyReceipt(receipt, request, expectedHostBinding);
+      } catch (error) {
+        try {
+          await options.onResolutionFailure?.({
+            session_ref: request.conversation_context.session_ref,
+            turn_id: request.turn_id,
+            stage
+          });
+        } catch {
+          // Preserve the original resolution error.
+        }
+        throw error;
+      }
+      adoption = adoptReceipt(request, verifiedReceipt, env, expectedHostBinding);
+    }
     const episodeWithoutDigest = {
       schema_version: 'brainbase-judgment-episode-v1' as const,
       session_ref: request.conversation_context.session_ref,
@@ -1779,10 +1804,14 @@ async function recordToolUse(
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, env);
   const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
-  const toolName = typeof payload.tool_name === 'string' ? payload.tool_name.trim() : '';
+  const rawToolName = payload.tool_name ?? payload.toolName;
+  const toolName = typeof rawToolName === 'string' ? rawToolName.trim() : '';
   if (!toolUseId || !toolName) throw new TypeError('PostToolUse requires tool_use_id and tool_name');
+  const eventName = payload.hook_event_name ?? payload.hookEventName;
+  const resolverFailure = eventName === 'PostToolUseFailure'
+    && (toolName === 'brainbase_resolve_turn' || toolName === 'mcp__brainbase__brainbase_resolve_turn');
   const portableTool = portableKnowledgeTool(toolName);
-  if (!portableTool) return null;
+  if (!portableTool && !resolverFailure) return null;
   return withTurnLock(paths.lock, async () => {
     let episode: JudgmentEpisode;
     try {
@@ -1803,8 +1832,10 @@ async function recordToolUse(
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
-    const toolInput = payload.tool_input ?? null;
-    const toolResponse = payload.tool_response ?? null;
+    const toolInput = resolverFailure ? null : payload.tool_input ?? null;
+    const toolResponse = eventName === 'PostToolUseFailure'
+      ? { isError: true, content: [] }
+      : payload.tool_response ?? null;
     const responseStatus = callResultStatus(toolResponse);
     const eventFingerprint = sha256(canonicalJson({ tool_use_id: toolUseId, tool_name: toolName, tool_input: toolInput, tool_response: toolResponse }));
     const events = readEvents(paths.events);
@@ -1823,10 +1854,12 @@ async function recordToolUse(
       tool_name: toolName,
       tool_input: toolInput,
       tool_response: toolResponse,
-      audit_kind: PORTABLE_KNOWLEDGE_TOOLS[portableTool].auditKind,
+      audit_kind: portableTool ? PORTABLE_KNOWLEDGE_TOOLS[portableTool].auditKind : 'routing' as const,
       success: responseStatus === 'success',
       satisfies: responseStatus === 'success' ? ['knowledge.resolve'] : [],
-      display_line: toolDisplayLine(portableTool, toolInput, toolResponse, responseStatus),
+      display_line: portableTool
+        ? toolDisplayLine(portableTool, toolInput, toolResponse, responseStatus)
+        : '⚠️ Brainbase呼出: brainbase_resolve_turn → 失敗',
       event_fingerprint: eventFingerprint
     };
     const event: JudgmentToolEvent = {
@@ -2392,7 +2425,7 @@ export async function processJudgmentHook(
   const env = options.env ?? process.env;
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
   if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
-  if (eventName === 'PostToolUse') {
+  if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
     const event = await recordToolUse(payload, env, expectedHostBinding);
     return event ? { systemMessage: event.display_line } : {};
   }

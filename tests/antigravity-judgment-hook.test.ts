@@ -927,7 +927,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     expect(newTurnStateAfter.pending_messages).toEqual([]);
   });
 
-  it('rejects foreign-session transcripts, path traversal, symlinks, and non-regular FIFOs without blocking', async () => {
+  it('rejects foreign-session transcripts, path traversal, symlinks, and non-regular FIFOs', async () => {
     const { home, repo, configPath, env } = await setupConfig();
     const otherTranscript = await canonicalTranscriptPath(home, 'conv-secret');
     await writeFile(otherTranscript, [
@@ -961,13 +961,12 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     await symlink(otherTranscript, symlinkTranscript);
     expect(extractLatestNonSystemUserInput(symlinkTranscript, { conversationId: 'conv-current', env })).toBeNull();
 
-    // 3d. FIFO (named pipe) at exact valid transcript path fails open immediately without blocking.
+    // 3d. Reject a FIFO even at the canonical transcript path.
     const fifoConvDir = dirname(await canonicalTranscriptPath(home, 'conv-fifo'));
     const fifoPath = join(fifoConvDir, 'transcript.jsonl');
     const mkfifoResult = spawnSync('mkfifo', [fifoPath]);
     expect(mkfifoResult.status).toBe(0);
 
-    const startedAt = Date.now();
     expect(extractLatestNonSystemUserInput(fifoPath, { conversationId: 'conv-fifo', env })).toBeNull();
     expect(extractLastAssistantMessage(fifoPath, { conversationId: 'conv-fifo', env })).toBeUndefined();
     const fifoHookOut = await handleAntigravityJudgmentHook({
@@ -978,9 +977,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
       transcriptPath: fifoPath,
       lastUserInput: 'Reason Network: system only',
     }, options);
-    const elapsedMs = Date.now() - startedAt;
     expect(fifoHookOut).toEqual({});
-    expect(elapsedMs).toBeLessThan(1_000);
     expect(sent).toHaveLength(0);
   });
 

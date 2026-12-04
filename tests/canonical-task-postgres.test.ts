@@ -182,7 +182,8 @@ describe('CanonicalTaskPostgresRepository', () => {
       title: '月次 締め作業',
       created_at: '2026-07-27T00:00:00Z',
     };
-    const query = vi.fn().mockResolvedValue({ rows: [persisted, second] });
+    const cursorTimestamp = '2026-07-28T00:00:00.123456Z';
+    const query = vi.fn().mockResolvedValue({ rows: [{ ...persisted, created_at_cursor: cursorTimestamp }, second] });
     const repo = repository({ query });
     const page = await repo.search({
       tokens: ['月次', '締め'],
@@ -202,6 +203,7 @@ describe('CanonicalTaskPostgresRepository', () => {
     expect(query).toHaveBeenCalledTimes(1);
     expect(query.mock.calls[0][0]).toContain("title ILIKE $1 ESCAPE E'\\\\'");
     expect(query.mock.calls[0][0]).toContain('project_codes && $4::text[]');
+    expect(query.mock.calls[0][0]).toContain("record_kind = 'work'");
     expect(query.mock.calls[0][0]).toContain('ORDER BY created_at DESC, id DESC');
     expect(query.mock.calls[0][0]).not.toContain('COUNT(');
     expect(query.mock.calls[0][0]).not.toContain('OFFSET');
@@ -210,6 +212,7 @@ describe('CanonicalTaskPostgresRepository', () => {
     query.mockClear();
     await repo.search({ tokens: ['月次'], cursor: page.nextCursor, limit: 1 });
     expect(query.mock.calls[0][0]).toContain('(created_at, id) < ($2::timestamptz, $3::uuid)');
+    expect(query.mock.calls[0][1][1]).toBe(cursorTimestamp);
 
     query.mockClear();
     await expect(repo.search({ tokens: ['月次'], cursor: 'not-a-valid-cursor' })).rejects.toMatchObject({

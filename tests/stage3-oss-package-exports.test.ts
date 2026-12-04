@@ -39,6 +39,15 @@ describe('Stage 3 common contract package exports', () => {
         ]) {
             expect(typeof mesh[name]).toBe('function');
         }
+        const honcho = await importExport(manifest, './honcho');
+        for (const name of [
+            'normalizeHonchoConfig', 'honchoWorkspacePath', 'createHonchoRequest', 'honchoRequestUrl',
+            'normalizeHonchoMessages', 'HonchoContractError', 'HonchoClient', 'HonchoApiError', 'createHonchoClient'
+        ]) {
+            expect(typeof honcho[name]).toBe('function');
+        }
+        expect(honcho.HONCHO_CONTRACT_VERSION).toBe('honcho.v1');
+        expect(honcho.HONCHO_MAX_RESOURCE_ID_LENGTH).toBe(100);
     }, 30_000);
 
     it('publishes run receipt and meeting automation as independent subpaths', async () => {

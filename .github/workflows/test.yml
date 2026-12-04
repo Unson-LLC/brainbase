@@ -66,15 +66,11 @@ jobs:
         if: ${{ matrix.suite != 'complete' }}
         run: npm run build
 
-      # EVO-X2 shares one machine between several runner slots. Vitest's
-      # default worker count follows the machine's cores, so concurrent jobs
-      # oversubscribe it. Now that formal-release-validate-linux no longer runs
-      # a duplicate full suite on PRs, six thread workers with /dev/shm TMPDIR,
-      # LPT scheduling, stateless module reuse, and 30s limits keep the suite
-      # fast and stable. Running git-commit-consumer-smoke (which clones HEAD and
-      # builds in isolation, never touching dist/) in parallel with build + the
-      # remaining 271 files overlaps its runtime with build + tests.
+      # Runner slots share a host. Limit Vitest workers and run the isolated
+      # consumer build after the main suite so it cannot contend with the
+      # transcript reader subprocesses and other time-sensitive tests.
       - name: Build and run complete package suite on Node 22
+        id: complete-suite
         if: ${{ matrix.suite == 'complete' }}
         env:
           BRAINBASE_TEST_SKIP_BUILD: '1'
@@ -82,31 +78,14 @@ jobs:
           CANONICAL_TASK_PG_TEST_URL: postgresql://postgres:local-ci-test-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
           CANONICAL_TASK_PG_TEST_REQUIRED: '1'
         run: |
-          set -o pipefail
-          git_smoke_log="$RUNNER_TEMP/git-commit-consumer-smoke.log"
-          npx vitest run tests/git-commit-consumer-smoke.integration.test.ts --maxWorkers=1 --testTimeout=30000 --hookTimeout=30000 >"$git_smoke_log" 2>&1 &
-          git_smoke_pid=$!
-          cleanup_git_smoke() {
-            if kill -0 "$git_smoke_pid" 2>/dev/null; then
-              kill "$git_smoke_pid" 2>/dev/null || true
-              wait "$git_smoke_pid" 2>/dev/null || true
-            fi
-          }
-          trap cleanup_git_smoke EXIT
+          npm run build
+          npm test -- --exclude tests/git-commit-consumer-smoke.integration.test.ts --maxWorkers=4 --testTimeout=30000 --hookTimeout=30000
 
-          main_status=0
-          npm run build || main_status=$?
-          if [ "$main_status" -eq 0 ]; then
-            npm test -- --exclude tests/git-commit-consumer-smoke.integration.test.ts --maxWorkers=6 --testTimeout=30000 --hookTimeout=30000 || main_status=$?
-          fi
-
-          git_smoke_status=0
-          wait "$git_smoke_pid" || git_smoke_status=$?
-          trap - EXIT
-          echo "=== git-commit-consumer-smoke output ==="
-          cat "$git_smoke_log"
-          if [ "$main_status" -ne 0 ]; then exit "$main_status"; fi
-          exit "$git_smoke_status"
+      - name: Run exact-commit consumer smoke test on Node 22
+        if: ${{ !cancelled() && (steps.complete-suite.outcome == 'success' || steps.complete-suite.outcome == 'failure') && matrix.suite == 'complete' }}
+        env:
+          BRAINBASE_TEST_SKIP_BUILD: '1'
+        run: npx vitest run tests/git-commit-consumer-smoke.integration.test.ts --maxWorkers=1 --testTimeout=30000 --hookTimeout=30000
 
       - name: Run representative integration suite on Node 20
         if: ${{ matrix.suite == 'representative' }}
@@ -125,7 +104,7 @@ jobs:
             echo '## Package CI failure/cancellation summary'
             echo
             echo '- Protection: Node 22 complete package validation and Node 20 representative integration validation.'
-            echo '- Reproduce: `npm ci --ignore-scripts && npm run build && npm test -- --maxWorkers=6 --testTimeout=30000 --hookTimeout=30000` (Node 22), or `npm ci --ignore-scripts && npm run build && npm run test:integration -- --maxWorkers=6 --testTimeout=30000 --hookTimeout=30000 && npx vitest run tests/stage3c-runtime.test.ts --maxWorkers=1` (Node 20).'
+            echo '- Reproduce: `npm ci --ignore-scripts && npm run build && npm test -- --maxWorkers=4 --testTimeout=30000 --hookTimeout=30000` (Node 22), or `npm ci --ignore-scripts && npm run build && npm run test:integration -- --maxWorkers=6 --testTimeout=30000 --hookTimeout=30000 && npx vitest run tests/stage3c-runtime.test.ts --maxWorkers=1` (Node 20).'
             echo '- Expected: package changes pass the build and required suite; docs-only changes use the docs workflow.'
             echo '- Unknown: inspect the failed step and runner log; this workflow has no release or deployment side effect.'
           } >> "$GITHUB_STEP_SUMMARY"

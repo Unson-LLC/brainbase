@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -65,6 +65,36 @@ function capture() {
 }
 
 describe('portable Judgment Resolver Host contract', () => {
+
+  it.each(['resolver', 'receipt_verification'] as const)(
+    'reports %s failure without adopting an episode',
+    async (stage) => {
+      const root = await tempDir();
+      const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: root };
+      const payload = { prompt: 'Evaluate this request', session_id: 'session-1', turn_id: 'turn-1' };
+      const failure = new Error('resolver failed');
+      const resolver = async (request: ReturnType<typeof buildJudgmentRequest>) => {
+        if (stage === 'resolver') throw failure;
+        const receipt = await resolveLocalJudgment(request);
+        return { ...receipt, turn_id: 'different-turn' };
+      };
+      const onResolutionFailure = vi.fn(async () => { throw new Error('audit unavailable'); });
+      const result = runJudgmentHost(payload, { env, resolver, onResolutionFailure });
+      if (stage === 'resolver') {
+        await expect(result).rejects.toBe(failure);
+      } else {
+        await expect(result).rejects.toThrow(/receipt/u);
+      }
+      expect(onResolutionFailure).toHaveBeenCalledExactlyOnceWith({
+        session_ref: digest(payload.session_id),
+        turn_id: payload.turn_id,
+        stage
+      });
+      await expect(readFile(episodePaths(root, payload.session_id, payload.turn_id).episode))
+        .rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  );
+
   it('builds canonical context from the complete transcript and includes the current turn once', async () => {
     const root = await tempDir();
     const transcript = join(root, 'session.jsonl');
@@ -571,6 +601,29 @@ describe('portable Judgment Resolver Host contract', () => {
     await expect(readdir(invalidOutbox.outboxDir)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
+  it('audits a native tool failure without treating its response as evidence', async () => {
+    const journal = await tempDir();
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
+    const identity = { session_id: 'session-tool-failure', turn_id: 'turn-1' };
+    await processJudgmentHook({ prompt: 'Search for relevant context', ...identity }, { env });
+    const payload = {
+      hook_event_name: 'PostToolUseFailure',
+      tool_use_id: 'failed-search',
+      toolName: 'search',
+      tool_input: { query: 'project' },
+      tool_response: { content: [{ type: 'text', text: 'untrusted response' }] },
+      ...identity
+    };
+    const output = await processJudgmentHook(payload, { env });
+    expect(output).toMatchObject({ systemMessage: expect.stringContaining('失敗応答') });
+    await expect(processJudgmentHook(payload, { env })).resolves.toEqual(output);
+    const paths = episodePaths(journal, identity.session_id, identity.turn_id);
+    const events = await readdir(paths.events);
+    expect(events).toHaveLength(1);
+    const event = JSON.parse(await readFile(join(paths.events, events[0]), 'utf8'));
+    expect(event.tool_response).toEqual({ isError: true, content: [] });
+  });
+
   it('replays an identical tool_use_id idempotently', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
@@ -958,23 +1011,27 @@ describe('portable Judgment Resolver Host contract', () => {
       const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       const bin = join(root, 'bin');
       await mkdir(bin);
-      const calls = join(root, 'git-calls');
-      const config = join(root, 'gitconfig');
-      await writeFile(config, '');
-      await writeFile(join(bin, 'git'), `#!${process.execPath}
-const { appendFileSync } = require('node:fs');
-const { execFileSync } = require('node:child_process');
-appendFileSync(${JSON.stringify(calls)}, 'call\\n');
-if (${JSON.stringify(scenario)} === 'timeout') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
-const env = { ...process.env, GIT_CONFIG_GLOBAL: ${JSON.stringify(config)}, GIT_CONFIG_NOSYSTEM: '1',
-  ...(${JSON.stringify(scenario)} === 'ownership' ? { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } : {}) };
-try {
-  process.stdout.write(execFileSync(${JSON.stringify(git)}, process.argv.slice(2), { env }));
-} catch (error) {
-  process.stderr.write(error.stderr);
-  process.exit(error.status || 1);
-}
-`, { mode: 0o755 });
+      const calls = join(bin, 'git.calls');
+      await writeFile(join(bin, 'git.config'), '');
+      await symlink(git, join(bin, 'git.real'));
+      // Keep the timeout fixture alive until Git discovery kills it, even if the
+      // runner delays the parent process past its timeout.
+      const gitScript = `#!/bin/sh
+[ -n "$BRAINBASE_TEST_SHIM_PROBE" ] && exit 0
+printf 'call\\n' >> "$0.calls"
+${scenario === 'timeout' ? 'exec sleep 60' : `export GIT_CONFIG_GLOBAL="$0.config" GIT_CONFIG_NOSYSTEM=1
+${scenario === 'ownership' ? 'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1' : ''}
+exec "$0.real" "$@"`}
+`;
+      await writeFile(join(bin, 'git'), gitScript, { mode: 0o755 });
+      // A worker forked while the shim was open for writing can briefly hold
+      // that fd, so exec fails with ETXTBSY and discovery silently finds no
+      // repository. Wait until the shim can be executed before the real call.
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const probe = spawnSync(join(bin, 'git'), [], { env: { ...process.env, BRAINBASE_TEST_SHIM_PROBE: '1' } });
+        if ((probe.error as NodeJS.ErrnoException | undefined)?.code !== 'ETXTBSY') break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`);
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const request = buildJudgmentRequest({
