@@ -1218,9 +1218,9 @@ export async function startMcpHttpServer<Auth>(options: McpHttpStartupOptions<Au
   return server;
 }
 
-export async function runMcpServer(): Promise<void> {
+export async function runMcpServer(options: BrainbaseToolOptions = {}): Promise<void> {
   const configured = process.env.BRAINBASE_MCP_SCHEMA_PROFILE;
   const schemaProfile = configured?.trim() ? resolveMcpToolSchemaProfile() : undefined;
-  const server = createServer({ schemaProfile });
+  const server = createServer({ schemaProfile, ...options });
   await server.connect(new StdioServerTransport());
 }

@@ -471,6 +471,10 @@
       "types": "./dist/personal-knowledge-client.d.ts",
       "import": "./dist/personal-knowledge-client.js"
     },
+    "./personal-kg-search": {
+      "types": "./dist/personal-kg-search.d.ts",
+      "import": "./dist/personal-kg-search.js"
+    },
     "./personal-kg-identity": {
       "types": "./dist/personal-kg-identity.d.ts",
       "import": "./dist/personal-kg-identity.js"
@@ -696,6 +700,10 @@
       "types": "./dist/runtime-version.d.ts",
       "import": "./dist/runtime-version.js"
     },
+    "./streamable-http": {
+      "types": "./dist/streamable-http.d.ts",
+      "import": "./dist/streamable-http.js"
+    },
     "./stdio-facade": {
       "types": "./dist/stdio-facade.d.ts",
       "import": "./dist/stdio-facade.js"
@@ -855,6 +863,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-judgment-runtime-resolution-public-types.mjs && tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false && node scripts/build-stage3b-candidate-bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:config-parser": "tsc -p tsconfig.config-parser-types.json --pretty false",
     "typecheck:judgment-runtime-resolution": "tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false",
     "test": "vitest run --exclude tests/npm-prepublication-evidence.integration.test.ts",

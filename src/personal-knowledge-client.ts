@@ -218,6 +218,15 @@ export interface PersonalKnowledgeContractCandidate {
   createPersonalKnowledgeClient?: (options: import('./personal-knowledge.js').PersonalKnowledgeClientOptions) => unknown;
 }
 
+/** Request-local identity established by the host's verifier. */
+export interface VerifiedPersonalKnowledgeAccess {
+  token: string;
+  personId: string;
+  organizationId: string;
+  graphOrganizationId?: string;
+  projectCode?: string;
+}
+
 export interface PublicPersonalKnowledgeClientOptions {
   mode: PersonalKgStorageMode;
   apiUrl: string;
@@ -226,6 +235,7 @@ export interface PublicPersonalKnowledgeClientOptions {
   fetch?: FetchLike;
   /** Optional local OSS candidate; host auth and transport ports stay injected. */
   commonContract?: PersonalKnowledgeContractCandidate;
+  verifiedAccess?: VerifiedPersonalKnowledgeAccess;
 }
 
 export class PublicPersonalKnowledgeClientError extends Error {
@@ -274,6 +284,7 @@ export class PublicPersonalKnowledgeClient {
   readonly apiUrl: string;
   private readonly getToken: () => Promise<string>;
   private readonly fetchImpl: FetchLike;
+  private readonly verifiedAccess?: VerifiedPersonalKnowledgeAccess;
   private readonly commonContract: PersonalKnowledgeContractCandidate | null;
   private client: Promise<PublicPersonalKnowledgeContractClient> | undefined;
 
@@ -283,14 +294,35 @@ export class PublicPersonalKnowledgeClient {
     }
     this.mode = options.mode;
     this.apiUrl = normalizePersonalKnowledgeApiUrl(options.apiUrl, this.mode);
-    if (options.getToken) {
-      this.getToken = options.getToken;
-    } else if (options.tokenManager?.getToken) {
-      this.getToken = () => options.tokenManager!.getToken();
-    } else {
+    const access = options.verifiedAccess ? { ...options.verifiedAccess } : undefined;
+    const getToken = options.getToken ?? options.tokenManager?.getToken.bind(options.tokenManager)
+      ?? (access ? async () => access.token : undefined);
+    if (!getToken) {
       throw new Error('Personal Knowledge client requires an authenticated token manager.');
     }
-    this.fetchImpl = options.fetch || ((input, init) => fetch(input, init));
+    if (access && (!access.token.trim() || !access.personId.trim() || !access.organizationId.trim())) {
+      throw new Error('Personal KG requires a verified authenticated principal.');
+    }
+    if (access && this.mode === 'managed_cloud' && !access.graphOrganizationId?.trim()) {
+      throw new Error('Personal KG requires a verified Graph organization binding.');
+    }
+    this.verifiedAccess = access;
+    this.getToken = async () => {
+      const token = await getToken();
+      if (access && token !== access.token) {
+        throw new Error('Personal KG request token changed after principal verification.');
+      }
+      return token;
+    };
+    const fetchImpl: FetchLike = options.fetch ?? ((input, init) => fetch(input, init));
+    const projectCode = this.mode === 'managed_cloud' ? access?.projectCode : undefined;
+    this.fetchImpl = projectCode
+      ? (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : input.toString());
+        url.searchParams.set('project_code', projectCode);
+        return fetchImpl(input instanceof Request ? new Request(url, input) : url, init);
+      }
+      : fetchImpl;
     this.commonContract = options.commonContract || null;
   }
 
@@ -357,6 +389,17 @@ export class PublicPersonalKnowledgeClient {
         ? (value) => candidate.validatePersonalKnowledgeContext!(value)
         : validatePersonalKnowledgeContext,
     );
+    const access = this.verifiedAccess;
+    if (access) {
+      if (expectedContext.owner_person_id !== access.personId) {
+        throw new Error('Personal KG context owner does not match the authenticated person.');
+      }
+      if ((this.mode === 'managed_cloud' && expectedContext.scope !== 'organization_private')
+        || (expectedContext.scope === 'organization_private'
+          && expectedContext.organization_id !== (access.graphOrganizationId ?? access.organizationId))) {
+        throw new Error('Personal KG context organization does not match the verified Graph organization.');
+      }
+    }
     const clientOptions = {
       mode: this.mode,
       apiUrl: this.apiUrl,

@@ -1,4 +1,11 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+
+export const MEETING_MINUTES_TOOL_NAMES = ['brainbase_list_meetings', 'brainbase_get_meeting_minutes'] as const;
+
+export function isMeetingMinutesTool(name: string): boolean {
+  return MEETING_MINUTES_TOOL_NAMES.some((toolName) => toolName === name);
+}
+
 export const BOT_MCP_TOOL_PROFILE = 'bot_mcp_v1';
 export const BOT_MCP_READ_TOOL_PROFILE = 'bot_mcp_read_v1';
 
@@ -34,15 +41,13 @@ export const BOT_MCP_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
   'brainbase_judgment_value_proof_feedback_record',
   'foundation_describe',
   'foundation_read',
-  'brainbase_list_meetings',
-  'brainbase_get_meeting_minutes',
+  ...MEETING_MINUTES_TOOL_NAMES,
 ]);
 
 export const BOT_MCP_READ_ALLOWED_TOOL_NAMES: ReadonlySet<string> = new Set([
   'brainbase_list_organization_knowledge',
   'brainbase_get_organization_knowledge',
-  'brainbase_list_meetings',
-  'brainbase_get_meeting_minutes',
+  ...MEETING_MINUTES_TOOL_NAMES,
   'list_tasks',
   'get_task',
   'get_task_outcome',
@@ -174,7 +179,7 @@ export const MCP_CATALOGED_TOOL_NAMES: ReadonlySet<string> = new Set(Object.valu
 
 /** Optional auth-gated tool categories filtered by tool_profile without widening publishedTools. */
 export const MCP_OPTIONAL_TOOL_CATEGORIES = {
-  meetings: ['brainbase_list_meetings', 'brainbase_get_meeting_minutes'],
+  meetings: MEETING_MINUTES_TOOL_NAMES,
 } as const satisfies Record<string, readonly string[]>;
 
 export const MCP_TOOL_PROFILE_CATEGORIES = { ...MCP_TOOL_CATEGORIES, ...MCP_OPTIONAL_TOOL_CATEGORIES } as const;
@@ -205,4 +210,23 @@ const startupProfile = parseMcpToolProfile(process.env.BRAINBASE_MCP_TOOL_PROFIL
 
 export function toolInStartupProfile(tool: Pick<Tool, 'name'>): boolean {
   return toolInMcpToolProfile(tool.name, startupProfile);
+}
+
+/**
+ * Publish the host's credential-bound meeting tools only for a verified grant.
+ * Apply the same predicate at dispatch, including calls absent from tools/list.
+ */
+export function meetingMinutesToolVisible(
+  name: string,
+  { verifiedHumanGrant = false, verifiedBotProfile, toolProfile = null }: {
+    verifiedHumanGrant?: boolean;
+    verifiedBotProfile?: unknown;
+    toolProfile?: McpToolProfile;
+  } = {},
+): boolean {
+  return isMeetingMinutesTool(name)
+    && toolInMcpToolProfile(name, toolProfile)
+    && (verifiedBotProfile === undefined
+      ? verifiedHumanGrant
+      : toolInVerifiedBotMcpProfile(name, verifiedBotProfile));
 }

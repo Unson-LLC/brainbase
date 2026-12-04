@@ -125,6 +125,7 @@ export async function fetchAuthenticatedJson(
       `${dependencies.apiUrl.replace(/\/+$/, '')}${request.path}`,
       {
         method: request.method,
+        redirect: 'error',
         headers: {
           ...request.headers,
           Authorization: `Bearer ${context.token}`,
