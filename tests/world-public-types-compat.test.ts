@@ -23,7 +23,7 @@ describe('@unson/brainbase-mcp/world public types stay backwards compatible', ()
             await writeFile(path.join(packageRoot, 'package.json'), JSON.stringify(manifest));
             await writeFile(path.join(isolatedRoot, 'package.json'), '{"type":"module"}');
             await writeFile(path.join(isolatedRoot, 'consumer.ts'), `
-import { projectWorldFromGraph, type WorldBusinessProjection } from '@unson/brainbase-mcp/world';
+import { projectWorldFromGraph, type WorldBusinessProjection, type WorldAgent } from '@unson/brainbase-mcp/world';
 
 // The earlier three-field shape keeps compiling.
 const fixture: WorldBusinessProjection = {
@@ -34,7 +34,17 @@ const fixture: WorldBusinessProjection = {
 // The runtime projection always states how many the display filter kept off the map.
 const count: number = projectWorldFromGraph({ entities: [] }).filtered_out_count;
 const consumed: number = fixture.filtered_out_count ?? 0;
-void count; void consumed;
+const legacyAgent: WorldAgent = {
+  agent_id: 'a', slug: 'a', display_name: 'A', role_summary: null, zone: 'hq',
+  home_project_code: null, current_project_code: null, state: 'idle', freshness: 'fresh',
+  observed_at: null, age_sec: null, summary_line: null, blocker_code: null,
+  metrics: { active_workers: null, needs_you_count: null, open_items_count: null },
+  drilldown: { available: false, href: null, unavailable_reason: null },
+};
+const agents: WorldAgent[] = [legacyAgent, { ...legacyAgent, avatar_url: null },
+  { ...legacyAgent, avatar_url: '/icons/world-agents/a.png' }];
+const earlierConsumer: Omit<WorldAgent, 'avatar_url'>[] = agents;
+void count; void consumed; void earlierConsumer;
 `);
             execFileSync(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'),
                 '--noEmit', '--strict', '--skipLibCheck', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext',

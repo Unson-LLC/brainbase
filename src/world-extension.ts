@@ -208,6 +208,7 @@ export interface WorldAgent {
   readonly agent_id: string;
   readonly slug: string;
   readonly display_name: string;
+  readonly avatar_url?: string | null;
   /** One line on what the agent is for. */
   readonly role_summary: string | null;
   readonly zone: WorldAgentZone;
