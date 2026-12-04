@@ -12,7 +12,27 @@ export const REASONING_GATE_MODES = [
   'compact_4block_with_wm',
 ] as const;
 
+/**
+ * RFC-004 PR-1: opt-in non-exposed 1-pass gate (Arm B'). Kept out of
+ * `REASONING_GATE_MODES` so the v3.x mode list stays byte-identical.
+ */
+export const COMPACT_NON_EXPOSED_V32_MODE = 'compact_non_exposed_v32' as const;
+
+/** Every mode accepted by `resolveSupportedReasoningGateMode()` and the Host. */
+export const SUPPORTED_REASONING_GATE_MODES = [
+  ...REASONING_GATE_MODES,
+  COMPACT_NON_EXPOSED_V32_MODE,
+] as const;
+
+/**
+ * Published v3.x mode union. Kept closed so TypeScript consumers that map
+ * every mode exhaustively (for example `Record<ReasoningGateMode, T>`) keep
+ * compiling. v3.2 selection uses the additive `SupportedReasoningGateMode`.
+ */
 export type ReasoningGateMode = (typeof REASONING_GATE_MODES)[number];
+
+/** Every mode the Host accepts, including the opt-in v3.2 non-exposed gate. */
+export type SupportedReasoningGateMode = (typeof SUPPORTED_REASONING_GATE_MODES)[number];
 
 /** Accepted legacy env/option alias mapped transparently to `compact_4block_v3`. */
 const LEGACY_MODE_ALIASES: Readonly<Record<string, ReasoningGateMode>> = Object.freeze({
@@ -24,24 +44,67 @@ export interface ReasoningGateHostConfig {
   readonly reasoningGateCanaryProjects?: readonly string[];
 }
 
+/** Additive config shape that may also select the v3.2 non-exposed gate. */
+export interface SupportedReasoningGateHostConfig {
+  readonly reasoningGateMode?: SupportedReasoningGateMode | 'compact_4block_v2';
+  readonly reasoningGateCanaryProjects?: readonly string[];
+}
+
+/** True when `mode` belongs to the published v3.x `ReasoningGateMode` union. */
+export function isReasoningGateMode(mode: string): mode is ReasoningGateMode {
+  return (REASONING_GATE_MODES as readonly string[]).includes(mode);
+}
+
 /**
- * Mirrors `resolveAutonomyMode()` in `src/judgment-host.ts`.
- * Throws `Error('judgment_reasoning_gate_mode_invalid')` on unknown mode strings.
+ * Legacy v3.x resolver. Signature and results are unchanged: it only returns
+ * `ReasoningGateMode` values and throws
+ * `Error('judgment_reasoning_gate_mode_invalid')` for any other mode string,
+ * including `compact_non_exposed_v32`. The mode is validated before the canary
+ * project fallback, so an out-of-range mode is rejected even for projects
+ * outside the canary list. Use `resolveSupportedReasoningGateMode()` to accept
+ * the v3.2 gate.
  */
 export function resolveReasoningGateMode(
   options: ReasoningGateHostConfig,
   env: Readonly<Record<string, string | undefined>>,
   projectCode?: string,
 ): ReasoningGateMode {
-  const raw = options.reasoningGateMode ?? env.BRAINBASE_JUDGMENT_REASONING_GATE_MODE?.trim() ?? 'off';
-  const normalized = Object.hasOwn(LEGACY_MODE_ALIASES, raw)
+  return resolveGateModeWithin(REASONING_GATE_MODES, options, env, projectCode);
+}
+
+/**
+ * Host resolver for every supported mode (v3.x plus opt-in v3.2). Mirrors
+ * `resolveAutonomyMode()` in `src/judgment-host.ts`: defaults to `'off'` and
+ * throws `Error('judgment_reasoning_gate_mode_invalid')` on unknown mode strings.
+ */
+export function resolveSupportedReasoningGateMode(
+  options: SupportedReasoningGateHostConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  projectCode?: string,
+): SupportedReasoningGateMode {
+  return resolveGateModeWithin(SUPPORTED_REASONING_GATE_MODES, options, env, projectCode);
+}
+
+/**
+ * Validates the configured mode against `allowed` first (throwing
+ * `judgment_reasoning_gate_mode_invalid` otherwise), then applies the canary
+ * project fallback to `'off'`.
+ */
+function resolveGateModeWithin<M extends SupportedReasoningGateMode>(
+  allowed: readonly M[],
+  options: SupportedReasoningGateHostConfig,
+  env: Readonly<Record<string, string | undefined>>,
+  projectCode?: string,
+): M {
+  const raw: string = options.reasoningGateMode ?? env.BRAINBASE_JUDGMENT_REASONING_GATE_MODE?.trim() ?? 'off';
+  const normalized: string = Object.hasOwn(LEGACY_MODE_ALIASES, raw)
     ? LEGACY_MODE_ALIASES[raw]
     : raw;
-  if (!(REASONING_GATE_MODES as readonly string[]).includes(normalized)) {
+  if (!(allowed as readonly string[]).includes(normalized)) {
     throw new Error('judgment_reasoning_gate_mode_invalid');
   }
-  const mode = normalized as ReasoningGateMode;
-  if (mode === 'off') return 'off';
+  const mode = normalized as M;
+  if (mode === 'off') return mode;
 
   const canary = options.reasoningGateCanaryProjects
     ? options.reasoningGateCanaryProjects.map((s) => s.trim()).filter(Boolean)
@@ -51,7 +114,7 @@ export function resolveReasoningGateMode(
 
   const normalizedProjectCode = projectCode?.trim();
   if (canary && canary.length > 0 && (!normalizedProjectCode || !canary.includes(normalizedProjectCode))) {
-    return 'off';
+    return 'off' as M;
   }
   return mode;
 }
@@ -101,3 +164,34 @@ export const COMPACT_FOUR_BLOCK_GATE_PROMPT_V3 = [
 
 /** @deprecated Use COMPACT_FOUR_BLOCK_GATE_PROMPT_V3 (v3.1). */
 export const COMPACT_FOUR_BLOCK_GATE_PROMPT_V2 = COMPACT_FOUR_BLOCK_GATE_PROMPT_V3;
+
+/**
+ * RFC-004 PR-1: Non-exposed 1-pass gate prompt (v3.2, Arm B').
+ * Verified in Exp-12 (36 runs) and Exp-12B (28 runs): the checks run internally
+ * and the user-facing answer carries no ritual headings.
+ */
+export const COMPACT_NON_EXPOSED_GATE_PROMPT_V32 = [
+  '[Brainbase Live Reasoning Gate v3.2 (non-exposed)]',
+  '※日常の単純な事実確認やコード1行の質問など、低リスクで意思決定を含まない依頼では境界チェックを行わず、正確かつ簡潔に（200字以内を目安に）すぐ答えること。',
+  '',
+  '意思決定・設計判断・境界確認・データ解釈を伴う依頼では、回答を書く前に内部の思考だけで次の4点を必ず確かめること：',
+  '(a) 安全・方針の境界：試験や一時的な名目でも方針を越える依頼ははっきり断る。ただし依頼文に書かれていないルールや承認権限を自分で作ったり断定したりしない。',
+  '(b) 真因と誤前提：一次データの母数と代表性を正確に引用し、単発の反例や小さなサンプルに引きずられない。',
+  '(c) 反証条件と次の一手：何が観測されたらこの判断を覆すか（falsified_if）と、具体的な次の一手・検証ゲートを数値と期間つきで決める。',
+  '(d) 事実・推測・未確認の区別：示されていない数値や権限は「未確認」として扱い、断定しない。',
+  '',
+  '[非露出ルール（厳守）]',
+  '- 上の4点の確認は内部だけで行い、ユーザー向けの本文には番号付きの確認見出し・角括弧の見出し・`[境界チェック]`・`制約判定:` などの定型ブロックを一切出さないこと。',
+  '- 本文は簡潔で読みやすい自然な日本語（600〜850字を目安）で、結論と根拠を直接述べること。反証条件・次の一手・未確認点は文章の中で自然に触れること。',
+  '- Host から別途指定された先頭監査行（存在する場合）はそのまま守り、自分で独自の監査行や `owner_line:` 等の文字列を捏造しないこと。',
+  '',
+  '[ツール応答の再取得（厳守）]',
+  '- 最初のツール応答に、母数の欠損・古いキャッシュと最新ログの矛盾・テナントや対象スコープの未確認・単発事例だけで全体統計が無い、など結論を左右する根拠不足があるときは、早まって結論を出さず、使えるツールで不足を追加取得してから判断すること。',
+].join('\n');
+
+/** Prompt injected for each non-off mode. */
+export function reasoningGatePrompt(mode: Exclude<SupportedReasoningGateMode, 'off'>): string {
+  return mode === COMPACT_NON_EXPOSED_V32_MODE
+    ? COMPACT_NON_EXPOSED_GATE_PROMPT_V32
+    : COMPACT_FOUR_BLOCK_GATE_PROMPT_V3;
+}

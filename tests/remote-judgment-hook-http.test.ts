@@ -864,3 +864,87 @@ describe('person JWT Claude Code judgment Hook on a hosted MCP', () => {
     }
   }
 });
+
+describe('reasoning gate telemetry on the remote judgment Hook (RFC-004 v3.2 additive)', () => {
+  type Telemetry = { reasoning_gate_mode: string; reasoning_gate_applied: boolean; eventName: string };
+
+  function telemetryRequest(reasoningGateMode: string | undefined, reasoningGateApplied: boolean | undefined) {
+    const legacy: Telemetry[] = [];
+    const supported: Telemetry[] = [];
+    const req = request({
+      dispatch: async () => ({
+        output: { decision: 'allow' },
+        receiptId: 'resolution-default',
+        routeResolutionSha256: 'b'.repeat(64),
+        ...(reasoningGateApplied === undefined ? {} : { reasoningGateApplied }),
+        ...(reasoningGateMode === undefined ? {} : { reasoningGateMode }),
+      }),
+      onReasoningGateTelemetry: (details: Telemetry) => legacy.push(details),
+      onSupportedReasoningGateTelemetry: (details: Telemetry) => supported.push(details),
+    });
+    return { req, legacy, supported };
+  }
+
+  it.each(['off', 'compact_4block_v3', 'compact_4block_with_wm'])(
+    'reports v3.x mode %s to both the legacy and the supported observer',
+    async (mode) => {
+      const { req, legacy, supported } = telemetryRequest(mode, mode !== 'off');
+      const result = await handleRemoteJudgmentHookRequest(req);
+      expect(result).toMatchObject({ status: 200, body: { accepted: true } });
+      const expected = {
+        eventName: 'UserPromptSubmit', sessionId: 'session-1', turnId: 'turn-1', projectCode: 'trial-project',
+        reasoning_gate_applied: mode !== 'off', reasoning_gate_mode: mode,
+      };
+      expect(legacy).toEqual([expected]);
+      expect(supported).toEqual([expected]);
+    },
+  );
+
+  it('reports compact_non_exposed_v32 only to the supported observer', async () => {
+    const { req, legacy, supported } = telemetryRequest('compact_non_exposed_v32', true);
+    const result = await handleRemoteJudgmentHookRequest(req);
+    expect(result).toMatchObject({ status: 200, body: { accepted: true, output: { decision: 'allow' } } });
+    expect(legacy).toEqual([]);
+    expect(supported).toEqual([expect.objectContaining({
+      reasoning_gate_applied: true, reasoning_gate_mode: 'compact_non_exposed_v32',
+    })]);
+  });
+
+  it('keeps the legacy-only caller unchanged for v3.2 and v3.x dispatch results', async () => {
+    const legacy: Telemetry[] = [];
+    for (const mode of ['compact_non_exposed_v32', 'compact_4block_v3']) {
+      const result = await handleRemoteJudgmentHookRequest(request({
+        dispatch: async () => ({
+          output: {}, receiptId: 'r', routeResolutionSha256: 'b'.repeat(64),
+          reasoningGateApplied: true, reasoningGateMode: mode,
+        }),
+        onReasoningGateTelemetry: (details: Telemetry) => legacy.push(details),
+      }));
+      expect(result?.status).toBe(200);
+    }
+    expect(legacy.map((event) => event.reasoning_gate_mode)).toEqual(['compact_4block_v3']);
+  });
+
+  it('reports nothing when the dispatcher omits the gate fields or names an unknown mode', async () => {
+    for (const [mode, applied] of [[undefined, true], ['compact_non_exposed_v32', undefined], ['compact_9_future', true]] as const) {
+      const { req, legacy, supported } = telemetryRequest(mode, applied);
+      expect((await handleRemoteJudgmentHookRequest(req))?.status).toBe(200);
+      expect(legacy).toEqual([]);
+      expect(supported).toEqual([]);
+    }
+  });
+
+  it('stays fail-open when either observer throws or rejects', async () => {
+    for (const mode of ['compact_4block_v3', 'compact_non_exposed_v32']) {
+      const result = await handleRemoteJudgmentHookRequest(request({
+        dispatch: async () => ({
+          output: { decision: 'allow' }, receiptId: 'r', routeResolutionSha256: 'b'.repeat(64),
+          reasoningGateApplied: true, reasoningGateMode: mode,
+        }),
+        onReasoningGateTelemetry: () => { throw new Error('legacy observer failed'); },
+        onSupportedReasoningGateTelemetry: () => Promise.reject(new Error('supported observer failed')) as unknown as void,
+      }));
+      expect(result).toMatchObject({ status: 200, body: { accepted: true, output: { decision: 'allow' } } });
+    }
+  });
+});
