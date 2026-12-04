@@ -72,8 +72,7 @@ import {
 } from './judgment-host.js';
 import {
   resolveAutonomyConfig,
-  resolveJudgmentJournalRoot,
-  resolveJudgmentRuntimeConfig
+  resolveJudgmentJournalRoot
 } from './judgment-runtime-config.js';
 import { applyCanonicalWrites, buildCanonicalEdge } from './canonical-edge-builder.js';
 import { createWorldExtension, readWorldVocabulary } from './world-extension.js';
@@ -302,11 +301,11 @@ async function judgmentHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
   try {
     const input = await readHookStdin(io.stdin ?? process.stdin);
     payload = JSON.parse(input || '{}') as JudgmentHookPayload;
-    const runtimeConfig = resolveJudgmentRuntimeConfig({
+    const hookOptions = {
       ...judgmentAutonomyOptions(parsed),
       ...judgmentReasoningGateOptions(parsed)
-    }, process.env);
-    write(io, `${JSON.stringify(await processJudgmentHook(payload, { runtimeConfig }))}\n`);
+    };
+    write(io, `${JSON.stringify(await processJudgmentHook(payload, hookOptions))}\n`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     const eventName = payload.hook_event_name ?? payload.hookEventName;

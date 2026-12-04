@@ -109,41 +109,66 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       });
     });
 
-    it('matches between JudgmentHost runtimeConfig and defaultJudgmentJournalRoot across env modes', async () => {
+    it('preserves defaultJudgmentJournalRoot backward compatibility while keeping Hook journalRoot resolution unified', async () => {
       const root = await tempDir();
       const envJournal = join(root, 'shared-journal');
       const envPersonalOs = join(root, 'shared-personal-os');
+      const defaultPersonalOsJournal = join(resolve(join(homedir(), '.brainbase', 'personal-os')), 'judgment-journal');
 
-      // 1. BRAINBASE_JUDGMENT_JOURNAL_DIR set
+      // 1. Hook-side resolveJudgmentJournalRoot / resolveJudgmentRuntimeConfig honors BRAINBASE_JUDGMENT_JOURNAL_DIR
       const envWithJournal = { BRAINBASE_JUDGMENT_JOURNAL_DIR: envJournal };
-      expect(defaultJudgmentJournalRoot(undefined, envWithJournal))
-        .toBe(resolveJudgmentRuntimeConfig({}, envWithJournal).journalRoot);
-      expect(defaultJudgmentJournalRoot(undefined, envWithJournal))
-        .toBe(resolveJudgmentJournalRoot(envWithJournal));
+      expect(resolveJudgmentRuntimeConfig({}, envWithJournal).journalRoot)
+        .toBe(resolve(envJournal));
+      expect(resolveJudgmentJournalRoot(envWithJournal))
+        .toBe(resolve(envJournal));
 
-      // 2. Only BRAINBASE_PERSONAL_OS_DIR set
-      const envWithPersonalOs = { BRAINBASE_PERSONAL_OS_DIR: envPersonalOs };
-      expect(defaultJudgmentJournalRoot(undefined, envWithPersonalOs))
-        .toBe(resolveJudgmentRuntimeConfig({}, envWithPersonalOs).journalRoot);
-
-      // 3. Default (empty env)
+      // 2. Compatibility B: defaultJudgmentJournalRoot() with no arguments ignores BRAINBASE_JUDGMENT_JOURNAL_DIR
+      //    and resolves `<BRAINBASE_PERSONAL_OS_DIR>/judgment-journal` (or default personal-os) just like develop.
+      const envWithBoth = {
+        BRAINBASE_PERSONAL_OS_DIR: envPersonalOs,
+        BRAINBASE_JUDGMENT_JOURNAL_DIR: envJournal
+      };
+      expect(defaultJudgmentJournalRoot(undefined, envWithBoth))
+        .toBe(join(resolve(envPersonalOs), 'judgment-journal'));
+      expect(defaultJudgmentJournalRoot(undefined, envWithJournal))
+        .toBe(defaultPersonalOsJournal);
+      expect(defaultJudgmentJournalRoot(undefined, { BRAINBASE_PERSONAL_OS_DIR: envPersonalOs }))
+        .toBe(join(resolve(envPersonalOs), 'judgment-journal'));
       expect(defaultJudgmentJournalRoot(undefined, {}))
-        .toBe(resolveJudgmentRuntimeConfig({}, {}).journalRoot);
+        .toBe(defaultPersonalOsJournal);
 
-      // 4. process.env parity when BRAINBASE_JUDGMENT_JOURNAL_DIR is stubbed
+      // 3. process.env backward compatibility when both BRAINBASE_PERSONAL_OS_DIR and BRAINBASE_JUDGMENT_JOURNAL_DIR are set
+      vi.stubEnv('BRAINBASE_PERSONAL_OS_DIR', envPersonalOs);
       vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', envJournal);
-      expect(defaultJudgmentJournalRoot()).toBe(resolve(envJournal));
-      expect(resolveJudgmentRuntimeConfig().journalRoot).toBe(resolve(envJournal));
+      expect(defaultJudgmentJournalRoot())
+        .toBe(join(resolve(envPersonalOs), 'judgment-journal'));
+      expect(resolveJudgmentRuntimeConfig().journalRoot)
+        .toBe(resolve(envJournal));
 
-      // 4b. Backward compatibility: explicit dataDir argument to defaultJudgmentJournalRoot
-      //     must always resolve `<dataDir>/judgment-journal` even when BRAINBASE_JUDGMENT_JOURNAL_DIR is set.
+      // 3b. Backward compatibility: explicit dataDir argument to defaultJudgmentJournalRoot
+      //     always resolves `<dataDir>/judgment-journal` even when BRAINBASE_JUDGMENT_JOURNAL_DIR is set.
       const explicitDataDir = join(root, 'explicit-data');
       expect(defaultJudgmentJournalRoot(explicitDataDir))
         .toBe(join(resolve(explicitDataDir), 'judgment-journal'));
-      expect(defaultJudgmentJournalRoot(explicitDataDir, envWithJournal))
+      expect(defaultJudgmentJournalRoot(explicitDataDir, envWithBoth))
         .toBe(join(resolve(explicitDataDir), 'judgment-journal'));
 
-      // 5. readJudgmentValueProofJournal uses runtimeConfig.journalRoot over process.env
+      // 4. readJudgmentValueProofJournal preserves defaultJudgmentJournalRoot() when neither root, runtimeConfig, nor env is passed,
+      //    while honoring explicit runtimeConfig.journalRoot and explicit env overrides.
+      const defaultRead = await readJudgmentValueProofJournal();
+      expect(defaultRead).toMatchObject({
+        status: 'unavailable',
+        root: join(resolve(envPersonalOs), 'judgment-journal'),
+        reason: 'judgment_journal_not_found'
+      });
+
+      const envRead = await readJudgmentValueProofJournal({ env: envWithBoth });
+      expect(envRead).toMatchObject({
+        status: 'unavailable',
+        root: resolve(envJournal),
+        reason: 'judgment_journal_not_found'
+      });
+
       const isolatedJournal = join(root, 'isolated-journal');
       const runtimeConfig = resolveJudgmentRuntimeConfig({ journalRoot: isolatedJournal }, {});
       const journalRead = await readJudgmentValueProofJournal({ runtimeConfig });
@@ -208,7 +233,7 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       expect(resolveEffectiveReasoningGateMode(config, undefined)).toBe('off');
     });
 
-    it('fails fast on invalid autonomyMode, missing canary projects, invalid reasoningGateMode, or invalid hostBinding', async () => {
+    it('fails fast on invalid config in resolveJudgmentRuntimeConfig and enforces event-scoped validation boundaries', async () => {
       const root = await tempDir();
       const resolver = vi.fn();
 
@@ -216,37 +241,16 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
         .toThrow('judgment_autonomy_mode_invalid');
       expect(() => resolveAutonomyConfig({}, { BRAINBASE_JUDGMENT_AUTONOMY_MODE: 'canary' }))
         .toThrow('judgment_autonomy_canary_project_missing');
+      expect(() => resolveJudgmentRuntimeConfig({}, { BRAINBASE_JUDGMENT_AUTONOMY_MODE: 'bogus' }))
+        .toThrow('judgment_autonomy_mode_invalid');
+      expect(() => resolveJudgmentRuntimeConfig({}, { BRAINBASE_JUDGMENT_AUTONOMY_MODE: 'canary' }))
+        .toThrow('judgment_autonomy_canary_project_missing');
       expect(() => resolveJudgmentRuntimeConfig({}, { BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'unknown' }))
         .toThrow('judgment_reasoning_gate_mode_invalid');
       expect(() => normalizeExpectedHostBinding({ adapter_id: '' } as JudgmentHostBinding))
         .toThrow('judgment_host_binding_config_invalid');
 
-      await expect(runJudgmentHost({
-        prompt: '設計案を確認して',
-        session_id: 'fail-fast-autonomy',
-        turn_id: 'turn-1',
-        cwd: root
-      }, {
-        env: {
-          BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal'),
-          BRAINBASE_JUDGMENT_AUTONOMY_MODE: 'invalid_mode'
-        },
-        resolver
-      })).rejects.toThrow('judgment_autonomy_mode_invalid');
-
-      await expect(runJudgmentHost({
-        prompt: '設計案を確認して',
-        session_id: 'fail-fast-autonomy-canary',
-        turn_id: 'turn-1',
-        cwd: root
-      }, {
-        env: {
-          BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal'),
-          BRAINBASE_JUDGMENT_AUTONOMY_MODE: 'canary'
-        },
-        resolver
-      })).rejects.toThrow('judgment_autonomy_canary_project_missing');
-
+      // UserPromptSubmit fails fast on invalid reasoningGateMode before acquiring locks or invoking resolver.
       await expect(runJudgmentHost({
         prompt: '設計案を確認して',
         session_id: 'fail-fast-rg',
@@ -261,6 +265,29 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       })).rejects.toThrow('judgment_reasoning_gate_mode_invalid');
 
       expect(resolver).not.toHaveBeenCalled();
+
+      // Autonomy is Stop-only: UserPromptSubmit succeeds even if autonomy env is incomplete,
+      // and Stop validates autonomy on the active episode.
+      const journal = join(root, 'autonomy-boundary-journal');
+      const canaryEnvWithoutProjects = {
+        BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+        BRAINBASE_JUDGMENT_AUTONOMY_MODE: 'canary'
+      };
+      const started = await runJudgmentHost({
+        prompt: '設計案を確認して',
+        session_id: 'autonomy-boundary-session',
+        turn_id: 'turn-1',
+        cwd: root
+      }, { env: canaryEnvWithoutProjects });
+      expect(started.continue).toBe(true);
+
+      await expect(processJudgmentHook({
+        hook_event_name: 'Stop',
+        session_id: 'autonomy-boundary-session',
+        turn_id: 'turn-1',
+        cwd: root,
+        last_assistant_message: 'テストを実行しますか？'
+      }, { env: canaryEnvWithoutProjects })).rejects.toThrow('judgment_autonomy_canary_project_missing');
     });
 
     it('resolves CODEX_HOME fallback for transcriptRootCandidates when BRAINBASE_JUDGMENT_TRANSCRIPT_ROOTS is unset', () => {
@@ -472,6 +499,11 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       const finalA = await processJudgmentHook(stopPayload, envOptions);
       const finalB = await processJudgmentHook(stopPayload, diOptions);
       expect(finalB).toEqual(finalA);
+
+      const persistedFinalA = JSON.parse(await readFile(finalPath(journalA, startPayload.session_id, startPayload.turn_id), 'utf8'));
+      const persistedFinalB = JSON.parse(await readFile(finalPath(journalB, startPayload.session_id, startPayload.turn_id), 'utf8'));
+      expect(persistedFinalB.final_digest).toBe(persistedFinalA.final_digest);
+      expect(persistedFinalB).toEqual(persistedFinalA);
     });
   });
 
@@ -500,6 +532,63 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       expect(result.continue).toBe(true);
       expect(result.receipt.project_code).toBe('brainbase');
       await expect(access(episodePath(journal, 'cli-runtime-config-session', 'turn-1'))).resolves.toBeUndefined();
+    });
+
+    it('returns {} on PostToolUse with empty journal even when BRAINBASE_JUDGMENT_AUTONOMY_MODE=canary has no canary projects', async () => {
+      const root = await tempDir();
+      const emptyJournal = join(root, 'empty-journal');
+      const postToolUsePayload = JSON.stringify({
+        hook_event_name: 'PostToolUse',
+        session_id: 'post-tool-canary-session',
+        turn_id: 'turn-1',
+        tool_use_id: 'tool-read-1',
+        tool_name: 'Read'
+      });
+
+      vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', emptyJournal);
+      vi.stubEnv('BRAINBASE_JUDGMENT_AUTONOMY_MODE', 'canary');
+      vi.stubEnv('BRAINBASE_JUDGMENT_AUTONOMY_CANARY_PROJECTS', '');
+
+      const canaryOut = capture();
+      const canaryExit = await runCli(['judgment:hook'], {
+        ...canaryOut.io,
+        stdin: Readable.from([postToolUsePayload])
+      });
+      expect(canaryExit).toBe(0);
+      expect(canaryOut.stdout()).toBe('{}\n');
+
+      // Control: mode=off produces the exact same {} stdout.
+      vi.stubEnv('BRAINBASE_JUDGMENT_AUTONOMY_MODE', 'off');
+      const offOut = capture();
+      const offExit = await runCli(['judgment:hook'], {
+        ...offOut.io,
+        stdin: Readable.from([postToolUsePayload])
+      });
+      expect(offExit).toBe(0);
+      expect(offOut.stdout()).toBe('{}\n');
+
+      // Non-target / unknown hook events also remain {} without failing on autonomy env.
+      vi.stubEnv('BRAINBASE_JUDGMENT_AUTONOMY_MODE', 'canary');
+      const unknownOut = capture();
+      const unknownExit = await runCli(['judgment:hook'], {
+        ...unknownOut.io,
+        stdin: Readable.from([JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's1' })])
+      });
+      expect(unknownExit).toBe(0);
+      expect(unknownOut.stdout()).toBe('{}\n');
+
+      // Explicit CLI flag --autonomy-mode canary without --autonomy-project still blocks loudly, matching develop.
+      const flagOut = capture();
+      const flagExit = await runCli(['judgment:hook', '--autonomy-mode', 'canary'], {
+        ...flagOut.io,
+        stdin: Readable.from([postToolUsePayload])
+      });
+      expect(flagExit).toBe(0);
+      expect(JSON.parse(flagOut.stdout())).toEqual({
+        continue: false,
+        suppressOutput: false,
+        stopReason: 'Brainbase Judgment Host failed before the turn (judgment_autonomy_canary_project_missing).'
+      });
     });
   });
 });

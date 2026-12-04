@@ -77,8 +77,10 @@ import {
   normalizeExpectedHostBinding,
   resolveAutonomyConfig,
   resolveEffectiveReasoningGateMode,
+  resolveJudgmentCoreConfig,
   resolveJudgmentJournalRoot,
   resolveJudgmentJournalRootWithSource,
+  resolveJudgmentReasoningGateConfig,
   resolveJudgmentRuntimeConfig,
   resolveTranscriptRootCandidates,
   type JudgmentAutonomyMode,
@@ -87,7 +89,9 @@ import {
   type JudgmentJournalRootSource,
   type JudgmentRuntimeConfig,
   type JudgmentRuntimeConfigOptions,
+  type JudgmentRuntimeCoreConfig,
   type JudgmentRuntimeEnvironment,
+  type JudgmentRuntimeReasoningGateConfig,
   type ResolveJudgmentJournalRootOptions
 } from './judgment-runtime-config.js';
 
@@ -98,8 +102,10 @@ export {
   normalizeExpectedHostBinding,
   resolveAutonomyConfig,
   resolveEffectiveReasoningGateMode,
+  resolveJudgmentCoreConfig,
   resolveJudgmentJournalRoot,
   resolveJudgmentJournalRootWithSource,
+  resolveJudgmentReasoningGateConfig,
   resolveJudgmentRuntimeConfig,
   resolveTranscriptRootCandidates,
   type JudgmentAutonomyMode,
@@ -108,7 +114,9 @@ export {
   type JudgmentJournalRootSource,
   type JudgmentRuntimeConfig,
   type JudgmentRuntimeConfigOptions,
+  type JudgmentRuntimeCoreConfig,
   type JudgmentRuntimeEnvironment,
+  type JudgmentRuntimeReasoningGateConfig,
   type ResolveJudgmentJournalRootOptions
 };
 
@@ -539,7 +547,7 @@ function pathInside(path: string, root: string): boolean {
   return delta === '' || (!delta.startsWith(`..${sep}`) && delta !== '..' && !isAbsolute(delta));
 }
 
-function transcriptRoots(runtimeConfig: JudgmentRuntimeConfig): string[] {
+function transcriptRoots(runtimeConfig: JudgmentRuntimeCoreConfig): string[] {
   return runtimeConfig.transcriptRootCandidates
     .flatMap((path) => {
       try {
@@ -566,7 +574,7 @@ function normalizeMessages(messages: ConversationMessage[]): Required<Conversati
 
 function readCanonicalTranscript(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeConfig,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
   trustedConversationMessages?: ConversationMessage[]
 ): { messages: Required<ConversationMessage>[]; complete: boolean } {
   if (Array.isArray(trustedConversationMessages)) {
@@ -791,7 +799,7 @@ function readAdoptionEntry(
 function priorReceipts(
   sessionRef: string,
   currentTurnId: string,
-  runtimeConfig: JudgmentRuntimeConfig
+  runtimeConfig: JudgmentRuntimeCoreConfig
 ): Array<Record<string, unknown>> {
   const { directory, target } = journalPaths(sessionRef, currentTurnId, runtimeConfig.journalRoot);
   let names: string[];
@@ -811,21 +819,11 @@ function priorReceipts(
     .map((entry) => entry.projection);
 }
 
-export function buildJudgmentRequest(
+function buildJudgmentRequestWithCoreConfig(
   payload: JudgmentHookPayload,
-  {
-    env = process.env,
-    trustedConversationMessages,
-    expectedHostBinding,
-    runtimeConfig
-  }: {
-    env?: Environment;
-    trustedConversationMessages?: ConversationMessage[];
-    expectedHostBinding?: JudgmentHostBinding;
-    runtimeConfig?: JudgmentRuntimeConfig;
-  } = {}
+  resolvedConfig: JudgmentRuntimeCoreConfig,
+  trustedConversationMessages?: ConversationMessage[]
 ): JudgmentRequest {
-  const resolvedConfig = resolveJudgmentRuntimeConfig({ runtimeConfig, expectedHostBinding }, env);
   const request = typeof payload.prompt === 'string' && payload.prompt.trim() ? payload.prompt : '';
   const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
   const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
@@ -869,6 +867,24 @@ export function buildJudgmentRequest(
       source_digest: sha256(canonicalJson(contextWithoutDigest))
     }
   };
+}
+
+export function buildJudgmentRequest(
+  payload: JudgmentHookPayload,
+  {
+    env = process.env,
+    trustedConversationMessages,
+    expectedHostBinding,
+    runtimeConfig
+  }: {
+    env?: Environment;
+    trustedConversationMessages?: ConversationMessage[];
+    expectedHostBinding?: JudgmentHostBinding;
+    runtimeConfig?: JudgmentRuntimeConfig;
+  } = {}
+): JudgmentRequest {
+  const resolvedConfig = resolveJudgmentCoreConfig({ runtimeConfig, expectedHostBinding }, env);
+  return buildJudgmentRequestWithCoreConfig(payload, resolvedConfig, trustedConversationMessages);
 }
 
 function includesTerm(text: string, terms: string[]): boolean {
@@ -1100,7 +1116,7 @@ function verifyReceipt(
 
 function existingAdoption(
   request: JudgmentRequest,
-  runtimeConfig: JudgmentRuntimeConfig
+  runtimeConfig: JudgmentRuntimeCoreConfig
 ): JudgmentAdoptionEntry | null {
   const { target } = journalPaths(request.conversation_context.session_ref, request.turn_id, runtimeConfig.journalRoot);
   try {
@@ -1119,7 +1135,7 @@ function existingAdoption(
 
 function existingAdoptionForPayload(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeConfig
+  runtimeConfig: JudgmentRuntimeCoreConfig
 ): JudgmentAdoptionEntry | null {
   const request = typeof payload.prompt === 'string' && payload.prompt.trim() ? payload.prompt : '';
   const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
@@ -1144,7 +1160,7 @@ function existingAdoptionForPayload(
 function adoptReceipt(
   request: JudgmentRequest,
   receipt: JudgmentReceipt,
-  runtimeConfig: JudgmentRuntimeConfig
+  runtimeConfig: JudgmentRuntimeCoreConfig
 ): JudgmentAdoptionEntry {
   const { directory, target } = journalPaths(request.conversation_context.session_ref, request.turn_id, runtimeConfig.journalRoot);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -1556,7 +1572,7 @@ function invokeFailOpenObserver<T>(observer: ((event: T) => void) | undefined, e
 
 function emitReasoningGateTelemetry(
   options: SupportedJudgmentHostOptions,
-  runtimeConfig: JudgmentRuntimeConfig,
+  runtimeConfig: JudgmentRuntimeReasoningGateConfig,
   telemetry: SupportedReasoningGateTelemetryEvent
 ): void {
   const legacyMode = telemetry.reasoning_gate_mode;
@@ -1580,7 +1596,7 @@ function successOutput(
   request: JudgmentRequest,
   receipt: JudgmentReceipt,
   ownerAudit: JudgmentOwnerAudit = buildOwnerAudit(request, receipt),
-  runtimeConfig: JudgmentRuntimeConfig,
+  runtimeConfig: JudgmentRuntimeCoreConfig & JudgmentRuntimeReasoningGateConfig,
   options: SupportedJudgmentHostOptions,
   replay = false
 ): JudgmentHookOutput {
@@ -1649,31 +1665,36 @@ function successOutput(
 }
 
 export async function runJudgmentHost(payload: JudgmentHookPayload, options: SupportedJudgmentHostOptions = {}): Promise<JudgmentHookOutput> {
-  // Resolve and validate all runtime configuration once before acquiring locks or invoking a resolver.
-  const runtimeConfig = resolveJudgmentRuntimeConfig(options, options.env ?? process.env);
+  // Resolve core + reasoning gate configuration once before acquiring locks or invoking a resolver.
+  // Autonomy configuration is Stop-only and is not validated during UserPromptSubmit.
+  const env = options.env ?? process.env;
+  const coreConfig = resolveJudgmentCoreConfig(options, env);
+  const reasoningGateConfig = resolveJudgmentReasoningGateConfig(options, env);
+  const hostConfig = { ...coreConfig, ...reasoningGateConfig };
   const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
   const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
   if (!sessionId || !turnId) throw new TypeError('UserPromptSubmit requires prompt, turn_id, and session_id');
-  const paths = journalPaths(sha256(sessionId), turnId, runtimeConfig.journalRoot);
+  const paths = journalPaths(sha256(sessionId), turnId, coreConfig.journalRoot);
   return withTurnLock(paths.lock, async () => {
     try {
       const episode = readEpisode(paths.episode);
-      verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
+      verifyEpisodeAdoption(episode, paths.target, coreConfig.expectedHostBinding);
       const requestText = typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
       if (!requestText || episode.request_text_digest !== sha256(requestText)) {
         throw new Error('judgment_episode_binding_mismatch');
       }
-      return successOutput(episode.adoption.request, episode.adoption.receipt, episode.adoption.owner_audit, runtimeConfig, options, true);
+      return successOutput(episode.adoption.request, episode.adoption.receipt, episode.adoption.owner_audit, hostConfig, options, true);
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
 
-    const adopted = existingAdoptionForPayload(payload, runtimeConfig);
-    const request = adopted?.request ?? buildJudgmentRequest(payload, {
-      runtimeConfig,
-      trustedConversationMessages: options.trustedConversationMessages
-    });
-    const existing = adopted ?? existingAdoption(request, runtimeConfig);
+    const adopted = existingAdoptionForPayload(payload, coreConfig);
+    const request = adopted?.request ?? buildJudgmentRequestWithCoreConfig(
+      payload,
+      coreConfig,
+      options.trustedConversationMessages
+    );
+    const existing = adopted ?? existingAdoption(request, coreConfig);
     let adoption = existing;
     if (!adoption) {
       let stage: JudgmentResolutionFailure['stage'] = 'resolver';
@@ -1681,7 +1702,7 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       try {
         const receipt = await (options.resolver ?? resolveLocalJudgment)(request);
         stage = 'receipt_verification';
-        verifiedReceipt = verifyReceipt(receipt, request, runtimeConfig.expectedHostBinding);
+        verifiedReceipt = verifyReceipt(receipt, request, coreConfig.expectedHostBinding);
       } catch (error) {
         try {
           await options.onResolutionFailure?.({
@@ -1694,7 +1715,7 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
         }
         throw error;
       }
-      adoption = adoptReceipt(request, verifiedReceipt, runtimeConfig);
+      adoption = adoptReceipt(request, verifiedReceipt, coreConfig);
     }
     const episodeWithoutDigest = {
       schema_version: 'brainbase-judgment-episode-v1' as const,
@@ -1721,7 +1742,7 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       episode_digest: sha256(canonicalJson(episodeWithoutDigest))
     };
     writeImmutableJson(paths.episode, episode as unknown as Record<string, unknown>);
-    return successOutput(adoption.request, adoption.receipt, adoption.owner_audit, runtimeConfig, options);
+    return successOutput(adoption.request, adoption.receipt, adoption.owner_audit, hostConfig, options);
   });
 }
 
@@ -1822,7 +1843,7 @@ function toolDisplayLine(
 
 async function recordToolUse(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeConfig
+  runtimeConfig: JudgmentRuntimeCoreConfig
 ): Promise<JudgmentToolEvent | null> {
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
@@ -1978,7 +1999,7 @@ function persistAutonomyReceipt(
 
 async function autonomyStopSnapshot(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeConfig
+  runtimeConfig: JudgmentRuntimeCoreConfig
 ): Promise<JudgmentAutonomyStopSnapshot | null> {
   const answer = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '';
   if (!answer.trim()) return null;
@@ -2022,7 +2043,7 @@ async function autonomyStopSnapshot(
 }
 
 async function evaluateTaskProgressStop(
-  payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeConfig, options: SupportedJudgmentHostOptions
+  payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeCoreConfig, options: SupportedJudgmentHostOptions
 ): Promise<JudgmentStopBlock | null> {
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
@@ -2114,14 +2135,24 @@ async function evaluateTaskProgressStop(
 
 async function evaluateAutonomyStop(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeConfig,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
   options: SupportedJudgmentHostOptions
 ): Promise<JudgmentStopBlock | null> {
-  if (runtimeConfig.autonomyMode === 'off') return null;
+  const base = options.runtimeConfig;
+  const autonomy = resolveAutonomyConfig(
+    {
+      autonomyMode: options.autonomyMode !== undefined ? options.autonomyMode : base?.autonomyMode,
+      autonomyCanaryProjects: options.autonomyCanaryProjects !== undefined
+        ? options.autonomyCanaryProjects
+        : base?.autonomyCanaryProjects
+    },
+    base ? {} : (options.env ?? process.env)
+  );
+  if (autonomy.mode === 'off') return null;
   const snapshot = await autonomyStopSnapshot(payload, runtimeConfig);
   if (!snapshot) return null;
-  if (runtimeConfig.autonomyMode === 'canary'
-    && (!snapshot.context.project_code || !runtimeConfig.autonomyCanaryProjects.includes(snapshot.context.project_code))) {
+  if (autonomy.mode === 'canary'
+    && (!snapshot.context.project_code || !autonomy.canaryProjects.includes(snapshot.context.project_code))) {
     return null;
   }
 
@@ -2158,7 +2189,7 @@ async function evaluateAutonomyStop(
   }
   if (evaluation.verdict !== 'not_applicable') {
     await withTurnLock(paths.lock, async () => {
-      persistAutonomyReceipt(paths, sessionRef, snapshot, evaluation, runtimeConfig.autonomyMode as Exclude<JudgmentAutonomyMode, 'off'>);
+      persistAutonomyReceipt(paths, sessionRef, snapshot, evaluation, autonomy.mode as Exclude<JudgmentAutonomyMode, 'off'>);
     });
   }
   if (evaluation.verdict !== 'continue') return null;
@@ -2178,7 +2209,7 @@ interface SessionWorldModelFinalizeCandidate {
 }
 
 async function enqueueSessionWorldModelUpdateFailOpen(input: {
-  runtimeConfig: JudgmentRuntimeConfig;
+  runtimeConfig: JudgmentRuntimeCoreConfig;
   options: SupportedJudgmentHostOptions;
   sessionRef: string;
   turnId: string;
@@ -2186,7 +2217,16 @@ async function enqueueSessionWorldModelUpdateFailOpen(input: {
 }): Promise<void> {
   const updater = input.options.sessionWorldModelUpdater;
   if (!updater || !input.candidate.ownerAuditComplete) return;
-  const mode = resolveEffectiveReasoningGateMode(input.runtimeConfig, input.candidate.projectCode);
+  let mode: SupportedReasoningGateMode;
+  try {
+    const reasoningGate = resolveJudgmentReasoningGateConfig(
+      input.options,
+      input.options.env ?? process.env
+    );
+    mode = resolveEffectiveReasoningGateMode(reasoningGate, input.candidate.projectCode);
+  } catch {
+    return;
+  }
   if (mode !== 'compact_4block_with_wm') return;
 
   const previousState = readSessionMiniWorldModelV2(input.runtimeConfig.journalRoot, input.sessionRef);
@@ -2226,7 +2266,7 @@ async function enqueueSessionWorldModelUpdateFailOpen(input: {
 
 async function finalizeEpisode(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeConfig,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
   options: SupportedJudgmentHostOptions
 ): Promise<JudgmentFinalReceipt | JudgmentStopBlock> {
   const knowledgeEventSink = options.knowledgeEventSink;
@@ -2420,18 +2460,18 @@ export async function processJudgmentHook(
   options: SupportedJudgmentHostOptions = {}
 ): Promise<JudgmentHookOutput | JudgmentFinalReceipt | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
-  const runtimeConfig = resolveJudgmentRuntimeConfig(options, options.env ?? process.env);
-  if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, { ...options, runtimeConfig });
+  const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
+  if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
-    const event = await recordToolUse(payload, runtimeConfig);
+    const event = await recordToolUse(payload, coreConfig);
     return event ? { systemMessage: event.display_line } : {};
   }
   if (eventName === 'Stop') {
-    const progressBlock = await evaluateTaskProgressStop(payload, runtimeConfig, options);
+    const progressBlock = await evaluateTaskProgressStop(payload, coreConfig, options);
     if (progressBlock) return progressBlock;
-    const autonomyBlock = await evaluateAutonomyStop(payload, runtimeConfig, options);
+    const autonomyBlock = await evaluateAutonomyStop(payload, coreConfig, options);
     if (autonomyBlock) return autonomyBlock;
-    const output = await finalizeEpisode(payload, runtimeConfig, options);
+    const output = await finalizeEpisode(payload, coreConfig, options);
     if ('decision' in output && output.decision === 'block' && payload.stop_hook_active === true) {
       throw new Error('judgment_stop_repair_exhausted');
     }

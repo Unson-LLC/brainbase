@@ -231,6 +231,12 @@ export interface JudgmentDelegationMap {
   readonly continued_after_ask: readonly JudgmentDelegationItemRef[];
 }
 
+/**
+ * Preserves the backward-compatible `<dataDir>/judgment-journal` default rooted at
+ * `dataDir` (or `BRAINBASE_PERSONAL_OS_DIR` / `~/.brainbase/personal-os` when omitted).
+ * Callers that want Hook-style `BRAINBASE_JUDGMENT_JOURNAL_DIR` override resolution
+ * should use `resolveJudgmentJournalRoot(env, options)` directly.
+ */
 export function defaultJudgmentJournalRoot(
   dataDir?: string,
   env: JudgmentRuntimeEnvironment = process.env
@@ -238,7 +244,9 @@ export function defaultJudgmentJournalRoot(
   if (dataDir !== undefined) {
     return join(resolve(dataDir), 'judgment-journal');
   }
-  return resolveJudgmentJournalRoot(env);
+  return resolveJudgmentJournalRoot({
+    BRAINBASE_PERSONAL_OS_DIR: env.BRAINBASE_PERSONAL_OS_DIR
+  });
 }
 
 function errorMessage(error: unknown): string {
@@ -377,7 +385,7 @@ export async function readJudgmentValueProofJournal(
   const root = resolve(
     options.root
     ?? options.runtimeConfig?.journalRoot
-    ?? defaultJudgmentJournalRoot(undefined, options.env)
+    ?? (options.env !== undefined ? resolveJudgmentJournalRoot(options.env) : defaultJudgmentJournalRoot())
   );
   let topLevel;
   try {

@@ -231,17 +231,29 @@ export function resolveTranscriptRootCandidates(
   return Object.freeze(configured.length > 0 ? configured : defaultRoots);
 }
 
+export type JudgmentRuntimeCoreConfig = Pick<
+  JudgmentRuntimeConfig,
+  'journalRoot' | 'journalRootSource' | 'projectCode' | 'transcriptRootCandidates' | 'expectedHostBinding'
+>;
+
+export type JudgmentRuntimeReasoningGateConfig = Pick<
+  JudgmentRuntimeConfig,
+  'reasoningGateMode' | 'reasoningGateTelemetry' | 'reasoningGateCanaryProjects'
+>;
+
 /**
- * Resolves all Judgment Host runtime configuration into a single immutable object.
- *
- * When `options.runtimeConfig` is provided, `env` is NOT consulted for any unset
- * field, preventing silent fallback drift from `process.env`. Any explicit option
- * field provided alongside `options.runtimeConfig` overrides that field cleanly.
+ * Resolves the core runtime settings shared across all Judgment Host entrypoints
+ * (`journalRoot`, `projectCode`, `transcriptRootCandidates`, `expectedHostBinding`)
+ * without triggering validation for event-scoped features such as autonomy or
+ * reasoning gate modes.
  */
-export function resolveJudgmentRuntimeConfig(
-  options: JudgmentRuntimeConfigOptions = {},
+export function resolveJudgmentCoreConfig(
+  options: Pick<
+    JudgmentRuntimeConfigOptions,
+    'runtimeConfig' | 'journalRoot' | 'dataDir' | 'projectCode' | 'transcriptRootCandidates' | 'expectedHostBinding'
+  > = {},
   env: JudgmentRuntimeEnvironment = process.env
-): JudgmentRuntimeConfig {
+): JudgmentRuntimeCoreConfig {
   const base = options.runtimeConfig;
   const effectiveEnv: JudgmentRuntimeEnvironment = base ? {} : env;
 
@@ -263,19 +275,43 @@ export function resolveJudgmentRuntimeConfig(
       : base?.expectedHostBinding
   );
 
-  const autonomy = resolveAutonomyConfig(
-    {
-      autonomyMode: options.autonomyMode !== undefined ? options.autonomyMode : base?.autonomyMode,
-      autonomyCanaryProjects: options.autonomyCanaryProjects !== undefined
-        ? options.autonomyCanaryProjects
-        : base?.autonomyCanaryProjects
-    },
-    effectiveEnv
+  const projectCode = options.projectCode !== undefined
+    ? options.projectCode
+    : base
+      ? base.projectCode
+      : effectiveEnv.BRAINBASE_JUDGMENT_PROJECT_CODE;
+
+  const transcriptRootCandidates = resolveTranscriptRootCandidates(
+    effectiveEnv,
+    options.transcriptRootCandidates !== undefined
+      ? options.transcriptRootCandidates
+      : base?.transcriptRootCandidates
   );
 
-  // Delegate mode validation and legacy alias normalization to `resolveSupportedReasoningGateMode` (SSOT).
-  // Passing `reasoningGateCanaryProjects: []` validates and normalizes the configured mode
-  // without project-level filtering; project filtering happens in `resolveEffectiveReasoningGateMode`.
+  return Object.freeze({
+    journalRoot: journalResolution.journalRoot,
+    journalRootSource: journalResolution.source,
+    projectCode,
+    transcriptRootCandidates,
+    expectedHostBinding
+  });
+}
+
+/**
+ * Resolves the reasoning gate runtime settings using `resolveSupportedReasoningGateMode` (SSOT).
+ * Passing `reasoningGateCanaryProjects: []` validates and normalizes the configured mode
+ * without project-level filtering; project filtering happens in `resolveEffectiveReasoningGateMode`.
+ */
+export function resolveJudgmentReasoningGateConfig(
+  options: Pick<
+    JudgmentRuntimeConfigOptions,
+    'runtimeConfig' | 'reasoningGateMode' | 'reasoningGateCanaryProjects'
+  > = {},
+  env: JudgmentRuntimeEnvironment = process.env
+): JudgmentRuntimeReasoningGateConfig {
+  const base = options.runtimeConfig;
+  const effectiveEnv: JudgmentRuntimeEnvironment = base ? {} : env;
+
   const reasoningGateMode = resolveSupportedReasoningGateMode(
     {
       reasoningGateMode: options.reasoningGateMode !== undefined
@@ -299,30 +335,46 @@ export function resolveJudgmentRuntimeConfig(
   const reasoningGateTelemetry = base?.reasoningGateTelemetry
     ?? nonEmptyTrimmed(effectiveEnv.BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY)?.toLowerCase();
 
-  const projectCode = options.projectCode !== undefined
-    ? options.projectCode
-    : base
-      ? base.projectCode
-      : effectiveEnv.BRAINBASE_JUDGMENT_PROJECT_CODE;
-
-  const transcriptRootCandidates = resolveTranscriptRootCandidates(
-    effectiveEnv,
-    options.transcriptRootCandidates !== undefined
-      ? options.transcriptRootCandidates
-      : base?.transcriptRootCandidates
-  );
-
   return Object.freeze({
-    journalRoot: journalResolution.journalRoot,
-    journalRootSource: journalResolution.source,
-    projectCode,
-    transcriptRootCandidates,
-    expectedHostBinding,
-    autonomyMode: autonomy.mode,
-    autonomyCanaryProjects: autonomy.canaryProjects,
     reasoningGateMode,
     ...(reasoningGateTelemetry ? { reasoningGateTelemetry } : {}),
     reasoningGateCanaryProjects
+  });
+}
+
+/**
+ * Resolves all Judgment Host runtime configuration into a single immutable object.
+ *
+ * When `options.runtimeConfig` is provided, `env` is NOT consulted for any unset
+ * field, preventing silent fallback drift from `process.env`. Any explicit option
+ * field provided alongside `options.runtimeConfig` overrides that field cleanly.
+ */
+export function resolveJudgmentRuntimeConfig(
+  options: JudgmentRuntimeConfigOptions = {},
+  env: JudgmentRuntimeEnvironment = process.env
+): JudgmentRuntimeConfig {
+  const base = options.runtimeConfig;
+  const effectiveEnv: JudgmentRuntimeEnvironment = base ? {} : env;
+
+  const core = resolveJudgmentCoreConfig(options, env);
+
+  const autonomy = resolveAutonomyConfig(
+    {
+      autonomyMode: options.autonomyMode !== undefined ? options.autonomyMode : base?.autonomyMode,
+      autonomyCanaryProjects: options.autonomyCanaryProjects !== undefined
+        ? options.autonomyCanaryProjects
+        : base?.autonomyCanaryProjects
+    },
+    effectiveEnv
+  );
+
+  const reasoningGate = resolveJudgmentReasoningGateConfig(options, env);
+
+  return Object.freeze({
+    ...core,
+    autonomyMode: autonomy.mode,
+    autonomyCanaryProjects: autonomy.canaryProjects,
+    ...reasoningGate
   });
 }
 
