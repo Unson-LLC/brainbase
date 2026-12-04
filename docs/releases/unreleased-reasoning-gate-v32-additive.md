@@ -14,7 +14,8 @@ previously published type, signature or default.
 | function | `resolveReasoningGateMode(options, env, projectCode?): ReasoningGateMode` | Unchanged signature and results. It still returns only v3.x modes and still throws `Error('judgment_reasoning_gate_mode_invalid')` for `compact_non_exposed_v32`, as it did before this change. |
 | type | `JudgmentHostOptions` | Unchanged fields. Values of this type are still accepted by `runJudgmentHost` and `processJudgmentHook`. |
 | type | `ReasoningGateTelemetryEvent` / `onReasoningGateTelemetry` | Unchanged. The legacy observer receives only v3.x modes; it is not called for v3.2 turns. |
-| type | `RemoteJudgmentHookDispatchResult` (`/remote-judgment-hook-http`) | Unchanged. |
+| type | `RemoteJudgmentHookDispatchResult` (`/remote-judgment-hook-http`) | Unchanged; `reasoningGateMode?: ReasoningGateMode`. |
+| type | `RemoteJudgmentHookRequest` / `RemoteJudgmentHookDispatch` (`/remote-judgment-hook-http`) | Unchanged fields and callback signatures. `onReasoningGateTelemetry` still receives only v3.x modes; it is not called for v3.2 turns. |
 
 ## Additive public surface
 
@@ -30,6 +31,15 @@ previously published type, signature or default.
   Every `JudgmentHostOptions` value is assignable to it, so existing callers
   compile unchanged.
 
+- Remote HTTP Hook (`@unson/brainbase-mcp/remote-judgment-hook-http`, RFC-004
+  Phase 2 `/host/judgment/hook`): `SupportedRemoteJudgmentHookDispatchResult`,
+  `SupportedRemoteJudgmentHookDispatch`, `SupportedRemoteJudgmentHookRequest`
+  (adds `onSupportedReasoningGateTelemetry`) and the telemetry detail types
+  `RemoteJudgmentHookReasoningGateTelemetry` /
+  `SupportedRemoteJudgmentHookReasoningGateTelemetry`.
+  `handleRemoteJudgmentHookRequest` takes `SupportedRemoteJudgmentHookRequest`;
+  every `RemoteJudgmentHookRequest` value is assignable to it.
+
 ## Runtime compatibility
 
 - Default stays `off`; unset output is byte-identical to explicit `off`.
@@ -38,6 +48,12 @@ previously published type, signature or default.
   `BRAINBASE_JUDGMENT_REASONING_GATE_MODE` environment variable and Host options.
 - `compact_non_exposed_v32` is selected only when named explicitly on one of
   those paths. Unknown values still throw `judgment_reasoning_gate_mode_invalid`.
+- Remote HTTP Hook telemetry stays fail-open. A v3.x mode from the dispatcher
+  reaches `onReasoningGateTelemetry` as before and also
+  `onSupportedReasoningGateTelemetry`; `compact_non_exposed_v32` reaches only
+  `onSupportedReasoningGateTelemetry`. A mode string outside
+  `SUPPORTED_REASONING_GATE_MODES` (only possible from an untyped dispatcher)
+  reaches neither observer.
 - stderr telemetry (`BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY`) reports the
   actual mode, including `compact_non_exposed_v32`.
 
@@ -47,7 +63,8 @@ previously published type, signature or default.
   into an isolated `node_modules/@unson/brainbase-mcp` and compiles, under
   strict `tsc`, the verifier's `Record<ReasoningGateMode, string>` consumer, an
   `assertNever` switch, the legacy resolver/options/telemetry signatures and an
-  opt-in v3.2 consumer. A `@ts-expect-error` check pins that
+  opt-in v3.2 consumer, plus legacy and v3.2 consumers of the remote HTTP Hook
+  request and dispatch result types. A `@ts-expect-error` check pins that
   `compact_non_exposed_v32` is not a `ReasoningGateMode`.
 
 No npm publication, version bump or deployment is included.
