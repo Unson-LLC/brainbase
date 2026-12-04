@@ -945,7 +945,7 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
   height: 26px;
   border: 2px solid var(--bb-color-paper);
   border-radius: 50%;
-  background: var(--bb-color-muted);
+  background: var(--bb-world-actor-tone, var(--bb-color-muted));
   color: var(--bb-color-paper);
   font-size: 12px;
   font-weight: var(--bb-font-weight-medium);
@@ -1039,7 +1039,7 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
   margin-left: 4px;
   border: 1.5px solid var(--bb-color-paper);
   border-radius: 50%;
-  background: var(--bb-color-muted);
+  background: var(--bb-world-actor-tone, var(--bb-color-muted));
   vertical-align: -1px;
 }
 
@@ -1055,7 +1055,7 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--bb-color-muted);
+  background: var(--bb-world-actor-tone, var(--bb-color-muted));
 }
 
 .bb-world-site-actor-state { display: none; padding: 0 5px; border-radius: 999px; background: var(--bb-color-surface); }
@@ -1172,9 +1172,7 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
 
 .bb-world-agent-cluster {
   position: absolute;
-  inset-inline-start: 50%;
-  inset-block-end: 12px;
-  translate: -50% 0;
+  inset: 0 auto auto 0;
   z-index: 1;
   max-inline-size: calc(100% - 12px);
   min-block-size: 36px;

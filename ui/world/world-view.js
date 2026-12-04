@@ -1388,9 +1388,17 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
   function placeLabels() {
     const placed = [...overlays()];
     if (agentCluster) {
-      const rect = agentCluster.getBoundingClientRect();
-      const stageRect = stage.getBoundingClientRect();
-      placed.push({ x: rect.left - stageRect.left, y: rect.top - stageRect.top, w: rect.width, h: rect.height });
+      const w = agentCluster.offsetWidth;
+      const h = agentCluster.offsetHeight;
+      const x = Math.round((width - w) / 2);
+      let y = Math.max(6, height - h - 12);
+      for (const overlay of [...placed].sort((a, b) => b.y - a.y)) {
+        if (x < overlay.x + overlay.w && x + w > overlay.x && y < overlay.y + overlay.h && y + h > overlay.y) {
+          y = Math.max(6, overlay.y - h - 8);
+        }
+      }
+      agentCluster.style.transform = `translate(${x}px, ${Math.round(y)}px)`;
+      placed.push({ x, y, w, h });
     }
     const selectedBusiness = selected?.userData?.business ?? null;
     const visibleLabels = [];
@@ -2105,8 +2113,10 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   };
   wrap.addEventListener('keydown', onRootEscape, true);
 
-  function showRail(nodes) {
+  let agentRailActive = false;
+  function showRail(nodes, { agentDetail = false } = {}) {
     if (disposed) return;
+    agentRailActive = agentDetail;
     if (canvasUI) canvasUI.showRail(nodes);
     else rail?.replaceChildren(...nodes);
   }
@@ -2847,7 +2857,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     }
     workSummaries = summaries;
     refreshPulse();
-    if (current.level === 'world' && !current.code) showEmptyRail();
+    if (current.level === 'world' && !current.code && !agentRailActive) showEmptyRail();
     scene?.setWorkSigns(summaries);
     const entries = Object.values(summaries);
     const readable = entries.filter((entry) => entry.state === 'complete' || entry.state === 'partial');
@@ -3057,7 +3067,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     scene?.selectAgent(agent.id);
     const blocks = worldAgentCardBlocks(doc, agent, { businessName: agentBusiness(agent)?.name ?? null });
     const back = workspaceButton(doc, { text: 'AI一覧に戻る', onClick: () => showAgentsRail('all', { focus: agent.id }) });
-    showRail([...blocks, back]);
+    showRail([...blocks, back], { agentDetail: true });
     canvasUI?.openRail();
     back.focus?.();
   }
@@ -3087,7 +3097,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       workspaceRailHead(doc, { kicker: 'AI（Orca投影）', title: which === 'hq' ? '共通本部' : which === 'exceptions' ? '確認待ち・停止中のAI' : 'AI' }),
       workspaceRailBlock(doc, { title: '', content: agents.length ? list : { text: 'ありません' } }),
       el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }),
-    ]);
+    ], { agentDetail: true });
     canvasUI?.openRail();
     const buttons = [...list.querySelectorAll('.bb-world-agent-row')];
     (buttons.find((node) => node.getAttribute('data-world-agent-id') === focus) ?? buttons[0])?.focus?.();
