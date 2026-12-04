@@ -49,6 +49,18 @@ describe('brainbase_judgment_audit_read', () => {
     );
   });
 
+  it('descriptionは診断用のon-demand専用で、通常ターンの呼び出しを求めない', () => {
+    const description = judgmentAuditTools[0].description ?? '';
+    assert.ok(description.startsWith('Read-only'));
+    assert.match(description, /On-demand diagnostic inspection only/u);
+    assert.match(description, /do not call this in ordinary turns/u);
+    assert.ok(description.includes('Do not paste or copy data.prefix'));
+    assert.ok(description.includes('user-facing answer or chat body'));
+    assert.ok(description.includes('Host-side projection'));
+    assert.ok(!description.includes('After all business tools, call this immediately before'));
+    assert.ok(!description.includes('If any business tool is used after this call'));
+  });
+
   it('不正なturn_refや余分な入力をHostへ渡さない', async () => {
     const calls: string[] = [];
     const readAudit = async () => {
