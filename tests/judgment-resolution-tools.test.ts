@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import Ajv from 'ajv';
 import { describe, expect, it, vi } from 'vitest';
 import {
   canonicalJson, computeJudgmentRequestDigest, handleJudgmentResolutionToolCall,
-  handleJudgmentRepairToolCall, resolveJudgmentBeforeModel,
+  handleJudgmentRepairToolCall, judgmentResolutionTools, resolveJudgmentBeforeModel,
 } from '../src/judgment-resolution-tools.js';
 import { normalizeJudgmentHostResult, runManagedJudgmentTurn } from '../src/judgment-host-contract.js';
 
@@ -82,6 +83,26 @@ const scope = { project_codes: ['brainbase'] };
 const binding = { bindingSecret: 'test-secret', adapterId: 'brainbase-mcp', adapterVersion: '1' };
 
 describe('judgment resolution ports', () => {
+  it('advertises both read domains and rejects unknown domains in the MCP input schema', () => {
+    const tool = judgmentResolutionTools.find(({ name }) => name === 'brainbase_resolve_turn');
+    if (!tool) throw new Error('missing brainbase_resolve_turn tool');
+    const validate = new Ajv({ strict: false }).compile(tool.inputSchema);
+
+    expect(validate({
+      turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`,
+      model_interpretation: {
+        ...classification, domains: ['judgment_history', 'personal_knowledge'], action_kind: 'read',
+      },
+    })).toBe(true);
+    expect(validate({
+      turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`,
+      model_interpretation: { ...classification, domains: ['unknown_domain'], action_kind: 'read' },
+    })).toBe(false);
+    expect(validate.errors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ instancePath: '/model_interpretation/domains/0', keyword: 'enum' }),
+    ]));
+  });
+
   it('binds the host-owned turn input and only adopts a verified receipt', async () => {
     const turnRef = `${'a'.repeat(64)}/${'b'.repeat(64)}`;
     const readTurnInput = vi.fn(async () => args);
