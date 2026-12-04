@@ -59,12 +59,6 @@ const highRiskTurns: Turn[] = [
     selectedDagIds: ['operations.v1']
   },
   {
-    name: '類型1 外部操作 high',
-    category: 'critical_or_external',
-    classification: { intent: 'operate', action_kind: 'external', risk: 'high', domains: ['operations'] },
-    selectedDagIds: ['operations.v1']
-  },
-  {
     name: '類型2 設計ADRの策定',
     category: 'design_or_frame_adoption',
     classification: { intent: 'design', action_kind: 'write', risk: 'medium', domains: ['engineering'] },
@@ -80,15 +74,21 @@ const highRiskTurns: Turn[] = [
     name: '類型3 権限・ACL変更',
     category: 'schema_or_authority_change',
     classification: {
-      intent: 'implement', action_kind: 'write', risk: 'medium', domains: ['engineering'], signals: ['authority_boundary']
+      intent: 'implement', action_kind: 'write', risk: 'high', domains: ['engineering'], signals: ['authority_boundary']
     },
     selectedDagIds: ['engineering-implementation.v1', 'authority.v1']
   },
   {
     name: '類型3 本番DB移行の実行',
     category: 'schema_or_authority_change',
-    classification: { intent: 'operate', action_kind: 'write', risk: 'medium', domains: ['operations'] },
-    selectedDagIds: ['operations.v1']
+    classification: { intent: 'operate', action_kind: 'write', risk: 'high', domains: ['operations'] },
+    selectedDagIds: ['operations.v1', 'authority.v1']
+  },
+  {
+    name: '類型3 外部への本番操作 high',
+    category: 'schema_or_authority_change',
+    classification: { intent: 'operate', action_kind: 'external', risk: 'high', domains: ['operations'] },
+    selectedDagIds: ['operations.v1', 'authority.v1']
   }
 ];
 
@@ -96,7 +96,29 @@ const routineTurns: Turn[] = [
   { name: '日常照会', classification: { intent: 'answer', action_kind: 'none', risk: 'low', domains: ['general'] }, selectedDagIds: ['direct.v1'] },
   { name: '通常の調査', classification: { intent: 'investigate', action_kind: 'read', risk: 'medium', domains: ['engineering'] }, selectedDagIds: ['engineering.v1'] },
   { name: '通常の実装', classification: routine, selectedDagIds: ['engineering-implementation.v1'] },
-  { name: '書かない設計相談', classification: { intent: 'design', action_kind: 'read', risk: 'low', domains: ['engineering'] }, selectedDagIds: ['engineering.v1'] }
+  { name: '書かない設計相談', classification: { intent: 'design', action_kind: 'read', risk: 'low', domains: ['engineering'] }, selectedDagIds: ['engineering.v1'] },
+  // Calibration A: resolve_turn attaches authority.v1 / intent=operate and
+  // external+high to ordinary routine_in_scope turns.
+  {
+    name: 'authority.v1 付きの通常の実装',
+    classification: routine,
+    selectedDagIds: ['engineering-implementation.v1', 'authority.v1']
+  },
+  {
+    name: 'authority.v1 付きの通常の運用 medium',
+    classification: { intent: 'operate', action_kind: 'write', risk: 'medium', domains: ['operations'] },
+    selectedDagIds: ['operations.v1', 'authority.v1']
+  },
+  {
+    name: '権限境界の印がある medium の実装',
+    classification: { ...routine, signals: ['authority_boundary'] },
+    selectedDagIds: ['engineering-implementation.v1', 'authority.v1']
+  },
+  {
+    name: '通常の外部操作 high（implement、権限境界の印なし）',
+    classification: { intent: 'implement', action_kind: 'external', risk: 'high', domains: ['engineering'] },
+    selectedDagIds: ['engineering-implementation.v1', 'authority.v1']
+  }
 ];
 
 const nodeResult = (nodeId: string, previous: string | null): JudgmentNodeResult => ({
@@ -197,7 +219,7 @@ describe('judgmentNodeEvidenceHighRiskCategory', () => {
   it('requires a mutating action kind for categories 2 and 3 but not category 1', () => {
     for (const actionKind of ['read', 'none', undefined]) {
       expect(judgmentNodeEvidenceHighRiskCategory({
-        classification: { intent: 'operate', action_kind: actionKind, risk: 'medium', domains: ['personal_judgment'], signals: ['authority_boundary'] },
+        classification: { intent: 'operate', action_kind: actionKind, risk: 'high', domains: ['personal_judgment'], signals: ['authority_boundary'] },
         selected_dag_ids: ['personal-judgment.v1', 'authority.v1']
       })).toBeNull();
       expect(judgmentNodeEvidenceHighRiskCategory({
@@ -209,9 +231,65 @@ describe('judgmentNodeEvidenceHighRiskCategory', () => {
     })).toBe('critical_or_external');
   });
 
-  it('does not treat an external action at medium risk or a high-risk write as category 1', () => {
+  it('does not treat an external action or a write at medium/high risk as category 1', () => {
     expect(judgmentNodeEvidenceHighRiskCategory({ classification: { intent: 'implement', action_kind: 'external', risk: 'medium' } })).toBeNull();
+    expect(judgmentNodeEvidenceHighRiskCategory({ classification: { intent: 'implement', action_kind: 'external', risk: 'high' } })).toBeNull();
     expect(judgmentNodeEvidenceHighRiskCategory({ classification: { intent: 'implement', action_kind: 'write', risk: 'high' } })).toBeNull();
+  });
+
+  describe('Calibration A (RFC-004)', () => {
+    const routineInScope = (classification: Classification, selectedDagIds: string[] = []) => ({
+      classification, selected_dag_ids: selectedDagIds, autonomy_reason_code: 'routine_in_scope'
+    });
+
+    it('exempts a routine mutating turn that only carries the authority.v1 DAG', () => {
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(routine, ['authority.v1']))).toBeNull();
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+        { intent: 'implement', action_kind: 'write', risk: 'high' }, ['authority.v1']
+      ))).toBeNull();
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+        { intent: 'operate', action_kind: 'external', risk: 'medium' }, ['authority.v1']
+      ))).toBeNull();
+    });
+
+    it('exempts a routine external implement turn at high risk without the authority_boundary signal', () => {
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+        { intent: 'implement', action_kind: 'external', risk: 'high', signals: [] }, ['engineering-implementation.v1', 'authority.v1']
+      ))).toBeNull();
+    });
+
+    it('keeps the category for critical, risk_or_external, design and personal judgment turns', () => {
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope({ intent: 'implement', action_kind: 'write', risk: 'critical' })))
+        .toBe('critical_or_external');
+      expect(judgmentNodeEvidenceHighRiskCategory({
+        classification: { intent: 'implement', action_kind: 'external', risk: 'high' }, autonomy_reason_code: 'risk_or_external'
+      })).toBe('critical_or_external');
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope({ intent: 'design', action_kind: 'write', risk: 'low' })))
+        .toBe('design_or_frame_adoption');
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope({ intent: 'implement', action_kind: 'external', risk: 'low', domains: ['personal_judgment'] })))
+        .toBe('design_or_frame_adoption');
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope({ intent: 'implement', action_kind: 'write', risk: 'low' }, ['personal-judgment.v1'])))
+        .toBe('design_or_frame_adoption');
+    });
+
+    it('keeps schema_or_authority_change only for mutating high-risk authority_boundary or operate turns', () => {
+      for (const actionKind of ['write', 'external']) {
+        expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+          { intent: 'implement', action_kind: actionKind, risk: 'high', signals: ['authority_boundary'] }
+        ))).toBe('schema_or_authority_change');
+        expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+          { intent: 'operate', action_kind: actionKind, risk: 'high' }, ['authority.v1']
+        ))).toBe('schema_or_authority_change');
+        for (const risk of ['low', 'medium']) {
+          expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+            { intent: 'operate', action_kind: actionKind, risk, signals: ['authority_boundary'] }, ['authority.v1']
+          ))).toBeNull();
+        }
+      }
+      expect(judgmentNodeEvidenceHighRiskCategory(routineInScope(
+        { intent: 'operate', action_kind: 'read', risk: 'high', signals: ['authority_boundary'] }, ['authority.v1']
+      ))).toBeNull();
+    });
   });
 
   it.each([
