@@ -15,6 +15,10 @@ import {
   type JudgmentModelOutcomeRepresentativeness,
   type JudgmentModelOutcomeSummary,
 } from './judgment-model-outcome.js';
+import {
+  judgmentNodeEvidenceHighRiskCategory,
+  type JudgmentNodeEvidenceHighRiskCategory,
+} from './judgment-node-evidence.js';
 
 /**
  * Judgment frame (brainbase-project ADR-014).
@@ -1165,3 +1169,47 @@ export type {
   JudgmentFrameReadDependencies,
   JudgmentFrameReadRecord,
 } from './judgment-frame-read.js';
+
+/**
+ * Frame requirement mode (RFC-004B). `enabled` keeps the frame required on
+ * every judgment-bearing turn; `scoped` keeps it only on the high-risk turns
+ * judgmentNodeEvidenceHighRiskCategory() selects; `off` drops it everywhere.
+ */
+export type JudgmentFrameMode = 'enabled' | 'scoped' | 'off';
+export const JUDGMENT_FRAME_MODE_ENV = 'BRAINBASE_JUDGMENT_FRAME_MODE';
+
+/** Unset, empty, and unknown values resolve to `enabled`. */
+export function resolveJudgmentFrameMode(
+  env: Record<string, string | undefined> = process.env,
+): JudgmentFrameMode {
+  const raw = (env[JUDGMENT_FRAME_MODE_ENV] ?? '').trim().toLowerCase();
+  if (raw === 'scoped' || raw === 'off') return raw;
+  return 'enabled';
+}
+
+export type JudgmentFrameRequirementEvaluation = {
+  mode: JudgmentFrameMode;
+  required: boolean;
+  exempt_reason: 'frame_mode_exempt' | 'frame_mode_off' | null;
+  high_risk_category: JudgmentNodeEvidenceHighRiskCategory | null;
+};
+
+export function evaluateJudgmentFrameRequirement(input: {
+  receipt: unknown;
+  baseRequired: boolean;
+  mode?: JudgmentFrameMode;
+  env?: Record<string, string | undefined>;
+}): JudgmentFrameRequirementEvaluation {
+  const mode = input.mode ?? resolveJudgmentFrameMode(input.env);
+  if (!input.baseRequired) {
+    return { mode, required: false, exempt_reason: null, high_risk_category: null };
+  }
+  if (mode === 'off') {
+    return { mode, required: false, exempt_reason: 'frame_mode_off', high_risk_category: null };
+  }
+  const high_risk_category = judgmentNodeEvidenceHighRiskCategory(input.receipt);
+  if (mode === 'enabled' || high_risk_category !== null) {
+    return { mode, required: true, exempt_reason: null, high_risk_category };
+  }
+  return { mode, required: false, exempt_reason: 'frame_mode_exempt', high_risk_category: null };
+}
