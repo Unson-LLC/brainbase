@@ -180,6 +180,7 @@ export const MCP_CATALOGED_TOOL_NAMES: ReadonlySet<string> = new Set(Object.valu
 /** Optional auth-gated tool categories filtered by tool_profile without widening publishedTools. */
 export const MCP_OPTIONAL_TOOL_CATEGORIES = {
   meetings: MEETING_MINUTES_TOOL_NAMES,
+  judgment_history: ['brainbase_list_judgment_history', 'brainbase_get_judgment_history_record'],
 } as const satisfies Record<string, readonly string[]>;
 
 export const MCP_TOOL_PROFILE_CATEGORIES = { ...MCP_TOOL_CATEGORIES, ...MCP_OPTIONAL_TOOL_CATEGORIES } as const;
