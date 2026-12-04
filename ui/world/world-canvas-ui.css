@@ -225,7 +225,7 @@
   transform: translateX(calc(100% + 20px));
   transition: transform .24s var(--bb-ease-drawer, cubic-bezier(0.32, 0.72, 0, 1)), visibility .24s;
 }
-.bb-world-canvas-ui .bb-world-canvas-drawer.is-open { transform: translateX(0); }
+.bb-world-canvas-ui .bb-world-canvas-drawer.is-open { transform: translateX(0); transition-property: transform; }
 .bb-world-canvas-ui .bb-world-canvas-panel-top {
   display: flex;
   flex: none;
@@ -390,3 +390,27 @@
 
 /* A real record without a visible lot remains readable as detached details. */
 .bb-world-canvas-ui .bb-world-canvas-task.is-unanchored::after { display: none; }
+
+/* Tier B (story-world-agents-step1-v1): the standing limits gathered behind one chip under the actionable
+   rows. Folded by default, never removed; it opens itself while a read has failed. */
+.bb-world-canvas-ui .bb-world-canvas-constraints {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  max-width: 100%;
+  pointer-events: auto;
+}
+.bb-world-canvas-ui .bb-world-canvas-constraints-toggle {
+  padding: 4px 10px;
+  border: 1px dashed rgb(255 255 255 / 55%);
+  border-radius: 999px;
+  background: rgb(13 25 46 / 62%);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.bb-world-canvas-ui .bb-world-canvas-constraints.has-incident .bb-world-canvas-constraints-toggle { border-style: solid; border-color: #f0b648; }
+.bb-world-canvas-ui .bb-world-canvas-constraints-toggle:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.bb-world-canvas-ui .bb-world-canvas-constraints-list { display: grid; justify-items: start; gap: 6px; max-width: 100%; }
+.bb-world-canvas-ui .bb-world-canvas-constraints-list[hidden] { display: none; }

@@ -46,7 +46,7 @@ When a user asks to onboard Brainbase from Codex, Claude Code, or CodeCode, trea
 
 ## 共通UIを変更する前に
 
-[共通パーツの規約](docs/specs/oss-common-ui-spec.md)を読む。ヘッダー・右詳細パネル・トークン・所有境界・検証の正本をここへ集約する。共通部品をコピーせず、所有するリポジトリで変更する。
+[共通パーツの規約](docs/specs/oss-common-ui-spec.md)を読む。ヘッダー・右詳細パネル・トークン・所有境界・検証の正本をここへ集約する。共通部品をコピーせず、所有するリポジトリで変更する。CSS の検査規則、例外、CLI は同規約の [CSS の差分検査](docs/specs/oss-common-ui-spec.md#css-の差分検査) を参照する。
 
 ### 既存部品を探すとき
 

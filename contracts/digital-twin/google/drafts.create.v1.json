@@ -1,0 +1,30 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "google",
+  "method": "drafts.create",
+  "source": "vendor-docs",
+  "source_url": "https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.drafts/create",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": [
+      "message.raw"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "id": "string",
+        "message": {
+          "id": "string",
+          "threadId": "string",
+          "labelIds": [
+            "string"
+          ]
+        }
+      }
+    }
+  },
+  "sha256": "c1f322aeb88cdba865421a75c5aa1f4a07b9060bf717e0a135b2ac8824c58664"
+}

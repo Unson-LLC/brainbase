@@ -488,6 +488,7 @@ describe('MCP tool inputSchema cross-client portability contract (Gemini / OpenA
       type: 'object',
       properties: {},
       additionalProperties: true,
+      maxProperties: 0,
     });
     expect(props.typed_map).toEqual({
       type: 'object',
