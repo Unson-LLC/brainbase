@@ -405,6 +405,45 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
         }
       }
     });
+
+    it('preserves relative journal root in web:serve and review:serve startup output and /api/local/status', async () => {
+      const root = await tempDir();
+      const personalDir = join(root, 'personal');
+      await mkdir(join(personalDir, 'judgment-journal'), { recursive: true });
+      vi.stubEnv('BRAINBASE_PERSONAL_OS_DIR', personalDir);
+
+      for (const mode of ['flag', 'env'] as const) {
+        for (const command of ['web:serve', 'review:serve'] as const) {
+          vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', mode === 'env' ? 'relative-journal' : undefined);
+          const args = mode === 'flag'
+            ? [command, '--port', '0', '--journal', 'relative-journal']
+            : [command, '--port', '0'];
+          const controller = new AbortController();
+          let statusJournalRoot: string | null = null;
+          let probe: Promise<void> | null = null;
+          const out = capture((chunk) => {
+            if (!chunk.includes('終了: Ctrl+C') || probe) return;
+            const originMatch = /Brainbase: (http:\/\/127\.0\.0\.1:\d+)\//u.exec(out.stdout());
+            probe = (async () => {
+              try {
+                if (originMatch) {
+                  const res = await fetch(`${originMatch[1]}/api/local/status`);
+                  const body = await res.json() as { journal_root?: string };
+                  statusJournalRoot = body.journal_root ?? null;
+                }
+              } finally {
+                controller.abort();
+              }
+            })();
+          });
+          const exitCode = await runCli(args, { ...out.io, signal: controller.signal });
+          if (probe) await probe;
+          expect(exitCode).toBe(0);
+          expect(out.stdout()).toContain('判断journal: relative-journal\n');
+          expect(statusJournalRoot).toBe('relative-journal');
+        }
+      }
+    });
   });
 
   describe('autonomyMode, reasoningGateMode, hostBinding, transcriptRoots, and fail-fast validation', () => {

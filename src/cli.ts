@@ -2230,14 +2230,12 @@ async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   const explicitJournal = first(parsed, 'journal');
   const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
-  // Preserve legacy fail-closed startup (`root is required`) when --journal or
-  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set to an empty or blank string.
-  const journalRoot = configuredJournal !== undefined && configuredJournal.trim().length === 0
+  // Preserve legacy web:serve/review:serve contract verbatim when --journal or
+  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set (keeps relative paths in
+  // `/api/local/status` and startup output, and fails closed on blank values).
+  const journalRoot = configuredJournal !== undefined
     ? configuredJournal
-    : resolveJudgmentJournalRoot(process.env, {
-      journalRoot: explicitJournal,
-      dataDir
-    });
+    : resolveJudgmentJournalRoot(process.env, { dataDir });
   const port = Number(first(parsed, 'port') ?? String(LOCAL_WEB_DEFAULT_PORT));
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`${command} requires --port to be an integer between 0 and 65535`);
