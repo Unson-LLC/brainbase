@@ -1,14 +1,9 @@
 #!/usr/bin/env node
+import { organizationTeaserRequired } from './lib/organization-teaser-checks.mjs';
+
 const baseUrl = (process.env.BRAINBASE_PUBLIC_URL ?? 'https://brainbase.pages.dev').replace(/\/$/, '');
 const attempts = Number(process.env.PUBLIC_READBACK_ATTEMPTS ?? 12);
 const delayMs = Number(process.env.PUBLIC_READBACK_DELAY_MS ?? 5000);
-const required = [
-  '同じ判断を、何度も経営者に戻さない。',
-  '先行案内を受け取る',
-  'https://formspree.io/f/xdkgavwn',
-  'name="_replyto"',
-  'https://www.unson.jp/privacy-policy'
-];
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -25,7 +20,7 @@ for (let attempt = 1; attempt <= attempts; attempt += 1) {
       lastFailure = `HTTP ${response.status}`;
     } else {
       const html = await response.text();
-      const missing = required.filter((value) => !html.includes(value));
+      const missing = organizationTeaserRequired.filter((value) => !html.includes(value));
       if (missing.length === 0) {
         process.stdout.write(`${JSON.stringify({
           status: 'public_organization_teaser_valid',
