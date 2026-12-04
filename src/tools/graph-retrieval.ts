@@ -292,3 +292,52 @@ export async function retrieveGraphEntity(args: Record<string, unknown>, deps: G
     return toolError('unavailable', 'graph_retrieval_engine_unavailable', error instanceof Error ? error.message : 'Graph entity retrieval failed', scope);
   }
 }
+
+export class GraphEntityPhilosophyScopeError extends Error {
+  constructor(
+    readonly code: 'conflicting_project' | 'unknown_project' | 'ambiguous_tenant',
+    message: string,
+    readonly candidateGrantCount?: number,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Select project-specific Philosophy Context for resolve_entity/get_entity.
+ * Call only after host tenant routing has succeeded. Pass the organization ID
+ * from the verified request route, never the requested tenant or a token claim.
+ * An undefined result means the entity read can proceed without Philosophy Context.
+ */
+export async function resolveGraphEntityPhilosophyProject(
+  args: Record<string, unknown>,
+  deps: AuthenticatedApiDependencies,
+  routedOrganizationId?: string,
+): Promise<string | undefined> {
+  const project = typeof args.project === 'string' ? args.project.trim() : '';
+  const projectCode = typeof args.project_code === 'string' ? args.project_code.trim() : '';
+  if (project && projectCode && project !== projectCode) {
+    throw new GraphEntityPhilosophyScopeError('conflicting_project', 'project and project_code identify different projects.');
+  }
+
+  const requested = project || projectCode;
+  const auth = await authenticateProject({ project_code: requested }, deps, { principalOverridesHost: true });
+  if ('status' in auth) {
+    throw new GraphEntityPhilosophyScopeError(
+      'unknown_project',
+      auth.error?.message ?? 'Philosophy context project is not accessible',
+      0,
+    );
+  }
+  if (auth.scope.length === 0) {
+    throw new GraphEntityPhilosophyScopeError('unknown_project', 'No authorized project scope', 0);
+  }
+  if (requested) return requested;
+  if (auth.scope.length === 1) return auth.scope[0];
+  if (routedOrganizationId?.trim()) return undefined;
+  throw new GraphEntityPhilosophyScopeError(
+    'ambiguous_tenant',
+    'Philosophy context project is ambiguous for the current grant',
+    auth.scope.length,
+  );
+}
