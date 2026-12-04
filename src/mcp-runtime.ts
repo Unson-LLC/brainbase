@@ -54,6 +54,12 @@ export {
   type VerifiedOrganizationMeetingSession,
 } from './organization-meeting-minutes-mcp.js';
 
+export {
+  organizationJudgmentHistoryRuntimeTools,
+  type OrganizationJudgmentHistoryOptions,
+  type VerifiedOrganizationJudgmentHistorySession,
+} from './organization-judgment-history-mcp.js';
+
 export const MCP_RUNTIME_CONTRACT_VERSION = 'mcp_runtime.v1' as const;
 
 export interface LocalMcpRuntimeDescriptor {
