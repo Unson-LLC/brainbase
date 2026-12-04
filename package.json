@@ -700,10 +700,6 @@
       "types": "./dist/runtime-version.d.ts",
       "import": "./dist/runtime-version.js"
     },
-    "./streamable-http": {
-      "types": "./dist/streamable-http.d.ts",
-      "import": "./dist/streamable-http.js"
-    },
     "./stdio-facade": {
       "types": "./dist/stdio-facade.d.ts",
       "import": "./dist/stdio-facade.js"

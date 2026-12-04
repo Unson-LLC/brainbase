@@ -135,13 +135,6 @@ describe('Track A host runtime ports', () => {
     await expect(client.search('query')).rejects.toThrow('token changed after principal verification');
     expect(fetch).toHaveBeenCalledTimes(5);
   });
-    await expect(client.search('query')).rejects.toThrow('context owner does not match');
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch.mock.calls[0][0].toString()).toBe('https://vault.example/api/personal-knowledge/context?project_code=one');
-    token = 'changed';
-    await expect(client.search('query')).rejects.toThrow('token changed after principal verification');
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
 
   it('uses legacy memory only as a read supplement after successful canonical search', async () => {
     const searchLegacy = vi.fn(async () => { throw new Error('legacy unavailable'); });
