@@ -8,6 +8,7 @@ import {
   type CanonicalTaskRepository,
   type CanonicalTaskServiceOptions,
 } from './canonical-task-service.js';
+import { canonicalTaskIsVisible } from './canonical-task-visibility.js';
 
 type ProjectRepository = Pick<CanonicalTaskRepository,
   'list' | 'get' | 'findByIdempotencyKey' | 'create' | 'createWithAudit' | 'requiresReadiness'>;
@@ -16,6 +17,8 @@ export interface CanonicalTaskProjectBinding extends Omit<CanonicalTaskServiceOp
   /** The repository must restrict every operation, including counts and replay lookup, to the resolved grant. */
   repository: ProjectRepository;
   projectCodes: readonly string[];
+  /** Verified caller identities eligible to read an assigned Task with partial grant overlap. */
+  assigneePersonIds?: readonly string[];
   policy: CanonicalTaskPolicy;
 }
 
@@ -40,7 +43,7 @@ export class CanonicalTaskProjectService {
   }
 
   private async createKernel(context: CanonicalTaskContext): Promise<CanonicalTaskService> {
-    const { projectCodes, policy, repository, ...options } = await this.options.resolveBinding(context);
+    const { projectCodes, assigneePersonIds = [], policy, repository, ...options } = await this.options.resolveBinding(context);
     const grant = new Set(projectCodes);
     const assertGranted: (codes: unknown) => asserts codes is string[] = (codes) => {
       if (!Array.isArray(codes) || codes.length === 0 || codes.some((code) => !grant.has(code))) {
@@ -48,6 +51,9 @@ export class CanonicalTaskProjectService {
       }
     };
     assertGranted(projectCodes);
+    if (projectCodes.some((code) => typeof code !== 'string' || !code.trim() || code === '*')) {
+      throw new CanonicalTaskError('task_project_scope_violation', 'Verified project grants are invalid', 403);
+    }
     const unsupported = async (): Promise<never> => {
       throw new CanonicalTaskError('task_project_operation_unavailable', 'Project operation is unavailable', 503);
     };
@@ -70,8 +76,13 @@ export class CanonicalTaskProjectService {
           if (request.action === 'create') {
             assertGranted((request.input as CanonicalTaskCreateInput).project_codes);
           }
-          if (request.task) {
-            assertGranted(request.task.project_codes);
+          if (request.task && !canonicalTaskIsVisible(request.task, {
+            grantedProjectCodes: projectCodes,
+            ownedProjectCodes: projectCodes,
+            personIds: assigneePersonIds,
+            requireAllProjects: true,
+          })) {
+            throw new CanonicalTaskError('task_not_found', 'Task not found', 404);
           }
           await policy.authorize(request);
         },

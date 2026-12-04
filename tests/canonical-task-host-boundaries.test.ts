@@ -47,6 +47,7 @@ describe('Canonical Task host boundaries', { timeout: 30_000 }, () => {
     const service = new CanonicalTaskProjectService({
       resolveBinding: async () => ({
         projectCodes: ['alpha', 'beta'],
+        assigneePersonIds: ['consumer-user'],
         repository: { ...repository, list },
         policy: { authorize: () => undefined },
         auditRepository,
@@ -64,6 +65,11 @@ describe('Canonical Task host boundaries', { timeout: 30_000 }, () => {
     await expect(service.createProjectTask({ ...input, project_codes: ['outside'] }, context('outside')))
       .rejects.toMatchObject({ status: 403 });
     expect(tasks.size).toBe(1);
+    const mixed = { ...created, project_codes: ['alpha', 'outside'] };
+    tasks.set(created.id, { ...mixed, assignee_person_id: 'consumer-user' });
+    await expect(service.getProjectTask(created.id, context())).resolves.toMatchObject({ id: created.id });
+    tasks.set(created.id, { ...mixed, assignee_person_id: 'different-user' });
+    await expect(service.getProjectTask(created.id, context())).rejects.toMatchObject({ status: 404 });
   });
 
   it('counts and lists active work only within all verified assignment projects', async () => {
