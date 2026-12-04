@@ -99,6 +99,12 @@ export interface AntigravityHookConfig {
   registration: { id: string; settings: string };
   /** Optional per-event HTTP timeout overrides in milliseconds. */
   timeouts_ms?: AntigravityHookTimeoutsMs;
+  /**
+   * Opt-in (default off): treat pure `ORCA:ITEMS (status)` notices as out of scope locally,
+   * with no Host round-trip. `true` uses the default safe subjects; a string array replaces
+   * them with these subject prefixes. Deny-listed notices always reach the Host.
+   */
+  skipNotificationPrefixes?: boolean | string[];
 }
 
 export type AntigravityHookPayload = Record<string, unknown>;
@@ -369,6 +375,8 @@ export function parseAntigravityHookConfig(text: string): AntigravityHookConfig 
   const timeouts = parseTimeouts(value.timeouts_ms);
   if (timeouts === null) return null;
 
+  const skipNotificationPrefixes = parseSkipNotificationPrefixes(value.skipNotificationPrefixes);
+
   const registration = value.registration as Partial<AntigravityHookConfig['registration']> | undefined;
   if (!registration || typeof registration.id !== 'string' || !REGISTRATION_ID.test(registration.id)
     || typeof registration.settings !== 'string' || !registration.settings) {
@@ -387,7 +395,20 @@ export function parseAntigravityHookConfig(text: string): AntigravityHookConfig 
     ...(cwdPrefixes !== undefined ? { cwd_prefixes: cwdPrefixes } : {}),
     ...(repositories !== undefined ? { repositories } : {}),
     ...(timeouts !== undefined ? { timeouts_ms: timeouts } : {}),
+    ...(skipNotificationPrefixes !== undefined ? { skipNotificationPrefixes } : {}),
   };
+}
+
+/** Invalid values fall back to off (every prompt still reaches the Host). */
+function parseSkipNotificationPrefixes(value: unknown): boolean | string[] | undefined {
+  if (typeof value === 'boolean') return value;
+  if (!Array.isArray(value) || value.length === 0) return undefined;
+  const prefixes: string[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !entry.trim()) return undefined;
+    prefixes.push(entry.trim());
+  }
+  return prefixes;
 }
 
 export function isAntigravityHookConfigFile(path: string): boolean {
@@ -1765,6 +1786,68 @@ export function stripOrcaInjectedPreambles(text: string): string {
   return stripped || text;
 }
 
+const ORCA_ITEMS_STATUS_HEADER = /^(?:─+\s*)?From:\s*ORCA:ITEMS\b[^\n]*\(status\)[^\n]*$/u;
+const ORCA_FROM_HEADER = /^(?:─+\s*)?From:/mu;
+const ORCA_SUBJECT_LINE = /^Subject:[ \t]*(.*)$/mu;
+const DEFAULT_SKIPPED_NOTICE_SUBJECTS: readonly RegExp[] = [
+  /^closed\b/u,
+  /^Item #\d+ closed\b/u,
+  /^Your other chat changed item\b/u,
+  /^Your other chat commented\b/u,
+];
+const NEVER_SKIPPED_NOTICE_MARKERS: readonly RegExp[] = [
+  /\(handoff\)/iu,
+  /\(question\)/iu,
+  /\[HIGH\]/iu,
+  /\(escalation\)/iu,
+  /\(alert\)/iu,
+  /\(webhook\)/iu,
+  /ORCA:WEBHOOK/iu,
+  /webhook alert/iu,
+  /Your owner commented/iu,
+  /Your owner replied/iu,
+  /Your owner updated/iu,
+  /Owner:/iu,
+  /Needs[ -]you/iu,
+];
+
+/**
+ * Opt-in local short-circuit for pure `ORCA:ITEMS (status)` notices (RFC-004B PR-P3B).
+ * Fail-closed: returns `true` only when the option is on, the preamble-stripped prompt
+ * starts with a single `From: ORCA:ITEMS ... (status)` header, no deny-listed marker
+ * appears anywhere, and the `Subject:` starts with an allowed subject.
+ */
+export function isSkippedPureNotificationPrompt(
+  prompt: string | null | undefined,
+  config: Pick<AntigravityHookConfig, 'skipNotificationPrefixes'>,
+): boolean {
+  const option = config.skipNotificationPrefixes;
+  if (!prompt || !option) return false;
+  if (Array.isArray(option) && option.length === 0) return false;
+
+  const text = stripOrcaInjectedPreambles(stripUserRequestWrapper(prompt));
+  if (NEVER_SKIPPED_NOTICE_MARKERS.some((marker) => marker.test(text))) return false;
+
+  const newline = text.indexOf('\n');
+  const header = (newline === -1 ? text : text.slice(0, newline)).trim();
+  if (!ORCA_ITEMS_STATUS_HEADER.test(header)) return false;
+  const body = newline === -1 ? '' : text.slice(newline + 1);
+  // A second `From:` block means another message (possibly a person's) is bundled in.
+  if (ORCA_FROM_HEADER.test(body)) return false;
+
+  const subjectMatch = ORCA_SUBJECT_LINE.exec(body);
+  const subject = subjectMatch?.[1]?.trim() ?? '';
+  if (!subject) return false;
+
+  if (Array.isArray(option)) {
+    return option.some((prefix) => {
+      const trimmed = typeof prefix === 'string' ? prefix.trim() : '';
+      return trimmed.length > 0 && subject.startsWith(trimmed);
+    });
+  }
+  return option === true && DEFAULT_SKIPPED_NOTICE_SUBJECTS.some((pattern) => pattern.test(subject));
+}
+
 const SYSTEM_INJECTED_PROMPT_PREFIXES = [
   /^Reason Network:/iu,
   /^<SYSTEM_MESSAGE>/iu,
@@ -3069,7 +3152,9 @@ async function handlePreInvocation(
   const nonGitRoot = context.scope.inGit
     ? null
     : (context.scope.matchedCwdPrefix ?? context.scope.cwd);
-  const inScope = isAuditedAntigravityScope(context.scope, context.config)
+  const skippedPureNotice = isSkippedPureNotificationPrompt(prompt, context.config);
+  const inScope = !skippedPureNotice
+    && isAuditedAntigravityScope(context.scope, context.config)
     && hostCanMapRepository(context.scope.repository, context.config);
 
   // Atomically decide whether to open a new turn or join the existing active turn

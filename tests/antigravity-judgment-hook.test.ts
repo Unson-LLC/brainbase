@@ -16,8 +16,10 @@ import {
   extractToolResultFromTranscript,
   extractToolResultTextBlocksFromTranscript,
   handleAntigravityJudgmentHook,
+  isSkippedPureNotificationPrompt,
   normalizeAntigravityHookBaseUrl,
   normalizeAntigravityToolName,
+  parseAntigravityHookConfig,
   registerAntigravityJudgmentHooks,
   resolveAntigravityHookEndpoint,
   splitConcatenatedJsonTextBlocks,
@@ -5312,5 +5314,131 @@ describe('Phase 2 pre-rollout Antigravity hook fixes (PR-A1 Fix 1, Wave 2 Fix 2 
       ],
       isError: false,
     });
+  });
+});
+
+describe('skipNotificationPrefixes opt-in for pure ORCA:ITEMS status notices (RFC-004B PR-P3B)', () => {
+  const notice = (subject: string, body = 'Status changed.', header = '──── From: ORCA:ITEMS (status)') =>
+    [header, `Subject: ${subject}`, '', body].join('\n');
+
+  const safeNotices = [
+    notice('closed'),
+    notice('Item #42 closed'),
+    notice('Your other chat changed item #42 to in-progress'),
+    notice('Your other chat commented on item #42'),
+  ];
+
+  const deniedNotices = [
+    notice('Your owner commented on item #42', 'Please also check the staging logs.'),
+    notice('Your owner updated item #42'),
+    notice('Your owner replied on item #42'),
+    notice('Your other chat commented on item #42', 'Owner: please look at this'),
+    notice('Your other chat changed item #42 to Needs you', 'Answer: go with option B'),
+    notice('closed', 'Status changed.', '──── From: ORCA:ITEMS (handoff)'),
+    notice('closed', 'Status changed.', '──── From: ORCA:ITEMS (question)'),
+    notice('closed', 'Status changed.', '──── From: ORCA:ITEMS [HIGH] (escalation)'),
+    notice('closed', 'Status changed.', '──── From: ORCA:WEBHOOK (status)'),
+    notice('closed', 'webhook alert: CI failed'),
+    notice('Item #42 reopened'),
+    [notice('closed'), '', '──── From: ORCA_SESSION_ID:999621c5-6e6b-4707-b1e1-e8ea0730c681', 'PR-A を始めてください。'].join('\n'),
+    'closed',
+    'Item #42 closed. ついでにこのPRもレビューして。',
+    'PR-A の実装を開始してください。',
+  ];
+
+  it('is off by default and when unset/false/empty, and only accepts valid values from the config file', () => {
+    for (const text of safeNotices) {
+      expect(isSkippedPureNotificationPrompt(text, {})).toBe(false);
+      expect(isSkippedPureNotificationPrompt(text, { skipNotificationPrefixes: false })).toBe(false);
+      expect(isSkippedPureNotificationPrompt(text, { skipNotificationPrefixes: [] })).toBe(false);
+      expect(isSkippedPureNotificationPrompt(text, { skipNotificationPrefixes: true })).toBe(true);
+    }
+    expect(isSkippedPureNotificationPrompt(null, { skipNotificationPrefixes: true })).toBe(false);
+    expect(isSkippedPureNotificationPrompt('', { skipNotificationPrefixes: true })).toBe(false);
+
+    const base = {
+      schema_version: ANTIGRAVITY_HOOK_CONFIG_SCHEMA,
+      origin: 'https://bb.unson.jp/runtime-mcp',
+      login_server: 'https://bb.unson.jp',
+      registration: REGISTRATION,
+    };
+    const parse = (extra: Record<string, unknown>) => parseAntigravityHookConfig(JSON.stringify({ ...base, ...extra }));
+    expect(parse({})?.skipNotificationPrefixes).toBeUndefined();
+    expect(parse({ skipNotificationPrefixes: true })?.skipNotificationPrefixes).toBe(true);
+    expect(parse({ skipNotificationPrefixes: false })?.skipNotificationPrefixes).toBe(false);
+    expect(parse({ skipNotificationPrefixes: [' closed ', 'Your other chat'] })?.skipNotificationPrefixes)
+      .toEqual(['closed', 'Your other chat']);
+    for (const invalid of ['yes', 1, [], [''], ['  '], ['closed', 3], { closed: true }, null]) {
+      const parsed = parse({ skipNotificationPrefixes: invalid });
+      expect(parsed).not.toBeNull();
+      expect(parsed?.skipNotificationPrefixes).toBeUndefined();
+    }
+  });
+
+  it('never skips deny-listed, non-ORCA:ITEMS, or bundled messages even when enabled or with custom prefixes', () => {
+    const custom = { skipNotificationPrefixes: ['closed', 'Your owner', 'Your other chat', 'Status'] };
+    for (const text of deniedNotices) {
+      expect(isSkippedPureNotificationPrompt(text, { skipNotificationPrefixes: true })).toBe(false);
+      expect(isSkippedPureNotificationPrompt(text, custom)).toBe(false);
+    }
+  });
+
+  it('uses configured prefixes instead of the defaults when an array is given', () => {
+    const custom = { skipNotificationPrefixes: ['Item #42 moved'] };
+    expect(isSkippedPureNotificationPrompt(notice('Item #42 moved to done'), custom)).toBe(true);
+    expect(isSkippedPureNotificationPrompt(notice('closed'), custom)).toBe(false);
+  });
+
+  it('strips Orca preambles and the USER_REQUEST wrapper before matching', () => {
+    const preamble =
+      '[Orca: if you asked your owner something in this chat that they\'ve clearly left unanswered and that still matters, put it on an item as Needs you ("${ORCA_CLI_COMMAND:-orca}" bot item set <n> --status needs-you --comment "<context>" --ask "<question>", adding --option "..." per choice when it has choices), or add an item for it. Skip anything already on an item, and items your owner snoozed.]';
+    const wrapped = `<USER_REQUEST>\n${preamble}\n\n${notice('closed')}\n</USER_REQUEST>`;
+    expect(isSkippedPureNotificationPrompt(wrapped, { skipNotificationPrefixes: true })).toBe(true);
+  });
+
+  it('short-circuits safe notices to out_of_scope with zero HTTP calls only when opted in', async () => {
+    const off = await setupConfig({ repositories: ['github.com/acme/growin-app'] });
+    const offHost = mockHost();
+    const offOpts = { env: off.env, fetch: offHost.fetchImpl, accessToken: token, configPath: off.configPath, registrationId: REG };
+    let n = 0;
+    for (const text of safeNotices) {
+      await handleAntigravityJudgmentHook({
+        hookEventName: 'PreInvocation', conversationId: `conv-off-${n++}`, invocationNum: 1, cwd: off.repo, lastUserInput: text,
+      }, offOpts);
+    }
+    expect(offHost.sent).toHaveLength(safeNotices.length);
+    expect(offHost.sent.every((req) => req.body.hook_event_name === 'UserPromptSubmit')).toBe(true);
+
+    const on = await setupConfig({ repositories: ['github.com/acme/growin-app'], skipNotificationPrefixes: true });
+    const onHost = mockHost();
+    const onOpts = { env: on.env, fetch: onHost.fetchImpl, accessToken: token, configPath: on.configPath, registrationId: REG };
+    n = 0;
+    for (const text of safeNotices) {
+      const conversationId = `conv-on-${n++}`;
+      expect(await handleAntigravityJudgmentHook({
+        hookEventName: 'PreInvocation', conversationId, invocationNum: 1, cwd: on.repo, lastUserInput: text,
+      }, onOpts)).toEqual({});
+      const key = __antigravityHookTestInternals.turnKey(conversationId, on.configPath);
+      const persisted = JSON.parse(await readFile(__antigravityHookTestInternals.statePath(on.env, key), 'utf8'));
+      expect(persisted.start_status).toBe('out_of_scope');
+      await handleAntigravityJudgmentHook({
+        hookEventName: 'PostToolUse', conversationId, cwd: on.repo,
+        toolCall: { id: 't1', name: 'mcp_brainbase-unson_brainbase_knowledge_lookup', args: {} },
+        toolResult: { content: [{ type: 'text', text: '{}' }] },
+      }, onOpts);
+      await handleAntigravityJudgmentHook({
+        hookEventName: 'Stop', conversationId, cwd: on.repo, terminationReason: 'NO_TOOL_CALL',
+      }, onOpts);
+    }
+    expect(onHost.sent).toHaveLength(0);
+
+    n = 0;
+    for (const text of deniedNotices) {
+      await handleAntigravityJudgmentHook({
+        hookEventName: 'PreInvocation', conversationId: `conv-deny-${n++}`, invocationNum: 1, cwd: on.repo, lastUserInput: text,
+      }, onOpts);
+    }
+    expect(onHost.sent).toHaveLength(deniedNotices.length);
+    expect(onHost.sent.every((req) => req.body.hook_event_name === 'UserPromptSubmit')).toBe(true);
   });
 });
