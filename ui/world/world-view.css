@@ -1172,7 +1172,8 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
 
 .bb-world-agent-cluster {
   position: absolute;
-  inset: 0 auto auto 0;
+  inset: auto auto var(--bb-world-agent-cluster-bottom, 12px) 50%;
+  translate: -50% 0;
   z-index: 1;
   max-inline-size: calc(100% - 12px);
   min-block-size: 36px;

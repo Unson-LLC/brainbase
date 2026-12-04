@@ -1397,7 +1397,8 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
           y = Math.max(6, overlay.y - h - 8);
         }
       }
-      agentCluster.style.transform = `translate(${x}px, ${Math.round(y)}px)`;
+      const bottom = Math.round(height - y - h);
+      agentCluster.style.setProperty('--bb-world-agent-cluster-bottom', `${bottom}px`);
       placed.push({ x, y, w, h });
     }
     const selectedBusiness = selected?.userData?.business ?? null;
