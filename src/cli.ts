@@ -2228,10 +2228,16 @@ function graphDiagnosisExitCode(status: GraphDiagnosis['status']): number {
 
 async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise<number> {
   const dataDir = resolveDataDir(first(parsed, 'dir'));
-  const journalRoot = resolveJudgmentJournalRoot(process.env, {
-    journalRoot: first(parsed, 'journal'),
-    dataDir
-  });
+  const explicitJournal = first(parsed, 'journal');
+  const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
+  // Preserve legacy fail-closed startup (`root is required`) when --journal or
+  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set to an empty or blank string.
+  const journalRoot = configuredJournal !== undefined && configuredJournal.trim().length === 0
+    ? configuredJournal
+    : resolveJudgmentJournalRoot(process.env, {
+      journalRoot: explicitJournal,
+      dataDir
+    });
   const port = Number(first(parsed, 'port') ?? String(LOCAL_WEB_DEFAULT_PORT));
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`${command} requires --port to be an integer between 0 and 65535`);

@@ -295,6 +295,7 @@ export interface JudgmentResolutionFailure {
 }
 
 export interface JudgmentHostOptions {
+  /** Environment overrides used when `runtimeConfig` is not provided; ignored when `runtimeConfig` is set. */
   env?: Environment;
   /** Pre-resolved immutable runtime config; when provided, lower-level code never falls back to `process.env`. */
   runtimeConfig?: JudgmentRuntimeConfig;

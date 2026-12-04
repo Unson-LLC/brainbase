@@ -220,7 +220,7 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       await mkdir(expectedJournal, { recursive: true });
 
       vi.stubEnv('BRAINBASE_PERSONAL_OS_DIR', personalWithTrailingSpace);
-      vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', '');
+      vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', undefined);
 
       // Path resolution APIs preserve trailing space without trimming.
       expect(defaultJudgmentJournalRoot()).toBe(expectedJournal);
@@ -300,7 +300,7 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
 
       vi.spyOn(process, 'cwd').mockReturnValue(isolatedCwd);
       vi.stubEnv('BRAINBASE_PERSONAL_OS_DIR', '');
-      vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', '');
+      vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', undefined);
 
       expect(defaultJudgmentJournalRoot()).toBe(expectedJournal);
       expect(defaultJudgmentJournalRoot(undefined, { BRAINBASE_PERSONAL_OS_DIR: '' })).toBe(expectedJournal);
@@ -387,6 +387,23 @@ describe('JudgmentRuntimeConfig single source of truth', () => {
       expect('continue' in started && started.continue).toBe(true);
       await expect(access(episodePath(resolve(trailingJournal), 'trailing-journal-di-session', 'turn-1'))).resolves.toBeUndefined();
       await expect(access(trimmedJournal)).rejects.toThrow();
+    });
+
+    it('preserves fail-closed web:serve and review:serve startup when BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly empty or blank', async () => {
+      const root = await tempDir();
+      const personalDir = join(root, 'personal');
+      await mkdir(join(personalDir, 'judgment-journal'), { recursive: true });
+      vi.stubEnv('BRAINBASE_PERSONAL_OS_DIR', personalDir);
+
+      for (const blankValue of ['', '   ']) {
+        vi.stubEnv('BRAINBASE_JUDGMENT_JOURNAL_DIR', blankValue);
+        for (const command of ['web:serve', 'review:serve'] as const) {
+          const out = capture();
+          const exitCode = await runCli([command, '--port', '0'], out.io);
+          expect(exitCode).toBe(1);
+          expect(out.stderr()).toContain('root is required');
+        }
+      }
     });
   });
 
