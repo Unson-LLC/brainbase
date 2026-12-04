@@ -86,11 +86,15 @@ const executionOutcome = await import('@unson/brainbase-mcp/judgment-execution-o
 const nodeEvidence = await import('@unson/brainbase-mcp/judgment-node-evidence');
 const eventAdapter = await import('@unson/brainbase-mcp/judgment-event-adapter');
 const eventOutbox = await import('@unson/brainbase-mcp/judgment-event-outbox');
+const outboxAdapter = await import('@unson/brainbase-mcp/judgment-event-outbox-oss-adapter');
 const judgmentFrame = await import('@unson/brainbase-mcp/judgment-frame');
 const reasoningAudit = await import('@unson/brainbase-mcp/judgment-reasoning-audit');
 
 const importSpecs = [
   ['@unson/brainbase-mcp/judgment-host', 'buildJudgmentRequest'],
+  ['@unson/brainbase-mcp/judgment-host-oss-adapter', 'createJudgmentHostOssResolutionCore'],
+  ['@unson/brainbase-mcp/judgment-event-outbox-oss-adapter', 'createJudgmentKnowledgeEventOssConsumer'],
+  ['@unson/brainbase-mcp/judgment-resolution-service', 'JudgmentResolutionService'],
   ['@unson/brainbase-mcp/remote-judgment-hook-http', 'handleRemoteJudgmentHookRequest'],
   ['@unson/brainbase-mcp/judgment-lifecycle-core', 'createJudgmentLifecycleCore'],
   ['@unson/brainbase-mcp/judgment-host-contract', 'runManagedJudgmentTurn'],
@@ -155,13 +159,9 @@ const knowledgeEvent = {
 
 const varRoot = await mkdtemp(join(tmpdir(), 'brainbase-judgment-harness-consumer-'));
 try {
-  const paths = eventOutbox.resolveJudgmentKnowledgeEventOutboxPaths({ root: varRoot });
-  const queued = eventOutbox.enqueueJudgmentKnowledgeEvent(knowledgeEvent, { directory: paths.outboxDir });
-  if (queued.status !== 'queued') {
-    throw new Error('enqueue did not queue the knowledge event');
-  }
+  const paths = outboxAdapter.resolveJudgmentKnowledgeEventOssPaths({ root: varRoot, env: {} });
   let posts = 0;
-  const delivery = await eventOutbox.deliverJudgmentKnowledgeEventOutbox({
+  const consumer = outboxAdapter.createJudgmentKnowledgeEventOssConsumer({
     paths,
     delivery: {
       post: async (candidate) => {
@@ -184,6 +184,11 @@ try {
     },
     now: () => new Date('2026-10-19T00:00:03.000Z')
   });
+  const queued = consumer.enqueue(knowledgeEvent);
+  if (queued.status !== 'queued') {
+    throw new Error('enqueue did not queue the knowledge event');
+  }
+  const delivery = await consumer.deliverPending();
   if (delivery.delivered !== 1 || delivery.pending !== 0 || posts !== 1) {
     throw new Error('queue/readback delivery did not confirm the event');
   }
