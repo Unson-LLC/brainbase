@@ -571,6 +571,10 @@
       "types": "./dist/meeting-task-owner-resolver.d.ts",
       "import": "./dist/meeting-task-owner-resolver.js"
     },
+    "./meeting-review-contract": {
+      "types": "./dist/meeting-review-contract.d.ts",
+      "import": "./dist/meeting-review-contract.js"
+    },
     "./meeting-review-context": {
       "types": "./dist/meeting-review-context.d.ts",
       "import": "./dist/meeting-review-context.js"
@@ -594,6 +598,14 @@
     "./google-calendar-utils": {
       "types": "./dist/google-calendar-utils.d.ts",
       "import": "./dist/google-calendar-utils.js"
+    },
+    "./meeting-automation-common-adapter": {
+      "types": "./dist/meeting-automation-common-adapter.d.ts",
+      "import": "./dist/meeting-automation-common-adapter.js"
+    },
+    "./meeting-automation-service": {
+      "types": "./dist/meeting-automation-service.d.ts",
+      "import": "./dist/meeting-automation-service.js"
     },
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",
@@ -855,6 +867,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-judgment-runtime-resolution-public-types.mjs && tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false && node scripts/build-stage3b-candidate-bundle.mjs",
+    "typecheck": "tsc --noEmit",
     "typecheck:config-parser": "tsc -p tsconfig.config-parser-types.json --pretty false",
     "typecheck:judgment-runtime-resolution": "tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false",
     "test": "vitest run --exclude tests/npm-prepublication-evidence.integration.test.ts",

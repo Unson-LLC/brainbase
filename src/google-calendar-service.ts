@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { GOOGLE_CALENDAR_SOURCE } from './google-calendar-utils.js';
 
 export interface GoogleCalendarCommandPort {
@@ -482,4 +484,23 @@ export class GoogleCalendarService {
             'gog auth add <your-email> --services calendar'
         ];
     }
+}
+
+export interface GoogleCalendarHostOptions extends Partial<GoogleCalendarServiceOptions> {
+    env?: Readonly<Record<string, string | undefined>>;
+}
+
+export function createGoogleCalendarService({
+    env = process.env,
+    calendarIds,
+    timeZone,
+    execFileImpl = promisify(execFile),
+    ...options
+}: GoogleCalendarHostOptions = {}): GoogleCalendarService {
+    return new GoogleCalendarService({
+        ...options,
+        calendarIds: calendarIds?.length ? calendarIds : (env.BRAINBASE_GOOGLE_CALENDAR_IDS || 'primary').split(','),
+        timeZone: timeZone ?? (env.BRAINBASE_GOOGLE_CALENDAR_TIMEZONE || DEFAULT_TIME_ZONE),
+        execFileImpl,
+    });
 }
