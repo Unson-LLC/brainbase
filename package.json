@@ -251,6 +251,8 @@
       "types": "./dist/canonical-task-unavailable-repository.d.ts",
       "import": "./dist/canonical-task-unavailable-repository.js"
     },
+    "./canonical-task-store-schema.sql": "./contracts/canonical-task/store-schema.sql",
+    "./canonical-task-tenant-schema.sql": "./contracts/canonical-task/tenant-schema.sql",
     "./canonical-task-sql": {
       "types": "./dist/canonical-task-sql.d.ts",
       "import": "./dist/canonical-task-sql.js"
@@ -855,6 +857,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-judgment-runtime-resolution-public-types.mjs && tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false && node scripts/build-stage3b-candidate-bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "typecheck:config-parser": "tsc -p tsconfig.config-parser-types.json --pretty false",
     "typecheck:judgment-runtime-resolution": "tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false",
     "test": "vitest run --exclude tests/npm-prepublication-evidence.integration.test.ts",
