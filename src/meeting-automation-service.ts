@@ -223,7 +223,7 @@ export class MeetingAutomationService<Actor, Context extends CandidateContext = 
                 ? await calendar.listEventsWithDiagnostics(range)
                 : { events: await calendar.listEvents(range), skippedCalendars: [] };
         const { events, skippedCalendars } = diagnostics;
-        const skippedEvents: Record<string, unknown>[] = [...skippedCalendars];
+        const skippedEvents: Record<string, unknown>[] = skippedCalendars.map(calendar => ({ ...calendar }));
         if (!events.length && skippedEvents.length) {
             throw new MeetingAutomationContractError(`google calendar is not connected: ${skippedEvents[0].reason}`, {
                 skipped_events: skippedEvents,
