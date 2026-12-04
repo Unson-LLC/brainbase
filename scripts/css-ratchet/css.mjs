@@ -91,6 +91,7 @@ function significant(nodes) {
 
 export const measurements = new Set([
   '--bb-inbox-toolbar-height', '--bb-tab-indicator-x', '--bb-tab-indicator-width', '--bb-world-task-pointer-x',
+  '--bb-world-agent-cluster-bottom',
 ]);
 const componentColors = new Set([
   '--bb-tab-prominent-ink', '--bb-tab-prominent-hover', '--bb-area-section-label-color',

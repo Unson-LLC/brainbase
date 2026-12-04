@@ -307,6 +307,10 @@
       "types": "./dist/run-receipt.d.ts",
       "import": "./dist/run-receipt.js"
     },
+    "./run-receipt-scheduler": {
+      "types": "./dist/run-receipt-scheduler.d.ts",
+      "import": "./dist/run-receipt-scheduler.js"
+    },
     "./run-receipt-port": {
       "types": "./dist/run-receipt-port.d.ts",
       "import": "./dist/run-receipt-port.js"
@@ -499,6 +503,10 @@
       "types": "./dist/onboarding-runtime.d.ts",
       "import": "./dist/onboarding-runtime.js"
     },
+    "./onboarding-tools": {
+      "types": "./dist/onboarding-tools.d.ts",
+      "import": "./dist/onboarding-tools.js"
+    },
     "./connected-onboarding": {
       "types": "./dist/connected-onboarding.d.ts",
       "import": "./dist/connected-onboarding.js"
@@ -562,6 +570,34 @@
     "./meeting-automation": {
       "types": "./dist/meeting-automation.d.ts",
       "import": "./dist/meeting-automation.js"
+    },
+    "./meeting-task-owner-resolver": {
+      "types": "./dist/meeting-task-owner-resolver.d.ts",
+      "import": "./dist/meeting-task-owner-resolver.js"
+    },
+    "./meeting-review-context": {
+      "types": "./dist/meeting-review-context.d.ts",
+      "import": "./dist/meeting-review-context.js"
+    },
+    "./meeting-review-ledger": {
+      "types": "./dist/meeting-review-ledger.d.ts",
+      "import": "./dist/meeting-review-ledger.js"
+    },
+    "./meeting-knowledge-event-bridge": {
+      "types": "./dist/meeting-knowledge-event-bridge.d.ts",
+      "import": "./dist/meeting-knowledge-event-bridge.js"
+    },
+    "./meeting-workflow-pack": {
+      "types": "./dist/meeting-workflow-pack.d.ts",
+      "import": "./dist/meeting-workflow-pack.js"
+    },
+    "./google-calendar-service": {
+      "types": "./dist/google-calendar-service.d.ts",
+      "import": "./dist/google-calendar-service.js"
+    },
+    "./google-calendar-utils": {
+      "types": "./dist/google-calendar-utils.d.ts",
+      "import": "./dist/google-calendar-utils.js"
     },
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",
@@ -656,6 +692,42 @@
     "./contracts/judgment-dag/digest.json": "./contracts/judgment-dag/digest.json",
     "./contracts/judgment-value-proof/schema.json": "./contracts/judgment-value-proof/schema.json",
     "./contracts/judgment-value-proof/fixture.json": "./contracts/judgment-value-proof/fixture.json",
+    "./config": {
+      "types": "./dist/config.d.ts",
+      "import": "./dist/config.js"
+    },
+    "./runtime-version": {
+      "types": "./dist/runtime-version.d.ts",
+      "import": "./dist/runtime-version.js"
+    },
+    "./stdio-facade": {
+      "types": "./dist/stdio-facade.d.ts",
+      "import": "./dist/stdio-facade.js"
+    },
+    "./indexer": {
+      "types": "./dist/indexer/index.d.ts",
+      "import": "./dist/indexer/index.js"
+    },
+    "./retrieval/engine": {
+      "types": "./dist/retrieval/engine.d.ts",
+      "import": "./dist/retrieval/engine.js"
+    },
+    "./retrieval/embedding": {
+      "types": "./dist/retrieval/embedding.d.ts",
+      "import": "./dist/retrieval/embedding.js"
+    },
+    "./retrieval/evidence": {
+      "types": "./dist/retrieval/evidence.d.ts",
+      "import": "./dist/retrieval/evidence.js"
+    },
+    "./sources/entity-source": {
+      "types": "./dist/sources/entity-source.d.ts",
+      "import": "./dist/sources/entity-source.js"
+    },
+    "./sources/graphapi-source": {
+      "types": "./dist/sources/graphapi-source.d.ts",
+      "import": "./dist/sources/graphapi-source.js"
+    },
     "./package.json": "./package.json",
     "./problem-candidates": {
       "types": "./dist/problem-candidates.d.ts",
@@ -721,6 +793,51 @@
     "./ownership-survey": {
       "types": "./dist/ownership-survey.d.ts",
       "import": "./dist/ownership-survey.js"
+    },
+    "./knowledge-event-tools": {
+      "types": "./dist/knowledge-event-tools.d.ts",
+      "import": "./dist/knowledge-event-tools.js"
+    },
+    "./knowledge-evidence-tools": {
+      "types": "./dist/knowledge-evidence-tools.d.ts",
+      "import": "./dist/knowledge-evidence-tools.js"
+    },
+    "./knowledge-owner-audit": {
+      "types": "./dist/knowledge-owner-audit.d.ts",
+      "import": "./dist/knowledge-owner-audit.js"
+    },
+    "./knowledge-retrieval-evidence": {
+      "types": "./dist/knowledge-retrieval-evidence.d.ts",
+      "import": "./dist/knowledge-retrieval-evidence.js"
+    },
+    "./private-preference-policy": {
+      "types": "./dist/private-preference-policy.d.ts",
+      "import": "./dist/private-preference-policy.js"
+    },
+    "./pii-scanner": {
+      "types": "./dist/pii-scanner.d.ts",
+      "import": "./dist/pii-scanner.js"
+    },
+    "./contracts/learning/learning-schema.sql": "./contracts/learning/learning-schema.sql",
+    "./learning-candidate": {
+      "types": "./dist/learning-candidate.d.ts",
+      "import": "./dist/learning-candidate.js"
+    },
+    "./knowledge-cycle-query-service": {
+      "types": "./dist/knowledge-cycle-query-service.d.ts",
+      "import": "./dist/knowledge-cycle-query-service.js"
+    },
+    "./promotion-gate": {
+      "types": "./dist/promotion-gate.d.ts",
+      "import": "./dist/promotion-gate.js"
+    },
+    "./learning-service": {
+      "types": "./dist/learning-service.d.ts",
+      "import": "./dist/learning-service.js"
+    },
+    "./knowledge-event-service": {
+      "types": "./dist/knowledge-event-service.d.ts",
+      "import": "./dist/knowledge-event-service.js"
     }
   },
   "bin": {
@@ -782,6 +899,14 @@
     "js-yaml": "^4.1.1",
     "sigma": "3.0.3",
     "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@huggingface/transformers": "^4.3.2"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/transformers": {
+      "optional": true
+    }
   },
   "overrides": {
     "ip-address": "^10.4.0",

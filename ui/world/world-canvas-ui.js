@@ -325,8 +325,10 @@ export function createWorldCanvasUI({
     railHovered = false;
     queueRailClose();
   }
-  function showRail(nodes) {
+  function showRail(nodes, { title = '都市の詳細' } = {}) {
     if (disposed) return;
+    railTitle.textContent = title;
+    rail.setAttribute('aria-label', title);
     // Retain the complete host-built rail, with its native links and handlers.
     replaceBody(railBody, nodes);
   }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -1011,23 +1011,18 @@ describe('portable Judgment Resolver Host contract', () => {
       const git = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
       const bin = join(root, 'bin');
       await mkdir(bin);
-      const calls = join(root, 'git-calls');
-      const config = join(root, 'gitconfig');
-      await writeFile(config, '');
-      await writeFile(join(bin, 'git'), `#!${process.execPath}
-const { appendFileSync } = require('node:fs');
-const { execFileSync } = require('node:child_process');
-appendFileSync(${JSON.stringify(calls)}, 'call\\n');
-if (${JSON.stringify(scenario)} === 'timeout') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
-const env = { ...process.env, GIT_CONFIG_GLOBAL: ${JSON.stringify(config)}, GIT_CONFIG_NOSYSTEM: '1',
-  ...(${JSON.stringify(scenario)} === 'ownership' ? { GIT_TEST_ASSUME_DIFFERENT_OWNER: '1' } : {}) };
-try {
-  process.stdout.write(execFileSync(${JSON.stringify(git)}, process.argv.slice(2), { env }));
-} catch (error) {
-  process.stderr.write(error.stderr);
-  process.exit(error.status || 1);
-}
-`, { mode: 0o755 });
+      const calls = join(bin, 'git.calls');
+      await writeFile(join(bin, 'git.config'), '');
+      await symlink(git, join(bin, 'git.real'));
+      // Keep the timeout fixture alive until Git discovery kills it, even if the
+      // runner delays the parent process past its timeout.
+      const gitScript = `#!/bin/sh
+printf 'call\\n' >> "$0.calls"
+${scenario === 'timeout' ? 'exec sleep 60' : `export GIT_CONFIG_GLOBAL="$0.config" GIT_CONFIG_NOSYSTEM=1
+${scenario === 'ownership' ? 'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1' : ''}
+exec "$0.real" "$@"`}
+`;
+      await writeFile(join(bin, 'git'), gitScript, { mode: 0o755 });
       vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`);
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const request = buildJudgmentRequest({

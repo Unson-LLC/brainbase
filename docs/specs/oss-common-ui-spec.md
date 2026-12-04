@@ -32,6 +32,8 @@ Mana委任UI（`ui/outcome-mana`、そのCSSと`ui/icons/mana`）は、0.8.0の�
 | 承認済みフォントと通常の cascade を使う | `font`、`important`。テーマのフォント参照を使う |
 | インラインで見た目を組み立てない | `inline`。DOM 計測の指定値は CSS カスタムプロパティで渡せる |
 
+世界ビューでは、集約ボタンが操作パネルに重ならないよう、実測した下端からの距離を `--bb-world-agent-cluster-bottom` に px で渡す。
+
 ### ローカルと CI の契約
 
 ```sh
