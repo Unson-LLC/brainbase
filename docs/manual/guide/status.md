@@ -6,7 +6,7 @@
 
 ## Candidate — v0.51.15（npm公開前）
 
-`0.51.14`（`main` / `d545e9ce1`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）を順に cherry-pick したパッチ候補です。会議の議事録 context の受領・MCP 部品、fetch を差し込む Honcho client、Canonical Task の追加 subpath を公開します。ほかの未公開の `develop` コミットは含みません。詳細は `docs/releases/0.51.15.md` を参照してください。
+`0.51.14`（`main` / `d545e9ce1`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）と、`develop` `b57ef77eb` までの ADR-003 OSS 部品11件（#1147・#1152・#1142・#1143・#1144・#1151・#1141・#1148・#1149・#1157・#1145）を順に cherry-pick したパッチ候補です。会議の議事録 context の受領・MCP 部品、fetch を差し込む Honcho client、Canonical Task、MCP ツール、判断 MCP 契約、会議自動化、Graph MCP、知識イベントと学習の追加 subpath を公開します。RFC-004 の #1138・#1139 は 0.51.16 で扱い、ほかの未公開の `develop` コミットも含みません。詳細は `docs/releases/0.51.15.md` を参照してください。
 
 ## Candidate — v0.51.14（npm公開前）
 
