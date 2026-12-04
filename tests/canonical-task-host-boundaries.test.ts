@@ -1,21 +1,25 @@
+import { createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CanonicalTaskOperationRepository } from '../src/canonical-task-operation-repository.js';
-import { canonicalTaskVisibilityCondition } from '../src/canonical-task-postgres-repository.js';
+import { CanonicalTaskPostgresRepository, canonicalTaskVisibilityCondition } from '../src/canonical-task-postgres-repository.js';
 import { CanonicalTaskReadiness } from '../src/canonical-task-readiness.js';
 import { canonicalTaskIsVisible, type CanonicalTaskVisibilityScope } from '../src/canonical-task-service.js';
 import { readCanonicalTaskSql } from '../src/canonical-task-sql.js';
 import { createCanonicalTaskStoreConfig } from '../src/canonical-task-store-config.js';
+
+import { CanonicalTaskProjectService } from '../src/canonical-task-project-service.js';
+import { createCanonicalTaskServiceFixture } from './fixtures/canonical-task-service.js';
 
 const require = createRequire(import.meta.url);
 
 describe('Canonical Task host boundaries', { timeout: 30_000 }, () => {
   it('publishes independent runtime and declaration entrypoints and both schema assets', async () => {
     const { exports } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-    for (const name of ['service', 'operation-repository', 'postgres-repository', 'principal',
+    for (const name of ['service', 'project-service', 'operation-repository', 'postgres-repository', 'principal',
       'readiness', 'source-head-guard', 'store-config', 'sql']) {
       const subpath = `canonical-task-${name}`;
       const exported = execFileSync(process.execPath, [
@@ -30,6 +34,73 @@ describe('Canonical Task host boundaries', { timeout: 30_000 }, () => {
     for (const asset of ['store-schema', 'tenant-schema'] as const) {
       await expect(readFile(require.resolve(`@unson/brainbase-mcp/canonical-task-${asset}.sql`), 'utf8'))
         .resolves.toEqual(await readCanonicalTaskSql(asset));
+    }
+  });
+
+  it('binds project operations to verified grants and reuses the task ID on replay', async () => {
+    const { repository, context, tasks, auditRepository } = createCanonicalTaskServiceFixture();
+    const list = vi.fn(async (filters) => {
+      const items = [...tasks.values()].filter((task) =>
+        task.project_codes?.every((code) => filters.projectCodes.includes(code)));
+      return { items, totalCount: items.length };
+    });
+    const service = new CanonicalTaskProjectService({
+      resolveBinding: async () => ({
+        projectCodes: ['alpha', 'beta'],
+        repository: { ...repository, list },
+        policy: { authorize: () => undefined },
+        auditRepository,
+      }),
+    });
+    const input = { title: 'Scoped task', project_codes: ['alpha'] };
+    const created = await service.createProjectTask(input, context('request'));
+    await expect(service.createProjectTask(input, context('request'))).resolves.toMatchObject({ id: created.id });
+    await expect(service.getProjectTask(created.id, context())).resolves.toMatchObject({ id: created.id });
+    await expect(service.listProjectTasks({ projectCode: 'alpha' }, context()))
+      .resolves.toMatchObject({ items: [{ id: created.id }] });
+    expect(list.mock.calls[0]?.[0].projectCodes).toEqual(['alpha']);
+    await expect(service.listProjectTasks({ projectCode: 'outside' }, context()))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(service.createProjectTask({ ...input, project_codes: ['outside'] }, context('outside')))
+      .rejects.toMatchObject({ status: 403 });
+    expect(tasks.size).toBe(1);
+  });
+
+  it('counts and lists active work only within all verified assignment projects', async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(await readCanonicalTaskSql('store-schema'));
+      const repository = new CanonicalTaskPostgresRepository({
+        pool: db, schemaVersion: 'test', idSecret: 'test',
+      });
+      await db.exec('ALTER TABLE canonical_tasks ADD COLUMN archived_at timestamptz');
+      for (const [title, codes, assignee, kind, archived] of [
+        ['assigned', ['alpha'], 'me', 'work', null],
+        ['cross-project', ['alpha', 'outside'], 'me', 'work', null],
+        ['request', ['alpha'], 'me', 'request', null],
+        ['unassigned', ['alpha'], null, 'work', null],
+        ['unassigned too', ['alpha'], '', 'work', null],
+        ['archived', ['alpha'], null, 'work', '2026-01-01T00:00:00Z'],
+      ] as const) {
+        await db.query(`INSERT INTO canonical_tasks (id, title, project_codes, assignee_person_id, record_kind, archived_at, status, priority, idempotency_key)
+          VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, 'pending', 'medium', $1)`, [title, codes, assignee, kind, archived]);
+      }
+      const { rows: [assigned] } = await db.query<{ id: string }>(
+        "SELECT id FROM canonical_tasks WHERE title = 'assigned'",
+      );
+      const payload = Buffer.from(JSON.stringify({ v: 'test', s: 'postgres', r: assigned!.id })).toString('base64url');
+      const signature = createHmac('sha256', 'test').update(payload).digest('base64url');
+      const upstreamTaskId = `ct1.${payload}.${signature}`;
+      await expect(repository.get(upstreamTaskId)).resolves.toMatchObject({ id: upstreamTaskId, title: 'assigned' });
+      const scope = { projectCodes: ['alpha'], statuses: ['pending'] };
+      await expect(repository.countOpenAssignments({ ...scope, assigneePersonIds: ['me', 'other'], client: db }))
+        .resolves.toEqual(new Map([['me', 1], ['other', 0]]));
+      await expect(repository.listUnassignedOpenWork({ ...scope, limit: 1 }))
+        .resolves.toMatchObject({ items: [expect.any(Object)], truncated: true, list_status: 'truncated' });
+      await expect(repository.listUnassignedOpenWork({ ...scope, projectCodes: [], limit: 1 }))
+        .resolves.toMatchObject({ items: [], truncated: false });
+    } finally {
+      await db.close();
     }
   });
 
