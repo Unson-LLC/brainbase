@@ -846,7 +846,7 @@ export const judgmentFrameTools: Tool[] = [{
   annotations: { readOnlyHint: true, destructiveHint: false },
 }, {
   name: 'brainbase_judgment_frame_record',
-  description: 'Record the judgment frame: which catalog references you selected and why, and for each evaluated option how each selected reference was used. Philosophy is a constraint (give verdict satisfied, violated, or tension), an objective is a criterion, a world model is a prediction. Every selection must be used by at least one option. For a kind with no applicable reference, give the reason in none instead of selecting. Name the option you chose. For prediction checks, you may optionally include check.balance (claim_scope, population, supporting_summary, counter_summary, optional counter_representativeness, and competing_hypotheses) to record scope and counter-evidence balance; missing population/balance returns prediction_unbalanced_evidence, and failing a probabilistic claim with counter_representativeness: "anecdotal" returns prediction_scope_mismatch. The tool rejects references outside the catalog; it does not judge semantic quality. If escalations are returned, ask the human before acting on the chosen option. Include public_frame only when the caller explicitly intends this exact summary and reason for the future owner-only projection; Core never derives it from an answer, tool response, or internal reasoning. public_frame accepts only non-empty safe summary and reason strings up to 2000 characters.',
+  description: 'Record the judgment frame: which catalog references you selected and why, and for each evaluated option how each selected reference was used. Philosophy is a constraint (give verdict satisfied, violated, or tension), an objective is a criterion, a world model is a prediction. Every selection must be used by at least one option. For a kind with no applicable reference, give the reason in none instead of selecting. Name the option you chose. For prediction checks, you may optionally include check.balance (claim_scope, population, supporting_summary, counter_summary, optional counter_representativeness, and competing_hypotheses) to record scope and counter-evidence balance; missing population/balance returns prediction_unbalanced_evidence, and failing a probabilistic claim with counter_representativeness: "anecdotal" returns prediction_scope_mismatch. The tool rejects references outside the catalog; it does not judge semantic quality. If escalations are returned, ask the human before acting on the chosen option. Always pass public_frame: { summary, reason }. Write both fields explicitly for the owner-only judgment history, using non-empty strings up to 2000 characters each. Exclude credentials, private source text, and internal reasoning. Core never derives or rewrites either field.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
@@ -889,7 +889,7 @@ export const judgmentFrameTools: Tool[] = [{
       chosen_option: { type: 'string', minLength: 1, maxLength: 400 },
       public_frame: publicFrameSchema,
     },
-    required: ['record_version', 'catalog_digest', 'selections', 'options', 'chosen_option'],
+    required: ['record_version', 'catalog_digest', 'selections', 'options', 'chosen_option', 'public_frame'],
   },
   annotations: { readOnlyHint: true, destructiveHint: false },
 }];
@@ -995,6 +995,15 @@ export async function handleJudgmentFrameToolCall(
       },
     };
   }
+  // New tool calls require an explicit public frame. Historical records still
+  // use validateJudgmentFrameRecord, which accepts its absence.
+  const publicFrame = checkJudgmentPublicFrame(args.public_frame);
+  if (!publicFrame.ok) {
+    return toolError('error', 'judgment_frame_invalid', 'Pass an explicit public_frame with summary and reason', {
+      issues: [{ code: publicFrame.code, path: 'public_frame', message: publicFrame.detail }],
+      current_catalog_digest: catalog.digest,
+    });
+  }
   const validation = validateJudgmentFrameRecord(args, catalog, outcomes);
   if (!validation.valid) {
     return toolError('error', 'judgment_frame_invalid', 'The judgment frame does not match the catalog contract', {
@@ -1012,12 +1021,10 @@ export async function handleJudgmentFrameToolCall(
       chosen_option: args.chosen_option,
       escalations: validation.escalations,
       prediction_checks: judgmentFramePredictionCheckCounts(args as unknown as JudgmentFrameRecord),
-      ...(args.public_frame === undefined ? {} : {
-        public_frame: {
-          ...(args.public_frame as JudgmentFramePublicFrame),
-          digest: judgmentFramePublicFrameDigest(args.public_frame as JudgmentFramePublicFrame),
-        } satisfies JudgmentFramePublicFrameResponse,
-      }),
+      public_frame: {
+        ...publicFrame.frame,
+        digest: judgmentFramePublicFrameDigest(publicFrame.frame),
+      } satisfies JudgmentFramePublicFrameResponse,
       digest: judgmentFrameRecordDigest(args as unknown as JudgmentFrameRecord),
     },
   };
