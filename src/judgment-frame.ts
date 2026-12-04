@@ -1172,8 +1172,8 @@ export type {
 
 /**
  * Frame requirement mode (RFC-004B). `enabled` keeps the frame required on
- * every judgment-bearing turn; `scoped` keeps it only on the high-risk turns
- * judgmentNodeEvidenceHighRiskCategory() selects; `off` drops it everywhere.
+ * every judgment-bearing turn; `scoped` keeps it on high-risk turns and
+ * estimation or validation-period turns; `off` drops it everywhere.
  */
 export type JudgmentFrameMode = 'enabled' | 'scoped' | 'off';
 export const JUDGMENT_FRAME_MODE_ENV = 'BRAINBASE_JUDGMENT_FRAME_MODE';
@@ -1192,11 +1192,17 @@ export type JudgmentFrameRequirementEvaluation = {
   required: boolean;
   exempt_reason: 'frame_mode_exempt' | 'frame_mode_off' | null;
   high_risk_category: JudgmentNodeEvidenceHighRiskCategory | null;
+  reason?: 'clock_estimation_or_validation';
 };
+
+const CLOCK_ESTIMATION_OR_VALIDATION_KEYWORDS =
+  /見積り|見積もり|工期|リードタイム|日数|週間|shadow|様子見|poc|検証期間|スケジュール|ロードマップ/i;
 
 export function evaluateJudgmentFrameRequirement(input: {
   receipt: unknown;
   baseRequired: boolean;
+  request?: string;
+  targetContext?: string;
   mode?: JudgmentFrameMode;
   env?: Record<string, string | undefined>;
 }): JudgmentFrameRequirementEvaluation {
@@ -1208,6 +1214,17 @@ export function evaluateJudgmentFrameRequirement(input: {
     return { mode, required: false, exempt_reason: 'frame_mode_off', high_risk_category: null };
   }
   const high_risk_category = judgmentNodeEvidenceHighRiskCategory(input.receipt);
+  if (mode === 'scoped') {
+    const classification = isRecord(input.receipt) ? input.receipt.classification : null;
+    const intent = isRecord(classification) ? classification.intent : null;
+    if (
+      (intent === 'design' || intent === 'operate' || intent === 'investigate')
+      && (CLOCK_ESTIMATION_OR_VALIDATION_KEYWORDS.test(input.request ?? '')
+        || CLOCK_ESTIMATION_OR_VALIDATION_KEYWORDS.test(input.targetContext ?? ''))
+    ) {
+      return { mode, required: true, exempt_reason: null, high_risk_category, reason: 'clock_estimation_or_validation' };
+    }
+  }
   if (mode === 'enabled' || high_risk_category !== null) {
     return { mode, required: true, exempt_reason: null, high_risk_category };
   }

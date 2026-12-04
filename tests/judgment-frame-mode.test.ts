@@ -67,6 +67,54 @@ describe('evaluateJudgmentFrameRequirement', () => {
       .toEqual({ mode: 'scoped', required: true, exempt_reason: null, high_risk_category: category });
   });
 
+  it.each([
+    ['design', { request: '見積りを出して' }],
+    ['design', { request: 'ロードマップを作成して' }],
+    ['operate', { targetContext: '7日間 SHADOW' }],
+    ['investigate', { request: 'poc の結果を調べて' }],
+    ['investigate', { targetContext: '検証期間' }],
+  ] as const)('requires the clock frame for scoped %s turns with %o', (intent, text) => {
+    expect(evaluateJudgmentFrameRequirement({
+      receipt: { classification: { ...routine.classification, intent } },
+      baseRequired: true,
+      mode: 'scoped',
+      ...text,
+    })).toEqual({
+      mode: 'scoped', required: true, exempt_reason: null, high_risk_category: null,
+      reason: 'clock_estimation_or_validation',
+    });
+  });
+
+  it.each([
+    ['answer', '検証期間を教えて'],
+    ['operate', '稼働状況を確認して'],
+  ])('exempts scoped %s turns with %s', (intent, request) => {
+    expect(evaluateJudgmentFrameRequirement({
+      receipt: { classification: { ...routine.classification, intent } },
+      baseRequired: true,
+      mode: 'scoped',
+      request,
+    })).toEqual({ mode: 'scoped', required: false, exempt_reason: 'frame_mode_exempt', high_risk_category: null });
+  });
+
+  it('keeps the existing enabled and off results for matching turns', () => {
+    const input = {
+      receipt: highRisk.design_or_frame_adoption,
+      baseRequired: true,
+      request: 'PoC の検証期間を決めて',
+    };
+    expect(evaluateJudgmentFrameRequirement({ ...input, mode: 'scoped' })).toEqual({
+      mode: 'scoped', required: true, exempt_reason: null, high_risk_category: 'design_or_frame_adoption',
+      reason: 'clock_estimation_or_validation',
+    });
+    expect(evaluateJudgmentFrameRequirement({ ...input, mode: 'enabled' }))
+      .toEqual({ mode: 'enabled', required: true, exempt_reason: null, high_risk_category: 'design_or_frame_adoption' });
+    expect(evaluateJudgmentFrameRequirement({ ...input, mode: 'off' }))
+      .toEqual({ mode: 'off', required: false, exempt_reason: 'frame_mode_off', high_risk_category: null });
+    expect(evaluateJudgmentFrameRequirement({ ...input, baseRequired: false, mode: 'scoped' }))
+      .toEqual({ mode: 'scoped', required: false, exempt_reason: null, high_risk_category: null });
+  });
+
   it('prefers an explicit mode over env', () => {
     expect(evaluateJudgmentFrameRequirement({
       receipt: routine,
