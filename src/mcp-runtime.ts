@@ -47,6 +47,21 @@ export {
   type McpToolSchemaProfile
 };
 
+export {
+  organizationJudgmentHistoryRuntimeTools,
+  type OrganizationJudgmentHistoryOptions,
+  type VerifiedOrganizationJudgmentHistorySession,
+} from './organization-judgment-history-mcp.js';
+
+/** Identity and project scope verified by the host for an organization request. */
+export interface VerifiedOrganizationSession {
+  authKind: string;
+  principalKind: string;
+  personId: string;
+  organizationId: string;
+  projectCodes: readonly string[];
+}
+
 export const MCP_RUNTIME_CONTRACT_VERSION = 'mcp_runtime.v1' as const;
 
 export interface LocalMcpRuntimeDescriptor {

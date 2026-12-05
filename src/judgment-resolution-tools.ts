@@ -3,7 +3,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { canonicalJson, computeRequestDigest } from './judgment-resolution-contract.js';
 
 const INTENTS = ['answer', 'investigate', 'diagnose', 'design', 'implement', 'review', 'operate'] as const;
-const DOMAINS = ['general', 'knowledge', 'personal_judgment', 'engineering', 'organization', 'operations'] as const;
+const DOMAINS = ['general', 'knowledge', 'personal_judgment', 'engineering', 'organization', 'operations', 'judgment_history', 'personal_knowledge'] as const;
 const ACTIONS = ['none', 'read', 'write', 'external'] as const;
 const RISKS = ['low', 'medium', 'high', 'critical'] as const;
 const CONFIDENCES = ['confirmed', 'inferred', 'unknown'] as const;
