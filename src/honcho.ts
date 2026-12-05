@@ -349,3 +349,26 @@ export class HonchoClient {
 export function createHonchoClient(options: HonchoClientOptions): HonchoClient {
   return new HonchoClient(options);
 }
+
+export interface HonchoServiceOptions {
+  apiUrl?: string;
+  workspaceId?: string;
+  fetch?: HonchoFetch;
+  env?: Readonly<Record<string, string | undefined>>;
+  logger?: { info(message: string): void };
+}
+
+/** Creates the optional host integration without opening a connection at startup. */
+export function createHonchoService({
+  env = process.env,
+  apiUrl = env.HONCHO_API_URL,
+  workspaceId = env.HONCHO_WORKSPACE_ID || 'brainbase',
+  fetch: fetchImpl = globalThis.fetch,
+  logger,
+}: HonchoServiceOptions = {}): HonchoClient | null {
+  if (!apiUrl) {
+    logger?.info('HonchoService disabled: HONCHO_API_URL not set');
+    return null;
+  }
+  return createHonchoClient({ apiUrl, workspaceId, fetch: fetchImpl });
+}
