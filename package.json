@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.51.16",
+  "version": "0.52.1",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -126,6 +126,18 @@
     "./judgment-audit-tools": {
       "types": "./dist/judgment-audit-tools.d.ts",
       "import": "./dist/judgment-audit-tools.js"
+    },
+    "./judgment-host-oss-adapter": {
+      "types": "./dist/judgment-host-oss-adapter.d.ts",
+      "import": "./dist/judgment-host-oss-adapter.js"
+    },
+    "./judgment-event-outbox-oss-adapter": {
+      "types": "./dist/judgment-event-outbox-oss-adapter.d.ts",
+      "import": "./dist/judgment-event-outbox-oss-adapter.js"
+    },
+    "./judgment-resolution-service": {
+      "types": "./dist/judgment-resolution-service.d.ts",
+      "import": "./dist/judgment-resolution-service.js"
     },
     "./judgment-host": {
       "types": "./dist/judgment-host.d.ts",
@@ -477,6 +489,10 @@
       "types": "./dist/personal-knowledge-client.d.ts",
       "import": "./dist/personal-knowledge-client.js"
     },
+    "./personal-kg-search": {
+      "types": "./dist/personal-kg-search.d.ts",
+      "import": "./dist/personal-kg-search.js"
+    },
     "./personal-kg-identity": {
       "types": "./dist/personal-kg-identity.d.ts",
       "import": "./dist/personal-kg-identity.js"
@@ -577,6 +593,10 @@
       "types": "./dist/meeting-task-owner-resolver.d.ts",
       "import": "./dist/meeting-task-owner-resolver.js"
     },
+    "./meeting-review-contract": {
+      "types": "./dist/meeting-review-contract.d.ts",
+      "import": "./dist/meeting-review-contract.js"
+    },
     "./meeting-review-context": {
       "types": "./dist/meeting-review-context.d.ts",
       "import": "./dist/meeting-review-context.js"
@@ -600,6 +620,14 @@
     "./google-calendar-utils": {
       "types": "./dist/google-calendar-utils.d.ts",
       "import": "./dist/google-calendar-utils.js"
+    },
+    "./meeting-automation-common-adapter": {
+      "types": "./dist/meeting-automation-common-adapter.d.ts",
+      "import": "./dist/meeting-automation-common-adapter.js"
+    },
+    "./meeting-automation-service": {
+      "types": "./dist/meeting-automation-service.d.ts",
+      "import": "./dist/meeting-automation-service.js"
     },
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",

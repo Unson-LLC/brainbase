@@ -89,7 +89,15 @@ export interface PhilosophyContext {
   anti_patterns?: string[];
 }
 
+export interface GraphRequestScope {
+  projects?: string;
+  role?: string;
+  clearance?: string;
+}
+
 export interface GraphAPISourceOptions {
+  /** Resolve request headers from the current host authorization context. */
+  resolveRequestScope?: (token: string, defaults: Readonly<GraphRequestScope>) => GraphRequestScope;
   /** Maximum time allowed to build one complete Graph snapshot. */
   initializeTimeoutMs?: number;
   /** Maximum time allowed for one Graph API request, including its body. */
@@ -355,6 +363,7 @@ export class GraphAPISource implements EntitySource {
   private initializeTimeoutMs: number;
   private fetchTimeoutMs: number;
   private tokenRefreshTimeoutMs: number;
+  private readonly resolveRequestScope?: GraphAPISourceOptions['resolveRequestScope'];
 
   constructor(
     apiUrl: string,
@@ -371,6 +380,7 @@ export class GraphAPISource implements EntitySource {
     this.snapshots = snapshotCaches.get(tokenManager) ?? new Map();
     snapshotCaches.set(tokenManager, this.snapshots);
     this.projectCodes = projectCodes;
+    this.resolveRequestScope = options.resolveRequestScope;
     this.initializeTimeoutMs = configuredTimeout(
       options.initializeTimeoutMs,
       DEFAULT_INITIALIZE_TIMEOUT_MS,
@@ -405,8 +415,9 @@ export class GraphAPISource implements EntitySource {
       // Hash the complete credential rather than trusting unverified JWT claims.
       // This partitions principal + tenant, including opaque credentials, and
       // headers partition project scope, role and clearance. Never log the key.
+      const headers = this.buildHeaders(token);
       const key = createHash('sha256').update(JSON.stringify([
-        this.apiUrl, this.buildHeaders(token),
+        this.apiUrl, headers, this.projectCodes,
         this.initializeTimeoutMs, this.fetchTimeoutMs, this.tokenRefreshTimeoutMs,
       ])).digest('hex');
       let entry = this.snapshots.get(key);
@@ -419,7 +430,7 @@ export class GraphAPISource implements EntitySource {
         if (this.snapshots.size >= 64) {
           this.snapshots.delete(this.snapshots.keys().next().value!);
         }
-        const pending = { expiresAt: Infinity, promise: this.loadSnapshot(token, deadline.signal) };
+        const pending = { expiresAt: Infinity, promise: this.loadSnapshot(headers, deadline.signal) };
         entry = pending;
         this.snapshots.set(key, pending);
         void pending.promise.then(() => {
@@ -461,9 +472,9 @@ export class GraphAPISource implements EntitySource {
     }
   }
 
-  private async loadSnapshot(token: string, signal: AbortSignal): Promise<GraphEntity[]> {
+  private async loadSnapshot(headers: Record<string, string>, signal: AbortSignal): Promise<GraphEntity[]> {
     try {
-      return await this.fetchSnapshot(token, signal);
+      return await this.fetchSnapshot(headers, signal);
     } catch (error) {
       if (!(error instanceof GraphSourceUnavailableError) || error.status !== 401 || !this.tokenManager.refresh) {
         throw error;
@@ -473,20 +484,19 @@ export class GraphAPISource implements EntitySource {
       this.snapshots.clear();
       await this.tokenManager.refresh({ signal, timeoutMs: this.tokenRefreshTimeoutMs });
       const newToken = await this.tokenManager.getToken({ signal, timeoutMs: this.tokenRefreshTimeoutMs });
-      return this.fetchSnapshot(newToken, signal);
+      return this.fetchSnapshot(this.buildHeaders(newToken), signal);
     }
   }
 
-  private async fetchSnapshot(token: string, signal: AbortSignal): Promise<GraphEntity[]> {
+  private async fetchSnapshot(headers: Record<string, string>, signal: AbortSignal): Promise<GraphEntity[]> {
     const baseUrl = `${this.apiUrl}/api/info/graph/entities`;
     const allEntities: GraphEntity[] = [];
 
     for (const type of getGraphFetchTypes()) {
       const response = await this.fetchWithRetry(
         `${baseUrl}?type=${type}&limit=500`,
-        token,
+        headers,
         signal,
-        false,
       );
 
       if (!response.ok) {
@@ -512,9 +522,8 @@ export class GraphAPISource implements EntitySource {
     for (const type of GRAPH_ALIAS_TYPES) {
       const response = await this.fetchWithRetry(
         `${baseUrl}?type=${type}&limit=500`,
-        token,
+        headers,
         signal,
-        false,
       );
       if (!response.ok) {
         throw this.unavailableForResponse(type, response);
@@ -539,11 +548,10 @@ export class GraphAPISource implements EntitySource {
 
   private async fetchWithRetry(
     url: string,
-    token: string,
+    credential: string | Record<string, string>,
     parentSignal?: AbortSignal,
-    refreshOnUnauthorized = true,
   ): Promise<Response> {
-    const fetchOnce = async (requestToken: string): Promise<Response> => {
+    const fetchOnce = async (headers: Record<string, string>): Promise<Response> => {
       const deadline = createDeadlineSignal(
         parentSignal,
         this.fetchTimeoutMs,
@@ -551,7 +559,7 @@ export class GraphAPISource implements EntitySource {
       );
       try {
         const response = await fetch(url, {
-          headers: this.buildHeaders(requestToken),
+          headers,
           redirect: 'error',
           signal: deadline.signal,
         });
@@ -594,8 +602,8 @@ export class GraphAPISource implements EntitySource {
       }
     };
 
-    let response = await fetchOnce(token);
-    if (response.status === 401 && refreshOnUnauthorized) {
+    let response = await fetchOnce(typeof credential === 'string' ? this.buildHeaders(credential) : credential);
+    if (response.status === 401 && typeof credential === 'string') {
       console.error('[GraphAPISource] Token expired, refreshing...');
       if (!this.tokenManager.refresh) return response;
       // A refreshed credential may represent a different principal or tenant.
@@ -610,7 +618,7 @@ export class GraphAPISource implements EntitySource {
         signal: parentSignal,
         timeoutMs: this.tokenRefreshTimeoutMs,
       });
-      response = await fetchOnce(newToken);
+      response = await fetchOnce(this.buildHeaders(newToken));
     }
 
     return response;
@@ -683,9 +691,12 @@ export class GraphAPISource implements EntitySource {
   }
 
   private buildHeaders(token: string): Record<string, string> {
-    const projects = this.projectCodes?.join(',') || process.env.BRAINBASE_PROJECTS;
-    const role = process.env.BRAINBASE_ROLE;
-    const clearance = process.env.BRAINBASE_CLEARANCE;
+    const defaults = {
+      projects: this.projectCodes?.join(',') || process.env.BRAINBASE_PROJECTS,
+      role: process.env.BRAINBASE_ROLE,
+      clearance: process.env.BRAINBASE_CLEARANCE,
+    };
+    const { projects, role, clearance } = this.resolveRequestScope?.(token, defaults) ?? defaults;
     return {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { JudgmentResolutionService } from '../src/judgment-resolution-service.js';
+import type { JudgmentRuntimeManifest, JudgmentRuntimePolicy } from '../src/judgment-runtime-resolution.js';
 
 import {
   autonomyResolution,
@@ -387,5 +389,51 @@ describe('judgment runtime resolution core', () => {
       ...current,
       entries: [{ runtime_version: 'tampered', manifest_digest: digest }, ...current.entries.slice(1)],
     }, previous, null)).toThrow('judgment manifest lock is append-only');
+  });
+});
+
+describe('judgment resolution service', () => {
+  it('issues a bound receipt using only policies authorized for this request', () => {
+    const policy: JudgmentRuntimePolicy = {
+      ...approvalPolicy,
+      version: '1',
+      visibility: 'organization',
+      owner_person_id: null,
+      evidence_requirement: 'verified',
+      instruction: 'Require approval before writing.',
+      scope: { type: 'project', id: 'demo' },
+    } as JudgmentRuntimePolicy;
+    const manifest = {
+      ...readManifest,
+      policies: [policy],
+      dags: readManifest.dags.map((dag) => ({ ...dag, policy_ids: dag.id === 'clarification.v1' ? [] : [policy.id] })),
+    } as JudgmentRuntimeManifest;
+    const digest = sha256Hex(canonicalJson(manifest));
+    const service = new JudgmentResolutionService<string>({
+      manifest,
+      manifestLock: {
+        schema_version: 'brainbase-judgment-manifest-lock-v1',
+        entries: [{ runtime_version: manifest.runtime_version, manifest_digest: digest }],
+      },
+      authorizePolicy: (candidate, { access }) => candidate.scope.id === access,
+      now: () => new Date('2026-12-04T00:00:00Z'),
+      id: () => 'receipt-1',
+    });
+    const hostBinding = manifest.host_bindings[0];
+    const input = readInput('read judgment_history', ['judgment_history']);
+    expect(() => service.resolve(input, { hostBinding: { ...hostBinding, adapter_id: 'unregistered' } }))
+      .toThrow(expect.objectContaining({ code: 'judgment_host_binding_untrusted' }));
+    expect(service.resolve(input, { hostBinding, access: 'other' }).applicable_policies).toEqual([]);
+
+    const receipt = service.resolve(input, { hostBinding, access: 'demo' });
+    expect(receipt).toMatchObject({
+      resolution_id: 'receipt-1',
+      manifest_digest: digest,
+      session_ref: input.conversation_context.session_ref,
+      request_digest: computeRequestDigest(input),
+      applicable_policies: [policy],
+    });
+    const { resolution_id, resolved_at, request_digest, plan_digest, ...plan } = receipt;
+    expect(plan_digest).toBe(sha256Hex(canonicalJson(plan)));
   });
 });
