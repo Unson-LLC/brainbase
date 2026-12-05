@@ -7,6 +7,12 @@ import {
   type JudgmentValueProof
 } from './judgment-value-proof.js';
 import { defaultDataDir } from './paths.js';
+import {
+  resolveJudgmentJournalRoot,
+  resolvePersonalOsJournalRootWithSource,
+  type JudgmentRuntimeConfig,
+  type JudgmentRuntimeEnvironment
+} from './judgment-runtime-config.js';
 
 export const JUDGMENT_VALUE_PROOF_FILE_SUFFIX = '.value-proof.json';
 /** The judgment Host's per-turn final record, next to the turn's value proof. */
@@ -226,8 +232,17 @@ export interface JudgmentDelegationMap {
   readonly continued_after_ask: readonly JudgmentDelegationItemRef[];
 }
 
-export function defaultJudgmentJournalRoot(dataDir: string = defaultDataDir()): string {
-  return join(resolve(dataDir), 'judgment-journal');
+/**
+ * Preserves the backward-compatible `<dataDir>/judgment-journal` default rooted at
+ * `dataDir` (or `BRAINBASE_PERSONAL_OS_DIR` / `~/.brainbase/personal-os` when omitted).
+ * Callers that want Hook-style `BRAINBASE_JUDGMENT_JOURNAL_DIR` override resolution
+ * should use `resolveJudgmentJournalRoot(env, options)` directly.
+ */
+export function defaultJudgmentJournalRoot(
+  dataDir?: string,
+  env: JudgmentRuntimeEnvironment = process.env
+): string {
+  return resolvePersonalOsJournalRootWithSource(env, dataDir).journalRoot;
 }
 
 function errorMessage(error: unknown): string {
@@ -356,9 +371,18 @@ export class JudgmentValueProofJournalCache {
  * With `cache`, folders unchanged since an earlier read are not listed again; without it every folder is listed.
  */
 export async function readJudgmentValueProofJournal(
-  options: { readonly root?: string; readonly cache?: JudgmentValueProofJournalCache } = {}
+  options: {
+    readonly root?: string;
+    readonly runtimeConfig?: Pick<JudgmentRuntimeConfig, 'journalRoot'>;
+    readonly env?: JudgmentRuntimeEnvironment;
+    readonly cache?: JudgmentValueProofJournalCache;
+  } = {}
 ): Promise<JudgmentValueProofJournalRead> {
-  const root = resolve(options.root ?? defaultJudgmentJournalRoot());
+  const root = resolve(
+    options.root
+    ?? options.runtimeConfig?.journalRoot
+    ?? (options.env !== undefined ? resolveJudgmentJournalRoot(options.env) : defaultJudgmentJournalRoot())
+  );
   let topLevel;
   try {
     topLevel = await readdir(root, { withFileTypes: true });
