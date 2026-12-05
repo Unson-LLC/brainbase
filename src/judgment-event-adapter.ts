@@ -33,6 +33,8 @@ export interface JudgmentEpisode {
 export interface JudgmentKnowledgeEventAdapterOptions {
   /** Organization scope verified by the host, independent of episode data. */
   organizationId?: string;
+  /** Use the host route receipt as the last episode project source before the fallback. */
+  useInitialRouteProjectCode?: boolean;
   /**
    * Fallback `project_code` when the episode does not carry one.
    * Defaults to `'brainbase'` to preserve backward compatibility with callers
@@ -177,7 +179,7 @@ function isMissingProjectCode(value: unknown): boolean {
   return value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0);
 }
 
-function rawEpisodeProjectCode(episode: JudgmentEpisode): unknown {
+function rawEpisodeProjectCode(episode: JudgmentEpisode, useInitialRouteProjectCode: boolean): unknown {
   if (!isMissingProjectCode(episode.project_code)) return episode.project_code;
   if (isRecord(episode.applicability_scope) && !isMissingProjectCode(episode.applicability_scope.project_code)) {
     return episode.applicability_scope.project_code;
@@ -191,7 +193,8 @@ function rawEpisodeProjectCode(episode: JudgmentEpisode): unknown {
     const receiptCode = isRecord(episode.adoption.receipt) ? episode.adoption.receipt.project_code : undefined;
     if (!isMissingProjectCode(receiptCode)) return receiptCode;
   }
-  return isRecord(episode.initial_route_receipt) ? episode.initial_route_receipt.project_code : undefined;
+  return useInitialRouteProjectCode && isRecord(episode.initial_route_receipt)
+    ? episode.initial_route_receipt.project_code : undefined;
 }
 
 function resolveEpisodeProjectCode(
@@ -204,7 +207,7 @@ function resolveEpisodeProjectCode(
   if (!fallback) {
     throw new Error('fallbackProjectCode is invalid');
   }
-  const raw = rawEpisodeProjectCode(episode);
+  const raw = rawEpisodeProjectCode(episode, options.useInitialRouteProjectCode === true);
   let resolved: string;
   if (isMissingProjectCode(raw)) {
     resolved = fallback;

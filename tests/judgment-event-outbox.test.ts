@@ -1043,10 +1043,19 @@ it('projects legacy route scope together with the host-verified organization', (
     initial_route_receipt: { project_code: 'demo' },
     organization_id: 'unverified',
   };
-  const event = toKnowledgeEventFromJudgmentEpisode(episode, { organizationId: 'verified' });
+  const event = toKnowledgeEventFromJudgmentEpisode(episode, {
+    organizationId: 'verified', useInitialRouteProjectCode: true,
+  });
   expect(event).toMatchObject({
     organization_id: 'verified',
     applicability_scope: { project_code: 'demo', organization_id: 'verified' },
   });
-  expect(toKnowledgeEventFromJudgmentEpisode(episode)).not.toHaveProperty('organization_id');
+  const defaultEvent = toKnowledgeEventFromJudgmentEpisode(episode);
+  expect(defaultEvent).toMatchObject({ applicability_scope: { project_code: 'brainbase' } });
+  expect(defaultEvent).not.toHaveProperty('organization_id');
+
+  const invalidRoute = { ...episode, initial_route_receipt: { project_code: 'Invalid project code' } };
+  expect(toKnowledgeEventFromJudgmentEpisode(invalidRoute)).toEqual(defaultEvent);
+  expect(() => toKnowledgeEventFromJudgmentEpisode(invalidRoute, { useInitialRouteProjectCode: true }))
+    .toThrow('project_code is invalid');
 });
