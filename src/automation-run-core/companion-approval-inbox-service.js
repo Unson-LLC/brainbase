@@ -117,6 +117,7 @@ export class CompanionApprovalInboxService {
     async list({ projectId = null, limit = 100 } = {}, actor = {}) {
         await this.projectAccessPolicy.prepare(actor);
         if (projectId) this.projectAccessPolicy.assertProjectAccess(projectId, actor);
+        await this.repository.sync?.();
         const runs = this.repository.listRuns({ projectId, limit: null })
             .filter((run) => this.projectAccessPolicy.canAccessProject(run.project_id, actor));
         const allItems = [];
