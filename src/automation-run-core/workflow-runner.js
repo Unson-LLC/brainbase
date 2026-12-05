@@ -86,7 +86,7 @@ export class WorkflowRunner {
         const projectId = options.projectId || workflow.project_id;
         const timeoutMs = Number(workflow.timeout_ms || workflow.timeoutMs || 300000);
         const lockTtlMs = Math.max(timeoutMs, Number(options.lockTtlMs || workflow.lock_ttl_ms || 300000));
-        const lock = this.repository.acquireWorkflowLock?.({
+        const lock = await this.repository.acquireWorkflowLock?.({
             workspace_id: workspaceId,
             workflow_id: workflow.id,
             locked_by: runId,
@@ -112,6 +112,11 @@ export class WorkflowRunner {
                     action_required: 'rerun',
                     human_waiting: false,
                     parent_run_id: options.parentRunId || null,
+                    ...(options.humanStepResolution?.companyAuthorityApprovalReceiptId ? {
+                        company_authority_approval_receipt_id:
+                            options.humanStepResolution.companyAuthorityApprovalReceiptId,
+                        source_human_step_id: options.humanStepResolution.stepId
+                    } : {}),
                     message: `Workflow '${workflow.id}' is already running`,
                     started_at: startedAt,
                     finished_at: nowIso(),
@@ -158,6 +163,11 @@ export class WorkflowRunner {
                     action_required: 'none',
                     human_waiting: false,
                     parent_run_id: options.parentRunId || null,
+                    ...(options.humanStepResolution?.companyAuthorityApprovalReceiptId ? {
+                        company_authority_approval_receipt_id:
+                            options.humanStepResolution.companyAuthorityApprovalReceiptId,
+                        source_human_step_id: options.humanStepResolution.stepId
+                    } : {}),
                     started_at: startedAt
                 });
                 const createdStep = this.repository.createRunStep({
@@ -183,7 +193,7 @@ export class WorkflowRunner {
                 return { run: createdRun, mainStep: createdStep };
             }));
         } catch (error) {
-            this.repository.releaseWorkflowLock?.({
+            await this.repository.releaseWorkflowLock?.({
                 workspace_id: workspaceId,
                 workflow_id: workflow.id,
                 locked_by: runId
@@ -219,7 +229,7 @@ export class WorkflowRunner {
                 });
                 return updatedRun;
             });
-            this.repository.releaseWorkflowLock?.({
+            await this.repository.releaseWorkflowLock?.({
                 workspace_id: run.workspace_id,
                 workflow_id: workflow.id,
                 locked_by: runId
@@ -269,7 +279,7 @@ export class WorkflowRunner {
                 });
                 return { run: updatedRun, humanStep: createdHumanStep };
             }));
-            this.repository.releaseWorkflowLock?.({
+            await this.repository.releaseWorkflowLock?.({
                 workspace_id: run.workspace_id,
                 workflow_id: workflow.id,
                 locked_by: runId
@@ -351,6 +361,8 @@ export class WorkflowRunner {
             const status = WORKFLOW_RUN_STATUSES.has(result.status) ? result.status : 'success';
             run = await this._transaction(() => {
                 if (result.data != null || result.outputCount > 0) {
+                    const companyAuthorityApprovalReceiptId = options.humanStepResolution
+                        ?.companyAuthorityApprovalReceiptId;
                     this.repository.createOutput({
                         id: `out_${crypto.randomUUID()}`,
                         workspace_id: run.workspace_id,
@@ -361,7 +373,11 @@ export class WorkflowRunner {
                         title: result.message || `${workflow.name} output`,
                         preview: previewData(result.data),
                         metadata: {
-                            output_count: result.outputCount
+                            output_count: result.outputCount,
+                            ...(companyAuthorityApprovalReceiptId ? {
+                                company_authority_approval_receipt_id: companyAuthorityApprovalReceiptId,
+                                source_human_step_id: options.humanStepResolution.stepId
+                            } : {})
                         }
                     });
                 }
@@ -426,19 +442,19 @@ export class WorkflowRunner {
                 shouldReleaseLock = false;
                 const workflowId = workflow.id;
                 const lockedBy = runId;
-                const release = () => this.repository.releaseWorkflowLock?.({
+                const release = () => Promise.resolve().then(() => this.repository.releaseWorkflowLock?.({
                     workspace_id: run.workspace_id,
                     workflow_id: workflowId,
                     locked_by: lockedBy
-                });
+                })).catch(() => {});
                 // Promise.race cannot cancel arbitrary handler side effects, so keep the lock
                 // until the timed-out handler actually settles.
-                handlerPromise?.finally(release);
+                handlerPromise?.then(release, release);
             }
             return { run, error: run.error_message };
         } finally {
             if (shouldReleaseLock) {
-                this.repository.releaseWorkflowLock?.({
+                await this.repository.releaseWorkflowLock?.({
                     workspace_id: run?.workspace_id || workspaceId,
                     workflow_id: workflow.id,
                     locked_by: runId

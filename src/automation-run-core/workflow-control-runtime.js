@@ -146,6 +146,7 @@ export class WorkflowControlRuntime {
     async listRoleAgentInstances({ orgId = null, projectId = null, roleArchetypeId = null } = {}, actor = {}) {
         await this.projectAccessPolicy.prepare(actor);
         if (projectId) this.projectAccessPolicy.assertProjectAccess(projectId, actor);
+        await this.repository.sync?.();
         return {
             role_agent_instances: this.repository.listRoleAgentInstances({ orgId, projectId, roleArchetypeId })
                 .filter((agent) => this.projectAccessPolicy.canAccessProject(agent.project_id, actor))
@@ -192,6 +193,7 @@ export class WorkflowControlRuntime {
     async listWorkflowTemplates({ orgId = null, projectId = null, workflowKind = null } = {}, actor = {}) {
         await this.projectAccessPolicy.prepare(actor);
         if (projectId) this.projectAccessPolicy.assertProjectAccess(projectId, actor);
+        await this.repository.sync?.();
         return {
             workflow_templates: this.repository.listWorkflowTemplates({ orgId, projectId, workflowKind })
                 .filter((template) => (template.project_id
@@ -242,6 +244,7 @@ export class WorkflowControlRuntime {
     async listWorkflowBindings({ orgId = null, projectId = null, roleAgentInstanceId = null } = {}, actor = {}) {
         await this.projectAccessPolicy.prepare(actor);
         if (projectId) this.projectAccessPolicy.assertProjectAccess(projectId, actor);
+        await this.repository.sync?.();
         return {
             workflow_bindings: this.repository.listWorkflowBindings({ orgId, projectId, roleAgentInstanceId })
                 .filter((binding) => this.projectAccessPolicy.canAccessProject(binding.project_id, actor))
@@ -257,6 +260,7 @@ export class WorkflowControlRuntime {
         this.projectAccessPolicy.assertProjectAccess(projectId, actor);
         const roleAgentInstanceId = requireInputString(input, 'role_agent_instance_id', 'roleAgentInstanceId');
         const workflowTemplateId = requireInputString(input, 'workflow_template_id', 'workflowTemplateId');
+        await this.repository.sync?.();
         const roleAgent = this.repository.getRoleAgentInstance(roleAgentInstanceId);
         if (!roleAgent) throw AppError.notFound('role_agent_instance', roleAgentInstanceId);
         if (roleAgent.org_id !== orgId) {
@@ -310,6 +314,7 @@ export class WorkflowControlRuntime {
     async listWorkflowTriggers({ orgId = null, projectId = null, workflowBindingId = null, triggerType = null } = {}, actor = {}) {
         await this.projectAccessPolicy.prepare(actor);
         if (projectId) this.projectAccessPolicy.assertProjectAccess(projectId, actor);
+        await this.repository.sync?.();
         return {
             workflow_triggers: this.repository.listWorkflowTriggers({ orgId, projectId, workflowBindingId, triggerType })
                 .filter((trigger) => this.projectAccessPolicy.canAccessProject(trigger.project_id, actor))
@@ -324,6 +329,7 @@ export class WorkflowControlRuntime {
         this.projectAccessPolicy.assertOrgReferenceAllowed(orgId, actor);
         this.projectAccessPolicy.assertProjectAccess(projectId, actor);
         const workflowBindingId = requireInputString(input, 'workflow_binding_id', 'workflowBindingId');
+        await this.repository.sync?.();
         const binding = this.repository.getWorkflowBinding(workflowBindingId);
         if (!binding) throw AppError.notFound('workflow_binding', workflowBindingId);
         if (binding.org_id !== orgId) {
@@ -364,6 +370,7 @@ export class WorkflowControlRuntime {
     async listLoopIntents({ orgId = null, projectId = null, workflowBindingId = null, triggerId = null } = {}, actor = {}) {
         await this.projectAccessPolicy.prepare(actor);
         if (projectId) this.projectAccessPolicy.assertProjectAccess(projectId, actor);
+        await this.repository.sync?.();
         return {
             loop_intents: this.repository.listLoopIntents({ orgId, projectId, workflowBindingId, triggerId })
                 .filter((intent) => this.projectAccessPolicy.canAccessProject(intent.project_id, actor))
@@ -379,6 +386,7 @@ export class WorkflowControlRuntime {
         this.projectAccessPolicy.assertOrgReferenceAllowed(orgId, actor);
         this.projectAccessPolicy.assertProjectAccess(projectId, actor);
         const workflowBindingId = requireInputString(input, 'workflow_binding_id', 'workflowBindingId');
+        await this.repository.sync?.();
         const binding = this.repository.getWorkflowBinding(workflowBindingId);
         if (!binding) throw AppError.notFound('workflow_binding', workflowBindingId);
         if (binding.org_id !== orgId) {
