@@ -177,6 +177,49 @@ describe('judgment:install recovers settings moved aside by an interrupted run',
     expect(await leftovers(dir)).toEqual([]);
   });
 
+  // UNS-5603: settings.json is a link to `link/../settings.json`. The system
+  // passes through `link` before the `..`, so the file is next to the link's
+  // target; read as text, the target was the settings link itself.
+  it('recovers through a settings link whose target goes through another link and ..', async () => {
+    const { dir } = await home();
+    const profile = join(dir, 'profile');
+    await mkdir(join(dir, 'real', 'child'), { recursive: true });
+    await mkdir(profile);
+    await symlink(join(dir, 'real', 'child'), join(profile, 'link'));
+    await symlink('link/../settings.json', join(profile, 'settings.json'));
+    const real = join(dir, 'real', 'settings.json');
+    const config = join(dir, 'hook.json');
+    await writeFile(real, saved());
+    await rename(real, real + '.brainbase-install-previous');
+    const out = capture();
+    expect(await runCli([...base, '--settings', join(profile, 'settings.json'), '--config', config], out.io)).toBe(0);
+    const result = JSON.parse(await readFile(real, 'utf8'));
+    expect(result.permissions).toEqual({ allow: ['Bash(ls)'] });
+    expect(commands(result)).toContain('echo saved');
+    expect(commands(result).some((command) => command.includes(config))).toBe(true);
+    expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(real);
+    expect(await leftovers(join(dir, 'real'))).toEqual([]);
+  });
+
+  // UNS-5603 (review of #1060 at ba1a99a3): a link to `real.json/` names a
+  // directory. Recovering to real.json used to move the backup there and leave
+  // the settings unreadable; the install stops first and keeps the backup.
+  it('stops before recovery when the settings link target ends with /', async () => {
+    const { dir: root } = await home();
+    const dir = join(root, 'profile');
+    await mkdir(dir);
+    const settings = join(dir, 'settings.json');
+    const backup = join(dir, 'real.json.brainbase-install-previous');
+    await symlink('real.json/', settings);
+    await writeFile(backup, saved());
+    const out = capture();
+    expect(await runCli([...base, '--settings', settings, '--config', join(dir, 'hook.json')], out.io)).toBe(1);
+    expect(out.stderr()).toContain('末尾が /');
+    expect(JSON.parse(await readFile(backup, 'utf8')).permissions).toEqual({ allow: ['Bash(ls)'] });
+    expect(existsSync(join(dir, 'real.json'))).toBe(false);
+    expect(existsSync(join(dir, 'hook.json'))).toBe(false);
+  });
+
   // The save stays and so does the backup: installing would have to move the
   // save aside onto the backup's name, so the install stops instead.
   it('keeps a Claude Code save that arrives during recovery, and the backup too', async () => {
