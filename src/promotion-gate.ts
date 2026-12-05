@@ -13,3 +13,5 @@ export function assessPromotionContent(body: string): PromotionContentAssessment
   if (review) return { verdict: 'needs_redaction', findings };
   return { verdict: 'clear', findings };
 }
+
+export { PromotionGateService, CandidateRedactionRequiredError, resolveGraphWriteType, CATALOG_SUBJECT_TYPES } from './promotion-gate-service.js';
