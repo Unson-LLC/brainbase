@@ -12,6 +12,14 @@ export {
 export { CompanionApprovalInboxService } from './companion-approval-inbox-service.js';
 export * from './loop-pack-design-gate.js';
 export * from './workflow-checkpoint-repository.js';
-export { InMemoryWorkflowRepository } from './workflow-repository.js';
+export {
+    InMemoryWorkflowRepository,
+    JsonFileWorkflowRepository,
+    createEmptyWorkflowLedger,
+    normalizeWorkflowLedger,
+    workflowLedgerOwnerError,
+    workflowLockKey
+} from './workflow-repository.js';
+export { WorkflowAutomationRunService } from './workflow-automation-run-service.js';
 export { WorkflowRunner, WORKFLOW_RUN_STATUSES } from './workflow-runner.js';
 export type { WorkflowProjectAccessPolicy } from './project-access-policy.js';
