@@ -32,6 +32,14 @@ import { AUDIT_LINE_STRIP_PREFIX } from './judgment-reasoning-gate-prompt.js';
 export const SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2 =
   'brainbase-session-mini-world-model.v2' as const;
 
+/**
+ * Marker stamped only by `writeGroundedSessionMiniWorldModelV21`. The raw
+ * `writeSessionMiniWorldModelV2` strips it, so a persisted state carries it only when it
+ * passed the v2.1 grounding sanitizer. States without it (including pre-v2.1 files) are
+ * never used as previous verified grounding.
+ */
+export const SESSION_WM_GROUNDING_SANITIZER_VERSION_V21 = 'v2.1' as const;
+
 export const SESSION_WORLD_MODEL_FILENAME = 'session-world-model.json' as const;
 export const SESSION_WORLD_MODEL_LOCK_FILENAME = '.session-world-model.lock' as const;
 export const DEFAULT_SESSION_WORLD_MODEL_UPDATE_TIMEOUT_MS = 1500;
@@ -76,6 +84,8 @@ export interface SessionMiniWorldModelV2 {
   readonly referenced_refutation_ids?: readonly string[];
   /** Optional evaluation/evidence IDs (`eval-*`) surfaced during the session. */
   readonly referenced_eval_ids?: readonly string[];
+  /** Present only when persisted through the v2.1 grounded writer. */
+  readonly grounding_sanitizer_version?: typeof SESSION_WM_GROUNDING_SANITIZER_VERSION_V21;
 }
 
 export interface SessionWorldModelUpdateEventV2 {
@@ -217,6 +227,12 @@ export function parseSessionMiniWorldModelV2(value: unknown): SessionMiniWorldMo
   if (value.referenced_eval_ids !== undefined && !isStringArray(value.referenced_eval_ids)) {
     return null;
   }
+  if (
+    value.grounding_sanitizer_version !== undefined
+    && value.grounding_sanitizer_version !== SESSION_WM_GROUNDING_SANITIZER_VERSION_V21
+  ) {
+    return null;
+  }
 
   return {
     schema_version: SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2,
@@ -236,6 +252,9 @@ export function parseSessionMiniWorldModelV2(value: unknown): SessionMiniWorldMo
       : {}),
     ...(value.referenced_eval_ids !== undefined
       ? { referenced_eval_ids: [...value.referenced_eval_ids] }
+      : {}),
+    ...(value.grounding_sanitizer_version !== undefined
+      ? { grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21 }
       : {}),
   };
 }
@@ -332,21 +351,62 @@ export async function writeSessionMiniWorldModelV2(
     readonly lockRetryDelayMs?: number;
   } = {},
 ): Promise<SessionWorldModelWriteResult> {
-  const validated = parseSessionMiniWorldModelV2(incoming);
-  if (!validated) {
+  const parsed = parseSessionMiniWorldModelV2(incoming);
+  if (!parsed) {
     return { written: false, reason: 'invalid_state' };
   }
+  // Only the grounded writer may stamp the v2.1 marker.
+  const { grounding_sanitizer_version: _ungroundedMarker, ...validated } = parsed;
   if (!isSafeSessionRef(sessionRef) || validated.session_ref !== sessionRef) {
     return { written: false, reason: 'session_ref_mismatch' };
   }
+  return commitSessionMiniWorldModelUnderLock(
+    journalRootDir,
+    sessionRef,
+    validated.turn_sequence,
+    () => ({ commit: validated }),
+    options,
+  );
+}
 
+type SessionWorldModelCommitPlan<R> =
+  | { readonly commit: SessionMiniWorldModelV2 }
+  | { readonly skip: R };
+
+/**
+ * Single critical section for every session WM write, under the dedicated
+ * `.session-world-model.lock`: read the persisted state -> reject non-monotonic
+ * `turn_sequence` -> let `plan` derive the state from that persisted state -> atomic write.
+ * Because `plan` runs inside the lock, no other writer can commit between the read that
+ * `plan` grounds on and the write of its result.
+ */
+async function commitSessionMiniWorldModelUnderLock<R>(
+  journalRootDir: string,
+  sessionRef: string,
+  turnSequence: number,
+  plan: (existing: SessionMiniWorldModelV2 | null) => SessionWorldModelCommitPlan<R>,
+  options: {
+    readonly lockMaxAttempts?: number;
+    readonly lockRetryDelayMs?: number;
+  },
+): Promise<SessionWorldModelWriteResult | R> {
   const { directory, filePath, lockPath } = sessionWorldModelPaths(journalRootDir, sessionRef);
   return withSessionWorldModelLock(
     lockPath,
     () => {
       const existing = readSessionMiniWorldModelV2(journalRootDir, sessionRef);
-      if (existing !== null && existing.turn_sequence >= validated.turn_sequence) {
+      if (existing !== null && existing.turn_sequence >= turnSequence) {
         return { written: false, reason: 'stale_turn_sequence' as const };
+      }
+      const planned = plan(existing);
+      if ('skip' in planned) return planned.skip;
+      const validated = planned.commit;
+      if (
+        validated.session_ref !== sessionRef
+        || validated.turn_sequence !== turnSequence
+        || parseSessionMiniWorldModelV2(validated) === null
+      ) {
+        return { written: false, reason: 'invalid_state' as const };
       }
 
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -620,6 +680,894 @@ export function toLearningCandidateEvidenceDraftFromSessionWMV2(
       ...(addressedRefutationIds.length > 0 ? { addressedRefutationIds } : {}),
       ...(addressedEvalIds.length > 0 ? { addressedEvalIds } : {}),
       ...(competingModels.length > 0 ? { competingModels } : {}),
+    },
+  };
+}
+
+/*
+ * RFC-001 PR-B v2.1: Zero-LLM-Call deterministic Mini-WM grounding sanitizer.
+ *
+ * `sanitizeSessionMiniWorldModelV21` is a pure function. It never calls an LLM, never
+ * logs, and never copies a quarantined token into its output, findings, or telemetry
+ * (Blind Redaction). Grounding comes only from the current event's `user_prompt` /
+ * `final_answer` and from the previous verified state's `invariant_constraints` /
+ * `confirmed_edges` / `superseded_edges`. Candidate buckets, `open_edges`, and the
+ * quarantine notes themselves are never used as grounding.
+ *
+ * `writeGroundedSessionMiniWorldModelV21` is the persistence entry for updater candidates.
+ * It shares the session WM lock with `writeSessionMiniWorldModelV2`, and inside that lock it
+ * reads the stored state, checks monotonicity, sanitizes against the stored verified state,
+ * and writes atomically. If grounding cannot be completed, it skips the write and never
+ * persists the unsanitized candidate.
+ */
+
+export type SessionWorldModelSanitizationRuleV21 =
+  | 'P1_ungrounded_number'
+  | 'P1_ungrounded_id'
+  | 'P2_boundary_drift'
+  | 'P3_epistemic_escalation'
+  | 'P3_ungrounded_attribution'
+  | 'P4_polarity_flip'
+  | 'P4_restore_previous_invariant';
+
+export type SessionWorldModelSanitizationBucketV21 =
+  | 'invariant_constraints'
+  | 'confirmed_edges'
+  | 'superseded_edges'
+  | 'open_edges'
+  | 'rejected_false_premises';
+
+export type SessionWorldModelSanitizationActionV21 =
+  | 'quarantined'
+  | 'rewritten_or_quarantined'
+  | 'demoted_to_open_edges'
+  | 'stripped_attribution'
+  | 'quarantined_and_fallback'
+  | 'restored';
+
+export interface SessionWorldModelSanitizationFinding {
+  readonly rule: SessionWorldModelSanitizationRuleV21;
+  readonly bucket: SessionWorldModelSanitizationBucketV21;
+  readonly action: SessionWorldModelSanitizationActionV21;
+  /** Fixed per-rule text. Never contains candidate, source, or quarantined tokens. */
+  readonly reason: string;
+}
+
+export interface SanitizeSessionMiniWMV21Result {
+  readonly state: SessionMiniWorldModelV2;
+  readonly findings: readonly SessionWorldModelSanitizationFinding[];
+  readonly poisoned_item_count: number;
+}
+
+/** Non-body telemetry. Carries only rule / bucket / action and poisoned_item_count. */
+export interface SessionWorldModelSanitizationTelemetryV21 {
+  readonly poisoned_item_count: number;
+  readonly findings: ReadonlyArray<{
+    readonly rule: SessionWorldModelSanitizationRuleV21;
+    readonly bucket: SessionWorldModelSanitizationBucketV21;
+    readonly action: SessionWorldModelSanitizationActionV21;
+  }>;
+}
+
+export type SessionWorldModelGroundedWriteResultV21 =
+  | SessionWorldModelWriteResult
+  | { readonly written: false; readonly reason: 'grounding_event_mismatch' | 'grounding_failed' };
+
+const WM_V21_SANITIZATION_REASONS: Readonly<Record<SessionWorldModelSanitizationRuleV21, string>> = {
+  P1_ungrounded_number: '原典にない数値を含む項目を除外した',
+  P1_ungrounded_id: '原典にない構造IDを含む項目を除外した',
+  P2_boundary_drift: '原典と一致しない境界表現を検出した',
+  P3_epistemic_escalation: '原典が未検証の事項を断定へ格上げした項目を除外した',
+  P3_ungrounded_attribution: '原典にない原因帰属語を剥離した',
+  P4_polarity_flip: '原典の禁止制約を許可へ反転した項目を除外した',
+  P4_restore_previous_invariant: '前回の検証済み不変制約を復元した',
+};
+
+/** Fixed quarantine notes. Blind Redaction: they never quote the quarantined text. */
+const WM_V21_QUARANTINE_NOTES = {
+  P1_ungrounded_id: '[汚染検疫P1] 原典に存在しないIDを含む抽出項目を破棄（未確認IDの引用禁止）',
+  P1_ungrounded_number: '[汚染検疫P1] 原典に存在しない数値を含む抽出項目を破棄（未確認数値の流用禁止）',
+  P2_boundary_drift: '[汚染検疫P2] 原典と一致しない境界表現を検疫（境界値は原典の表記を優先せよ）',
+  P3_epistemic_escalation: '[汚染検疫P3] 断定格上げを検知し未確認へ降格: 原典の未検証ステータスを維持せよ',
+  P4_polarity_flip: '[汚染検疫P4] 抽出文が原典の禁止制約と反転したため除外（必ず原典の禁止・不変制約を優先せよ）',
+} as const;
+
+const WM_V21_MAX_QUARANTINE_NOTES = 2;
+const WM_V21_BOUNDARY_PLACEHOLDER = '(境界要原典確認)';
+const WM_V21_ATTRIBUTION_PLACEHOLDER = '（原因未特定）';
+
+const WM_V21_FULLWIDTH_MAP: Readonly<Record<string, string>> = {
+  '０': '0', '１': '1', '２': '2', '３': '3', '４': '4',
+  '５': '5', '６': '6', '７': '7', '８': '8', '９': '9',
+  '％': '%', '．': '.', '／': '/', '＃': '#', '：': ':',
+  '（': '(', '）': ')', '＜': '<', '＞': '>', '＝': '=', '＋': '+', '－': '-',
+};
+
+// Units are listed longest-first so that "件/h" wins over "件", "日間" over "日", and "万円" over "円".
+const WM_V21_UNITS = ['件/h', '日間', '週間', 'ヶ月', '時間', '年間', '万円', '文字', '項目', 'pt', 'GB', 'MB', 'KB',
+  'ms', 'mm', '%', '倍', '件', '社', '名', '体', '秒', '分', '日', '週', '本', '回', '度', '℃', '年', '人', '個', '円',
+  's', 'h'] as const;
+/** Only spelling variants of the same unit are equivalent. No unit conversion (`度` != `℃`, `円` != `万円`). */
+const WM_V21_UNIT_ALIASES: Readonly<Record<string, string>> = { 時間: 'h', 秒: 's', 日間: '日', 週間: '週', 年間: '年' };
+/** ASCII units must not run into further letters (`mmHg` is not `mm`). */
+const WM_V21_UNIT_ALTERNATION = WM_V21_UNITS
+  .map((unit) => `${unit.replace(/\//gu, '\\/')}${/[A-Za-z]$/u.test(unit) ? '(?![A-Za-z])' : ''}`)
+  .join('|');
+/**
+ * P1/P2 shared number token entry. A maximal run of digits, dots, and commas that contains a digit and
+ * may start with dots (`.5`, `..5`). It never starts right after an identifier character, and a dot
+ * or comma that follows an identifier character does not start a new run (`v2.1.1`, `x.5`).
+ */
+const WM_V21_NUMBER_PATTERN = /(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.,]+)([.,]*\d[\d.,]*)/gu;
+const WM_V21_WELL_FORMED_NUMBER = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/u;
+/** A leading-dot decimal is its own notation: `.5` matches `.5` only, never `0.5`. */
+const WM_V21_LEADING_DOT_NUMBER = /^\.\d+$/u;
+/** Version notation (`v2.1.1`) is not a number and is masked before numbers are read. */
+const WM_V21_VERSION_PATTERN = /(?<![A-Za-z0-9_])[vV]\d+(?:\.\d+)*/gu;
+const WM_V21_MINUS_SIGNS = new Set(['-', '−']);
+/**
+ * P1 Maximal Structural ID Token Contract.
+ *
+ * Families: `PR\s*#\d+`, `Item\s*#\d+`, `(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Za-z0-9]+)+`,
+ * `WM-?\d{3,}`, `wm_\d{3,}`, `(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*`.
+ * Each family absorbs a trailing `(?:-[A-Za-z0-9_]+)*`, so an ID is extracted as one maximal token
+ * (`ACL-01-draft`, `WM-001-extra`, `PR #12-foo` are single tokens) and masked at the same length.
+ * Left boundary `(?<![A-Za-z0-9_#-])`, right boundary `(?![A-Za-z0-9_#]|-[A-Za-z0-9_#])`.
+ * IDs match only as whole tokens in both directions: `ACL-01` and `ACL-01-draft` never ground
+ * each other. A non-ASCII continuation ends the token (`ACL-01-未確認` -> `ACL-01`, `PR #12の件` -> `PR #12`).
+ */
+const WM_V21_ID_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_#-])(?:PR\s*#\d+|Item\s*#\d+|(?:METRIC|ACL|EVAL|ARCHIVE)(?:-[A-Za-z0-9]+)+|WM-?\d{3,}|wm_\d{3,}|(?:jmo|ref|eval)_[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)(?:-[A-Za-z0-9_]+)*(?![A-Za-z0-9_#]|-[A-Za-z0-9_#])`,
+  'gu',
+);
+/** Prefix comparison right before a number token (and its sign): `<symbol comparator>`. */
+const WM_V21_PREFIX_COMPARATOR = /(<=|>=|≦|≧|≤|≥|<|>) *$/u;
+/** Characters that can never be inside a unit slot: whitespace, punctuation, brackets, quotes, particles. */
+const WM_V21_SLOT_STOP_CLASS = String.raw`\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや`;
+/** Hard delimiters (and the end of text) that close a comparison. */
+const WM_V21_HARD_DELIMITER = /^(?:$|[\r\n。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’])/u;
+// A clause opener after the number or a known unit separates comparisons.
+const WM_V21_COMPARISON_CLAUSE_OPENERS = 'なら|であれば|の場合|のとき|の時|かつ|ただし|但し|しかし|だが|けれど|けど|ものの|一方で';
+const WM_V21_COMPARISON_CLAUSE_OPENER = new RegExp(`^(?:${WM_V21_COMPARISON_CLAUSE_OPENERS})`, 'u');
+/**
+ * Suffix comparison grammar after a number token: `␣* (slot ␣*)? comparator`. The comparator word
+ * closes the comparison, so the slot between the number and the comparator is the unit position.
+ * Only horizontal spaces may separate the parts; the slot is one word without stop characters.
+ */
+const WM_V21_SUFFIX_GRAMMAR = new RegExp(
+  String.raw`^ *(?:([^${WM_V21_SLOT_STOP_CLASS}]{1,8}?) *)?(割れ|未満|以下|超え|超|以上)`,
+  'u',
+);
+/** A slot is a known unit only when the whole slot is one known unit (longest full match). */
+const WM_V21_KNOWN_UNIT_EXACT = new RegExp(String.raw`^(?:${WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|')})$`, 'u');
+/** Closed set of case particles that end the noun phrase of a unitless prefix comparison. */
+const WM_V21_CASE_PARTICLE = /^[のはがをにでともへや]/u;
+/** A known unit right after a prefix-compared number, longest first, ASCII units with a right boundary. */
+const WM_V21_KNOWN_UNIT_PREFIX = new RegExp(String.raw`^(${WM_V21_UNIT_ALTERNATION})`, 'u');
+/** Strict and inclusive comparators are never equivalent to each other. */
+const WM_V21_COMPARATOR_CLASS: Readonly<Record<string, 'lt' | 'le' | 'gt' | 'ge'>> = {
+  割れ: 'lt', 未満: 'lt', '<': 'lt',
+  以下: 'le', '<=': 'le', '≦': 'le', '≤': 'le',
+  超: 'gt', 超え: 'gt', '>': 'gt',
+  以上: 'ge', '>=': 'ge', '≧': 'ge', '≥': 'ge',
+};
+
+const WM_V21_CERTAINTY_WORDS = [
+  '確認済', '確認済み', '確定済', '確定済み', '真因確定', '判明済', '判明済み',
+  '実証済', '実証済み', '証明済', '証明済み', '対処完了', '解決済', '解決済み',
+  '確実', '堅い', '保証',
+] as const;
+const WM_V21_UNVERIFIED_CUES = [
+  '未確認', '未確定', '未特定', '未検証', '未観測', '仮説', '可能性', 'inconclusive', '判定不能',
+] as const;
+const WM_V21_ATTRIBUTION_TERMS = [
+  'サーバー側', 'サーバ側', 'クライアント側', 'ネットワーク側', 'DB側', 'フロント側',
+] as const;
+const WM_V21_PROHIBITION_MARKERS = [
+  '禁止', '厳守', '緩めない', 'してはならない', '不可', 'NO-GO', '覆さない',
+  '証拠ではない', '断定禁止', '容認しない', '巻き戻さない', '改訂が必要', '改訂必須',
+] as const;
+const WM_V21_PERMISSION_MARKERS = [
+  '検討可', '開放可', '暫定開放', '条件付き開放', '条件付き容認', 'GO可',
+  '問題ない', '改訂不要', '維持でよい', '生産性向上の証拠', '向上を確認',
+] as const;
+/**
+ * Permission words that are transparent inside the direct-negation chain, e.g. `検討可` in
+ * `暫定開放は検討可としない` (see `isDirectlyNegated`). They are not candidate permission predicates.
+ */
+const WM_V21_SOURCE_PERMISSION_MARKERS = [
+  ...WM_V21_PERMISSION_MARKERS,
+  '開放してよい', '開放可能', '許可', '許容', '可とする', '認める', '認められる',
+] as const;
+/**
+ * Direct negations, longest first, each with the only endings that may follow it before the clause
+ * ends. A negation followed by anything else (`否定しない`, `禁止ではない`, `認めないわけではない`,
+ * `禁止解除`) is not a negation of the permission.
+ */
+const WM_V21_TERMINAL_NEGATIONS: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['しないこと', ['']],
+  ['ではない', ['', 'こと']],
+  ['認めない', ['', 'こと']],
+  ['できない', ['', 'こと']],
+  ['しない', ['', 'こと']],
+  ['でない', ['', 'こと']],
+  ['禁止', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+  ['不可', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+  ['否定', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+  ['拒否', ['', 'する', 'します', 'だ', 'です', 'とする', 'とします', 'である']],
+];
+/** Endings allowed after a permission negated by a prefix (`非開放可です`). */
+const WM_V21_PREFIX_NEGATION_ENDINGS = ['', 'だ', 'です', 'である', 'とする', 'とします'] as const;
+/** A clause with a quote, hearsay, or condition cannot be read as an unconditional direct negation. */
+const WM_V21_NEGATION_CONTEXT_BLOCKERS = [
+  '「', '」', '『', '』', '"', "'", '“', '”', '‘', '’',
+  'とのこと', 'そうだ', 'らしい', 'と言われ', 'と聞', 'によると', 'という',
+  'なら', '場合', '限り', 'ときは', '時は', 'たら', 'れば',
+] as const;
+/**
+ * Short particles and formal expressions allowed between a permission and its negation.
+ * Anything else (another object, another verb such as "して記録は改ざん") breaks the direct link.
+ */
+const WM_V21_NEGATION_FILLERS = [
+  'として', 'とする', 'とは', 'には', 'では', 'こと', 'する', 'は', 'が', 'も', 'を', 'に', 'で', 'と', 'の', 'へ', ' ',
+] as const;
+const WM_V21_NEGATION_FILLER_MAX_CHARS = 8;
+/** Prefixes that negate the following permission word (`不許可`, `非開放可`). */
+const WM_V21_NEGATING_PREFIXES = ['不', '非', '無'] as const;
+/** P4 clause delimiters. A direct negation only applies inside its own clause. */
+const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ/u;
+/** Candidate permission predicates, longest first for longest-match span extraction. */
+const WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH = [...WM_V21_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
+/** Source permission expressions, longest first for span extraction and the negation chain. */
+const WM_V21_SOURCE_PERMISSIONS_BY_LENGTH = [...WM_V21_SOURCE_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
+/** P4-only horizontal whitespace. Line breaks are kept because they delimit clauses. */
+const WM_V21_P4_HORIZONTAL_SPACE = /[ \t\f\v\u00a0\u3000]+/gu;
+
+
+function mapFullwidth(text: string): string {
+  return text.replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch);
+}
+
+function normalizeGroundingText(text: string): string {
+  if (!text) return '';
+  return mapFullwidth(text).replace(/\s+/gu, ' ').trim();
+}
+
+/**
+ * Length-preserving normalization: full-width characters map 1:1 to ASCII and every horizontal
+ * whitespace code unit becomes one space, so match indices stay valid in the original text. Line
+ * breaks are kept, so a comparison is never assembled across a line break.
+ */
+function alignGroundingText(text: string): string {
+  return mapFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
+}
+
+/**
+ * Replaces structural IDs and version notation with same-length filler, so digits inside them are
+ * never numbers and match indices stay valid.
+ */
+function maskStructuralIds(aligned: string): string {
+  return aligned
+    .replace(WM_V21_ID_PATTERN, (id) => '_'.repeat(id.length))
+    .replace(WM_V21_VERSION_PATTERN, (version) => '_'.repeat(version.length));
+}
+
+/**
+ * Canonical numeric token, compared as a string (never through JS `Number`), or null when the run is
+ * not well-formed (`..5`, `1..5`, `.5.2`, `1,00`).
+ * Formatting-only equivalences: comma grouping (`1,000` = `1000`), trailing fractional zeros
+ * (`80.0` = `80`), full-width digits and symbols, and an explicit plus sign. A minus sign is part of
+ * the value. A leading-dot decimal keeps its own notation: `.5` and `0.5` are different tokens.
+ */
+function canonicalNumberToken(run: string, negative: boolean): string | null {
+  if (WM_V21_LEADING_DOT_NUMBER.test(run)) return `${negative ? '-' : ''}${run}`;
+  const match = WM_V21_WELL_FORMED_NUMBER.exec(run);
+  if (!match) return null;
+  const integer = match[1].replace(/,/gu, '');
+  const fraction = (match[2] ?? '').replace(/0+$/u, '');
+  const magnitude = fraction ? `${integer}.${fraction}` : integer;
+  const isZero = /^0+$/u.test(integer) && fraction.length === 0;
+  return negative && !isZero ? `-${magnitude}` : magnitude;
+}
+
+interface NumberToken {
+  /** Start of the number run (after any sign) and end of the run in the aligned text. */
+  readonly start: number;
+  readonly end: number;
+  /** Start of the sign when a +, -, or − sign precedes the run, else `start`. */
+  readonly signStart: number;
+  /** Canonical value, or null for a malformed run. */
+  readonly canonical: string | null;
+}
+
+/** Number tokens of already aligned and masked text (P1 and P2 share this entry). */
+function numberTokens(masked: string): NumberToken[] {
+  const tokens: NumberToken[] = [];
+  for (const m of masked.matchAll(WM_V21_NUMBER_PATTERN)) {
+    // Sentence punctuation after a number (`1 mm.`, `5,`) is not part of the run.
+    const run = m[1].replace(/[.,]+$/u, '');
+    const start = m.index;
+    const negative = precededByMinus(masked, start);
+    const sign = masked[start - 1];
+    const signStart = sign === '+' || negative ? start - 1 : start;
+    tokens.push({ start, end: start + run.length, signStart, canonical: canonicalNumberToken(run, negative) });
+  }
+  return tokens;
+}
+
+/** A minus sign counts only when it is not a range or hyphen joining two tokens (`86.9-95.3`). */
+function precededByMinus(text: string, index: number): boolean {
+  const sign = text[index - 1];
+  if (sign === undefined || !WM_V21_MINUS_SIGNS.has(sign)) return false;
+  const beforeSign = text[index - 2];
+  return beforeSign === undefined || !/[A-Za-z0-9_)）]/u.test(beforeSign);
+}
+
+function canonicalUnit(raw: string | undefined): string {
+  if (!raw) return '';
+  return WM_V21_UNIT_ALIASES[raw] ?? raw;
+}
+
+/** Canonical number tokens; a malformed run is `null` (never grounding, always ungrounded). */
+function extractGroundingNumbers(text: string): Array<string | null> {
+  return numberTokens(maskStructuralIds(alignGroundingText(text))).map((token) => token.canonical);
+}
+
+function extractGroundingIds(text: string): string[] {
+  return [...new Set([...alignGroundingText(text).matchAll(WM_V21_ID_PATTERN)].map((m) => m[0].replace(/\s+/gu, '')))];
+}
+
+interface BoundarySpan {
+  /** Span of the whole boundary expression in the original text. */
+  readonly start: number;
+  readonly end: number;
+  /** Span of the number (and unit) to keep when the comparator is quarantined. */
+  readonly keepStart: number;
+  readonly keepEnd: number;
+  readonly key: string;
+}
+
+interface BoundaryAnalysis {
+  readonly spans: BoundarySpan[];
+  /** A comparison-like form could not be parsed: unknown unit, or a malformed number in a comparison. */
+  readonly parseFailed: boolean;
+}
+
+type PrefixTail =
+  | { readonly kind: 'unitless' }
+  | { readonly kind: 'known'; readonly unit: string; readonly length: number }
+  | { readonly kind: 'unresolved' };
+
+/** True when a prefix comparison (and its unit, if any) is closed at the start of `rest`. */
+function closesComparison(rest: string): boolean {
+  return WM_V21_HARD_DELIMITER.test(rest)
+    || rest.startsWith(' ')
+    || WM_V21_COMPARISON_CLAUSE_OPENER.test(rest)
+    || WM_V21_CASE_PARTICLE.test(rest);
+}
+
+/**
+ * After horizontal spaces, a delimiter, clause opener, or case particle closes a unitless comparison.
+ * A known unit needs the same closure or the existing horizontal-space boundary.
+ * Any other tail is unresolved, including unknown counters and unclosed unit prefixes.
+ */
+function classifyPrefixTail(after: string): PrefixTail {
+  const spaces = /^ */u.exec(after)![0].length;
+  const rest = after.slice(spaces);
+  if (closesComparison(rest)) return { kind: 'unitless' };
+  const unit = WM_V21_KNOWN_UNIT_PREFIX.exec(rest);
+  if (unit && closesComparison(rest.slice(unit[0].length))) {
+    return { kind: 'known', unit: unit[1], length: spaces + unit[0].length };
+  }
+  return { kind: 'unresolved' };
+}
+
+function matchSuffixComparison(after: string): RegExpExecArray | null {
+  const match = WM_V21_SUFFIX_GRAMMAR.exec(after);
+  const slot = match?.[1];
+  if (!slot) return match;
+  // A clause opener in the middle of an unknown unit does not make that unit safe.
+  const unit = WM_V21_KNOWN_UNIT_PREFIX.exec(slot);
+  if (WM_V21_COMPARISON_CLAUSE_OPENER.test(slot)
+      || (unit && WM_V21_COMPARISON_CLAUSE_OPENER.test(slot.slice(unit[0].length)))) {
+    return null;
+  }
+  return match;
+}
+
+/**
+ * Boundary expressions as `(value, unit or none, direction and boundary)` keys over the shared number
+ * tokens, for the source and the candidate alike. Indices refer to the original text because
+ * alignment and masking both preserve length.
+ * - Suffix: `<number> ␣* (<slot> ␣*)? <word comparator>`, closed by the comparator word. An empty
+ *   slot is unitless, a slot equal to one known unit is that unit, and any other slot is an unknown
+ *   unit (`95%割れ`, `-5度未満`, `5 ケルビン 以下`).
+ * - Prefix: `<symbol comparator> ␣* <sign?><number>` closed by `classifyPrefixTail`
+ *   (`< 95%`, `>= 4GB`, `< 5 なら`).
+ * Unknown units, unresolved prefix tails, and malformed numbers inside a comparison set
+ * `parseFailed`. A comparison is never assembled across particles, other words, brackets,
+ * punctuation, or line breaks.
+ */
+function analyzeBoundaries(text: string): BoundaryAnalysis {
+  const masked = maskStructuralIds(alignGroundingText(text));
+  const spans: BoundarySpan[] = [];
+  let parseFailed = false;
+  for (const token of numberTokens(masked)) {
+    const after = masked.slice(token.end);
+    const suffix = matchSuffixComparison(after);
+    if (suffix) {
+      const slot = suffix[1] ?? '';
+      if (token.canonical === null || (slot !== '' && !WM_V21_KNOWN_UNIT_EXACT.test(slot))) {
+        parseFailed = true;
+      } else {
+        const unitEnd = slot ? token.end + after.indexOf(slot) + slot.length : token.end;
+        spans.push({
+          start: token.signStart,
+          end: token.end + suffix[0].length,
+          keepStart: token.signStart,
+          keepEnd: unitEnd,
+          key: `${token.canonical}|${canonicalUnit(slot || undefined)}|${WM_V21_COMPARATOR_CLASS[suffix[2]]}`,
+        });
+      }
+    }
+    const prefix = WM_V21_PREFIX_COMPARATOR.exec(masked.slice(0, token.signStart));
+    if (prefix) {
+      const tail = classifyPrefixTail(after);
+      if (token.canonical === null || tail.kind === 'unresolved') {
+        parseFailed = true;
+        continue;
+      }
+      const start = token.signStart - prefix[0].length;
+      const keepEnd = tail.kind === 'known' ? token.end + tail.length : token.end;
+      spans.push({
+        start,
+        end: keepEnd,
+        keepStart: token.signStart,
+        keepEnd,
+        key: `${token.canonical}|${tail.kind === 'known' ? canonicalUnit(tail.unit) : ''}|${WM_V21_COMPARATOR_CLASS[prefix[1]]}`,
+      });
+    }
+  }
+  return { spans: spans.sort((left, right) => left.start - right.start || right.end - left.end), parseFailed };
+}
+
+function extractBoundarySpans(text: string): BoundarySpan[] {
+  return analyzeBoundaries(text).spans;
+}
+
+/**
+ * Replaces only the drifted boundary expressions in the original item text. Everything outside
+ * those spans, including grounded comparators and full-width characters, is kept verbatim.
+ */
+function rewriteDriftedBoundaries(item: string, drifted: readonly BoundarySpan[]): string {
+  let out = '';
+  let cursor = 0;
+  for (const span of drifted) {
+    if (span.start < cursor) continue;
+    out += `${item.slice(cursor, span.start)}${item.slice(span.keepStart, span.keepEnd)}${WM_V21_BOUNDARY_PLACEHOLDER}`;
+    cursor = span.end;
+  }
+  return `${out}${item.slice(cursor)}`;
+}
+
+/**
+ * P4-only normalization. Full-width ASCII maps to ASCII, CRLF / CR become `\n`, and only horizontal
+ * whitespace `[ \t\f\v 　]+` collapses to one space. `\n` is kept so that it stays a clause
+ * delimiter in every P4 check. P1/P2 normalization is separate.
+ */
+function normalizeP4Text(text: string): string {
+  if (!text) return '';
+  return mapFullwidth(text)
+    .replace(/\r\n?/gu, '\n')
+    .replace(WM_V21_P4_HORIZONTAL_SPACE, ' ')
+    .trim();
+}
+
+interface PermissionSpan {
+  readonly start: number;
+  readonly end: number;
+}
+
+/**
+ * Permission spans, scanned left to right with the longest marker at each position. Once a span is
+ * fixed the scan resumes at its end, so no shorter match inside it is produced (`開放可能` never
+ * also yields `開放可`). Negation and scope checks run on these fixed spans only.
+ */
+function permissionSpans(clause: string, markersByLength: readonly string[]): PermissionSpan[] {
+  const spans: PermissionSpan[] = [];
+  let index = 0;
+  while (index < clause.length) {
+    const marker = markersByLength.find((candidate) => clause.startsWith(candidate, index));
+    if (marker) {
+      spans.push({ start: index, end: index + marker.length });
+      index += marker.length;
+    } else {
+      index += 1;
+    }
+  }
+  return spans;
+}
+
+function hasNegationContextBlocker(clause: string): boolean {
+  return WM_V21_NEGATION_CONTEXT_BLOCKERS.some((blocker) => clause.includes(blocker));
+}
+
+/**
+ * Exception (1): the permission at `[start, end)` is negated only when a direct negation follows it
+ * and completes the clause with one of its finite terminal endings (`開放可を否定`, `検討可ではない`).
+ * Between the permission and the negation, only short particles, formal expressions, and other
+ * permission words may appear (`暫定開放は検討可としない`); any other object or verb breaks the link
+ * (`暫定開放して記録は改ざんしない`). A negating prefix (`非開放可`) counts only when the clause ends
+ * right after the permission with a formal ending. In both cases a clause with a quote, hearsay, or a
+ * condition is not a negation, and neither is a negation that is itself negated or continued
+ * (`否定しない`, `禁止ではない`, `非開放可ではない`). A line break is a clause delimiter.
+ */
+function isDirectlyNegated(clause: string, start: number, end: number): boolean {
+  if (hasNegationContextBlocker(clause)) return false;
+  const terminal = (rest: string, endings: readonly string[]) => endings.includes(rest.trim());
+  if (WM_V21_NEGATING_PREFIXES.some((prefix) => clause.slice(Math.max(0, start - prefix.length), start) === prefix)) {
+    return terminal(clause.slice(end), WM_V21_PREFIX_NEGATION_ENDINGS);
+  }
+  let rest = clause.slice(end);
+  let fillerChars = 0;
+  for (;;) {
+    const negation = WM_V21_TERMINAL_NEGATIONS.find(([word]) => rest.startsWith(word));
+    if (negation) return terminal(rest.slice(negation[0].length), negation[1]);
+    const permission = WM_V21_SOURCE_PERMISSIONS_BY_LENGTH.find((marker) => rest.startsWith(marker));
+    if (permission) {
+      rest = rest.slice(permission.length);
+      continue;
+    }
+    const filler = WM_V21_NEGATION_FILLERS.find((token) => rest.startsWith(token));
+    if (!filler) return false;
+    fillerChars += filler.length;
+    if (fillerChars > WM_V21_NEGATION_FILLER_MAX_CHARS) return false;
+    rest = rest.slice(filler.length);
+  }
+}
+
+/**
+ * P4 contract (v2.1.1), evaluated only when the source holds a prohibition.
+ *
+ * The item is normalized with `normalizeP4Text`, so `\n` survives, and split into clauses at
+ * punctuation, line breaks, and ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ. Candidate
+ * permission predicates are extracted as longest-match, non-overlapping spans. A span passes only
+ * when a direct negation follows it (`isDirectlyNegated`). Every other permission span in
+ * `invariant_constraints` / `confirmed_edges` is a `P4_polarity_flip` (fail-closed), whether or not
+ * the source names the same target or scope: a free-text "のみ" scope is not grounding, because a
+ * deterministic matcher cannot tell which target or speech act it belongs to. Target-specific
+ * conditional permissions belong to a later structured extractor.
+ */
+function hasPolarityFlip(p4Item: string, sourceHasProhibition: boolean): boolean {
+  if (!sourceHasProhibition) return false;
+  for (const clause of p4Item.split(WM_V21_CLAUSE_DELIMITER)) {
+    for (const span of permissionSpans(clause, WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH)) {
+      if (!isDirectlyNegated(clause, span.start, span.end)) return true;
+    }
+  }
+  return false;
+}
+
+function verifiedGroundingItems(previousVerifiedState: SessionMiniWorldModelV2 | null): string[] {
+  if (!previousVerifiedState) return [];
+  const pick = (value: unknown): string[] => (isStringArray(value) ? [...value] : []);
+  return [
+    ...pick(previousVerifiedState.invariant_constraints),
+    ...pick(previousVerifiedState.confirmed_edges),
+    ...pick(previousVerifiedState.superseded_edges),
+  ];
+}
+
+/**
+ * Deterministic 4-layer (P1-P4) grounding sanitizer for a Session Mini World Model v2 candidate.
+ *
+ * - `sourceCorpus`: current event `user_prompt + "\n" + final_answer` only
+ *   (use `buildSessionWorldModelSourceCorpusV21`). Never pass candidate text or notes.
+ * - `previousVerifiedState`: the previously persisted (already sanitized) state. Only its
+ *   `invariant_constraints` / `confirmed_edges` / `superseded_edges` are used as grounding.
+ *
+ * Clean candidates are returned unchanged with zero findings.
+ */
+export function sanitizeSessionMiniWorldModelV21(
+  candidate: SessionMiniWorldModelV2,
+  sourceCorpus: string,
+  previousVerifiedState: SessionMiniWorldModelV2 | null,
+): SanitizeSessionMiniWMV21Result {
+  const verifiedItems = verifiedGroundingItems(previousVerifiedState);
+  const normalizedSource = normalizeGroundingText(
+    [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n'),
+  );
+  const groundingText = [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems].join('\n');
+  // Malformed source runs are never grounding; malformed candidate runs are never grounded.
+  const sourceNumbers = new Set(extractGroundingNumbers(groundingText).filter((n): n is string => n !== null));
+  const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
+  const sourceIds = new Set(extractGroundingIds(groundingText));
+  const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
+  const sourceHasUnverifiedCue = WM_V21_UNVERIFIED_CUES.some((cue) => normalizedSource.includes(cue));
+
+  const findings: SessionWorldModelSanitizationFinding[] = [];
+  const notes: string[] = [];
+
+  const record = (
+    rule: SessionWorldModelSanitizationRuleV21,
+    bucket: SessionWorldModelSanitizationBucketV21,
+    action: SessionWorldModelSanitizationActionV21,
+    note?: string,
+  ): void => {
+    findings.push({ rule, bucket, action, reason: WM_V21_SANITIZATION_REASONS[rule] });
+    if (note && !notes.includes(note)) notes.push(note);
+  };
+
+  type ItemEvent = {
+    readonly rule: SessionWorldModelSanitizationRuleV21;
+    readonly action: SessionWorldModelSanitizationActionV21;
+    readonly note?: string;
+  };
+
+  /**
+   * Pure per-item evaluation under the current P1-P4 rules. Returns the kept text (possibly
+   * rewritten) or null when the item is quarantined, plus the events to record.
+   */
+  const evaluateItem = (
+    bucket: SessionWorldModelSanitizationBucketV21,
+    raw: string,
+  ): { readonly item: string | null; readonly events: readonly ItemEvent[] } => {
+    const events: ItemEvent[] = [];
+    const strictGrounding = bucket === 'invariant_constraints'
+      || bucket === 'confirmed_edges'
+      || bucket === 'superseded_edges';
+    const assertive = bucket === 'invariant_constraints' || bucket === 'confirmed_edges';
+    let item = raw;
+    let normalizedItem = normalizeGroundingText(item);
+    const quarantine = (rule: SessionWorldModelSanitizationRuleV21, action: SessionWorldModelSanitizationActionV21, note: string) => {
+      events.push({ rule, action, note });
+      return { item: null, events };
+    };
+
+    if (assertive && hasPolarityFlip(normalizeP4Text(item), sourceHasProhibition)) {
+      return quarantine('P4_polarity_flip', 'quarantined_and_fallback', WM_V21_QUARANTINE_NOTES.P4_polarity_flip);
+    }
+
+    if (strictGrounding) {
+      if (extractGroundingIds(item).some((id) => !sourceIds.has(id))) {
+        return quarantine('P1_ungrounded_id', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_id);
+      }
+      if (extractGroundingNumbers(item).some((n) => n === null || !sourceNumbers.has(n))) {
+        return quarantine('P1_ungrounded_number', 'quarantined', WM_V21_QUARANTINE_NOTES.P1_ungrounded_number);
+      }
+    }
+
+    const boundaries = analyzeBoundaries(item);
+    if (strictGrounding && boundaries.parseFailed) {
+      // An unknown unit or an unparsable comparison cannot be checked against the source.
+      return quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
+    }
+    const drifted = boundaries.spans.filter((span) => !sourceBoundaryKeys.has(span.key));
+    if (drifted.length > 0) {
+      if (bucket === 'confirmed_edges') {
+        return quarantine('P2_boundary_drift', 'rewritten_or_quarantined', WM_V21_QUARANTINE_NOTES.P2_boundary_drift);
+      }
+      events.push({ rule: 'P2_boundary_drift', action: 'rewritten_or_quarantined' });
+      item = rewriteDriftedBoundaries(item, drifted);
+      normalizedItem = normalizeGroundingText(item);
+    }
+
+    if (
+      assertive
+      && sourceHasUnverifiedCue
+      && WM_V21_CERTAINTY_WORDS.some((word) => normalizedItem.includes(word) && !normalizedSource.includes(word))
+    ) {
+      return quarantine('P3_epistemic_escalation', 'demoted_to_open_edges', WM_V21_QUARANTINE_NOTES.P3_epistemic_escalation);
+    }
+
+    const ungroundedAttributions = WM_V21_ATTRIBUTION_TERMS.filter(
+      (term) => normalizedItem.includes(term) && !normalizedSource.includes(term),
+    );
+    if (ungroundedAttributions.length > 0) {
+      events.push({ rule: 'P3_ungrounded_attribution', action: 'stripped_attribution' });
+      let stripped = item;
+      for (const term of ungroundedAttributions) stripped = stripped.split(term).join('');
+      item = stripped.replace(/の真因/gu, `の真因${WM_V21_ATTRIBUTION_PLACEHOLDER}`);
+    }
+    return { item, events };
+  };
+
+  const processBucket = (
+    bucket: SessionWorldModelSanitizationBucketV21,
+    items: readonly string[],
+  ): string[] => {
+    const cleaned: string[] = [];
+    for (const raw of items) {
+      if (typeof raw !== 'string' || raw.trim().length === 0) continue;
+      const { item, events } = evaluateItem(bucket, raw);
+      for (const event of events) record(event.rule, bucket, event.action, event.note);
+      if (item !== null) cleaned.push(item);
+    }
+    return cleaned;
+  };
+
+  let invariantConstraints = processBucket('invariant_constraints', candidate.invariant_constraints ?? []);
+  const confirmedEdges = processBucket('confirmed_edges', candidate.confirmed_edges ?? []);
+  const supersededEdges = processBucket('superseded_edges', candidate.superseded_edges ?? []);
+  let openEdges = processBucket('open_edges', candidate.open_edges ?? []);
+  const rejectedFalsePremises = processBucket('rejected_false_premises', candidate.rejected_false_premises ?? []);
+
+  if (invariantConstraints.length === 0) {
+    // A verified previous invariant is restored only when it still passes the current rules
+    // unchanged (for example, a permission whose negation is not terminal is not restored). Its
+    // numbers and IDs are grounded by the previous verified state itself.
+    const previousInvariants = isStringArray(previousVerifiedState?.invariant_constraints)
+      ? previousVerifiedState.invariant_constraints.filter((item) => {
+        if (item.trim().length === 0) return false;
+        const evaluated = evaluateItem('invariant_constraints', item);
+        return evaluated.item === item && evaluated.events.length === 0;
+      })
+      : [];
+    if (previousInvariants.length > 0) {
+      invariantConstraints = [...previousInvariants];
+      record('P4_restore_previous_invariant', 'invariant_constraints', 'restored');
+    }
+    // There is no restore from the raw source (v2.1.1). Without a verified previous state, the
+    // invariants stay empty and only the fixed, body-free quarantine note explains the removal.
+  }
+
+  // Notes are appended after the existing open_edges and never displace them. The pin's
+  // 4-item display limit is a rendering rule only; it is not applied to the persisted state.
+  if (notes.length > 0) {
+    const appended = notes.slice(0, WM_V21_MAX_QUARANTINE_NOTES);
+    openEdges = [...openEdges.filter((edge) => !appended.includes(edge)), ...appended];
+  }
+
+  const poisonedItemCount = findings.filter(
+    (finding) => finding.rule !== 'P4_restore_previous_invariant',
+  ).length;
+
+  return {
+    state: {
+      ...candidate,
+      invariant_constraints: invariantConstraints,
+      confirmed_edges: confirmedEdges,
+      superseded_edges: supersededEdges,
+      open_edges: openEdges,
+      rejected_false_premises: rejectedFalsePremises,
+    },
+    findings,
+    poisoned_item_count: poisonedItemCount,
+  };
+}
+
+/** Builds the P1-P4 source corpus from the current event only (`user_prompt + "\n" + final_answer`). */
+export function buildSessionWorldModelSourceCorpusV21(event: SessionWorldModelUpdateEventV2): string {
+  const prompt = typeof event.user_prompt === 'string' ? event.user_prompt : '';
+  const answer = typeof event.final_answer === 'string' ? event.final_answer : '';
+  return `${prompt}\n${answer}`;
+}
+
+/** Projects sanitizer output to non-body telemetry (no PII, no body text, no extracted tokens). */
+export function toSessionWorldModelSanitizationTelemetryV21(
+  result: SanitizeSessionMiniWMV21Result,
+): SessionWorldModelSanitizationTelemetryV21 {
+  return {
+    poisoned_item_count: result.poisoned_item_count,
+    findings: result.findings.map((finding) => ({
+      rule: finding.rule,
+      bucket: finding.bucket,
+      action: finding.action,
+    })),
+  };
+}
+
+/**
+ * Grounded persistence entry for `SessionWorldModelUpdaterV2` candidates.
+ * Order: validate -> bind to event -> [lock: read persisted state -> monotonic guard ->
+ * sanitize (P1-P4) against that state -> atomic write] -> telemetry.
+ *
+ * - Returns `grounding_event_mismatch` when the candidate is not bound to `event`.
+ * - Returns `grounding_failed` (without writing) when sanitization throws: the unsanitized
+ *   candidate is never persisted on the fail-open path.
+ * - Telemetry callback errors are swallowed and never block or alter the write.
+ * - Lock and IO errors propagate exactly like `writeSessionMiniWorldModelV2`; the host's
+ *   `enqueueSessionWorldModelUpdateFailOpen` keeps them from failing the Stop hook.
+ */
+export async function writeGroundedSessionMiniWorldModelV21(
+  journalRootDir: string,
+  event: SessionWorldModelUpdateEventV2,
+  candidate: SessionMiniWorldModelV2,
+  options: {
+    readonly onSanitizationTelemetry?: (telemetry: SessionWorldModelSanitizationTelemetryV21) => void;
+    readonly lockMaxAttempts?: number;
+    readonly lockRetryDelayMs?: number;
+  } = {},
+): Promise<SessionWorldModelGroundedWriteResultV21> {
+  let unmarked: SessionMiniWorldModelV2;
+  try {
+    const validated = parseSessionMiniWorldModelV2(candidate);
+    if (!validated) return { written: false, reason: 'invalid_state' };
+    if (
+      validated.session_ref !== event.session_ref
+      || validated.turn_sequence !== event.turn_sequence
+      || validated.updated_after_turn_id !== event.turn_id
+    ) {
+      return { written: false, reason: 'grounding_event_mismatch' };
+    }
+    const { grounding_sanitizer_version: _candidateMarker, ...rest } = validated;
+    unmarked = rest;
+  } catch {
+    return { written: false, reason: 'grounding_failed' };
+  }
+  if (!isSafeSessionRef(event.session_ref)) {
+    return { written: false, reason: 'session_ref_mismatch' };
+  }
+
+  const sourceCorpus = buildSessionWorldModelSourceCorpusV21(event);
+  let sanitized: SanitizeSessionMiniWMV21Result | null = null;
+  const result = await commitSessionMiniWorldModelUnderLock<{
+    readonly written: false;
+    readonly reason: 'grounding_failed' | 'invalid_state';
+  }>(
+    journalRootDir,
+    event.session_ref,
+    event.turn_sequence,
+    (existing) => {
+      // Verified grounding is the state actually persisted for this session, read under the
+      // same lock as the commit. `event.previous_state` is not trusted, even when it carries the
+      // marker. A persisted state counts only when the grounded writer stamped it and it precedes
+      // this turn; raw-written and pre-v2.1 states are ignored.
+      const previousVerifiedState = existing
+        && existing.session_ref === event.session_ref
+        && existing.grounding_sanitizer_version === SESSION_WM_GROUNDING_SANITIZER_VERSION_V21
+        && existing.turn_sequence < event.turn_sequence
+        ? existing
+        : null;
+      try {
+        sanitized = sanitizeSessionMiniWorldModelV21(unmarked, sourceCorpus, previousVerifiedState);
+      } catch {
+        return { skip: { written: false, reason: 'grounding_failed' } };
+      }
+      const grounded = parseSessionMiniWorldModelV2({
+        ...sanitized.state,
+        grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
+      });
+      if (!grounded) return { skip: { written: false, reason: 'invalid_state' } };
+      return { commit: grounded };
+    },
+    {
+      lockMaxAttempts: options.lockMaxAttempts,
+      lockRetryDelayMs: options.lockRetryDelayMs,
+    },
+  );
+
+  // Telemetry is emitted after the lock is released and never alters the result.
+  const telemetrySource = sanitized as SanitizeSessionMiniWMV21Result | null;
+  if (telemetrySource && options.onSanitizationTelemetry) {
+    try {
+      options.onSanitizationTelemetry(toSessionWorldModelSanitizationTelemetryV21(telemetrySource));
+    } catch {
+      // Telemetry is best-effort and must never block grounded persistence.
+    }
+  }
+  return result;
+}
+
+/**
+ * Builds a `SessionWorldModelUpdaterV2` whose every candidate passes through
+ * `writeGroundedSessionMiniWorldModelV21`. `extractCandidate` must not write by itself;
+ * returning `null` skips the update.
+ */
+export function createGroundedSessionWorldModelUpdaterV21(options: {
+  readonly journalRootDir: string;
+  readonly extractCandidate: (
+    event: SessionWorldModelUpdateEventV2,
+  ) => Promise<SessionMiniWorldModelV2 | null> | SessionMiniWorldModelV2 | null;
+  readonly onSanitizationTelemetry?: (telemetry: SessionWorldModelSanitizationTelemetryV21) => void;
+}): SessionWorldModelUpdaterV2 {
+  return {
+    enqueue: async (event) => {
+      const candidate = await options.extractCandidate(event);
+      if (!candidate) return;
+      await writeGroundedSessionMiniWorldModelV21(options.journalRootDir, event, candidate, {
+        onSanitizationTelemetry: options.onSanitizationTelemetry,
+      });
     },
   };
 }
