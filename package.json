@@ -843,6 +843,38 @@
       "types": "./dist/learning-service.d.ts",
       "import": "./dist/learning-service.js"
     },
+    "./pg-knowledge-event-repository": {
+      "types": "./dist/pg-knowledge-event-repository.d.ts",
+      "import": "./dist/pg-knowledge-event-repository.js"
+    },
+    "./info-ssot-knowledge-graph-repository": {
+      "types": "./dist/info-ssot-knowledge-graph-repository.d.ts",
+      "import": "./dist/info-ssot-knowledge-graph-repository.js"
+    },
+    "./knowledge-feedback-service": {
+      "types": "./dist/knowledge-feedback-service.d.ts",
+      "import": "./dist/knowledge-feedback-service.js"
+    },
+    "./knowledge-event-ingestion-service": {
+      "types": "./dist/knowledge-event-ingestion-service.d.ts",
+      "import": "./dist/knowledge-event-ingestion-service.js"
+    },
+    "./repository-knowledge-cycle-query-service": {
+      "types": "./dist/repository-knowledge-cycle-query-service.d.ts",
+      "import": "./dist/repository-knowledge-cycle-query-service.js"
+    },
+    "./promotion-gate-service": {
+      "types": "./dist/promotion-gate-service.d.ts",
+      "import": "./dist/promotion-gate-service.js"
+    },
+    "./learning-promotion-service": {
+      "types": "./dist/learning-promotion-service.d.ts",
+      "import": "./dist/learning-promotion-service.js"
+    },
+    "./knowledge-resolution-tools": {
+      "types": "./dist/knowledge-resolution-tools.d.ts",
+      "import": "./dist/knowledge-resolution-tools.js"
+    },
     "./knowledge-event-service": {
       "types": "./dist/knowledge-event-service.d.ts",
       "import": "./dist/knowledge-event-service.js"
