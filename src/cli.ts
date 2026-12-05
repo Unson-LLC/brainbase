@@ -70,8 +70,11 @@ import {
   type SupportedReasoningGateHostConfig,
   type SupportedReasoningGateMode
 } from './judgment-host.js';
+import {
+  resolveAutonomyConfig,
+  resolveJudgmentJournalRoot
+} from './judgment-runtime-config.js';
 import { applyCanonicalWrites, buildCanonicalEdge } from './canonical-edge-builder.js';
-import { defaultJudgmentJournalRoot } from './judgment-value-proof-review.js';
 import { createWorldExtension, readWorldVocabulary } from './world-extension.js';
 import {
   buildRevalidationQueue,
@@ -261,11 +264,16 @@ function judgmentAutonomyOptions(parsed: ParsedArgs): {
   autonomyCanaryProjects?: string[];
 } {
   const rawMode = first(parsed, 'autonomy-mode');
-  if (rawMode !== undefined && !['off', 'canary', 'on'].includes(rawMode)) {
-    throw new Error('judgment_autonomy_mode_invalid');
-  }
   const project = first(parsed, 'autonomy-project')?.trim();
-  if (rawMode === 'canary' && !project) throw new Error('judgment_autonomy_canary_project_missing');
+  if (rawMode !== undefined) {
+    resolveAutonomyConfig(
+      {
+        autonomyMode: rawMode as JudgmentAutonomyMode,
+        ...(project ? { autonomyCanaryProjects: [project] } : {})
+      },
+      {}
+    );
+  }
   return {
     ...(rawMode ? { autonomyMode: rawMode as JudgmentAutonomyMode } : {}),
     ...(project ? { autonomyCanaryProjects: [project] } : {})
@@ -2225,9 +2233,14 @@ function graphDiagnosisExitCode(status: GraphDiagnosis['status']): number {
 
 async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise<number> {
   const dataDir = resolveDataDir(first(parsed, 'dir'));
-  const journalRoot = first(parsed, 'journal')
-    ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR
-    ?? defaultJudgmentJournalRoot(dataDir);
+  const explicitJournal = first(parsed, 'journal');
+  const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
+  // Preserve legacy web:serve/review:serve contract verbatim when --journal or
+  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set (keeps relative paths in
+  // `/api/local/status` and startup output, and fails closed on blank values).
+  const journalRoot = configuredJournal !== undefined
+    ? configuredJournal
+    : resolveJudgmentJournalRoot(process.env, { dataDir });
   const port = Number(first(parsed, 'port') ?? String(LOCAL_WEB_DEFAULT_PORT));
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`${command} requires --port to be an integer between 0 and 65535`);
