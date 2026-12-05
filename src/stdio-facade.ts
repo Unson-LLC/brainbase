@@ -808,14 +808,21 @@ async function requireBackend(
   }
 }
 
-export async function runFacade(): Promise<void> {
-  const backend = new BackendSession(process.env.BRAINBASE_MCP_BACKEND_LAUNCHER
-    ? { backendArgs: process.argv.slice(2) }
-    : {});
+export interface RunFacadeOptions extends FacadeOptions {
+  backend?: BackendSessionOptions;
+}
+
+export async function runFacade({ backend: backendOptions, ...options }: RunFacadeOptions = {}): Promise<void> {
+  const hasHostLauncher = Boolean(backendOptions?.backendLauncher || process.env.BRAINBASE_MCP_BACKEND_LAUNCHER);
+  const backend = new BackendSession({
+    ...(hasHostLauncher ? { backendArgs: process.argv.slice(2) } : {}),
+    ...backendOptions,
+  });
   const server = createFacadeServer(backend, {
     requestTimeoutMs: backend.requestTimeoutMs,
-    validateCall: process.env.BRAINBASE_MCP_BACKEND_LAUNCHER ? rejectLegacySearchSurface : undefined,
+    validateCall: hasHostLauncher ? rejectLegacySearchSurface : undefined,
     backendWaitMs: envInteger('BRAINBASE_MCP_INITIAL_WAIT_MS', 5_000, 0, 10_000),
+    ...options,
   });
   const transport = new StdioServerTransport();
   let shutdownPromise: Promise<void> | undefined;

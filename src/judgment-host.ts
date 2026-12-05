@@ -1079,6 +1079,8 @@ function receiptPlanDigest(receipt: Record<string, unknown>): string {
   return sha256(canonicalJson(planValue));
 }
 
+export { verifyReceipt as verifyLocalJudgmentReceipt };
+
 function verifyReceipt(
   receipt: JudgmentReceipt,
   request: JudgmentRequest,
