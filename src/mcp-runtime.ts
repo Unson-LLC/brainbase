@@ -91,11 +91,18 @@ export interface LocalMcpRuntimeTool {
   handler: LocalMcpToolHandler;
 }
 
+export type LocalMcpToolVisibility = (
+  name: string,
+  extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+) => boolean | Promise<boolean>;
+
 export interface LocalMcpRuntimeOptions {
   name: string;
   version: string;
   instructions?: string;
   tools: readonly LocalMcpRuntimeTool[];
+  /** Apply the host's verified request grant to both discovery and dispatch. */
+  isToolVisible?: LocalMcpToolVisibility;
   /** The host may observe the exact SDK tools/list surface for its audit trail. */
   onListTools?: (tools: readonly Tool[]) => void | Promise<void>;
   /** The host may preserve behavior for calls outside the advertised surface. */
@@ -156,6 +163,7 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
   version: string;
   instructions?: string;
   tools: LocalMcpRuntimeTool[];
+  isToolVisible?: LocalMcpToolVisibility;
   onListTools?: (tools: readonly Tool[]) => void | Promise<void>;
   onUnknownTool?: LocalMcpUnknownToolHandler;
   transport?: Transport;
@@ -188,6 +196,7 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
     version,
     ...(options.instructions === undefined ? {} : { instructions: text(options.instructions, 'instructions') }),
     tools,
+    isToolVisible: options.isToolVisible,
     ...(options.onListTools === undefined ? {} : { onListTools: options.onListTools }),
     ...(options.onUnknownTool === undefined ? {} : { onUnknownTool: options.onUnknownTool }),
     transport: options.transport,
@@ -204,6 +213,7 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
  */
 export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
   const normalized = normalizeRuntimeOptions(options);
+  const { isToolVisible } = normalized;
   const toolsByName = new Map(normalized.tools.map((tool) => [tool.definition.name, tool]));
   const server = new Server(
     { name: normalized.name, version: normalized.version },
@@ -213,8 +223,13 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
     }
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async (): Promise<ListToolsResult> => {
-    const tools = normalized.tools.map((tool) => structuredClone(tool.definition));
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, extra): Promise<ListToolsResult> => {
+    const visible = isToolVisible
+      ? await Promise.all(normalized.tools.map((tool) => isToolVisible(tool.definition.name, extra)))
+      : undefined;
+    const tools = normalized.tools
+      .filter((_tool, index) => visible?.[index] ?? true)
+      .map((tool) => structuredClone(tool.definition));
     await normalized.onListTools?.(tools);
     return { tools };
   });
@@ -233,6 +248,9 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
     }
 
     try {
+      if (isToolVisible && !(await isToolVisible(request.params.name, extra))) {
+        return textResult(`Unknown tool: ${request.params.name}`, true);
+      }
       return await registered.handler(structuredClone(arguments_), extra);
     } catch {
       return textResult(`Tool execution failed: ${request.params.name}`, true);

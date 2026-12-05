@@ -118,3 +118,17 @@ export function isPersonalKgCandidateInScope(
     return false;
   }
 }
+
+/** Bind the host's canonical person resolver once for all candidate checks. */
+export function createPersonalKgIdentityResolver(canonicalizePersonId: PersonalKgPersonIdResolver) {
+  return {
+    requireIdentity: (input: unknown) => requirePersonalKgIdentity(input, canonicalizePersonId),
+    assertCandidateScope: <T>(
+      candidate: T,
+      identity: unknown,
+      options?: { requireActorMatch?: boolean },
+    ): T => assertPersonalKgCandidateScope(candidate, identity, canonicalizePersonId, options),
+    isCandidateInScope: (candidate: unknown, identity: unknown) =>
+      isPersonalKgCandidateInScope(candidate, identity, canonicalizePersonId),
+  };
+}

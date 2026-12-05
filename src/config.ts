@@ -7,12 +7,21 @@ export type PersonalKgStorageMode = 'local' | 'managed_cloud';
 
 const LOCAL_PERSONAL_KG_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-export function resolveBrainbaseApiUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
+export interface BrainbaseConfigOptions {
+  /** Applied only when none of the API URL environment variables is set. */
+  defaultApiUrl?: string;
+}
+
+export function resolveBrainbaseApiUrl(
+  env: NodeJS.ProcessEnv = process.env,
+  options: BrainbaseConfigOptions = {},
+): string | undefined {
   return (
     env.BRAINBASE_RESOLVED_API_URL
     || env.BRAINBASE_GRAPH_API_URL
     || env.BRAINBASE_API_URL
     || env.BRAINBASE_API_BASE_URL
+    || options.defaultApiUrl
   )?.trim().replace(/\/+$/, '') || undefined;
 }
 
@@ -110,9 +119,12 @@ export interface BrainbaseConfig {
 /**
  * Load configuration from environment variables
  */
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): BrainbaseConfig {
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  options: BrainbaseConfigOptions = {},
+): BrainbaseConfig {
   const requestedSourceMode = (env.BRAINBASE_ENTITY_SOURCE || 'graphapi').trim().toLowerCase();
-  const graphApiUrl = resolveBrainbaseApiUrl(env);
+  const graphApiUrl = resolveBrainbaseApiUrl(env, options);
   const projectCodesStr = env.BRAINBASE_PROJECT_CODES;
   const personalKgStorageMode = resolvePersonalKgStorageMode(env);
   const personalKgApiUrl = personalKgStorageMode

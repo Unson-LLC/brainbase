@@ -483,6 +483,10 @@
       "types": "./dist/personal-knowledge-client.d.ts",
       "import": "./dist/personal-knowledge-client.js"
     },
+    "./personal-kg-search": {
+      "types": "./dist/personal-kg-search.d.ts",
+      "import": "./dist/personal-kg-search.js"
+    },
     "./personal-kg-identity": {
       "types": "./dist/personal-kg-identity.d.ts",
       "import": "./dist/personal-kg-identity.js"
