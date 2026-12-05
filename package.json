@@ -127,6 +127,18 @@
       "types": "./dist/judgment-audit-tools.d.ts",
       "import": "./dist/judgment-audit-tools.js"
     },
+    "./judgment-host-oss-adapter": {
+      "types": "./dist/judgment-host-oss-adapter.d.ts",
+      "import": "./dist/judgment-host-oss-adapter.js"
+    },
+    "./judgment-event-outbox-oss-adapter": {
+      "types": "./dist/judgment-event-outbox-oss-adapter.d.ts",
+      "import": "./dist/judgment-event-outbox-oss-adapter.js"
+    },
+    "./judgment-resolution-service": {
+      "types": "./dist/judgment-resolution-service.d.ts",
+      "import": "./dist/judgment-resolution-service.js"
+    },
     "./judgment-host": {
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
