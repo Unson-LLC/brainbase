@@ -156,6 +156,55 @@ test('exact read leaves missing and replaced identities available for the existi
   assert.equal(replaced.fetch.mock.calls.length, 1);
 });
 
+for (const count of [499, 500]) {
+  test(`canonical person remains readable with ${count} visible companies`, async () => {
+    const previousId = 'per_previous';
+    const previous = {
+      ...person, id: previousId, lifecycle_status: 'merged',
+      payload: { ...person.payload, canonical_entity_id: person.id },
+    };
+    const deps = fixture([]);
+    deps.fetch.mockImplementation(async input => {
+      const { pathname, searchParams } = new URL(String(input));
+      if (searchParams.has('ids')) {
+        return Response.json({ records: [searchParams.get('ids') === previousId ? previous : person] });
+      }
+      if (pathname.endsWith('/edges')) {
+        const targets = searchParams.get('to_ids')?.split(',');
+        return Response.json({ records: targets?.includes(org.id) ? [membership] : [] });
+      }
+      const otherOrgs = Array.from({ length: count - 1 }, (_, index) => ({ ...org, id: `org_${index}` }));
+      return Response.json({ records: [org, ...otherOrgs] });
+    });
+    const old = await retrieveGraphEntityWithMembership({ ...personArgs, id: previousId }, deps);
+    assert.equal(old.status, 'ok');
+    const oldEntity = (old.data as { entity: GraphEntity }).entity;
+    const result = await retrieveGraphEntityWithMembership({ ...personArgs, id: oldEntity.payload.canonical_entity_id }, deps);
+    assert.equal(result.status, 'ok');
+    const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
+    assert.equal(entity.id, person.id);
+    const profile = new GraphAPISource(deps.apiUrl, deps.tokenManager).convertEntity({ ...entity, entity_id: entity.id });
+    assert.deepEqual(entity.membership, count === 500
+      ? { status: 'unavailable', org_ids: [], org_names: [] }
+      : { status: 'resolved', org_ids: [org.id], org_names: ['Canonical Org'] });
+    assert.deepEqual(formatGraphProfileLines({ ...profile }), [
+      '- **Role**: Maintainer',
+      count === 500 ? '- **Organization**: Recorded Org' : '- **Organization**: Canonical Org',
+      '- **Title**: Staff Engineer',
+    ]);
+    const urls = deps.fetch.mock.calls.map(([url]) => new URL(String(url)));
+    assert.deepEqual(urls.slice(0, 3).map(url => url.searchParams.get('ids')), [previousId, person.id, null]);
+    assert.equal(urls.filter(url => url.pathname.endsWith('/edges')).length, count === 500 ? 0 : 10);
+    const headers = deps.fetch.mock.calls.map(([, init]) => new Headers(init?.headers));
+    assert.ok(headers[0].get('Authorization'));
+    for (const header of headers) {
+      assert.equal(header.get('Authorization'), headers[0].get('Authorization'));
+      assert.equal(header.get('x-brainbase-projects'), 'p');
+    }
+    assert.ok(urls.every(url => url.searchParams.get('project') === 'p'));
+  });
+}
+
 test('shared profile lines keep non-person display and omit an empty person title', () => {
   const fields = { title: 'Other title', role: 'Role', org: 'Org' };
   const expected = ['- **Role**: Role', '- **Organization**: Org'];

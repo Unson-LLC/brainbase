@@ -316,14 +316,13 @@ async function retrieveExactGraphEntity(args: Record<string, unknown>, deps: Gra
       const orgs = isActiveLifecycle(person)
         ? (await rows(deps, auth, 'entities', { ...project, type: 'org', limit: '500' }, deadline)).map(node)
         : [];
-      if (orgs.length >= 500) {
-        throw new RetrievalError('graph_retrieval_response_incomplete', 'Graph org list reached the 500-row limit', 503);
-      }
       const visibleOrgs = orgs.filter(org => org.entity_type === 'org' && isActiveLifecycle(org)
         && (!org.project_code || scope.includes(org.project_code))
         && (!args.project || org.project_code === args.project))
         .map(org => ({ ...org, entity_id: org.id }));
-      const edges = visibleOrgs.length === 0 ? [] : await GraphAPISource.fetchMembershipEdges(
+      // A full org page cannot prove complete affiliation. Keep the exact person
+      // read and let the existing projection fall back to the recorded org.
+      const edges = orgs.length >= 500 ? null : visibleOrgs.length === 0 ? [] : await GraphAPISource.fetchMembershipEdges(
         [person.entity_id],
         visibleOrgs.map(org => org.entity_id),
         params => {
