@@ -625,7 +625,15 @@ export class GraphAPISource implements EntitySource {
       .filter(entity => entity.entity_type === 'person' && isActiveLifecycle(entity))
       .map(entity => entity.entity_id);
     if (personIds.length === 0) return merged;
-    const edges = await this.fetchMembershipEdges(personIds, token, signal);
+    // Only edges to orgs the caller can already read can change the projection,
+    // so ask for those alone. Edges to projects and other targets never count
+    // against the endpoint's page limit.
+    const orgIds = merged
+      .filter(entity => entity.entity_type === 'org' && isActiveLifecycle(entity))
+      .map(entity => entity.entity_id);
+    const edges = orgIds.length === 0
+      ? []
+      : await this.fetchMembershipEdges(personIds, orgIds, token, signal);
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
@@ -633,26 +641,39 @@ export class GraphAPISource implements EntitySource {
   }
 
   /**
-   * Read `member_of` edges from the people in this snapshot. The server applies
-   * the caller's project, clearance and role to edges and both endpoints, so
-   * nothing outside the caller's view is returned. 403/404 keep the legacy
-   * projection (`null`); any other failure fails the snapshot, as entity reads do.
-   * A batch that fills the endpoint's page is split until it no longer does, so
-   * a silently truncated page is never treated as complete.
+   * Read `member_of` edges from the people in this snapshot to the orgs in it.
+   * The server applies the caller's project, clearance and role to edges and
+   * both endpoints, so nothing outside the caller's view is returned. 403/404
+   * keep the legacy projection (`null`); any other failure fails the snapshot,
+   * as entity reads do. A batch that fills the endpoint's page is split (the
+   * larger side first) until it no longer does, so a silently truncated page is
+   * never treated as complete.
    */
   private async fetchMembershipEdges(
     personIds: string[],
+    orgIds: string[],
     token: string,
     signal: AbortSignal,
   ): Promise<GraphEdgeRecord[] | null> {
     const edges: GraphEdgeRecord[] = [];
-    const queue: string[][] = [];
-    for (let index = 0; index < personIds.length; index += MEMBERSHIP_BATCH_SIZE) {
-      queue.push(personIds.slice(index, index + MEMBERSHIP_BATCH_SIZE));
+    const chunk = (ids: string[]) => {
+      const chunks: string[][] = [];
+      for (let index = 0; index < ids.length; index += MEMBERSHIP_BATCH_SIZE) {
+        chunks.push(ids.slice(index, index + MEMBERSHIP_BATCH_SIZE));
+      }
+      return chunks;
+    };
+    const queue: Array<{ people: string[]; orgs: string[] }> = [];
+    for (const people of chunk(personIds)) {
+      for (const orgs of chunk(orgIds)) queue.push({ people, orgs });
     }
     while (queue.length > 0) {
       const batch = queue.shift()!;
-      const params = new URLSearchParams({ type: 'member_of', from_ids: batch.join(',') });
+      const params = new URLSearchParams({
+        type: 'member_of',
+        from_ids: batch.people.join(','),
+        to_ids: batch.orgs.join(','),
+      });
       const response = await this.fetchWithRetry(
         `${this.apiUrl}/api/info/graph/edges?${params.toString()}`,
         token,
@@ -668,18 +689,25 @@ export class GraphAPISource implements EntitySource {
       }
       const records = this.edgesFromResponse(await response.json() as unknown);
       if (records.length >= GRAPH_EDGE_PAGE_LIMIT) {
-        if (batch.length === 1) {
+        if (batch.people.length === 1 && batch.orgs.length === 1) {
           throw new GraphSourceUnavailableError(
-            `Graph API snapshot incomplete: member_of for one person reached the ${GRAPH_EDGE_PAGE_LIMIT}-row page limit`,
+            `Graph API snapshot incomplete: member_of for one person and one org reached the ${GRAPH_EDGE_PAGE_LIMIT}-row page limit`,
             { entityType: 'member_of' },
           );
         }
-        const half = Math.ceil(batch.length / 2);
-        queue.unshift(batch.slice(0, half), batch.slice(half));
+        const splitPeople = batch.people.length >= batch.orgs.length;
+        const side = splitPeople ? batch.people : batch.orgs;
+        const half = Math.ceil(side.length / 2);
+        const [first, second] = [side.slice(0, half), side.slice(half)];
+        queue.unshift(
+          splitPeople ? { people: first, orgs: batch.orgs } : { people: batch.people, orgs: first },
+          splitPeople ? { people: second, orgs: batch.orgs } : { people: batch.people, orgs: second },
+        );
         continue;
       }
-      const requested = new Set(batch);
-      edges.push(...records.filter(edge => requested.has(edge.from_id)));
+      const requestedPeople = new Set(batch.people);
+      const requestedOrgs = new Set(batch.orgs);
+      edges.push(...records.filter(edge => requestedPeople.has(edge.from_id) && requestedOrgs.has(edge.to_id)));
     }
     return edges;
   }
@@ -707,9 +735,16 @@ export class GraphAPISource implements EntitySource {
           { entityType: 'member_of' },
         );
       }
-      const payload = raw.payload && typeof raw.payload === 'object' && !Array.isArray(raw.payload)
-        ? raw.payload as Record<string, unknown>
-        : {};
+      // A missing payload means no end date; any other non-object payload is a
+      // malformed row whose end date cannot be read, so the snapshot fails.
+      if (raw.payload !== undefined && raw.payload !== null
+        && (typeof raw.payload !== 'object' || Array.isArray(raw.payload))) {
+        throw new GraphSourceUnavailableError(
+          `Graph API snapshot incomplete: member_of response included an invalid payload at index ${index}`,
+          { entityType: 'member_of' },
+        );
+      }
+      const payload = (raw.payload ?? {}) as Record<string, unknown>;
       return {
         from_id: fromId,
         to_id: toId,

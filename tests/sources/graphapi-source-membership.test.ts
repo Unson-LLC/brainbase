@@ -153,9 +153,12 @@ describe('GraphAPISource member_of read', () => {
     return fetcher;
   }
 
-  const edgesFor = (url: URL) => {
-    const ids = new Set((url.searchParams.get('from_ids') || '').split(','));
-    return Response.json({ records: EDGES.filter(edge => ids.has(edge.from_id)) });
+  // Honours from_ids and to_ids the way the upstream edge list does.
+  const edgesFor = (url: URL, edges: GraphEdgeRecord[] = EDGES) => {
+    const from = new Set((url.searchParams.get('from_ids') || '').split(','));
+    const to = url.searchParams.get('to_ids');
+    const toIds = to === null ? null : new Set(to.split(','));
+    return Response.json({ records: edges.filter(edge => from.has(edge.from_id) && (!toIds || toIds.has(edge.to_id))) });
   };
 
   it('reads member_of for active people only and projects it into get_entity', async () => {
@@ -166,6 +169,8 @@ describe('GraphAPISource member_of read', () => {
     assert.strictEqual(edgeCalls.length, 1);
     assert.strictEqual(edgeCalls[0].searchParams.get('type'), 'member_of');
     assert.deepStrictEqual(edgeCalls[0].searchParams.get('from_ids')!.split(',').sort(), PEOPLE.map(p => p.entity_id).sort());
+    // Only active orgs from the caller's own snapshot are asked for.
+    assert.deepStrictEqual(edgeCalls[0].searchParams.get('to_ids')!.split(',').sort(), ['org_alpha', 'org_beta']);
 
     const person = getEntity(index, 'person', 'per_conflict') as Person;
     assert.strictEqual(person.org, 'アルファ株式会社');
@@ -201,27 +206,88 @@ describe('GraphAPISource member_of read', () => {
     await assert.rejects(source.initialize(), /member_of response did not include a records array/);
   });
 
-  it('splits a batch whose response fills the page, and fails when one person alone fills it', async () => {
-    const full = (from: string) => Array.from({ length: GRAPH_EDGE_PAGE_LIMIT }, (_, i) => ({
-      from_id: from, to_id: `org_${i}`, rel_type: 'member_of', lifecycle_status: 'active',
+  it('splits a batch whose response fills the page, and fails only when one person and one org fill it', async () => {
+    const full = (from: string, to: string) => Array.from({ length: GRAPH_EDGE_PAGE_LIMIT }, () => ({
+      from_id: from, to_id: to, rel_type: 'member_of', lifecycle_status: 'active',
     }));
-    let batches: string[][] = [];
+    let batches: Array<{ people: string[]; orgs: string[] }> = [];
     graphFetch((url) => {
-      const ids = url.searchParams.get('from_ids')!.split(',');
-      batches.push(ids);
-      return Response.json({ records: ids.length > 1 ? full(ids[0]) : EDGES.filter(e => e.from_id === ids[0]) });
+      const people = url.searchParams.get('from_ids')!.split(',');
+      const orgs = url.searchParams.get('to_ids')!.split(',');
+      batches.push({ people, orgs });
+      return people.length > 1 || orgs.length > 1 ? Response.json({ records: full(people[0], orgs[0]) }) : edgesFor(url);
     });
     const source = new GraphAPISource('http://localhost:31013', tokenProvider());
     await source.initialize();
-    assert.ok(batches.some(batch => batch.length === PEOPLE.length));
-    assert.strictEqual(batches.filter(batch => batch.length === 1).length, PEOPLE.length);
+    assert.ok(batches.some(batch => batch.people.length === PEOPLE.length && batch.orgs.length === 2));
+    // Every person/org pair ends up read on its own, so nothing is truncated.
+    assert.strictEqual(batches.filter(batch => batch.people.length === 1 && batch.orgs.length === 1).length, PEOPLE.length * 2);
     const person = (await source.getPeople()).find(p => p.id === 'per_multi')!;
     assert.deepStrictEqual(person.org_ids, ['org_alpha', 'org_beta']);
 
     batches = [];
-    graphFetch((url) => Response.json({ records: full(url.searchParams.get('from_ids')!.split(',')[0]) }));
+    graphFetch((url) => Response.json({
+      records: full(url.searchParams.get('from_ids')!.split(',')[0], url.searchParams.get('to_ids')!.split(',')[0]),
+    }));
     const overflowing = new GraphAPISource('http://localhost:31013', tokenProvider());
     await assert.rejects(overflowing.initialize(), /reached the 200-row page limit/);
+  });
+
+  it('keeps the index available when one person has 200 member_of edges to projects', async () => {
+    // Review on #1188 @0f3f35b: project memberships filled the page before
+    // the org filter ran and stopped the whole index.
+    const projects = Array.from({ length: GRAPH_EDGE_PAGE_LIMIT }, (_, i) => ({
+      entity_id: `prj_${i}`, entity_type: 'project', payload: { name: `案件${i}` },
+    }));
+    const edges: GraphEdgeRecord[] = [
+      ...projects.map(p => ({ from_id: 'per_conflict', to_id: p.entity_id, rel_type: 'member_of', lifecycle_status: 'active' })),
+      { from_id: 'per_conflict', to_id: 'org_alpha', rel_type: 'member_of', lifecycle_status: 'active' },
+    ];
+    const fetcher = mock.fn(async (input: string) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/info/graph/edges') return edgesFor(url, edges);
+      const type = url.searchParams.get('type');
+      const entities = type === 'org' ? ORGS : type === 'person' ? PEOPLE : type === 'project' ? projects : [];
+      return Response.json({ entities });
+    });
+    global.fetch = fetcher as unknown as typeof fetch;
+    const source = new GraphAPISource('http://localhost:31013', tokenProvider());
+    await source.initialize();
+    assert.strictEqual((await source.getProjects()).length, GRAPH_EDGE_PAGE_LIMIT);
+    const person = (await source.getPeople()).find(p => p.id === 'per_conflict')!;
+    assert.deepStrictEqual(person.org_ids, ['org_alpha']);
+  });
+
+  it('skips the edge read when the snapshot has no active org', async () => {
+    const fetcher = mock.fn(async (input: string) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/info/graph/edges') throw new Error('edge read must not run');
+      const type = url.searchParams.get('type');
+      return Response.json({ entities: type === 'person' ? PEOPLE : type === 'org' ? [ORGS[2]] : [] });
+    });
+    global.fetch = fetcher as unknown as typeof fetch;
+    const source = new GraphAPISource('http://localhost:31013', tokenProvider());
+    await source.initialize();
+    const person = (await source.getPeople()).find(p => p.id === 'per_conflict')!;
+    assert.strictEqual(person.org, '旧社名商事');
+    assert.strictEqual(person.membership_status, 'none');
+  });
+
+  for (const payload of [[{ valid_to: '2020-01-01T00:00:00Z' }], 'ended', 0]) {
+    it(`rejects an edge whose payload is ${JSON.stringify(payload)} instead of treating it as current`, async () => {
+      graphFetch(() => Response.json({
+        records: [{ from_id: 'per_conflict', to_id: 'org_alpha', rel_type: 'member_of', lifecycle_status: 'active', payload }],
+      }));
+      const source = new GraphAPISource('http://localhost:31013', tokenProvider());
+      await assert.rejects(source.initialize(), /member_of response included an invalid payload at index 0/);
+    });
+  }
+
+  it('drops rows for orgs it did not ask about', async () => {
+    graphFetch(() => Response.json({ records: [{ from_id: 'per_conflict', to_id: 'org_unasked', rel_type: 'member_of' }] }));
+    const source = new GraphAPISource('http://localhost:31013', tokenProvider());
+    await source.initialize();
+    assert.strictEqual((await source.getPeople()).find(p => p.id === 'per_conflict')!.membership_status, 'none');
   });
 
   it('drops rows for people it did not ask about', async () => {
