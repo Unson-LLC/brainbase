@@ -22,6 +22,8 @@ export interface CanonicalTaskStoreConfigOptions {
   /** Environment variables that must not be set, so the identity cannot be overridden at runtime. */
   forbiddenEnvOverrides?: string[];
   env?: Record<string, string | undefined>;
+  /** Reads the manifest selected by the host. Defaults to a UTF-8 file read. */
+  readManifest?: (manifestPath: string) => string;
 }
 
 export function canonicalTaskStoreManifestJson(manifest: Record<string, unknown>): string {
@@ -38,9 +40,10 @@ export function createCanonicalTaskStoreConfig({
   expectedIdentity = {},
   forbiddenEnvOverrides = [],
   env = process.env,
+  readManifest = (file) => readFileSync(file, 'utf8'),
 }: CanonicalTaskStoreConfigOptions): CanonicalTaskStoreConfig {
   if (typeof manifestPath !== 'string' || !manifestPath) throw new Error('Canonical Task store manifest path is required');
-  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  const manifest = JSON.parse(readManifest(manifestPath));
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     throw new Error('Canonical Task store manifest must be a JSON object');
   }
@@ -50,12 +53,12 @@ export function createCanonicalTaskStoreConfig({
     }
   }
   for (const key of new Set(['schema_version', ...requiredKeys])) {
-    if (typeof manifest[key] !== 'string' || !manifest[key].trim()) {
+    if (!Object.hasOwn(manifest, key) || typeof manifest[key] !== 'string' || !manifest[key].trim()) {
       throw new Error(`Canonical Task store manifest requires ${key}`);
     }
   }
   for (const [key, expected] of Object.entries(expectedIdentity)) {
-    if (manifest[key] !== expected) {
+    if (!Object.hasOwn(manifest, key) || manifest[key] !== expected) {
       throw new Error(`Canonical Task manifest ${key} does not match the fixed canonical identity`);
     }
   }
