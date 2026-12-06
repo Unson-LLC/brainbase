@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, vi } from 'vitest';
-import { retrieveGraphEntity } from '../../src/tools/graph-retrieval.js';
+import { formatGraphProfileLines, retrieveGraphEntity, retrieveGraphEntityWithMembership } from '../../src/tools/graph-retrieval.js';
+import { GraphAPISource, type GraphEntity } from '../../src/sources/graphapi-source.js';
 
 const canonicalId = 'dec_known_graph_identity';
 const args = { type: 'decision', id: canonicalId, include_philosophy: false };
@@ -57,4 +58,107 @@ test('reads the canonical identity before an index is available', async () => {
 test('distinguishes an empty read from an unavailable API', async () => {
   assert.deepEqual((await retrieveGraphEntity(args, fixture([]))).data, { entity: null, absence_confirmed: false });
   assert.equal((await retrieveGraphEntity(args, fixture([], 503))).status, 'unavailable');
+});
+
+const person = {
+  id: 'per_fixture', entity_type: 'person', project_code: 'p',
+  payload: { name: 'Fixture Person', org: 'Recorded Org', title: 'Staff Engineer', role: 'Maintainer' },
+};
+const personArgs = { type: 'person', id: person.id, project: 'p' };
+const org = {
+  id: 'org_visible', entity_type: 'org', project_code: 'p', payload: { name: 'Canonical Org' },
+};
+const membership = { from_id: person.id, to_id: org.id, rel_type: 'member_of', lifecycle_status: 'active' };
+
+function membershipFixture(edges: unknown[], status = 200, people = [person]) {
+  const deps = fixture([]);
+  deps.fetch.mockImplementation(async input => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith('/edges')) return Response.json({ records: edges }, { status });
+    if (url.searchParams.get('ids')) return Response.json({ records: people });
+    return Response.json({ records: [
+      org,
+      { ...org, id: 'prj_visible', entity_type: 'project' },
+      { ...org, id: 'org_retired', lifecycle_status: 'retired' },
+      { ...org, id: 'org_inaccessible', project_code: 'private' },
+    ] });
+  });
+  return deps;
+}
+
+test('exact person read resolves company edges using the same authorized request context', async () => {
+  const deps = membershipFixture([
+    membership,
+    { ...membership, to_id: 'prj_visible' },
+    { ...membership, to_id: 'org_retired' },
+    { ...membership, to_id: 'org_inaccessible' },
+    { ...membership, from_id: 'per_unrequested' },
+  ]);
+  const result = await retrieveGraphEntityWithMembership(personArgs, deps);
+  assert.equal(result.status, 'ok');
+  const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
+  assert.equal(entity.id, person.id);
+  const source = new GraphAPISource(deps.apiUrl, deps.tokenManager);
+  const profile = source.convertEntity({ ...entity, entity_id: entity.id });
+  assert.deepEqual(formatGraphProfileLines({ ...profile }), [
+    '- **Role**: Maintainer',
+    '- **Organization**: Canonical Org',
+    '- **Title**: Staff Engineer',
+  ]);
+  assert.deepEqual(entity.membership, { status: 'resolved', org_ids: [org.id], org_names: ['Canonical Org'] });
+  const requests = deps.fetch.mock.calls.map(([url, init]) => ({
+    url: new URL(String(url)),
+    headers: new Headers(init?.headers),
+  }));
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0].url.searchParams.get('ids'), person.id);
+  assert.equal(requests[1].url.searchParams.get('type'), 'org');
+  assert.equal(requests[2].url.searchParams.get('type'), 'member_of');
+  assert.equal(requests[2].url.searchParams.get('from_ids'), person.id);
+  assert.equal(requests[2].url.searchParams.get('to_ids'), org.id);
+  for (const request of requests) {
+    assert.equal(request.url.searchParams.get('project'), 'p');
+    assert.equal(request.headers.get('x-brainbase-projects'), 'p');
+    assert.equal(request.headers.get('Authorization'), requests[0].headers.get('Authorization'));
+  }
+});
+
+for (const status of [200, 403, 404]) {
+  test(`exact person read keeps recorded organization for unmatched membership or HTTP ${status}`, async () => {
+    const deps = membershipFixture([{ ...membership, payload: { valid_to: '2000-01-01' } }], status);
+    const result = await retrieveGraphEntityWithMembership(personArgs, deps);
+    assert.equal(result.status, 'ok');
+    const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
+    assert.deepEqual(entity.membership, { status: status === 200 ? 'none' : 'unavailable', org_ids: [], org_names: [] });
+    const profile = new GraphAPISource(deps.apiUrl, deps.tokenManager).convertEntity({ ...entity, entity_id: entity.id });
+    assert.ok(formatGraphProfileLines({ ...profile }).includes('- **Organization**: Recorded Org'));
+  });
+}
+
+test('exact person read fails closed on an unexpected edge error or malformed payload', async () => {
+  for (const deps of [membershipFixture([], 503), membershipFixture([{ ...membership, payload: null }])]) {
+    const result = await retrieveGraphEntityWithMembership(personArgs, deps);
+    assert.equal(result.status, 'unavailable');
+    assert.equal(result.error?.code, 'graph_source_unavailable');
+  }
+});
+
+test('exact read leaves missing and replaced identities available for the existing canonical dispatch', async () => {
+  const missing = membershipFixture([], 200, []);
+  assert.deepEqual((await retrieveGraphEntityWithMembership(personArgs, missing)).data, { entity: null, absence_confirmed: false });
+  assert.equal(missing.fetch.mock.calls.length, 1);
+  const replaced = membershipFixture([], 200, [{
+    ...person, payload: { ...person.payload, status: 'merged', canonical_entity_id: 'per_canonical' },
+  }]);
+  const result = await retrieveGraphEntityWithMembership(personArgs, replaced);
+  assert.equal(result.status, 'ok');
+  assert.equal((result.data as { entity: GraphEntity }).entity.payload.canonical_entity_id, 'per_canonical');
+  assert.equal(replaced.fetch.mock.calls.length, 1);
+});
+
+test('shared profile lines keep non-person display and omit an empty person title', () => {
+  const fields = { title: 'Other title', role: 'Role', org: 'Org' };
+  const expected = ['- **Role**: Role', '- **Organization**: Org'];
+  assert.deepEqual(formatGraphProfileLines({ ...fields, type: 'decision' }), expected);
+  assert.deepEqual(formatGraphProfileLines({ ...fields, type: 'person', title: '  ' }), expected);
 });

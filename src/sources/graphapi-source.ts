@@ -51,8 +51,8 @@ export interface GraphEntity {
   version?: number;
   /**
    * Person only: the canonical affiliation read from active `member_of` edges
-   * (person -> org) in the same snapshot. Set by the snapshot loader, never by
-   * the Graph payload.
+   * (person -> org) visible in the same read scope. Set by the MCP read, never by the
+   * Graph payload.
    */
   membership?: GraphPersonMembership;
 }
@@ -586,7 +586,7 @@ export class GraphAPISource implements EntitySource {
       );
 
       if (!response.ok) {
-        throw this.unavailableForResponse(type, response);
+        throw GraphAPISource.unavailableForResponse(type, response);
       }
 
       const data = await response.json() as unknown;
@@ -612,7 +612,7 @@ export class GraphAPISource implements EntitySource {
         signal,
       );
       if (!response.ok) {
-        throw this.unavailableForResponse(type, response);
+        throw GraphAPISource.unavailableForResponse(type, response);
       }
       const data = await response.json() as unknown;
       const records = this.recordsFromResponse(data, type).map(r => {
@@ -642,7 +642,11 @@ export class GraphAPISource implements EntitySource {
       .map(entity => entity.entity_id);
     const edges = orgIds.length === 0
       ? []
-      : await this.fetchMembershipEdges(personIds, orgIds, headers, signal);
+      : await GraphAPISource.fetchMembershipEdges(personIds, orgIds, params => this.fetchWithRetry(
+        `${this.apiUrl}/api/info/graph/edges?${params}`,
+        headers,
+        signal,
+      ));
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
@@ -658,11 +662,10 @@ export class GraphAPISource implements EntitySource {
    * larger side first) until it no longer does, so a silently truncated page is
    * never treated as complete.
    */
-  private async fetchMembershipEdges(
+  static async fetchMembershipEdges(
     personIds: string[],
     orgIds: string[],
-    headers: Record<string, string>,
-    signal: AbortSignal,
+    read: (params: URLSearchParams) => Promise<Response>,
   ): Promise<GraphEdgeRecord[] | null> {
     const edges: GraphEdgeRecord[] = [];
     const chunk = (ids: string[]) => {
@@ -683,19 +686,15 @@ export class GraphAPISource implements EntitySource {
         from_ids: batch.people.join(','),
         to_ids: batch.orgs.join(','),
       });
-      const response = await this.fetchWithRetry(
-        `${this.apiUrl}/api/info/graph/edges?${params.toString()}`,
-        headers,
-        signal,
-      );
+      const response = await read(params);
       if (response.status === 403 || response.status === 404) {
         console.error(`[GraphAPISource] member_of edges unavailable (${response.status}); keeping person.org as recorded text`);
         return null;
       }
       if (!response.ok) {
-        throw this.unavailableForResponse('member_of', response);
+        throw GraphAPISource.unavailableForResponse('member_of', response);
       }
-      const records = this.edgesFromResponse(await response.json() as unknown);
+      const records = GraphAPISource.edgesFromResponse(await response.json() as unknown);
       if (records.length >= GRAPH_EDGE_PAGE_LIMIT) {
         if (batch.people.length === 1 && batch.orgs.length === 1) {
           throw new GraphSourceUnavailableError(
@@ -720,7 +719,7 @@ export class GraphAPISource implements EntitySource {
     return edges;
   }
 
-  private edgesFromResponse(data: unknown): GraphEdgeRecord[] {
+  private static edgesFromResponse(data: unknown): GraphEdgeRecord[] {
     const records = data && typeof data === 'object' && !Array.isArray(data)
       ? (data as Record<string, unknown>).records ?? (data as Record<string, unknown>).edges
       : undefined;
@@ -857,7 +856,7 @@ export class GraphAPISource implements EntitySource {
     });
   }
 
-  private unavailableForResponse(type: string, response: Response): GraphSourceUnavailableError {
+  private static unavailableForResponse(type: string, response: Response): GraphSourceUnavailableError {
     const statusText = response.statusText ? ` ${response.statusText}` : '';
     return new GraphSourceUnavailableError(
       `Graph API snapshot incomplete: failed to fetch ${type} (${response.status}${statusText})`,
