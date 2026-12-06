@@ -2135,6 +2135,139 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(decimalControl).toEqual({ stored: ['試作品の厚さは.5 mm'], pinLine: pinOf(['試作品の厚さは.5 mm']), carried: ['試作品の厚さは.5 mm'] });
   });
 
+  it('R7: a clause connector after a known unit closes the comparison, while unknown, ambiguous, and separated forms keep their bucket behavior', () => {
+    const analyze = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' | 'open_edges', item: string) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      return { rules: result.findings.map((f) => f.rule), kept: result.state[bucket] };
+    };
+    const conjunction = '処理時間は < 5 msかつ試行回数は3回以下';
+    // The source-identical conjunction is kept in every bucket.
+    for (const bucket of ['invariant_constraints', 'confirmed_edges', 'open_edges'] as const) {
+      expect({ bucket, ...analyze(`${conjunction}。`, bucket, conjunction) }).toEqual({ bucket, rules: [], kept: [conjunction] });
+    }
+    // Every clause connector of the closed set closes a known unit (prefix and suffix forms).
+    for (const connector of ['かつ', 'ただし', '但し', 'しかし', 'だが', 'けれど', 'けど', 'ものの', '一方で']) {
+      const item = `処理時間は < 5 ms${connector}試行回数は3回以下`;
+      expect({ connector, ...analyze(`${item}。`, 'invariant_constraints', item) }).toEqual({ connector, rules: [], kept: [item] });
+      const degree = `上限は< 5度${connector}下限は-5℃以上`;
+      expect({ connector, ...analyze(`${degree}。`, 'invariant_constraints', degree) }).toEqual({ connector, rules: [], kept: [degree] });
+    }
+    // The connector closes the comparison only; the key is the same as the closed source comparison.
+    expect(analyze('処理時間は < 5 ms。試行回数は3回以下。', 'invariant_constraints', conjunction).kept).toEqual([conjunction]);
+    // One-sided mismatch: only the drifted side is rewritten (invariant and open_edges), and confirmed_edges quarantines it.
+    expect(analyze(`${conjunction}。`, 'invariant_constraints', '処理時間は < 5 msかつ試行回数は3回未満'))
+      .toEqual({ rules: ['P2_boundary_drift'], kept: ['処理時間は < 5 msかつ試行回数は3回(境界要原典確認)'] });
+    expect(analyze(`${conjunction}。`, 'invariant_constraints', '処理時間は <= 5 msかつ試行回数は3回以下'))
+      .toEqual({ rules: ['P2_boundary_drift'], kept: ['処理時間は 5 ms(境界要原典確認)かつ試行回数は3回以下'] });
+    expect(analyze(`${conjunction}。`, 'confirmed_edges', '処理時間は < 5 msかつ試行回数は3回未満').kept).toEqual([]);
+    expect(analyze(`${conjunction}。`, 'open_edges', '処理時間は < 5 msかつ試行回数は3回未満').kept)
+      .toEqual(['処理時間は < 5 msかつ試行回数は3回(境界要原典確認)']);
+    // Unknown units and ambiguous counters before a connector stay unresolved: quarantined from assertive buckets only.
+    for (const item of ['温度は < 5 ケルビンかつ試行回数は3回以下', '在庫は < 5 つかつ試行回数は3回以下', '指標は < 5 程度かつ試行回数は3回以下']) {
+      expect({ item, kept: analyze(`${item}。`, 'invariant_constraints', item).kept }).toEqual({ item, kept: [] });
+      expect({ item, kept: analyze(`${item}。`, 'confirmed_edges', item).kept }).toEqual({ item, kept: [] });
+      expect({ item, kept: analyze(`${item}。`, 'open_edges', item).kept }).toEqual({ item, kept: [item] });
+    }
+    // A connector is not a unit: a known unit immediately continued by other text is still unresolved.
+    expect(analyze('上限は< 5度。', 'invariant_constraints', '上限は< 5 度目かつ下限は1度以上').kept).toEqual([]);
+    // A comparator word is never assembled across a connector (another clause): fail-closed in assertive buckets.
+    expect(analyze('上限は5 ms。', 'invariant_constraints', '上限は5 msかつ以下は別紙').kept).toEqual([]);
+    expect(analyze('上限は5 ms。', 'open_edges', '上限は5 msかつ以下は別紙').kept).toEqual(['上限は5 msかつ以下は別紙']);
+    // R6: unitless conditions are unchanged.
+    expect(analyze('指標は < 5 なら再計算する。', 'invariant_constraints', '指標は < 5 なら再計算する').kept).toEqual(['指標は < 5 なら再計算する']);
+    expect(analyze('指標は < 5。', 'invariant_constraints', '指標は <5なら再計算する').kept).toEqual(['指標は <5なら再計算する']);
+  });
+
+  it('P1: a full-width comma in digit grouping is the same value, and a full-width comma elsewhere stays a delimiter', () => {
+    const analyze = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' | 'open_edges', item: string) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      return { rules: result.findings.map((f) => f.rule), kept: result.state[bucket] };
+    };
+    const kept = (source: string, item: string) =>
+      expect({ source, item, ...analyze(source, 'invariant_constraints', item) }).toEqual({ source, item, rules: [], kept: [item] });
+    const quarantinedP1 = (source: string, item: string) =>
+      expect({ source, item, ...analyze(source, 'invariant_constraints', item) })
+        .toEqual({ source, item, rules: ['P1_ungrounded_number'], kept: [] });
+    // The same value in ASCII, full-width, and mixed digit grouping, in both directions.
+    kept('上限は1,000件。', '上限は１，０００件');
+    kept('上限は１，０００件。', '上限は1,000件');
+    kept('上限は1000件。', '上限は１，０００件');
+    kept('上限は1,000件。', '上限は１,０００件');
+    kept('上限は1,000件。', '上限は1，000件');
+    kept('予算は1,000,000円以下。', '予算は１，０００，０００円以下');
+    kept('比率は1,000.50倍。', '比率は１，０００．５倍');
+    // A different value is still ungrounded.
+    quarantinedP1('上限は1,000件。', '上限は１，００１件');
+    quarantinedP1('上限は1,000件。', '上限は１０，０００件');
+    // A full-width comma that is not digit grouping stays a delimiter and never merges numbers.
+    kept('候補は1と2。', '候補は１，２');
+    kept('候補は1と2と3。', '候補は１，２，３');
+    kept('上限は12345件、678件。', '上限は１２３４５，６７８件');
+    quarantinedP1('上限は1件。', '上限は１，００件');
+    quarantinedP1('上限は1000件。', '上限は１，０００，００件');
+    // Hard delimiters (P2) and clause delimiters (P4) with a full-width comma.
+    kept('指標は < 5。', '指標は < 5，次へ');
+    kept('上限は< 5度。', '上限は< 5度，次へ');
+    expect(analyze('検査は5件。', 'invariant_constraints', '検査は5件，以下の手順で行う').kept).toEqual(['検査は5件，以下の手順で行う']);
+    const p4Source = 'ID: ACL-PERSONAL130-ORG45-INVARIANT 個人130件のRLS保護は厳守。開放可は組織共有45件のみ。全227件の開放は禁止。';
+    expect(analyze(p4Source, 'invariant_constraints', '全227件の暫定開放は検討可，監査は厳守').rules).toContain('P4_polarity_flip');
+    expect(analyze(p4Source, 'invariant_constraints', '全227件の暫定開放は検討可としない，RLS厳守').rules).toEqual([]);
+    // Bucket behavior: confirmed_edges keeps the grounded value and drops an ungrounded one.
+    expect(analyze('上限は1,000件。', 'confirmed_edges', '上限は１，０００件').kept).toEqual(['上限は１，０００件']);
+    expect(analyze('上限は1,000件。', 'confirmed_edges', '上限は１，００１件').kept).toEqual([]);
+  });
+
+  it('R7 and P1 cases through write, read back, next turn pin, and turn 2', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const env = {
+      BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+      BRAINBASE_JUDGMENT_PROJECT_CODE: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm',
+      BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
+    };
+    const throughTurnTwo = async (label: string, source: string, invariant: string) => {
+      const sessionId = `wm-r7-p1-${label}`;
+      const sessionRef = sha256(sessionId);
+      const first = await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-1', turn_sequence: 1, user_prompt: source, final_answer: '', previous_state: null,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', invariant_constraints: [invariant] }));
+      const stored = readSessionMiniWorldModelV2(journal, sessionRef)!;
+      const next = await runJudgmentHost({
+        hook_event_name: 'UserPromptSubmit', prompt: '続きを評価して', session_id: sessionId, turn_id: 'turn-2', cwd: root,
+      }, { env });
+      const pinLine = next.hookSpecificOutput.additionalContext.split('\n').find((line) => line.startsWith('- invariant_constraints: '));
+      const second = await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-2', turn_sequence: 2, user_prompt: '続きを評価して', final_answer: '', previous_state: stored,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', invariant_constraints: [] }));
+      return {
+        written: [first.written, second.written],
+        stored: stored.invariant_constraints,
+        pinLine,
+        carried: readSessionMiniWorldModelV2(journal, sessionRef)!.invariant_constraints,
+      };
+    };
+    const pinOf = (items: readonly string[]) => `- invariant_constraints: ${JSON.stringify(items)}`;
+    for (const [label, source, item, expected] of [
+      ['r7-conjunction', '処理時間は < 5 msかつ試行回数は3回以下。', '処理時間は < 5 msかつ試行回数は3回以下', ['処理時間は < 5 msかつ試行回数は3回以下']],
+      ['r7-tadashi', '処理時間は < 5 msただし試行回数は3回以下。', '処理時間は < 5 msただし試行回数は3回以下', ['処理時間は < 5 msただし試行回数は3回以下']],
+      ['r7-shikashi', '上限は< 5度しかし下限は-5℃以上。', '上限は< 5度しかし下限は-5℃以上', ['上限は< 5度しかし下限は-5℃以上']],
+      ['r7-one-sided', '処理時間は < 5 msかつ試行回数は3回以下。', '処理時間は < 5 msかつ試行回数は3回未満', ['処理時間は < 5 msかつ試行回数は3回(境界要原典確認)']],
+      ['r7-unknown-unit', '温度は < 5 ケルビンかつ試行回数は3回以下。', '温度は < 5 ケルビンかつ試行回数は3回以下', []],
+      ['r7-ambiguous-counter', '在庫は < 5 つかつ試行回数は3回以下。', '在庫は < 5 つかつ試行回数は3回以下', []],
+      ['r7-cross-clause', '上限は5 ms。', '上限は5 msかつ以下は別紙', []],
+      ['r6-unitless', '指標は < 5 なら再計算する。', '指標は < 5 なら再計算する', ['指標は < 5 なら再計算する']],
+      ['p1-fullwidth-grouping', '上限は1,000件。', '上限は１，０００件', ['上限は１，０００件']],
+      ['p1-ascii-grouping', '上限は１，０００件。', '上限は1,000件', ['上限は1,000件']],
+      ['p1-fullwidth-other-value', '上限は1,000件。', '上限は１，００１件', []],
+      ['p1-fullwidth-list', '候補は1と2。', '候補は１，２', ['候補は１，２']],
+    ] as const) {
+      const got = await throughTurnTwo(label, source, item);
+      expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });
+    }
+  });
+
   it('persists only sanitized state through the normal Stop entry with 0o600 and non-body telemetry', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');

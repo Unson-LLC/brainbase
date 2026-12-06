@@ -842,6 +842,12 @@ const WM_V21_KNOWN_UNIT_EXACT = new RegExp(String.raw`^(?:${WM_V21_UNITS.map((un
  * (`指標は < 5 なら再計算する`). The clause after the opener is not part of the comparison key.
  */
 const WM_V21_CONDITIONAL_CLAUSE_OPENER = /^(?:ならば|なら|であれば|の場合|のとき|の時)/u;
+/**
+ * Closed set of clause connectors. They delimit P4 clauses, and they end a comparison after a known
+ * unit (`処理時間は < 5 msかつ試行回数は3回以下`); the clause after the connector is not in the key.
+ */
+const WM_V21_CLAUSE_CONNECTORS = ['ただし', '但し', 'しかし', 'だが', 'けれど', 'けど', 'ものの', '一方で', 'かつ'] as const;
+const WM_V21_CLAUSE_CONNECTOR = new RegExp(`^(?:${WM_V21_CLAUSE_CONNECTORS.join('|')})`, 'u');
 /** Closed set of case particles that end the noun phrase of a unitless prefix comparison. */
 const WM_V21_CASE_PARTICLE = /^[のはがをにでともへや]/u;
 /** A known unit right after a prefix-compared number, longest first, ASCII units with a right boundary. */
@@ -917,7 +923,7 @@ const WM_V21_NEGATION_FILLER_MAX_CHARS = 8;
 /** Prefixes that negate the following permission word (`不許可`, `非開放可`). */
 const WM_V21_NEGATING_PREFIXES = ['不', '非', '無'] as const;
 /** P4 clause delimiters. A direct negation only applies inside its own clause. */
-const WM_V21_CLAUSE_DELIMITER = /[。．!！?？;；、，・\n]|ただし|但し|しかし|だが|けれど|けど|ものの|一方で|かつ/u;
+const WM_V21_CLAUSE_DELIMITER = new RegExp(`[。．!！?？;；、，・\\n]|${WM_V21_CLAUSE_CONNECTORS.join('|')}`, 'u');
 /** Candidate permission predicates, longest first for longest-match span extraction. */
 const WM_V21_CANDIDATE_PERMISSIONS_BY_LENGTH = [...WM_V21_PERMISSION_MARKERS].sort((a, b) => b.length - a.length);
 /** Source permission expressions, longest first for span extraction and the negation chain. */
@@ -930,9 +936,23 @@ function mapFullwidth(text: string): string {
   return text.replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch);
 }
 
+/**
+ * A full-width comma is digit grouping only inside a well-formed grouped integer
+ * (`１，０００` / `1，000,000`): one to three leading digits not preceded by a digit, dot, or comma,
+ * then groups of exactly three digits, not continued by another digit or comma-digit. Only those
+ * commas become `,` (one code unit each, so indices stay valid). Every other full-width comma stays
+ * a delimiter and never merges numbers (`１，２`, `12345，678`, `1，00`).
+ */
+const WM_V21_FULLWIDTH_GROUPED_INTEGER = /(?<![\d.,，])\d{1,3}(?:[,，]\d{3})+(?![,，]?\d)/gu;
+
+/** P1/P2 full-width mapping: `mapFullwidth` plus full-width digit-grouping commas. */
+function mapGroundingFullwidth(text: string): string {
+  return mapFullwidth(text).replace(WM_V21_FULLWIDTH_GROUPED_INTEGER, (run) => run.replace(/，/gu, ','));
+}
+
 function normalizeGroundingText(text: string): string {
   if (!text) return '';
-  return mapFullwidth(text).replace(/\s+/gu, ' ').trim();
+  return mapGroundingFullwidth(text).replace(/\s+/gu, ' ').trim();
 }
 
 /**
@@ -941,7 +961,7 @@ function normalizeGroundingText(text: string): string {
  * breaks are kept, so a comparison is never assembled across a line break.
  */
 function alignGroundingText(text: string): string {
-  return mapFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
+  return mapGroundingFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
 }
 
 /**
@@ -1045,6 +1065,7 @@ function closesComparison(rest: string): boolean {
   return WM_V21_HARD_DELIMITER.test(rest)
     || rest.startsWith(' ')
     || WM_V21_CONDITIONAL_CLAUSE_OPENER.test(rest)
+    || WM_V21_CLAUSE_CONNECTOR.test(rest)
     || WM_V21_CASE_PARTICLE.test(rest);
 }
 
@@ -1053,7 +1074,9 @@ function closesComparison(rest: string): boolean {
  * 1. end of text or a hard delimiter -> unitless;
  * 2. a conditional-clause opener (`なら`, `の場合`, ...) -> unitless, the clause is not in the key;
  * 3. a case particle -> unitless;
- * 4. a known unit (longest match, ASCII right boundary) that is itself closed -> known unit;
+ * 4. a known unit (longest match, ASCII right boundary) that is itself closed by a delimiter, a
+ *    space, a conditional-clause opener, a clause connector (`かつ`, `ただし`, ...), or a case
+ *    particle -> known unit;
  * 5. anything else -> unresolved (an explicit unknown unit such as `ケルビン`, or an ambiguous
  *    word such as `つ` or `程度`), which the caller quarantines.
  */
