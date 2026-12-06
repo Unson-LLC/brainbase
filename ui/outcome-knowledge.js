@@ -1,4 +1,4 @@
-import { workspaceDetailDrawer, workspaceButton, workspaceHelp } from './workspace-kit.js';
+import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js';
 import { knowledgeDirectoryToolbar, knowledgeRegistrationChooser } from './knowledge-directory.js';
 
 /*
@@ -736,12 +736,6 @@ function statusNotice(model, options = {}) {
   return notice;
 }
 
-function skeletonRow() {
-  const row = makeElement('div', { className: 'knowledge-skeleton-row', attrs: { 'aria-hidden': 'true' } });
-  append(row, makeElement('span', { className: 'knowledge-skeleton-line short' }), makeElement('span', { className: 'knowledge-skeleton-line' }), makeElement('span', { className: 'knowledge-skeleton-line tiny' }));
-  return row;
-}
-
 function renderDefinitionList(parent, pairs) {
   const definition = makeElement('dl', { className: 'knowledge-definition' });
   for (const [term, value] of pairs) append(definition, makeElement('dt', { text: term }), makeElement('dd', { text: value }));
@@ -846,9 +840,7 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
   if (callbacks.directory && !searchedScope) header.className += ' knowledge-scope-unknown';
   section.append(header);
   if (state === 'loading') {
-    const skeleton = makeElement('div', { className: 'knowledge-list-rows', attrs: { 'aria-label': '知識を読み込み中' } });
-    for (let index = 0; index < 4; index += 1) skeleton.append(skeletonRow());
-    section.append(skeleton);
+    section.append(workspaceSkeleton(root.ownerDocument ?? getDocument(), { variant: 'rows', count: 4, ariaLabel: '知識を読み込み中' }));
   } else if (state === EMPTY) {
     section.append(makeElement('div', { className: 'knowledge-empty', text: callbacks.emptyText ?? 'この条件に一致する知識はありません。自然文から登録案を作成できます。' }));
   } else if (state === 'permission_denied') {
