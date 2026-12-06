@@ -958,17 +958,23 @@ function alignGroundingText(text: string): string {
   return mapFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
 }
 
-/** Aligned text with structural IDs and version notation masked, and the masked positions. */
+/** Aligned text with structural IDs and version notation masked, and the positions fixed by masking. */
 interface MaskedGroundingText {
   readonly text: string;
   readonly masked: readonly boolean[];
+  /**
+   * The one separator (`.`, `,`, or full-width `，`) right after a masked span. It is fixed here, in
+   * the span phase, so the number scanner skips exactly this position and reads the rest with the
+   * ordinary literal grammar (`PR #12，.5` reads `.5`, `PR #12,,345` reads the malformed `,345`).
+   */
+  readonly delimiter: readonly boolean[];
 }
 
 /**
  * Fixes structural ID and version spans on the aligned text (the original text, length preserved)
  * before any number is read, and replaces them with same-length filler so their digits are never
- * numbers and match indices stay valid. The spans are returned as positions: callers decide by
- * position, never by the filler character, whether a separator follows a masked span.
+ * numbers and match indices stay valid. The spans and the one separator right after each span are
+ * returned as positions: callers decide by position, never by the filler character.
  */
 function maskStructuralIds(aligned: string): MaskedGroundingText {
   const masked = new Array<boolean>(aligned.length).fill(false);
@@ -979,7 +985,11 @@ function maskStructuralIds(aligned: string): MaskedGroundingText {
   const text = aligned
     .replace(WM_V21_ID_PATTERN, (id: string, offset: number) => fill(id, offset))
     .replace(WM_V21_VERSION_PATTERN, (version: string, offset: number) => fill(version, offset));
-  return { text, masked };
+  const delimiter = new Array<boolean>(aligned.length).fill(false);
+  for (let index = 1; index < aligned.length; index += 1) {
+    if (masked[index - 1] && !masked[index] && /[.,，]/u.test(aligned[index])) delimiter[index] = true;
+  }
+  return { text, masked, delimiter };
 }
 
 /** The one P1/P2 entry for source and candidate alike: align, then fix and mask structural spans. */
@@ -1021,15 +1031,16 @@ const WM_V21_GROUPED_WITH_FULLWIDTH_COMMA = /^\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?$
 /**
  * Number tokens of aligned and masked text. P1, P2, and the source side share this entry.
  * Inside one run only:
- * - separators right after a masked structural ID or version are delimiters (`PR #12,345` and
- *   `PR #12，345` read `345`), so masking never drops a candidate number from the check;
- * - a leading full-width comma is a delimiter;
+ * - the one separator fixed by `maskStructuralIds` right after an ID or version is skipped, and the
+ *   rest is an ordinary literal (`PR #12,345` and `PR #12，345` read `345`, `PR #12，.5` reads `.5`,
+ *   `PR #12.5` reads `5`), so masking never drops or rewrites a candidate number;
+ * - a leading full-width comma is never part of a literal (`PR #12，，345` reads `345`);
  * - full-width commas are digit grouping only when the whole run is a well-formed grouped number
  *   (`１，０００` = `1,000`); otherwise every full-width comma splits the run (`１，２`, `12345，678`).
  * Indices always refer to the original text.
  */
 function numberTokens(source: MaskedGroundingText): NumberToken[] {
-  const { text, masked } = source;
+  const { text } = source;
   const tokens: NumberToken[] = [];
   const push = (start: number, piece: string) => {
     // Sentence punctuation after a number (`1 mm.`, `5,`) is not part of the run.
@@ -1043,7 +1054,8 @@ function numberTokens(source: MaskedGroundingText): NumberToken[] {
   for (const m of text.matchAll(WM_V21_NUMBER_PATTERN)) {
     let start = m.index;
     let body = m[1].replace(/[.,，]+$/u, '');
-    const lead = (masked[start - 1] ? /^[.,，]*/u : /^，*/u).exec(body)![0].length;
+    let lead = source.delimiter[start] ? 1 : 0;
+    lead += /^，*/u.exec(body.slice(lead))![0].length;
     start += lead;
     body = body.slice(lead);
     if (!body.includes('，') || WM_V21_GROUPED_WITH_FULLWIDTH_COMMA.test(body)) {

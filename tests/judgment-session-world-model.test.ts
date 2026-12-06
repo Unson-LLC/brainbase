@@ -2273,7 +2273,80 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(analyze('PR #12を確認。処理したのは5件。', 'open_edges', 'PR #12，345件を処理').kept).toEqual(['PR #12，345件を処理']);
   });
 
-  it('R7, P1, and R9 cases through write, read back, next turn pin, and turn 2', async () => {
+  it('R10: only the one separator right after an ID or version is a delimiter; the rest is an ordinary literal', () => {
+    const judge = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' | 'open_edges', item: string) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      const kept = result.state[bucket];
+      const rules = result.findings.map((f) => f.rule).join(',');
+      if (kept.length === 0) return `drop:${rules}`;
+      return kept[0] === item ? `keep${rules ? `:${rules}` : ''}` : `rewrite:${kept[0]}:${rules}`;
+    };
+    const C = 'confirmed_edges' as const;
+    const I = 'invariant_constraints' as const;
+    const O = 'open_edges' as const;
+    const table: ReadonlyArray<readonly [string, string, 'invariant_constraints' | 'confirmed_edges' | 'open_edges', string, string]> = [
+      // Public review example: `.5` after an ID and a full-width comma keeps its decimal point (P1).
+      ['R10 public, source 5', 'PR #12を確認。上限は5秒以下。', C, 'PR #12，.5秒以下', 'drop:P1_ungrounded_number'],
+      ['R10 public, source .5', 'PR #12を確認。上限は.5秒以下。', C, 'PR #12，.5秒以下', 'keep'],
+      ['half-width comma + .5, source 5', 'PR #12を確認。上限は5秒以下。', C, 'PR #12,.5秒以下', 'drop:P1_ungrounded_number'],
+      ['half-width comma + .5, source .5', 'PR #12を確認。上限は.5秒以下。', C, 'PR #12,.5秒以下', 'keep'],
+      ['full-width comma + full-width .5', 'PR #12を確認。上限は.5秒以下。', C, 'PR #12，．５秒以下', 'keep'],
+      ['period delimiter + .5', 'PR #12を確認。上限は.5秒以下。', C, 'PR #12..5秒以下', 'keep'],
+      ['version + full-width comma + .5', 'v2.1を確認。.5秒。', C, 'v2.1，.5秒', 'keep'],
+      ['version + full-width comma + .5, source 5', 'v2.1を確認。5秒。', C, 'v2.1，.5秒', 'drop:P1_ungrounded_number'],
+      // P2 reads the same value and rewrites only the drifted span in the original text.
+      ['P2 same .5 boundary', 'PR #12を確認。上限は.5秒以下。', I, 'PR #12，.5秒以下', 'keep'],
+      ['P2 drifted .5 boundary', 'PR #12を確認。上限は.5秒以下。', I, 'PR #12，.5秒未満', 'rewrite:PR #12，.5秒(境界要原典確認):P2_boundary_drift'],
+      ['P2 .5 vs 5 in open_edges', 'PR #12を確認。上限は5秒以下。', O, 'PR #12，.5秒以下', 'rewrite:PR #12，.5秒(境界要原典確認):P2_boundary_drift'],
+      // A period right after an ID is the one delimiter (ruled): `PR #12.5` reads 5.
+      ['period delimiter, source 5', 'PR #12を確認。上限は5秒以下。', C, 'PR #12.5秒以下', 'keep'],
+      ['period delimiter, source .5', 'PR #12を確認。上限は.5秒以下。', C, 'PR #12.5秒以下', 'drop:P1_ungrounded_number'],
+      ['full-width period delimiter, source 5', 'PR #12を確認。上限は5秒以下。', C, 'PR #12．5秒以下', 'keep'],
+      // .5, 0.5, and 5 stay distinct values; decimals in half-width, full-width, and mixed forms.
+      ['0.5 after ID, source 0.5', 'PR #12を確認。0.5秒。', C, 'PR #12，0.5秒', 'keep'],
+      ['0.5 after ID, source .5', 'PR #12を確認。.5秒。', C, 'PR #12，0.5秒', 'drop:P1_ungrounded_number'],
+      ['.5 after ID, source 0.5', 'PR #12を確認。0.5秒。', C, 'PR #12，.5秒', 'drop:P1_ungrounded_number'],
+      ['full-width decimal after ID', 'PR #12を確認。1.5秒。', C, 'PR #12，１．５秒', 'keep'],
+      ['mixed decimal after ID', 'PR #12を確認。1.5秒。', C, 'PR #12，1．5秒', 'keep'],
+      ['.5 outside IDs, source .5', '厚さは.5 mm。', C, '厚さは.5 mm', 'keep'],
+      ['.5 outside IDs, source 0.5', '厚さは0.5 mm。', C, '厚さは.5 mm', 'drop:P1_ungrounded_number'],
+      // Well-formed and malformed digit grouping after an ID.
+      ['grouped after ID, half-width', 'PR #12を確認。1,000件。', C, 'PR #12，1,000件', 'keep'],
+      ['grouped after ID, full-width', 'PR #12を確認。1,000件。', C, 'PR #12，１，０００件', 'keep'],
+      ['grouped after ID, other value', 'PR #12を確認。1,000件。', C, 'PR #12，1,001件', 'drop:P1_ungrounded_number'],
+      ['malformed grouping after ID', 'PR #12を確認。1件。', C, 'PR #12，1,00件', 'drop:P1_ungrounded_number'],
+      // Consecutive separators (ruled): half-width `,,` quarantines, full-width `，，` grounds the value.
+      ['half-width ,, after ID', 'PR #12を確認。345件。', C, 'PR #12,,345件', 'drop:P1_ungrounded_number'],
+      ['full-width ，， after ID', 'PR #12を確認。345件。', C, 'PR #12，，345件', 'keep'],
+      ['full-width ，， after ID, ungrounded', 'PR #12を確認。5件。', C, 'PR #12，，345件', 'drop:P1_ungrounded_number'],
+      // Mixed separators keep the existing literal grammar: `，` then `,345` is malformed, `,` then `，345` reads 345.
+      ['mixed ，, after ID', 'PR #12を確認。345件。', C, 'PR #12，,345件', 'drop:P1_ungrounded_number'],
+      ['mixed ,， after ID', 'PR #12を確認。345件。', C, 'PR #12,，345件', 'keep'],
+      ['period then comma after ID', 'PR #12を確認。5件。', C, 'PR #12.,5件', 'drop:P1_ungrounded_number'],
+      // Spaces: a half-width comma after a space is malformed (ruled); a space after the delimiter is fine.
+      ['space then half-width comma', 'PR #12を確認。345件。', C, 'PR #12 ,345件', 'drop:P1_ungrounded_number'],
+      ['delimiter then space then .5', 'PR #12を確認。.5秒。', C, 'PR #12, .5秒', 'keep'],
+      ['space then .5', 'PR #12を確認。.5秒。', C, 'PR #12 .5秒', 'keep'],
+      // A lone period, a Japanese full stop, IDs alone, and version notation.
+      ['lone period after ID', 'PR #12を確認。', C, 'PR #12.', 'keep'],
+      ['full stop after ID', 'PR #12を確認。5件。', C, 'PR #12。5件', 'keep'],
+      ['ID alone', 'PR #12を確認。', C, 'PR #12を確認', 'keep'],
+      ['version alone', 'v2.1.5を適用。', C, 'v2.1.5を適用', 'keep'],
+      // R9 stays closed in both comma forms, and a grounded count is kept.
+      ['R9 full-width, ungrounded', 'PR #12を確認。処理したのは5件。', C, 'PR #12，345件を処理', 'drop:P1_ungrounded_number'],
+      ['R9 half-width, ungrounded', 'PR #12を確認。処理したのは5件。', C, 'PR #12,345件を処理', 'drop:P1_ungrounded_number'],
+      ['R9 grounded', 'PR #12を確認。処理したのは345件。', C, 'PR #12，345件を処理', 'keep'],
+      // P4 and unknown units are unchanged after an ID.
+      ['P4 after ID', 'PR #12を確認。展示台は開放禁止。', I, 'PR #12，暫定開放は検討可', 'drop:P4_polarity_flip'],
+      ['unknown unit after ID', 'PR #12を確認。上限は5ケルビン未満。', I, 'PR #12，5ケルビン以下', 'drop:P2_boundary_drift'],
+      ['unknown unit after ID, open_edges', 'PR #12を確認。上限は5ケルビン未満。', O, 'PR #12，5ケルビン以下', 'keep'],
+    ];
+    for (const [name, source, bucket, item, expected] of table) {
+      expect({ name, got: judge(source, bucket, item) }).toEqual({ name, got: expected });
+    }
+  });
+
+  it('R7, P1, R9, and R10 cases through write, read back, next turn pin, and turn 2', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
     const env = {
@@ -2325,6 +2398,14 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       ['r9-grounded-after-id', 'PR #12を確認。345件は未確認。', 'PR #12，345件は未確認', ['PR #12，345件は未確認']],
       ['r9-grouped-after-id', 'PR #12で1,000件。', 'PR #12で１，０００件', ['PR #12で１，０００件']],
       ['r9-id-only', 'PR #12を確認。', 'PR #12を確認', ['PR #12を確認']],
+      ['r10-public-source-5', 'PR #12を確認。上限は5秒以下。', 'PR #12，.5秒以下', []],
+      ['r10-public-source-dot5', 'PR #12を確認。上限は.5秒以下。', 'PR #12，.5秒以下', ['PR #12，.5秒以下']],
+      ['r10-half-width-drift', 'PR #12を確認。上限は.5秒以下。', 'PR #12,.5秒未満', ['PR #12,.5秒(境界要原典確認)']],
+      ['r10-version-dot5', 'v2.1を確認。上限は.5秒以下。', 'v2.1，.5秒以下', ['v2.1，.5秒以下']],
+      ['r10-period-delimiter', 'PR #12を確認。上限は5秒以下。', 'PR #12.5秒以下', ['PR #12.5秒以下']],
+      ['r10-half-width-double-comma', 'PR #12を確認。345件。', 'PR #12,,345件', []],
+      ['r10-full-width-double-comma', 'PR #12を確認。345件。', 'PR #12，，345件', ['PR #12，，345件']],
+      ['r10-space-comma', 'PR #12を確認。345件。', 'PR #12 ,345件', []],
     ] as const) {
       const got = await throughTurnTwo(label, source, item);
       expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });
