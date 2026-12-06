@@ -64,14 +64,17 @@ import { renderGuidedFirstRun, type GuidedTarget } from './guided-onboarding.js'
 import {
   blockedJudgmentOutput,
   processJudgmentHook,
-  resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
   type JudgmentAutonomyMode,
   type JudgmentHookPayload,
-  type ReasoningGateHostConfig,
-  type ReasoningGateMode
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode
 } from './judgment-host.js';
+import {
+  resolveAutonomyConfig,
+  resolveJudgmentJournalRoot
+} from './judgment-runtime-config.js';
 import { applyCanonicalWrites, buildCanonicalEdge } from './canonical-edge-builder.js';
-import { defaultJudgmentJournalRoot } from './judgment-value-proof-review.js';
 import { createWorldExtension, readWorldVocabulary } from './world-extension.js';
 import {
   buildRevalidationQueue,
@@ -261,18 +264,23 @@ function judgmentAutonomyOptions(parsed: ParsedArgs): {
   autonomyCanaryProjects?: string[];
 } {
   const rawMode = first(parsed, 'autonomy-mode');
-  if (rawMode !== undefined && !['off', 'canary', 'on'].includes(rawMode)) {
-    throw new Error('judgment_autonomy_mode_invalid');
-  }
   const project = first(parsed, 'autonomy-project')?.trim();
-  if (rawMode === 'canary' && !project) throw new Error('judgment_autonomy_canary_project_missing');
+  if (rawMode !== undefined) {
+    resolveAutonomyConfig(
+      {
+        autonomyMode: rawMode as JudgmentAutonomyMode,
+        ...(project ? { autonomyCanaryProjects: [project] } : {})
+      },
+      {}
+    );
+  }
   return {
     ...(rawMode ? { autonomyMode: rawMode as JudgmentAutonomyMode } : {}),
     ...(project ? { autonomyCanaryProjects: [project] } : {})
   };
 }
 
-function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConfig {
+function judgmentReasoningGateOptions(parsed: ParsedArgs): SupportedReasoningGateHostConfig {
   const rawMode = first(parsed, 'reasoning-gate-mode')?.trim();
   const rawProjects = parsed.values.get('reasoning-gate-projects')
     ?? parsed.values.get('reasoning-gate-project');
@@ -280,7 +288,7 @@ function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConf
     ? [...new Set(rawProjects.flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean))]
     : undefined;
   const resolvedMode = rawMode !== undefined
-    ? resolveReasoningGateMode({ reasoningGateMode: rawMode as ReasoningGateMode }, {})
+    ? resolveSupportedReasoningGateMode({ reasoningGateMode: rawMode as SupportedReasoningGateMode }, {})
     : undefined;
   return {
     ...(resolvedMode !== undefined ? { reasoningGateMode: resolvedMode } : {}),
@@ -793,7 +801,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     ...(await readCredentials(defaultCredentialsPath()).catch(() => null)
       ? []
       : ['まだログインしていません。brainbase login --server <API のURL> を実行してください。']),
-    'Claude Codeを起動し直すと有効になります。',
+    '判断フックを有効にするには、Claude Codeを再起動してください。',
     ''
   ].join('\n'));
   return 0;
@@ -2220,9 +2228,14 @@ function graphDiagnosisExitCode(status: GraphDiagnosis['status']): number {
 
 async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise<number> {
   const dataDir = resolveDataDir(first(parsed, 'dir'));
-  const journalRoot = first(parsed, 'journal')
-    ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR
-    ?? defaultJudgmentJournalRoot(dataDir);
+  const explicitJournal = first(parsed, 'journal');
+  const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
+  // Preserve legacy web:serve/review:serve contract verbatim when --journal or
+  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set (keeps relative paths in
+  // `/api/local/status` and startup output, and fails closed on blank values).
+  const journalRoot = configuredJournal !== undefined
+    ? configuredJournal
+    : resolveJudgmentJournalRoot(process.env, { dataDir });
   const port = Number(first(parsed, 'port') ?? String(LOCAL_WEB_DEFAULT_PORT));
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`${command} requires --port to be an integer between 0 and 65535`);
@@ -2478,12 +2491,12 @@ function usage(): string {
   brainbase memory:register --id id [--id id...] [--dir path] [--write] [--format text|json]
   brainbase ontology:migrate [--dir path] [--write --expected-input-digest digest]
   brainbase world-model:revalidation-queue --catalog path [--top n] [--json]
-  brainbase judgment:install --target codex [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm] [--reasoning-gate-projects code,code] [--dry-run] [--output path]
+  brainbase judgment:install --target codex [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code] [--dry-run] [--output path]
   brainbase judgment:install --target claude-code --origin url [--server url] [--project code] [--repositories name,name] [--settings path] [--config path] [--dry-run] [--remove]
   brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
   brainbase judgment:antigravity-hook [--config path] [--registration id]
-  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm] [--reasoning-gate-projects code,code]
+  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
   brainbase login:status [--credentials path]
   brainbase logout [--credentials path]

@@ -1,0 +1,31 @@
+{
+  "schema_version": "0.1.0",
+  "story_id": "story-oss-css-ratchet",
+  "clauses": [
+    {
+      "id": "AC-000",
+      "type": "invariant",
+      "text": "Item #929 / #930, Kurapika #496, approval 1a. Canonical Task ID: ct1.eyJ2IjoiMS4wLjAiLCJzIjoicG9zdGdyZXMiLCJyIjoiNmYyMDZkNGUtMWU1Mi00NzBlLThhMWMtMjg1NmVlZWRiOTQ1In0.n5-mnlyvt1KMHh0oq9B2SFjIJNXdkwizYxq8ZEYwNWM"
+    },
+    {
+      "id": "AC-001",
+      "type": "invariant",
+      "text": "Explicit full base/head commits resolve to one merge base. Inspect HEAD declarations that intersect added or modified lines. Handle rename and copy according to scope and ownership. Invalid history, unsupported source blobs and parse failures fail the check."
+    },
+    {
+      "id": "AC-002",
+      "type": "behavior",
+      "text": "Report source locations and shared alternatives for literal colors including var fallbacks, new page stylesheets, token overrides, unapproved fonts, important and observed inline styles. Allow the OSS token definition and documented component and measurement properties."
+    },
+    {
+      "id": "AC-003",
+      "type": "invariant",
+      "text": "An exception joins one rule to an adjacent target and carries a concrete reason, expiry and human approval reference. Review verifies the approval itself. Retain historical regression witnesses from #964 and #1128."
+    },
+    {
+      "id": "AC-004",
+      "type": "invariant",
+      "text": "The existing same-repository required job runs the OSS CLI with event base and head. Fork execution and runtime distribution boundaries stay intact."
+    }
+  ]
+}

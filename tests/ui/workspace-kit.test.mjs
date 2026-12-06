@@ -15,6 +15,7 @@ import {
   workspaceErrorCard,
   workspaceLoadingCard,
   workspaceLoadingStage,
+  workspaceSkeleton,
   workspacePageHeader,
   workspaceRailBlock,
   workspaceRailHead,
@@ -401,3 +402,40 @@ describe('shared dismissal motion', () => {
    expect(clicked).toBe(1);
    expect(text(workspaceFilterOption(doc, { label: 'すべて', count: 0 }))).toBe('すべて 0');
  });
+
+describe('workspace skeleton', () => {
+  it.each([
+    ['rows', 3],
+    ['cards', 2],
+    ['drawer', 1],
+    ['table', 4],
+  ])('renders %s placeholders with a single accessible loading label', (variant, barsPerItem) => {
+    const skeleton = workspaceSkeleton(doc, { variant, count: 2, ariaLabel: '履歴を読み込み中' });
+    expect(byClass(skeleton, `bb-ws-skeleton--${variant}`)).toEqual([skeleton]);
+    expect(skeleton.attributes).toEqual({ role: 'group', 'aria-busy': 'true', 'aria-label': '履歴を読み込み中' });
+    expect(skeleton.children).toHaveLength(2);
+    for (const item of skeleton.children) {
+      expect(item.attributes['aria-hidden']).toBe('true');
+      expect(byClass(item, 'bb-ws-skeleton-bar')).toHaveLength(barsPerItem);
+    }
+  });
+
+  it('animates only when motion is allowed', () => {
+    const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+    const motionRule = /@media\s*\(prefers-reduced-motion:\s*no-preference\)\s*\{\s*\.bb-ws-skeleton-bar\s*\{\s*animation:\s*bb-ws-skeleton-pulse[^}]+\}\s*\}/;
+    expect(css).toMatch(motionRule);
+    expect(css.replace(motionRule, '')).not.toMatch(/animation:\s*bb-ws-skeleton-pulse/);
+  });
+
+  it.each([
+    ['judgment-history', 'bb-jh-skeleton'],
+    ['outcome-knowledge', 'knowledge-skeleton-'],
+    ['project-workspace', 'bb-pkw-skeleton-'],
+    ['objective-editor', 'objective-editor-skeleton'],
+  ])('keeps legacy skeleton classes out of %s', (screen, legacyPrefix) => {
+    for (const extension of ['js', 'css']) {
+      const source = readFileSync(new URL(`../../ui/${screen}.${extension}`, import.meta.url), 'utf8');
+      expect(source).not.toContain(legacyPrefix);
+    }
+  });
+});

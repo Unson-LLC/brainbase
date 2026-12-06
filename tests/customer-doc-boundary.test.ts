@@ -240,14 +240,15 @@ describe('otawara customer document boundary', () => {
       expect(await exists(path), `${path} should stay out of the shared repo`).toBe(false);
     }
 
-    const present: string[] = [];
-    for (const root of documentRoots) {
-      present.push(...await filesUnder(root));
-    }
+    const present = (await Promise.all(documentRoots.map(filesUnder))).flat();
     expect(returnedCustomerDocuments(present, removedDocuments)).toEqual([]);
 
-    for (const file of present) {
-      const text = await readFile(join(repoRoot, file), 'utf8');
+    // Use the same concurrent reads as the ledger body scan.
+    const documents = await Promise.all(present.map(async (path) => ({
+      path,
+      text: await readFile(join(repoRoot, path), 'utf8')
+    })));
+    for (const { path: file, text } of documents) {
       for (const heading of customerHeadings) {
         expect(text, `${file} should not restore ${heading}`).not.toContain(heading);
       }

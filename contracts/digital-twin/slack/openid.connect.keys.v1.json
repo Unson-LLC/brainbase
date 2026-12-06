@@ -1,0 +1,30 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "openid.connect.keys",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/authentication/sign-in-with-slack/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "keys": [
+          {
+            "kty": "enum:RSA",
+            "kid": "string",
+            "n": "string",
+            "e": "string",
+            "alg": "enum:RS256",
+            "use": "enum:sig"
+          }
+        ]
+      }
+    }
+  },
+  "sha256": "485556d77c58cb494e4dc91f82b7211f08448fe73978ced6f7fde5005b85fd2e"
+}

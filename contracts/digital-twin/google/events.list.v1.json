@@ -1,0 +1,37 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "google",
+  "method": "events.list",
+  "source": "vendor-docs",
+  "source_url": "https://developers.google.com/workspace/calendar/api/v3/reference/events/list",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "kind": "enum:calendar#events",
+        "items": [
+          {
+            "kind": "enum:calendar#event",
+            "id": "string",
+            "status": "string",
+            "summary": "string",
+            "start": {
+              "dateTime": "string"
+            },
+            "end": {
+              "dateTime": "string"
+            },
+            "etag": "string"
+          }
+        ],
+        "nextPageToken?": "string"
+      }
+    }
+  },
+  "sha256": "d54fe807615138b0bf275c6a3f18e81ccad86665f2c2984769488298103b6d89"
+}

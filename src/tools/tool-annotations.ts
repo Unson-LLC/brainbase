@@ -1,0 +1,102 @@
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+
+const READ_ONLY_TOOL_NAMES = new Set([
+  'brainbase_raci_read',
+  'get_context',
+  'list_entities',
+  'get_entity',
+  'list_extension_types',
+  'list_extension_entities',
+  'search',
+  'resolve_entity',
+  'search_personal_kg',
+  'brainbase_projects',
+  'brainbase_bootstrap_config',
+  'brainbase_admin_read',
+  'brainbase_run_receipt_inbox',
+  'brainbase_run_receipt_history',
+  'brainbase_run_receipt_diagnosis',
+  'brainbase_automation_run_detail',
+  'brainbase_meeting_automation_diagnosis',
+  'brainbase_onboarding_get',
+  'brainbase_knowledge_resolve',
+  'brainbase_knowledge_retrieve',
+  'brainbase_knowledge_lookup',
+  'brainbase_knowledge_evidence_record',
+  'brainbase_personal_kg_answer_record',
+  'brainbase_resolve_turn',
+  'brainbase_judgment_audit_read',
+  'brainbase_judgment_repair_read',
+  'brainbase_judgment_node_record',
+  'brainbase_judgment_frame_catalog',
+  'brainbase_judgment_frame_read',
+  'brainbase_judgment_frame_record',
+  'brainbase_get_meeting_minutes_context',
+  'brainbase_list_meetings',
+  'brainbase_get_meeting_minutes',
+  'brainbase_get_shareable_person_profile',
+  'authorize_tenant_resource',
+  'mesh_peers',
+  'graph_get_plan_receipt',
+  'graph_validate',
+  'graph_read_page',
+  'get_task',
+  'get_task_outcome',
+  'read_task_delegation',
+  'list_task_comments',
+  'list_tasks',
+  'ontology_describe',
+  'ontology_validate',
+  'ontology_impact',
+  'ontology_propose_release',
+  'foundation_describe',
+  'foundation_read',
+  'foundation_validate_reference',
+  'foundation_validate_problem',
+]);
+
+const WRITE_TOOL_NAMES = new Set([
+  'brainbase_raci_upsert',
+  'brainbase_raci_revoke',
+  'foundation_write_draft', 'foundation_adopt',
+  'register_personal_kg', 'personal_knowledge_upsert_promotion_draft',
+  'brainbase_judgment_value_proof_record',
+  'brainbase_judgment_value_proof_feedback_record',
+  'brainbase_judgment_state_record',
+  'brainbase_automation_human_step_resolve',
+  'brainbase_onboarding_start',
+  'brainbase_onboarding_ingest',
+  'brainbase_onboarding_review',
+  'brainbase_onboarding_first_value',
+  'brainbase_knowledge_event_record',
+  'brainbase_judgment_model_outcome_record',
+  'create_task',
+  'create_task_delegation',
+  'update_task',
+  'transition_task',
+  'delete_task',
+  'record_approval',
+  'add_task_comment',
+  'graph_record_human_gate_receipt',
+  'graph_plan_mutations',
+  'graph_apply_plan',
+  'graph_rollback_plan',
+  'graph_export_snapshot',
+  'mesh_query',
+]);
+
+export function annotateToolCapabilities(tools: Tool[]): Tool[] {
+  return tools.map((tool) => {
+    const readOnly = READ_ONLY_TOOL_NAMES.has(tool.name);
+    if (!readOnly && !WRITE_TOOL_NAMES.has(tool.name)) {
+      throw new Error(`MCP tool capability classification is missing for ${tool.name}`);
+    }
+    return {
+      ...tool,
+      annotations: {
+        ...tool.annotations,
+        readOnlyHint: readOnly,
+      },
+    };
+  });
+}

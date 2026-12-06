@@ -1,4 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { processJudgmentHook, runJudgmentHost } from '../src/judgment-host.js';
 import {
   remoteJudgmentHookHostFlags,
   handleRemoteJudgmentHookRequest,
@@ -29,6 +34,71 @@ function request(overrides: Record<string, unknown> = {}) {
 }
 
 describe('remote judgment Hook HTTP boundary', () => {
+  it('accepts native Resolver failures while recording an unsuccessful audit exactly once', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'remote-resolver-failure-'));
+    const options = { env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: root } };
+    const turn = { session_id: 'resolver-session', turn_id: 'resolver-turn' };
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    try {
+      await runJudgmentHost({ ...turn, prompt: 'Search Brainbase', cwd: root }, options);
+      const send = () => handleRemoteJudgmentHookRequest(request({
+        body: Buffer.from(JSON.stringify({
+          ...turn,
+          hook_event_name: 'PostToolUseFailure',
+          tool_name: 'mcp__brainbase__brainbase_resolve_turn',
+          tool_use_id: 'failed-resolver',
+          tool_input: { turn_input_path: '/private/turn-input.json' },
+          error: { message: 'private connection details' },
+        })),
+        dispatch: async (payload: Parameters<typeof processJudgmentHook>[0]) => ({
+          output: await processJudgmentHook(payload, options),
+        }),
+      }));
+      const accepted = await send();
+      expect(accepted).toMatchObject({
+        status: 200,
+        body: { accepted: true, output: { systemMessage: expect.stringContaining('brainbase_resolve_turn → 失敗') } },
+      });
+      expect(await send()).toEqual(accepted);
+      const eventDirectory = join(root, hash(turn.session_id), `${hash(turn.turn_id)}.events`);
+      const events = await readdir(eventDirectory);
+      expect(events).toHaveLength(1);
+      const event = await readFile(join(eventDirectory, events[0]), 'utf8');
+      expect(JSON.parse(event)).toMatchObject({ success: false, satisfies: [], tool_input: null });
+      expect(event).not.toContain('private connection details');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('dispatches remote toolName through the Host and returns its journal audit', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'remote-judgment-hook-'));
+    const options = { env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal') } };
+    const turn = { session_id: 'test-session', turn_id: 'test-turn' };
+    try {
+      await runJudgmentHost({ ...turn, prompt: 'Search Brainbase', cwd: root }, options);
+      const result = await handleRemoteJudgmentHookRequest(request({
+        body: Buffer.from(JSON.stringify({
+          ...turn,
+          hook_event_name: 'PostToolUse',
+          toolName: 'mcp__brainbase__search',
+          tool_use_id: 'remote-search',
+          tool_input: { query: 'remote tool name' },
+          tool_response: { content: [{ type: 'text', text: 'Search result' }] },
+        })),
+        dispatch: async (payload: Parameters<typeof processJudgmentHook>[0]) => ({
+          output: await processJudgmentHook(payload, options),
+        }),
+      }));
+      expect(result).toMatchObject({
+        status: 200,
+        body: { accepted: true, output: { systemMessage: expect.stringMatching(/^📚 Brainbase検索:/u) } },
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   for (const overrides of [{ method: 'GET' }, { url: '/other' }]) {
     it(`leaves unrelated requests unhandled: ${JSON.stringify(overrides)}`, async () => {
       expect(await handleRemoteJudgmentHookRequest(request({
@@ -793,4 +863,88 @@ describe('person JWT Claude Code judgment Hook on a hosted MCP', () => {
       });
     }
   }
+});
+
+describe('reasoning gate telemetry on the remote judgment Hook (RFC-004 v3.2 additive)', () => {
+  type Telemetry = { reasoning_gate_mode: string; reasoning_gate_applied: boolean; eventName: string };
+
+  function telemetryRequest(reasoningGateMode: string | undefined, reasoningGateApplied: boolean | undefined) {
+    const legacy: Telemetry[] = [];
+    const supported: Telemetry[] = [];
+    const req = request({
+      dispatch: async () => ({
+        output: { decision: 'allow' },
+        receiptId: 'resolution-default',
+        routeResolutionSha256: 'b'.repeat(64),
+        ...(reasoningGateApplied === undefined ? {} : { reasoningGateApplied }),
+        ...(reasoningGateMode === undefined ? {} : { reasoningGateMode }),
+      }),
+      onReasoningGateTelemetry: (details: Telemetry) => legacy.push(details),
+      onSupportedReasoningGateTelemetry: (details: Telemetry) => supported.push(details),
+    });
+    return { req, legacy, supported };
+  }
+
+  it.each(['off', 'compact_4block_v3', 'compact_4block_with_wm'])(
+    'reports v3.x mode %s to both the legacy and the supported observer',
+    async (mode) => {
+      const { req, legacy, supported } = telemetryRequest(mode, mode !== 'off');
+      const result = await handleRemoteJudgmentHookRequest(req);
+      expect(result).toMatchObject({ status: 200, body: { accepted: true } });
+      const expected = {
+        eventName: 'UserPromptSubmit', sessionId: 'session-1', turnId: 'turn-1', projectCode: 'trial-project',
+        reasoning_gate_applied: mode !== 'off', reasoning_gate_mode: mode,
+      };
+      expect(legacy).toEqual([expected]);
+      expect(supported).toEqual([expected]);
+    },
+  );
+
+  it('reports compact_non_exposed_v32 only to the supported observer', async () => {
+    const { req, legacy, supported } = telemetryRequest('compact_non_exposed_v32', true);
+    const result = await handleRemoteJudgmentHookRequest(req);
+    expect(result).toMatchObject({ status: 200, body: { accepted: true, output: { decision: 'allow' } } });
+    expect(legacy).toEqual([]);
+    expect(supported).toEqual([expect.objectContaining({
+      reasoning_gate_applied: true, reasoning_gate_mode: 'compact_non_exposed_v32',
+    })]);
+  });
+
+  it('keeps the legacy-only caller unchanged for v3.2 and v3.x dispatch results', async () => {
+    const legacy: Telemetry[] = [];
+    for (const mode of ['compact_non_exposed_v32', 'compact_4block_v3']) {
+      const result = await handleRemoteJudgmentHookRequest(request({
+        dispatch: async () => ({
+          output: {}, receiptId: 'r', routeResolutionSha256: 'b'.repeat(64),
+          reasoningGateApplied: true, reasoningGateMode: mode,
+        }),
+        onReasoningGateTelemetry: (details: Telemetry) => legacy.push(details),
+      }));
+      expect(result?.status).toBe(200);
+    }
+    expect(legacy.map((event) => event.reasoning_gate_mode)).toEqual(['compact_4block_v3']);
+  });
+
+  it('reports nothing when the dispatcher omits the gate fields or names an unknown mode', async () => {
+    for (const [mode, applied] of [[undefined, true], ['compact_non_exposed_v32', undefined], ['compact_9_future', true]] as const) {
+      const { req, legacy, supported } = telemetryRequest(mode, applied);
+      expect((await handleRemoteJudgmentHookRequest(req))?.status).toBe(200);
+      expect(legacy).toEqual([]);
+      expect(supported).toEqual([]);
+    }
+  });
+
+  it('stays fail-open when either observer throws or rejects', async () => {
+    for (const mode of ['compact_4block_v3', 'compact_non_exposed_v32']) {
+      const result = await handleRemoteJudgmentHookRequest(request({
+        dispatch: async () => ({
+          output: { decision: 'allow' }, receiptId: 'r', routeResolutionSha256: 'b'.repeat(64),
+          reasoningGateApplied: true, reasoningGateMode: mode,
+        }),
+        onReasoningGateTelemetry: () => { throw new Error('legacy observer failed'); },
+        onSupportedReasoningGateTelemetry: () => Promise.reject(new Error('supported observer failed')) as unknown as void,
+      }));
+      expect(result).toMatchObject({ status: 200, body: { accepted: true, output: { decision: 'allow' } } });
+    }
+  });
 });

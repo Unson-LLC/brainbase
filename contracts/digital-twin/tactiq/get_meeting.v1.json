@@ -1,0 +1,37 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "tactiq",
+  "method": "get_meeting",
+  "source": "vendor-docs",
+  "source_url": "https://help.tactiq.io/en/articles/14883619-connecting-tactiq-mcp-server",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "jsonrpc": "enum:2.0",
+        "id": "number",
+        "result": {
+          "content": [
+            {
+              "type": "enum:text",
+              "text": {
+                "json": {
+                  "id": "string",
+                  "title": "string",
+                  "createdAt": "string",
+                  "detailedSummary": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "sha256": "aac207b039719c49134c45519a42a9d7708bbd1bfc3bada4fc1321adcd2f90ba"
+}

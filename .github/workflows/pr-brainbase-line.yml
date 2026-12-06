@@ -17,6 +17,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -27,3 +28,15 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: node scripts/check-pr-brainbase-line.mjs
+      - name: Install the pinned CSS ratchet parsers
+        if: github.event.pull_request.base.ref == 'develop'
+        run: npm ci --prefix scripts/css-ratchet --ignore-scripts --no-audit --no-fund
+      - name: Check the PR CSS diff
+        if: github.event.pull_request.base.ref == 'develop'
+        env:
+          CSS_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          CSS_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/css-ratchet/check.mjs --repo . --scope oss --base "$CSS_BASE_SHA" --head "$CSS_HEAD_SHA"
+      - name: Test the CSS ratchet
+        if: github.event.pull_request.base.ref == 'develop'
+        run: node --test tests/ui/css-ratchet.node.mjs

@@ -1,0 +1,54 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "google",
+  "method": "userinfo",
+  "source": "vendor-docs",
+  "source_url": "https://developers.google.com/identity/openid-connect/openid-connect",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "sub": "string",
+        "email": "string",
+        "email_verified": "true",
+        "name?": "string"
+      }
+    },
+    "401": {
+      "shape": {
+        "error": {
+          "code": "literal:401",
+          "message": "string",
+          "status": "enum:UNAUTHENTICATED"
+        }
+      }
+    },
+    "429": {
+      "shape": {
+        "error": {
+          "code": "literal:429",
+          "message": "string",
+          "status": "enum:RESOURCE_EXHAUSTED"
+        }
+      },
+      "headers": [
+        "retry-after"
+      ]
+    },
+    "500": {
+      "shape": {
+        "error": {
+          "code": "literal:500",
+          "message": "string",
+          "status": "enum:INTERNAL"
+        }
+      }
+    }
+  },
+  "sha256": "d9573d5fc0179499aaace9fb98dbdb3ad776e39e91f95eca3170630e4453ba85"
+}

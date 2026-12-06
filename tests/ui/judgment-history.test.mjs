@@ -1219,7 +1219,7 @@ describe('judgment history UI', () => {
     expect(collectText(root)).not.toContain('ロード中');
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-card'))).toHaveLength(0);
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-stage'))).toHaveLength(1);
-    expect(findAll(root, (node) => node.className?.includes('bb-jh-skeleton-row'))).toHaveLength(0);
+    expect(findAll(root, (node) => node.className?.includes('bb-ws-skeleton'))).toHaveLength(0);
     expect(findAll(root, (node) => node.attributes.role === 'columnheader')).toHaveLength(0);
     expect(findAll(root, (node) => node.attributes['data-action'] === 'reload')).toHaveLength(0);
     expect(collectText(root)).not.toContain('確認しています…');
@@ -1230,7 +1230,7 @@ describe('judgment history UI', () => {
     resolve({ ok: true, status: 200, json: async () => normalHome([normalRecord()]) });
     await loading;
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-stage'))).toHaveLength(0);
-    expect(findAll(root, (node) => node.className?.includes('bb-jh-skeleton-row'))).toHaveLength(0);
+    expect(findAll(root, (node) => node.className?.includes('bb-ws-skeleton'))).toHaveLength(0);
     view.dispose();
   });
 
@@ -1307,7 +1307,9 @@ describe('judgment history UI', () => {
     await Promise.resolve();
     expect(findAll(root, (node) => node.className?.split(' ').includes('bb-ws-loading-stage'))).toHaveLength(0);
     expect(collectText(root)).not.toContain('判断の履歴を準備しています');
-    // The screen still renders as busy while the rest of the history loads.
+    const skeleton = findAll(root, (node) => node.className?.split(' ').includes('bb-ws-skeleton--table'));
+    expect(skeleton).toHaveLength(1);
+    expect(skeleton[0].attributes['aria-busy']).toBe('true');
     expect(findAll(root, (node) => node.attributes['aria-busy'] === 'true')).not.toHaveLength(0);
     resolve({ ok: true, status: 200, json: async () => arrived });
     await loading;

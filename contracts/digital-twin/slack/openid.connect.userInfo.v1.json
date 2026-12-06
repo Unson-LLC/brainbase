@@ -1,0 +1,27 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "openid.connect.userInfo",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/reference/methods/openid.connect.userInfo/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "ok": "true",
+        "sub": "string",
+        "name?": "string",
+        "email?": "string",
+        "email_verified": "boolean",
+        "https://slack.com/team_id": "string",
+        "https://slack.com/user_id": "string"
+      }
+    }
+  },
+  "sha256": "5754b18c64d86af36aeb6df214056e02a27aa530c53f334abde40baccf451c27"
+}

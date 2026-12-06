@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { organizationTeaserRequired } from './lib/organization-teaser-checks.mjs';
 
 const root = resolve(process.cwd());
 const dist = join(root, 'docs/.vitepress/dist');
@@ -15,9 +16,6 @@ function requireText(text, expected, path) {
   }
 }
 
-const teaser = JSON.parse(
-  await readFile(join(root, 'docs/publication/organization-teaser.json'), 'utf8')
-);
 const index = await read('index.html');
 const organization = await read('organization.html');
 
@@ -25,11 +23,9 @@ for (const [path, html] of [
   ['index.html', index],
   ['organization.html', organization]
 ]) {
-  requireText(html, teaser.copy.headline, path);
-  requireText(html, teaser.copy.cta, path);
-  requireText(html, teaser.form.endpoint, path);
-  requireText(html, 'name="_replyto"', path);
-  requireText(html, teaser.form.privacy_url, path);
+  for (const expected of organizationTeaserRequired) {
+    requireText(html, expected, path);
+  }
 }
 
 process.stdout.write(`${JSON.stringify({

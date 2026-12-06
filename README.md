@@ -61,6 +61,14 @@ Brainbaseの価値は、情報を多く保存することではありません�
 
 実装済み・develop・計画中の境界は、[現在の状態](https://brainbase.pages.dev/guide/status)を参照してください。
 
+### ホストへの MCP over HTTP の組み込み
+
+`@unson/brainbase-mcp/server` の `startMcpHttpServer` にポートと MCP サーバーのファクトリを渡すと、既定で `127.0.0.1` の `/mcp` で待ち受けます。リクエストごとに `authenticate` の結果をファクトリへ渡し、MCP サーバーを作成します。テナント情報は認証結果からホストが供給します。
+
+`handleHostRoute` で専用入口を先に処理できます。その入口の認証と応答はホストが担当し、処理した場合に `true` を返します。起動関数は待ち受け開始後に Node.js の HTTP サーバーを返します。終了時はホストが `server.close()` を呼び出します。
+
+Graph API を使うホストは、認可範囲ごとに `createMcpEntityIndex` でインデックスを作り、`createGraphMcpServer` に渡せます。接続方法と検証手順は [Graph API integration](docs/mcp/graph-api-integration-complete.md) を参照してください。
+
 ## 10分で試す
 
 ```bash

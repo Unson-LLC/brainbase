@@ -1,5 +1,6 @@
 /* story-world-agents-step1-v1 in the real world scene (geometry, materials, labels and the frame loop);
  * only the browser renderer and DOM are faked.  Not a substitute for visual QA in a browser. */
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeDocument, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 import { projectWorldFromGraph } from '../../src/world-extension.js';
@@ -102,7 +103,7 @@ async function mount(extra = {}) {
     scene().traverse((object) => { if (object.userData?.kind === kind) found.push(object); });
     return found;
   };
-  return { root, frame, scene, kinds, labels: (className) => root.querySelectorAll(`.bb-world-label.${className}`) };
+  return { root, doc, frame, scene, kinds, camera: runtime.renderers[index].camera, labels: (className) => root.querySelectorAll(`.bb-world-label.${className}`) };
 }
 
 beforeEach(() => {
@@ -143,40 +144,78 @@ describe('the agents in the world scene', () => {
     expect(app.labels('is-agent-hq').map((node) => node.textContent)).toEqual(['共通本部（AI・Orca投影）・要決裁 1・停止 1']);
   });
 
-  it('lights needs_you > blocked > working, leaves idle, stale and unconfirmed unlit, and rings the unconfirmed', async () => {
+  it('draws a dashed stale or unconfirmed ground marker without 3D activity meshes', async () => {
     const app = await mount({ worldAgents: () => agents });
-    const by = Object.fromEntries(app.kinds('agent').map((figure) => [figure.userData.agent.slug, figure]));
-    const light = (slug) => by[slug].userData.light?.emissiveIntensity ?? 0;
-    expect(light('bot')).toBeGreaterThan(light('ci'));
-    expect(light('ci')).toBeGreaterThan(light('dev'));
-    expect(light('dev')).toBeGreaterThan(0);
-    expect([light('rest'), light('late'), light('lost')]).toEqual([0, 0, 0]);
-    const dashed = (slug) => by[slug].children.some((child) => child.isLine && child.material.isLineDashedMaterial);
-    expect(dashed('lost')).toBe(true);
-    expect(dashed('rest')).toBe(false);
-    // The strong signs differ in shape: a square board and an octagon.
-    const board = (slug) => by[slug].children.find((child) => child.isMesh && (child.geometry.type === 'BoxGeometry' || child.geometry.parameters?.radialSegments === 8));
-    expect(board('bot').geometry.type).toBe('BoxGeometry');
-    expect(board('ci').geometry.parameters.radialSegments).toBe(8);
-    expect(board('dev')).toBeUndefined();
+    const by = Object.fromEntries(app.kinds('agent').map((group) => [group.userData.agent.slug, group]));
+    for (const group of Object.values(by)) {
+      expect(group.children.some((child) => child.isMesh)).toBe(false);
+      expect(group.children[0].material.isLineDashedMaterial).toBe(true);
+    }
+    expect(by.late.children[0].visible).toBe(true);
+    expect(by.lost.children[0].visible).toBe(true);
+    expect(by.dev.children[0].visible).toBe(false);
+    const source = readFileSync(new URL('../../ui/world/world-view.js', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/SphereGeometry\(0\.1[,)]/);
+    expect(source.slice(source.indexOf('const agentPins'), source.indexOf('function addAgents'))).not.toMatch(/\binnerHTML\b/);
+    const railSource = readFileSync(new URL('../../ui/world/world-work-rail.js', import.meta.url), 'utf8');
+    expect(railSource).not.toMatch(/\binnerHTML\b/);
   });
 
-  it('keeps needs_you still under reduced motion, and its slow breath never falls below blocked', async () => {
-    const still = await mount({ worldAgents: () => agents });
-    const level = (app, slug) => app.kinds('agent').find((figure) => figure.userData.agent.slug === slug).userData.light.emissiveIntensity;
-    const before = level(still, 'bot');
-    still.frame(1800);
-    expect(level(still, 'bot')).toBe(before);
-    runtime.reduced = false;
-    const moving = await mount({ worldAgents: () => agents });
-    const seen = [];
-    for (const time of [0, 900, 1800, 2700]) {
-      moving.frame(time);
-      seen.push(level(moving, 'bot'));
+  it('expires a working pin, its open card and the world pulse without a new read or frame', async () => {
+    const app = await mount({ worldAgents: () => ({ ...agents, stale_threshold_sec: 301.5 }) });
+    const pin = (slug) => app.labels('is-agent').find((node) => node.getAttribute('aria-label').startsWith(`${slug}｜`));
+    expect(pin('dev').classList.contains('is-working')).toBe(true);
+    expect(pin('bot').classList.contains('is-working')).toBe(false);
+    pin('dev').click();
+    await waitFor(() => pin('dev').classList.contains('is-stale'));
+    expect(pin('dev').classList.contains('is-working')).toBe(false);
+    expect(pin('dev').classList.contains('is-stale')).toBe(true);
+    expect(pin('bot').classList.contains('is-caution')).toBe(true);
+    expect(app.root.querySelector('.bb-world-canvas-rail-body').textContent).toContain('稼働期限切れ');
+    expect(app.root.querySelector('.bb-world-pulse-agents').textContent).toContain('0 / 7');
+    const css = readFileSync(new URL('../../ui/world/world-view.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/@media \(prefers-reduced-motion: no-preference\) \{\s*\.bb-world-label\.is-agent\.is-working[^{}]+\{ animation: bb-world-agent-pulse/);
+  });
+
+  it('exposes all fifteen coincident pins through the aggregate, including keyboard activation', async () => {
+    const entries = Array.from({ length: 15 }, (_, i) => agent(`bot-${i}`, i === 0 ? 'needs_you' : i === 1 ? 'blocked' : 'idle'));
+    const app = await mount({ worldAgents: () => ({ ...agents, agents: entries }) });
+    const stage = app.root.querySelector('.bb-world-stage');
+    stage.setRect({ left: 0, top: 0, width: 320, height: 540 });
+    app.camera.zoom = 0.5;
+    app.camera.updateProjectionMatrix();
+    const pin = app.labels('is-agent')[0];
+    // An orthographic camera with a tiny view makes all nearby anchors collide.
+    app.camera.left = -10000;
+    app.camera.right = 10000;
+    app.camera.top = 10000;
+    app.camera.bottom = -10000;
+    app.camera.updateProjectionMatrix();
+    for (const button of app.labels('is-agent')) button.setRect({ width: 112, height: 38 });
+    app.frame();
+    expect(app.labels('is-agent').filter((node) => !node.hidden).length).toBeLessThan(15);
+    const cluster = app.root.querySelector('.bb-world-agent-cluster');
+    expect(cluster.textContent).toBe('AI 15体・要対応 2件');
+    expect(cluster.tagName).toBe('BUTTON');
+    cluster.click();
+    const drawer = app.root.querySelector('.bb-world-canvas-rail-body');
+    expect(drawer.querySelectorAll('.bb-world-agent-row')).toHaveLength(15);
+
+    for (const entry of entries) {
+      const row = drawer.querySelectorAll('.bb-world-agent-row').find((node) => node.getAttribute('data-world-agent-id') === entry.agent_id);
+      expect(row.tagName).toBe('BUTTON');
+      row.focus();
+      expect(app.doc.activeElement).toBe(row);
+      // The fake DOM has no keyboard default actions. Browser Enter/Space activate a native button with a click.
+      row.click();
+      expect(drawer.textContent).toContain(entry.display_name);
+      const selected = app.labels('is-agent').find((node) => node.getAttribute('aria-pressed') === 'true');
+      expect(selected.hidden).toBe(false);
+      expect(selected.querySelector('.bb-world-agent-name').hidden).toBe(false);
+      expect(selected.querySelector('.bb-world-agent-name').textContent).toContain(entry.display_name);
+      drawer.querySelector('.bb-ws-button').click();
     }
-    expect(new Set(seen.map((value) => value.toFixed(3))).size).toBeGreaterThan(1);
-    for (const value of seen) expect(value).toBeGreaterThan(level(moving, 'ci'));
-    expect(level(moving, 'ci')).toBe(1.3);
+    expect(pin.querySelector('.bb-world-agent-name').textContent).toContain('要決裁');
   });
 
   it('renders the base scene while the optional agent read is pending', async () => {
@@ -212,8 +251,8 @@ describe('the agents in the world scene', () => {
   it('names the exceptions from afar and opens the card from a name', async () => {
     const app = await mount({ worldAgents: () => agents });
     const names = app.labels('is-agent');
-    const bot = names.find((node) => node.textContent.startsWith('bot｜'));
-    expect(bot.textContent).toBe('bot｜役割・要決裁');
+    const bot = names.find((node) => node.getAttribute('aria-label').startsWith('bot｜'));
+    expect(bot.querySelector('.bb-world-agent-name').textContent).toBe('bot｜役割・要決裁');
     bot.click();
     const drawer = app.root.querySelector('.bb-world-canvas-rail-body');
     expect(drawer.textContent).toContain('要決裁（Orca投影・5分前確認）');
