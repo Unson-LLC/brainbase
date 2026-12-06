@@ -226,6 +226,7 @@ describe('GraphAPISource', () => {
 
       // Mock fetch
       const mockFetch = mock.fn(async (url: string, options: any) => {
+        if (String(url).includes('/api/info/graph/edges')) return { ok: true, status: 200, json: async () => ({ records: [] }) };
         const type = new URL(url).searchParams.get('type') || 'project';
         return {
           ok: true,
@@ -262,8 +263,8 @@ describe('GraphAPISource', () => {
       const source = new GraphAPISource('http://localhost:31013', mockTokenManager);
       await source.initialize();
 
-      // Verify fetch was called with correct parameters
-      assert.strictEqual(mockFetch.mock.callCount(), getGraphFetchTypes().length + GRAPH_ALIAS_TYPES.length);
+      // Entity reads, then one member_of read for the person batch.
+      assert.strictEqual(mockFetch.mock.callCount(), getGraphFetchTypes().length + GRAPH_ALIAS_TYPES.length + 1);
       const [url, options] = mockFetch.mock.calls[0].arguments;
       assert.strictEqual(url, 'http://localhost:31013/api/info/graph/entities?type=project&limit=500');
       assert.strictEqual(options.headers['Authorization'], 'Bearer mock-token');
@@ -519,6 +520,7 @@ describe('GraphAPISource', () => {
         refresh: mock.fn(async () => {}),
       } as unknown as TokenProvider;
       const mockFetch = mock.fn(async (url: string) => {
+        if (String(url).includes('/api/info/graph/edges')) return { ok: true, status: 200, json: async () => ({ records: [] }) };
         const type = new URL(url).searchParams.get('type');
         const entities = type === 'org' ? [{
           entity_id: 'baao', entity_type: 'org', payload: { org_id: 'baao', name: 'BAAO', aliases: ['ビジネスAI推進機構'] }
@@ -911,6 +913,7 @@ const originalLifecycleFetch = global.fetch;
 
 async function buildFixtureIndex() {
   global.fetch = mock.fn(async (url: string) => {
+    if (String(url).includes('/api/info/graph/edges')) return { ok: true, status: 200, json: async () => ({ records: [] }) };
     const type = new URL(url).searchParams.get('type') || '';
     return { ok: true, json: async () => ({ entities: GRAPH_ENTITIES[type] ?? [] }) };
   }) as unknown as typeof fetch;
@@ -1081,6 +1084,7 @@ for (const rejectedType of [getGraphFetchTypes()[2], GRAPH_ALIAS_TYPES[0]]) {
     };
     const newTypes: string[] = [];
     globalThis.fetch = async (input, options) => {
+      if (String(input).includes('/api/info/graph/edges')) return Response.json({ records: [] });
       const type = new URL(String(input)).searchParams.get('type')!;
       const old = new Headers(options?.headers).get('Authorization') === 'Bearer old-principal';
       if (old && type === rejectedType) return new Response('', { status: 401 });
