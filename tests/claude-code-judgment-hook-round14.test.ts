@@ -220,6 +220,31 @@ describe('judgment:install recovers settings moved aside by an interrupted run',
     expect(existsSync(join(dir, 'hook.json'))).toBe(false);
   });
 
+  // UNS-5603 (review of #1060 at c22ef5c7): on POSIX `\real.json` is a file name,
+  // not `real.json` after a separator. With the target moved aside, recovery
+  // restores that name and leaves real.json's backup as it was.
+  it.skipIf(process.platform === 'win32')('recovers a settings link to a name that starts with a backslash and keeps the other backup', async () => {
+    const { dir: root } = await home();
+    const dir = join(root, 'profile');
+    await mkdir(dir);
+    const settings = join(dir, 'settings.json');
+    const target = join(dir, '\\real.json');
+    const other = join(dir, 'real.json.brainbase-install-previous');
+    await symlink('\\real.json', settings);
+    await writeFile(target + '.brainbase-install-previous', JSON.stringify({ env: { PROFILE: 'saved' } }));
+    const otherBefore = JSON.stringify({ env: { PROFILE: 'other' } });
+    await writeFile(other, otherBefore);
+    const config = join(dir, 'hook.json');
+    const out = capture();
+    expect(await runCli([...base, '--settings', settings, '--config', config], out.io)).toBe(0);
+    expect(JSON.parse(await readFile(settings, 'utf8')).env).toEqual({ PROFILE: 'saved' });
+    expect(realpathSync(settings)).toBe(target);
+    expect(existsSync(join(dir, 'real.json'))).toBe(false);
+    expect(await readFile(other, 'utf8')).toBe(otherBefore);
+    expect(existsSync(target + '.brainbase-install-previous')).toBe(false);
+    expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(target);
+  });
+
   // The save stays and so does the backup: installing would have to move the
   // save aside onto the backup's name, so the install stops instead.
   it('keeps a Claude Code save that arrives during recovery, and the backup too', async () => {

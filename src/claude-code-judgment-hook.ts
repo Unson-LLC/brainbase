@@ -999,6 +999,9 @@ export function installedHookConfigPath(hook: unknown): string | null {
   return installedHookRegistration(hook)?.configPath ?? null;
 }
 
+// The system's separators: on POSIX `\` is a plain name character.
+const LEADING_PATH_SEPARATORS = process.platform === 'win32' ? /^[/\\]+/u : /^\/+/u;
+
 /**
  * One name for a file however it is reached: the real path, with links in
  * every existing directory followed. For a file that does not exist yet, its
@@ -1014,7 +1017,9 @@ export function canonicalFilePath(path: string): string {
   } catch {
     const parent = dirname(absolute);
     if (parent === absolute) return absolute;
-    return join(canonicalFilePath(parent), absolute.slice(parent.length).replace(/^[/\\]+/u, ''));
+    // Only the system's separators: on POSIX a leading `\` is part of the
+    // name, and dropping it would name another file (UNS-5603).
+    return join(canonicalFilePath(parent), absolute.slice(parent.length).replace(LEADING_PATH_SEPARATORS, ''));
   }
 }
 
