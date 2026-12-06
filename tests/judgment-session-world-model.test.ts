@@ -2217,7 +2217,63 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     expect(analyze('上限は1,000件。', 'confirmed_edges', '上限は１，００１件').kept).toEqual([]);
   });
 
-  it('R7 and P1 cases through write, read back, next turn pin, and turn 2', async () => {
+  it('R9: structural IDs and versions are fixed and masked first, and a separator right after them is a delimiter', () => {
+    const analyze = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' | 'superseded_edges' | 'open_edges', item: string) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      return { rules: result.findings.map((f) => f.rule), kept: result.state[bucket] };
+    };
+    const ungrounded = { rules: ['P1_ungrounded_number'], kept: [] };
+    // An ungrounded count right after an ID or version and a half-width or full-width comma or period is checked.
+    for (const [source, item] of [
+      ['PR #12を確認。処理したのは5件。', 'PR #12，345件を処理'],
+      ['PR #12を確認。処理したのは5件。', 'PR #12,345件を処理'],
+      ['PR #12を確認。処理したのは5件。', 'PR #12．345件を処理'],
+      ['PR #12を確認。処理したのは5件。', 'PR #12.345件を処理'],
+      ['ACL-01を確認。5件。', 'ACL-01，345件'],
+      ['ACL-01を確認。5件。', 'ACL-01,345件'],
+      ['WM-001を確認。5件。', 'WM-001,345件'],
+      ['v2.1を確認。5件。', 'v2.1,345件'],
+      ['v2.1を確認。5件。', 'v2.1，345件'],
+    ] as const) {
+      for (const bucket of ['invariant_constraints', 'confirmed_edges', 'superseded_edges'] as const) {
+        expect({ source, item, bucket, ...analyze(source, bucket, item) }).toEqual({ source, item, bucket, ...ungrounded });
+      }
+    }
+    // The same forms are kept when the source states the count, in either comma form.
+    for (const item of ['PR #12，345件を処理', 'PR #12,345件を処理']) {
+      expect(analyze('PR #12を確認。処理したのは345件。', 'confirmed_edges', item)).toEqual({ rules: [], kept: [item] });
+    }
+    // A grouped value after the ID delimiter: grounded is kept, another value is quarantined.
+    expect(analyze('PR #12で1,000件。', 'confirmed_edges', 'PR #12で１，０００件')).toEqual({ rules: [], kept: ['PR #12で１，０００件'] });
+    expect(analyze('PR #12を確認。1,000件。', 'confirmed_edges', 'PR #12，1,000件')).toEqual({ rules: [], kept: ['PR #12，1,000件'] });
+    expect(analyze('PR #12を確認。1,000件。', 'confirmed_edges', 'PR #12，1,001件')).toEqual(ungrounded);
+    // With an unverified source, an ungrounded count is still quarantined; a grounded one is kept.
+    expect(analyze('PR #12を確認。件数は未確認。', 'invariant_constraints', 'PR #12，345件は未確認')).toEqual(ungrounded);
+    expect(analyze('PR #12を確認。345件は未確認。', 'invariant_constraints', 'PR #12，345件は未確認'))
+      .toEqual({ rules: [], kept: ['PR #12，345件は未確認'] });
+    // P2 reads the same tokens: an ungrounded comparison after an ID is caught, a grounded one is kept.
+    expect(analyze('PR #12を確認。上限は5件。', 'invariant_constraints', 'PR #12，345件以下')).toEqual(ungrounded);
+    expect(analyze('PR #12を確認。上限は345件以下。', 'invariant_constraints', 'PR #12，345件以下'))
+      .toEqual({ rules: [], kept: ['PR #12，345件以下'] });
+    expect(analyze('PR #12を確認。上限は345件以下。', 'invariant_constraints', 'PR #12，345件未満'))
+      .toEqual({ rules: ['P2_boundary_drift'], kept: ['PR #12，345件(境界要原典確認)'] });
+    // IDs alone, IDs with a range hyphen, and versions are never numbers.
+    expect(analyze('PR #12を確認。', 'confirmed_edges', 'PR #12を確認')).toEqual({ rules: [], kept: ['PR #12を確認'] });
+    expect(analyze('v2.1を確認。5件。', 'confirmed_edges', 'v2.1-5件')).toEqual({ rules: [], kept: ['v2.1-5件'] });
+    // Not right after a masked span, separators keep their earlier meaning, whatever character precedes them.
+    for (const prefix of ['★', '', '（']) {
+      expect({ prefix, ...analyze('5件。', 'confirmed_edges', `${prefix},345件`) }).toEqual({ prefix, ...ungrounded });
+      expect({ prefix, ...analyze('345件。', 'confirmed_edges', `${prefix}，345件`) }).toEqual({ prefix, rules: [], kept: [`${prefix}，345件`] });
+    }
+    // Decimals and leading-dot numbers outside IDs are unchanged.
+    expect(analyze('比率は2.5倍。', 'confirmed_edges', '比率は２．５倍')).toEqual({ rules: [], kept: ['比率は２．５倍'] });
+    expect(analyze('厚さは.5 mm。', 'confirmed_edges', '厚さは.5 mm')).toEqual({ rules: [], kept: ['厚さは.5 mm'] });
+    expect(analyze('厚さは0.5 mm。', 'confirmed_edges', '厚さは.5 mm')).toEqual(ungrounded);
+    // open_edges is not P1-checked.
+    expect(analyze('PR #12を確認。処理したのは5件。', 'open_edges', 'PR #12，345件を処理').kept).toEqual(['PR #12，345件を処理']);
+  });
+
+  it('R7, P1, and R9 cases through write, read back, next turn pin, and turn 2', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
     const env = {
@@ -2262,6 +2318,13 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       ['p1-ascii-grouping', '上限は１，０００件。', '上限は1,000件', ['上限は1,000件']],
       ['p1-fullwidth-other-value', '上限は1,000件。', '上限は１，００１件', []],
       ['p1-fullwidth-list', '候補は1と2。', '候補は１，２', ['候補は１，２']],
+      ['r9-fullwidth-after-id', 'PR #12を確認。件数は未確認。', 'PR #12，345件は未確認', []],
+      ['r9-ascii-after-id', 'PR #12を確認。件数は未確認。', 'PR #12,345件は未確認', []],
+      ['r9-version-ascii', 'v2.1を確認。5件。', 'v2.1,345件', []],
+      ['r9-comparison-after-id', 'PR #12を確認。上限は5件。', 'PR #12，345件以下', []],
+      ['r9-grounded-after-id', 'PR #12を確認。345件は未確認。', 'PR #12，345件は未確認', ['PR #12，345件は未確認']],
+      ['r9-grouped-after-id', 'PR #12で1,000件。', 'PR #12で１，０００件', ['PR #12で１，０００件']],
+      ['r9-id-only', 'PR #12を確認。', 'PR #12を確認', ['PR #12を確認']],
     ] as const) {
       const got = await throughTurnTwo(label, source, item);
       expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });

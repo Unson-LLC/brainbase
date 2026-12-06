@@ -794,11 +794,19 @@ const WM_V21_UNIT_ALTERNATION = WM_V21_UNITS
   .map((unit) => `${unit.replace(/\//gu, '\\/')}${/[A-Za-z]$/u.test(unit) ? '(?![A-Za-z])' : ''}`)
   .join('|');
 /**
- * P1/P2 shared number token entry. A maximal run of digits, dots, and commas that contains a digit and
- * may start with dots (`.5`, `..5`). It never starts right after an identifier character, and a dot
- * or comma that follows an identifier character does not start a new run (`v2.1.1`, `x.5`).
+ * P1/P2 shared number run. A maximal run of digits, dots, and commas (ASCII or full-width `，`) that
+ * contains a digit and may start with separators (`.5`, `..5`). It never starts right after an
+ * identifier character, and a dot or comma that follows an identifier character does not start a
+ * new run (`v2.1.1`, `x.5`). Masked structural IDs are not identifier characters (see
+ * `scanGroundingText`), so a run right after a masked ID is still read.
  */
-const WM_V21_NUMBER_PATTERN = /(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.,]+)([.,]*\d[\d.,]*)/gu;
+const WM_V21_NUMBER_PATTERN = /(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.,]+)([.,，]*\d[\d.,，]*)/gu;
+/**
+ * Same-length filler for structural IDs and version notation. It is outside every class the number
+ * scanner and the comparison grammar look at, and masked positions are tracked by span (never by
+ * this character), so an input that already contains it reads like any other non-identifier text.
+ */
+const WM_V21_MASK_FILLER = '\uE000';
 const WM_V21_WELL_FORMED_NUMBER = /^(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?$/u;
 /** A leading-dot decimal is its own notation: `.5` matches `.5` only, never `0.5`. */
 const WM_V21_LEADING_DOT_NUMBER = /^\.\d+$/u;
@@ -936,23 +944,9 @@ function mapFullwidth(text: string): string {
   return text.replace(/[０-９％．／＃：（）＜＞＝＋－]/gu, (ch) => WM_V21_FULLWIDTH_MAP[ch] ?? ch);
 }
 
-/**
- * A full-width comma is digit grouping only inside a well-formed grouped integer
- * (`１，０００` / `1，000,000`): one to three leading digits not preceded by a digit, dot, or comma,
- * then groups of exactly three digits, not continued by another digit or comma-digit. Only those
- * commas become `,` (one code unit each, so indices stay valid). Every other full-width comma stays
- * a delimiter and never merges numbers (`１，２`, `12345，678`, `1，00`).
- */
-const WM_V21_FULLWIDTH_GROUPED_INTEGER = /(?<![\d.,，])\d{1,3}(?:[,，]\d{3})+(?![,，]?\d)/gu;
-
-/** P1/P2 full-width mapping: `mapFullwidth` plus full-width digit-grouping commas. */
-function mapGroundingFullwidth(text: string): string {
-  return mapFullwidth(text).replace(WM_V21_FULLWIDTH_GROUPED_INTEGER, (run) => run.replace(/，/gu, ','));
-}
-
 function normalizeGroundingText(text: string): string {
   if (!text) return '';
-  return mapGroundingFullwidth(text).replace(/\s+/gu, ' ').trim();
+  return mapFullwidth(text).replace(/\s+/gu, ' ').trim();
 }
 
 /**
@@ -961,17 +955,36 @@ function normalizeGroundingText(text: string): string {
  * breaks are kept, so a comparison is never assembled across a line break.
  */
 function alignGroundingText(text: string): string {
-  return mapGroundingFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
+  return mapFullwidth(text).replace(/[^\S\r\n]/gu, ' ');
+}
+
+/** Aligned text with structural IDs and version notation masked, and the masked positions. */
+interface MaskedGroundingText {
+  readonly text: string;
+  readonly masked: readonly boolean[];
 }
 
 /**
- * Replaces structural IDs and version notation with same-length filler, so digits inside them are
- * never numbers and match indices stay valid.
+ * Fixes structural ID and version spans on the aligned text (the original text, length preserved)
+ * before any number is read, and replaces them with same-length filler so their digits are never
+ * numbers and match indices stay valid. The spans are returned as positions: callers decide by
+ * position, never by the filler character, whether a separator follows a masked span.
  */
-function maskStructuralIds(aligned: string): string {
-  return aligned
-    .replace(WM_V21_ID_PATTERN, (id) => '_'.repeat(id.length))
-    .replace(WM_V21_VERSION_PATTERN, (version) => '_'.repeat(version.length));
+function maskStructuralIds(aligned: string): MaskedGroundingText {
+  const masked = new Array<boolean>(aligned.length).fill(false);
+  const fill = (match: string, offset: number) => {
+    for (let index = offset; index < offset + match.length; index += 1) masked[index] = true;
+    return WM_V21_MASK_FILLER.repeat(match.length);
+  };
+  const text = aligned
+    .replace(WM_V21_ID_PATTERN, (id: string, offset: number) => fill(id, offset))
+    .replace(WM_V21_VERSION_PATTERN, (version: string, offset: number) => fill(version, offset));
+  return { text, masked };
+}
+
+/** The one P1/P2 entry for source and candidate alike: align, then fix and mask structural spans. */
+function scanGroundingText(text: string): MaskedGroundingText {
+  return maskStructuralIds(alignGroundingText(text));
 }
 
 /**
@@ -1002,27 +1015,59 @@ interface NumberToken {
   readonly canonical: string | null;
 }
 
-/** Number tokens of already aligned and masked text (P1 and P2 share this entry). */
-function numberTokens(masked: string): NumberToken[] {
+/** A well-formed number whose comma grouping may use full-width commas (`１，０００`, `1，000.5`). */
+const WM_V21_GROUPED_WITH_FULLWIDTH_COMMA = /^\d{1,3}(?:[,，]\d{3})+(?:\.\d+)?$/u;
+
+/**
+ * Number tokens of aligned and masked text. P1, P2, and the source side share this entry.
+ * Inside one run only:
+ * - separators right after a masked structural ID or version are delimiters (`PR #12,345` and
+ *   `PR #12，345` read `345`), so masking never drops a candidate number from the check;
+ * - a leading full-width comma is a delimiter;
+ * - full-width commas are digit grouping only when the whole run is a well-formed grouped number
+ *   (`１，０００` = `1,000`); otherwise every full-width comma splits the run (`１，２`, `12345，678`).
+ * Indices always refer to the original text.
+ */
+function numberTokens(source: MaskedGroundingText): NumberToken[] {
+  const { text, masked } = source;
   const tokens: NumberToken[] = [];
-  for (const m of masked.matchAll(WM_V21_NUMBER_PATTERN)) {
+  const push = (start: number, piece: string) => {
     // Sentence punctuation after a number (`1 mm.`, `5,`) is not part of the run.
-    const run = m[1].replace(/[.,]+$/u, '');
-    const start = m.index;
-    const negative = precededByMinus(masked, start);
-    const sign = masked[start - 1];
+    const run = piece.replace(/[.,]+$/u, '');
+    if (!/\d/u.test(run)) return;
+    const negative = precededByMinus(source, start);
+    const sign = text[start - 1];
     const signStart = sign === '+' || negative ? start - 1 : start;
     tokens.push({ start, end: start + run.length, signStart, canonical: canonicalNumberToken(run, negative) });
+  };
+  for (const m of text.matchAll(WM_V21_NUMBER_PATTERN)) {
+    let start = m.index;
+    let body = m[1].replace(/[.,，]+$/u, '');
+    const lead = (masked[start - 1] ? /^[.,，]*/u : /^，*/u).exec(body)![0].length;
+    start += lead;
+    body = body.slice(lead);
+    if (!body.includes('，') || WM_V21_GROUPED_WITH_FULLWIDTH_COMMA.test(body)) {
+      push(start, body.replace(/，/gu, ','));
+      continue;
+    }
+    let offset = 0;
+    for (const piece of body.split('，')) {
+      push(start + offset, piece);
+      offset += piece.length + 1;
+    }
   }
   return tokens;
 }
 
-/** A minus sign counts only when it is not a range or hyphen joining two tokens (`86.9-95.3`). */
-function precededByMinus(text: string, index: number): boolean {
-  const sign = text[index - 1];
+/**
+ * A minus sign counts only when it is not a range or hyphen joining two tokens (`86.9-95.3`). A
+ * masked structural ID or version before the sign is an identifier (`v2.1-5`).
+ */
+function precededByMinus(source: MaskedGroundingText, index: number): boolean {
+  const sign = source.text[index - 1];
   if (sign === undefined || !WM_V21_MINUS_SIGNS.has(sign)) return false;
-  const beforeSign = text[index - 2];
-  return beforeSign === undefined || !/[A-Za-z0-9_)）]/u.test(beforeSign);
+  const beforeSign = source.text[index - 2];
+  return beforeSign === undefined || (!source.masked[index - 2] && !/[A-Za-z0-9_)）]/u.test(beforeSign));
 }
 
 function canonicalUnit(raw: string | undefined): string {
@@ -1032,7 +1077,7 @@ function canonicalUnit(raw: string | undefined): string {
 
 /** Canonical number tokens; a malformed run is `null` (never grounding, always ungrounded). */
 function extractGroundingNumbers(text: string): Array<string | null> {
-  return numberTokens(maskStructuralIds(alignGroundingText(text))).map((token) => token.canonical);
+  return numberTokens(scanGroundingText(text)).map((token) => token.canonical);
 }
 
 function extractGroundingIds(text: string): string[] {
@@ -1107,10 +1152,11 @@ function classifyPrefixTail(after: string): PrefixTail {
  * punctuation, or line breaks.
  */
 function analyzeBoundaries(text: string): BoundaryAnalysis {
-  const masked = maskStructuralIds(alignGroundingText(text));
+  const scanned = scanGroundingText(text);
+  const masked = scanned.text;
   const spans: BoundarySpan[] = [];
   let parseFailed = false;
-  for (const token of numberTokens(masked)) {
+  for (const token of numberTokens(scanned)) {
     const after = masked.slice(token.end);
     const suffix = WM_V21_SUFFIX_GRAMMAR.exec(after);
     if (suffix) {
