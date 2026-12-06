@@ -110,6 +110,46 @@ describe('人と会社', () => {
     view.destroy();
   });
 
+  it('keeps the fallback search input in place while another update re-renders during IME composition', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const { root, view } = await mountView({ presentation: 'directory', document: doc });
+    const search = findAll(root, node => node.tagName === 'INPUT' && node.attributes.type === 'search')[0];
+    const holder = search.parentNode;
+    let detached = 0;
+    const remove = search.remove;
+    search.remove = () => { detached += 1; remove(); };
+    search.focus(); search.selectionStart = 3; search.selectionEnd = 3;
+    search.dispatch('compositionstart'); search.value = 'Acm'; search.dispatch('input', { isComposing: true });
+    await view.load({ keepDetail: true });
+    expect(detached).toBe(0);
+    expect(search.parentNode).toBe(holder);
+    expect(findAll(root, node => node.tagName === 'INPUT' && node.attributes.type === 'search')).toEqual([search]);
+    expect(doc.activeElement).toBe(search);
+    expect(search.value).toBe('Acm');
+    expect(search.selectionStart).toBe(3);
+    search.value = 'Acme'; search.dispatch('compositionend');
+    expect(findAll(root, node => node.className.includes('bb-pc-directory-row'))).toHaveLength(1);
+    expect(doc.activeElement).toBe(search);
+    view.destroy();
+  });
+
+  it('collapses the opened directory row as soon as the drawer closes without a form', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const { root, view } = await mountView({ presentation: 'directory', rail: undefined, document: doc });
+    const row = () => findAll(root, node => node.attributes?.['data-key'] === 'person-tanaka')[0];
+    await view.openEntity('person-tanaka');
+    expect(row().attributes['aria-expanded']).toBe('true');
+    expect(view.correction.form).toBeNull();
+    const drawer = findAll(doc.body, node => node.tagName === 'DIALOG' && node.open)[0];
+    buttonsNamed(drawer, '閉じる')[0].dispatch('click');
+    expect(view.state.detail).toBeNull();
+    expect(row().attributes['aria-expanded']).toBe('false');
+    expect(findAll(root, node => node.attributes?.['aria-expanded'] === 'true')).toHaveLength(0);
+    view.destroy();
+  });
+
   it('keeps membership corrections and inline facts inside the directory drawer without a host rail', async () => {
     await writeGraphV2(dataDir);
     const doc = new DirectoryDocument();
