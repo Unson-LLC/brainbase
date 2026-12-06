@@ -62,8 +62,8 @@ export interface GraphEntity {
  * - `resolved`: one or more active `member_of` edges to active orgs that this
  *   snapshot can see. `org_ids` lists them in name order.
  * - `none`: the edge read succeeded and found no such edge.
- * - `unavailable`: the Graph API refused or does not offer the edge read
- *   (403/404); the legacy `payload.org` text is kept for existing callers.
+ * - `unavailable`: the exact read could not prove a complete org list, or the
+ *   edge read returned 403/404. The legacy `payload.org` text is kept.
  */
 export interface GraphPersonMembership {
   status: 'resolved' | 'none' | 'unavailable';
