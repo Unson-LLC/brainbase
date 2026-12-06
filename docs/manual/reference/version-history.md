@@ -4,6 +4,7 @@
 
 ## Develop — 次回リリース候補
 
+- BB-131: Graph API版の`get_entity`・`list_entities`で、人の所属を有効な`member_of`から出す。人の`payload.org`が`member_of`と食い違うときは`member_of`の会社名を`org`に出し、記録の文字は`org_note`に残す。`member_of`が無いときと、Graph APIが辺の読み取りを403・404で断ったときは、今までどおり`payload.org`を`org`に出す。どちらから出したかは`org_source`と`membership_status`で示す。手元で見えない会社への`member_of`は使わない。変換で落ちていた肩書を`title`に出し、`role`はそのまま残す。
 - `@unson/brainbase-mcp/run-receipt-scheduler` を追加する。グループごとに最新の受領を優先し、送達件数・時間・再試行を制御する。キューと通信は利用側が用意する。公開版と利用側への取り込みは今後確認する。
 
 ## 0.50.1 candidate — npm公開前
