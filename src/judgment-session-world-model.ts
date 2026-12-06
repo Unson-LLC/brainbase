@@ -834,15 +834,56 @@ const WM_V21_PREFIX_COMPARATOR = /(<=|>=|≦|≧|≤|≥|<|>) *$/u;
 const WM_V21_SLOT_STOP_CLASS = String.raw`\s。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’はをがにでとのもへや`;
 /** Hard delimiters (and the end of text) that close a comparison. */
 const WM_V21_HARD_DELIMITER = /^(?:$|[\r\n。、，,.．!！?？;；:：・()（）「」『』【】\[\]<>〈〉《》"'“”‘’])/u;
+/** One stop character of a unit slot (whitespace, punctuation, brackets, quotes, particles). */
+const WM_V21_SLOT_STOP_CHAR = new RegExp(String.raw`[${WM_V21_SLOT_STOP_CLASS}]`, 'u');
+/** Suffix comparator words, in match order (`超え` before `超`). */
+const WM_V21_SUFFIX_COMPARATORS = ['割れ', '未満', '以下', '超え', '超', '以上'] as const;
+
+interface SuffixComparison {
+  /** Unit slot between the number and the comparator; empty when unitless. */
+  readonly slot: string;
+  readonly slotStart: number;
+  readonly comparator: string;
+  /** End of the comparator word. */
+  readonly end: number;
+}
+
 /**
- * Suffix comparison grammar after a number token: `␣* (slot ␣*)? comparator`. The comparator word
- * closes the comparison, so the slot between the number and the comparator is the unit position.
- * Only horizontal spaces may separate the parts; the slot is one word without stop characters.
+ * Linear-time suffix comparison detection over the masked text. For a number ending at `from`, it
+ * finds `␣* (slot ␣*)? comparator` where the slot is one word without stop characters and the
+ * comparator is the first one reachable (same choice as a lazy one-word slot). There is no length
+ * limit on the slot: detection only finds a comparison-like structure, and the caller interprets
+ * the slot (unitless, one known unit, or an unknown unit that cannot be checked). Separate words are
+ * never one slot. `nextStop` and `nextComparator` are precomputed once per text.
  */
-const WM_V21_SUFFIX_GRAMMAR = new RegExp(
-  String.raw`^ *(?:([^${WM_V21_SLOT_STOP_CLASS}]{1,8}?) *)?(割れ|未満|以下|超え|超|以上)`,
-  'u',
-);
+function detectSuffixComparison(
+  text: string,
+  from: number,
+  nextStop: readonly number[],
+  nextComparator: readonly number[],
+): SuffixComparison | null {
+  const skipSpaces = (index: number): number => {
+    let cursor = index;
+    while (text[cursor] === ' ') cursor += 1;
+    return cursor;
+  };
+  const comparatorAt = (index: number): string | undefined =>
+    WM_V21_SUFFIX_COMPARATORS.find((word) => text.startsWith(word, index));
+  const start = skipSpaces(from);
+  const runEnd = nextStop[start];
+  if (runEnd > start) {
+    const inside = nextComparator[start + 1];
+    if (inside < runEnd) {
+      const comparator = comparatorAt(inside)!;
+      return { slot: text.slice(start, inside), slotStart: start, comparator, end: inside + comparator.length };
+    }
+    const after = skipSpaces(runEnd);
+    const comparator = comparatorAt(after);
+    if (comparator) return { slot: text.slice(start, runEnd), slotStart: start, comparator, end: after + comparator.length };
+  }
+  const comparator = comparatorAt(start);
+  return comparator ? { slot: '', slotStart: start, comparator, end: start + comparator.length } : null;
+}
 /** A slot is a known unit only when the whole slot is one known unit (longest full match). */
 const WM_V21_KNOWN_UNIT_EXACT = new RegExp(String.raw`^(?:${WM_V21_UNITS.map((unit) => unit.replace(/\//gu, '\\/')).join('|')})$`, 'u');
 /**
@@ -1154,9 +1195,10 @@ function classifyPrefixTail(after: string): PrefixTail {
  * Boundary expressions as `(value, unit or none, direction and boundary)` keys over the shared number
  * tokens, for the source and the candidate alike. Indices refer to the original text because
  * alignment and masking both preserve length.
- * - Suffix: `<number> ␣* (<slot> ␣*)? <word comparator>`, closed by the comparator word. An empty
- *   slot is unitless, a slot equal to one known unit is that unit, and any other slot is an unknown
- *   unit (`95%割れ`, `-5度未満`, `5 ケルビン 以下`).
+ * - Suffix: detection finds `<number> ␣* (<slot> ␣*)? <word comparator>` with a one-word slot of
+ *   any length. Interpretation: an empty slot is unitless, a slot equal to one known unit is that
+ *   unit, and any other slot is an unknown unit (`95%割れ`, `-5度未満`, `5 ケルビン 以下`,
+ *   `5マイクロシーベルト未満`).
  * - Prefix: `<symbol comparator> ␣* <sign?><number>` closed by `classifyPrefixTail`
  *   (`< 95%`, `>= 4GB`, `< 5 なら`).
  * Unknown units, unresolved prefix tails, and malformed numbers inside a comparison set
@@ -1168,21 +1210,30 @@ function analyzeBoundaries(text: string): BoundaryAnalysis {
   const masked = scanned.text;
   const spans: BoundarySpan[] = [];
   let parseFailed = false;
+  const nextStop: number[] = new Array(masked.length + 1).fill(masked.length);
+  const nextComparator: number[] = new Array(masked.length + 2).fill(masked.length);
+  for (let index = masked.length - 1; index >= 0; index -= 1) {
+    nextStop[index] = WM_V21_SLOT_STOP_CHAR.test(masked[index]) ? index : nextStop[index + 1];
+    nextComparator[index] = WM_V21_SUFFIX_COMPARATORS.some((word) => masked.startsWith(word, index))
+      ? index
+      : nextComparator[index + 1];
+  }
   for (const token of numberTokens(scanned)) {
     const after = masked.slice(token.end);
-    const suffix = WM_V21_SUFFIX_GRAMMAR.exec(after);
+    const suffix = detectSuffixComparison(masked, token.end, nextStop, nextComparator);
     if (suffix) {
-      const slot = suffix[1] ?? '';
+      // Interpretation: the slot is empty (unitless) or exactly one known unit; otherwise unknown.
+      const slot = suffix.slot;
       if (token.canonical === null || (slot !== '' && !WM_V21_KNOWN_UNIT_EXACT.test(slot))) {
         parseFailed = true;
       } else {
-        const unitEnd = slot ? token.end + after.indexOf(slot) + slot.length : token.end;
+        const unitEnd = slot ? suffix.slotStart + slot.length : token.end;
         spans.push({
           start: token.signStart,
-          end: token.end + suffix[0].length,
+          end: suffix.end,
           keepStart: token.signStart,
           keepEnd: unitEnd,
-          key: `${token.canonical}|${canonicalUnit(slot || undefined)}|${WM_V21_COMPARATOR_CLASS[suffix[2]]}`,
+          key: `${token.canonical}|${canonicalUnit(slot || undefined)}|${WM_V21_COMPARATOR_CLASS[suffix.comparator]}`,
         });
       }
     }
@@ -1260,29 +1311,100 @@ interface CertaintyClaim {
   readonly affirmative: boolean;
 }
 
+/** Quote pairs for the P3 lexical scan. `"` and `'` open and close themselves. */
+const WM_V21_QUOTE_PAIRS: Readonly<Record<string, string>> = {
+  '「': '」', '『': '』', '“': '”', '‘': '’', '"': '"', "'": "'",
+};
+const WM_V21_QUOTE_CLOSERS: ReadonlySet<string> = new Set(Object.values(WM_V21_QUOTE_PAIRS));
+/** Sentence terminators outside quotes. A sentence ended by `?` or `？` is a question. */
+const WM_V21_SENTENCE_TERMINATOR = /[。!！?？\n]/u;
+const WM_V21_QUESTION_TERMINATOR = /[?？]/u;
+const WM_V21_CLAUSE_DELIMITER_GLOBAL = new RegExp(WM_V21_CLAUSE_DELIMITER.source, 'gu');
+
+/** A sentence of the P3 scan: its text, whether it is a question, and which code units are quoted. */
+interface ScannedSentence {
+  readonly text: string;
+  readonly question: boolean;
+  readonly quoted: readonly boolean[];
+}
+
+/**
+ * Lexical scan for P3 context. Quote depth is tracked per code unit; terminators inside a quote do
+ * not end the outer sentence. Returns null when the quotes are not balanced (a closer without its
+ * opener, or an opener left open), because the quoted range cannot be identified safely.
+ */
+function scanCertaintySentences(normalized: string): ScannedSentence[] | null {
+  const sentences: ScannedSentence[] = [];
+  const stack: string[] = [];
+  let text = '';
+  let quoted: boolean[] = [];
+  const close = (question: boolean) => {
+    sentences.push({ text, question, quoted });
+    text = '';
+    quoted = [];
+  };
+  for (const ch of normalized) {
+    const top = stack[stack.length - 1];
+    const isQuoteChar = top === ch || ch in WM_V21_QUOTE_PAIRS || WM_V21_QUOTE_CLOSERS.has(ch);
+    if (top !== undefined && ch === top) {
+      stack.pop();
+    } else if (ch in WM_V21_QUOTE_PAIRS) {
+      stack.push(WM_V21_QUOTE_PAIRS[ch]);
+    } else if (WM_V21_QUOTE_CLOSERS.has(ch)) {
+      return null;
+    }
+    if (stack.length === 0 && !isQuoteChar && WM_V21_SENTENCE_TERMINATOR.test(ch)) {
+      close(WM_V21_QUESTION_TERMINATOR.test(ch));
+      continue;
+    }
+    for (let unit = 0; unit < ch.length; unit += 1) quoted.push(stack.length > 0 || isQuoteChar);
+    text += ch;
+  }
+  if (stack.length > 0) return null;
+  close(false);
+  return sentences;
+}
+
 /**
  * P3 promotion contract. Certainty words are read per clause (the P4 clause delimiters), never over
- * the whole text. In each clause, every longest certainty-word span yields:
+ * the whole text, after a lexical scan that keeps quotes and question endings. In each clause,
+ * every longest certainty-word span yields:
  * - `word`: the word family (`確認済み` = `確認済`);
  * - `key`: the clause text before the span without horizontal spaces and one trailing particle
  *   (the proposition the word is about); an empty key means the proposition cannot be identified;
- * - `affirmative`: true only when the rest of the clause is one closed affirmative ending and the
- *   clause has no unverified cue and no hearsay, quote, or condition context.
+ * - `affirmative`: true only when the quotes of the text are balanced, the span is outside every
+ *   quote, its sentence is not a question, the rest of the clause is one closed affirmative ending,
+ *   and the clause has no unverified cue and no hearsay, quote, or condition context.
  */
 function certaintyClaims(text: string): CertaintyClaim[] {
   const claims: CertaintyClaim[] = [];
   const normalized = mapFullwidth(text).replace(/\r\n?/gu, '\n').replace(WM_V21_P4_HORIZONTAL_SPACE, '');
-  for (const clause of normalized.split(WM_V21_CLAUSE_DELIMITER)) {
-    const spans = permissionSpans(clause, WM_V21_CERTAINTY_WORDS_BY_LENGTH);
-    if (spans.length === 0) continue;
-    const hedged = WM_V21_UNVERIFIED_CUES.some((cue) => clause.includes(cue))
-      || WM_V21_NEGATION_CONTEXT_BLOCKERS.some((blocker) => clause.includes(blocker));
-    for (const span of spans) {
-      claims.push({
-        word: clause.slice(span.start, span.end).replace(/み$/u, ''),
-        key: clause.slice(0, span.start).replace(WM_V21_PROPOSITION_PARTICLE, ''),
-        affirmative: !hedged && WM_V21_AFFIRMATIVE_ENDINGS.has(clause.slice(span.end)),
-      });
+  const scanned = scanCertaintySentences(normalized);
+  // Unbalanced quotes: the words are still read (so a candidate is checked), but none affirms.
+  const sentences = scanned ?? [{ text: normalized, question: true, quoted: [] }];
+  for (const sentence of sentences) {
+    let clauseStart = 0;
+    const bounds: Array<readonly [number, number]> = [];
+    for (const match of sentence.text.matchAll(WM_V21_CLAUSE_DELIMITER_GLOBAL)) {
+      bounds.push([clauseStart, match.index!]);
+      clauseStart = match.index! + match[0].length;
+    }
+    bounds.push([clauseStart, sentence.text.length]);
+    for (const [start, end] of bounds) {
+      const clause = sentence.text.slice(start, end);
+      const spans = permissionSpans(clause, WM_V21_CERTAINTY_WORDS_BY_LENGTH);
+      if (spans.length === 0) continue;
+      const hedged = WM_V21_UNVERIFIED_CUES.some((cue) => clause.includes(cue))
+        || WM_V21_NEGATION_CONTEXT_BLOCKERS.some((blocker) => clause.includes(blocker));
+      for (const span of spans) {
+        const inQuote = sentence.quoted.slice(start + span.start, start + span.end).some(Boolean);
+        claims.push({
+          word: clause.slice(span.start, span.end).replace(/み$/u, ''),
+          key: clause.slice(0, span.start).replace(WM_V21_PROPOSITION_PARTICLE, ''),
+          affirmative: !sentence.question && !inQuote && !hedged
+            && WM_V21_AFFIRMATIVE_ENDINGS.has(clause.slice(span.end)),
+        });
+      }
     }
   }
   return claims;
@@ -1422,7 +1544,10 @@ export function sanitizeSessionMiniWorldModelV21(
   const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
   const sourceIds = new Set(extractGroundingIds(groundingText));
   const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
-  const sourceCertaintyClaims = certaintyClaims(groundingText);
+  // The current source and each verified item are scanned separately, so an unbalanced quote in
+  // one text never changes how another is read.
+  const sourceCertaintyClaims = [typeof sourceCorpus === 'string' ? sourceCorpus : '', ...verifiedItems]
+    .flatMap((text) => certaintyClaims(text));
 
   const findings: SessionWorldModelSanitizationFinding[] = [];
   const notes: string[] = [];

@@ -2454,6 +2454,149 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     }
   });
 
+  it('R12 P3: a quoted or interrogative sentence is never an affirmation, and an independent one still is', () => {
+    const item = '復元の成功は確認済み';
+    const judge = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' = 'confirmed_edges',
+      previous: SessionMiniWorldModelV2 | null = null) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, previous);
+      const rules = result.findings.map((f) => f.rule).join(',');
+      return result.state[bucket].includes(item) ? `keep${rules ? `:${rules}` : ''}` : `hold:${rules}`;
+    };
+    const hold = 'hold:P3_epistemic_escalation';
+    const table: ReadonlyArray<readonly [string, string, string]> = [
+      // Quotes: the inside of a quote is never the source's own affirmation, however many sentences it has.
+      ['R12: multi-sentence quote', '「バックアップを実施した。復元の成功は確認済み。」は未確認の報告です。', hold],
+      ['multi-sentence quote, no outer cue', '「バックアップを実施した。復元の成功は確認済み。」と報告があった。', hold],
+      ['multi-sentence double quote', '"バックアップを実施した。復元の成功は確認済み。"と報告があった。', hold],
+      ['nested quote', '『報告は「復元の成功は確認済み。」だった。』と聞いた。', hold],
+      ['single-sentence quote', '「復元の成功は確認済み」と書かれていた。', hold],
+      ['unbalanced opener', '「復元の成功は確認済み。', hold],
+      ['unbalanced closer', '復元の成功は確認済み。」', hold],
+      // Questions: a sentence ended by a question mark (either width) is not an affirmation.
+      ['R12: question, half-width', '復元の成功は確認済み?', hold],
+      ['question, full-width', '復元の成功は確認済み？', hold],
+      ['question, polite ending', '復元の成功は確認済みですか？', hold],
+      ['question ending a later clause', '復元の成功は確認済みだが、速度は？', hold],
+      ['question inside a quote', '「復元の成功は確認済み？」と聞かれた。', hold],
+      // An explicit affirmation independent of the quote or the question still grounds the claim.
+      ['independent after a quote', '「復元の成功は確認済み？」と聞かれた。復元の成功は確認済み。', 'keep'],
+      ['independent after a question', '復元の成功は確認済み？ はい。復元の成功は確認済みです。', 'keep'],
+      ['independent before a question', '復元の成功は確認済み。速度は？', 'keep'],
+      ['quote with an inner question, then an affirmation', '「本当？」と聞かれた。復元の成功は確認済み。', 'keep'],
+      ['question mark inside a quote does not end the outer sentence', '「本当？」に対し、復元の成功は確認済み。', 'keep'],
+      // Existing negation, unverified, hedged, and affirmed controls are unchanged.
+      ['affirmed', '復元の成功は確認済み。', 'keep'],
+      ['R11: negated and unverified', '復元の成功は確認済みではなく未確認です。', hold],
+      ['unverified', '復元の成功は未確認です。', hold],
+      ['hedged', '復元の成功は確認済みかもしれない。', hold],
+    ];
+    for (const [name, source, expected] of table) {
+      expect({ name, got: judge(source) }).toEqual({ name, got: expected });
+      expect({ name, bucket: 'invariant', got: judge(source, 'invariant_constraints') }).toEqual({ name, bucket: 'invariant', got: expected });
+    }
+    // A verified previous state affirming the same proposition still grounds it, and an unbalanced
+    // quote or a question in the current source does not erase that grounding.
+    const previous = groundingCandidate({ confirmed_edges: [item] });
+    expect(judge('復元の成功は確認済み？', 'confirmed_edges', previous)).toBe('keep');
+    expect(judge('「続きを評価して', 'confirmed_edges', previous)).toBe('keep');
+    // A previous state that only quoted or asked about the proposition does not ground it.
+    expect(judge('続きを評価して', 'confirmed_edges', groundingCandidate({ confirmed_edges: ['「復元の成功は確認済み」と聞いた'] }))).toBe(hold);
+    expect(judge('続きを評価して', 'confirmed_edges', groundingCandidate({ open_edges: ['復元の成功は確認済み？'] }))).toBe(hold);
+  });
+
+  it('R12 P2: a comparison with a unit that cannot be interpreted is never stored as confirmed, whatever its length', () => {
+    const judge = (source: string, item: string, bucket: 'invariant_constraints' | 'confirmed_edges' = 'confirmed_edges') => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [item] }), source, null);
+      const rules = result.findings.map((f) => f.rule).join(',');
+      return result.state[bucket].includes(item) ? `keep${rules ? `:${rules}` : ''}` : `hold:${rules}`;
+    };
+    const p2 = 'hold:P2_boundary_drift';
+    const table: ReadonlyArray<readonly [string, string, string, string]> = [
+      // Long unknown units: detected as comparisons and not interpretable, so never confirmed.
+      ['R12: long unknown unit, drifted', '線量は5マイクロシーベルト未満。', '線量は5マイクロシーベルト以下', p2],
+      ['long unknown unit, same comparator', '線量は5マイクロシーベルト未満。', '線量は5マイクロシーベルト未満', p2],
+      ['long unknown unit with spaces around', '線量は5 マイクロシーベルト 未満。', '線量は5 マイクロシーベルト 以下', p2],
+      ['very long unknown unit', '上限は5キロワットアワーパーセカンドパーメートル未満。', '上限は5キロワットアワーパーセカンドパーメートル以下', p2],
+      ['long unknown unit, fullwidth number', '線量は５マイクロシーベルト未満。', '線量は５マイクロシーベルト以下', p2],
+      // Short unknown units (existing).
+      ['short unknown unit', '上限は5ケルビン未満。', '上限は5ケルビン以下', p2],
+      // Known units and unitless comparisons keep their existing paths.
+      ['known unit, same', '応答は5ms未満。', '応答は5ms未満', 'keep'],
+      ['known unit, drifted', '応答は5ms未満。', '応答は5ms以下', p2],
+      ['unitless, same', '件数は5未満。', '件数は5未満', 'keep'],
+      ['unitless, drifted', '件数は5未満。', '件数は5以下', p2],
+      ['prefix, known unit', '応答は < 5ms とする。', '応答は < 5ms', 'keep'],
+      // Ordinary numeric descriptions are not comparisons.
+      ['number then a particle before 以下', '検証は5回実施し、結果は以下のとおり。', '検証は5回実施した', 'keep'],
+      ['number then a long word, no comparator', '線量は5マイクロシーベルトだった。', '線量は5マイクロシーベルトだった', 'keep'],
+      ['separate words are not one unit (existing)', '件数は5。', '件数は5 ケルビン 程度 以下', 'keep'],
+    ];
+    for (const [name, source, item, expected] of table) {
+      // invariant_constraints rewrites a drifted known comparison instead of keeping it verbatim, so
+      // the verbatim item is never stored there either.
+      expect({ name, got: judge(source, item) }).toEqual({ name, got: expected });
+      expect({ name, bucket: 'invariant', got: judge(source, item, 'invariant_constraints') }).toEqual({ name, bucket: 'invariant', got: expected });
+    }
+    // A non-assertive bucket keeps the text; the comparison is not checked there (existing).
+    const open = sanitizeSessionMiniWorldModelV21(groundingCandidate({ open_edges: ['線量は5マイクロシーベルト以下'] }), '線量は5マイクロシーベルト未満。', null);
+    expect(open.state.open_edges).toEqual(['線量は5マイクロシーベルト以下']);
+  });
+
+  it('R12 quote, question, and long-unit cases through write, read back, next turn pin, and turn 2', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const env = {
+      BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+      BRAINBASE_JUDGMENT_PROJECT_CODE: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm',
+      BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
+    };
+    const throughTurnTwo = async (label: string, source: string, item: string) => {
+      const sessionId = `wm-r12-${label}`;
+      const sessionRef = sha256(sessionId);
+      const first = await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-1', turn_sequence: 1, user_prompt: source, final_answer: '', previous_state: null,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', confirmed_edges: [item] }));
+      const stored = readSessionMiniWorldModelV2(journal, sessionRef)!;
+      const next = await runJudgmentHost({
+        hook_event_name: 'UserPromptSubmit', prompt: '続きを評価して', session_id: sessionId, turn_id: 'turn-2', cwd: root,
+      }, { env });
+      const pinLine = next.hookSpecificOutput.additionalContext.split('\n').find((line) => line.startsWith('- confirmed_edges: '));
+      // Turn 2 repeats the item; only an earlier verified state can ground it.
+      const second = await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-2', turn_sequence: 2, user_prompt: '続きを評価して', final_answer: '', previous_state: stored,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', confirmed_edges: [item] }));
+      return {
+        written: [first.written, second.written],
+        stored: stored.confirmed_edges,
+        pinLine,
+        carried: readSessionMiniWorldModelV2(journal, sessionRef)!.confirmed_edges,
+      };
+    };
+    const pinOf = (items: readonly string[]) => `- confirmed_edges: ${JSON.stringify(items)}`;
+    const claim = '復元の成功は確認済み';
+    for (const [label, source, item, expected] of [
+      ['quote-multi', '「バックアップを実施した。復元の成功は確認済み。」は未確認の報告です。', claim, []],
+      ['question-half', '復元の成功は確認済み?', claim, []],
+      ['question-full', '復元の成功は確認済み？', claim, []],
+      ['question-clause', '復元の成功は確認済みだが、速度は？', claim, []],
+      ['independent-after-quote', '「復元の成功は確認済み？」と聞かれた。復元の成功は確認済み。', claim, [claim]],
+      ['independent-after-question', '復元の成功は確認済み？ はい。復元の成功は確認済みです。', claim, [claim]],
+      ['negated-control', '復元の成功は確認済みではなく未確認です。', claim, []],
+      ['affirmed-control', '復元の成功は確認済み。', claim, [claim]],
+      ['long-unit', '線量は5マイクロシーベルト未満。', '線量は5マイクロシーベルト以下', []],
+      ['long-unit-same', '線量は5マイクロシーベルト未満。', '線量は5マイクロシーベルト未満', []],
+      ['short-unit-control', '上限は5ケルビン未満。', '上限は5ケルビン以下', []],
+      ['known-unit-control', '応答は5ms未満。', '応答は5ms未満', ['応答は5ms未満']],
+      ['unitless-control', '件数は5未満。', '件数は5未満', ['件数は5未満']],
+      ['plain-number-control', '検証は5回実施し、結果は以下のとおり。', '検証は5回実施した', ['検証は5回実施した']],
+    ] as const) {
+      const got = await throughTurnTwo(label, source, item);
+      expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });
+    }
+  });
+
   it('R7, P1, R9, R10, and R11 cases through write, read back, next turn pin, and turn 2', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
