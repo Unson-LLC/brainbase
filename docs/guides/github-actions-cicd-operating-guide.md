@@ -43,7 +43,7 @@ CIの通常jobは、組織のself-hosted runnerである次のラベルだけで
 runs-on: [self-hosted, Linux, X64, unson-ci-linux]
 ```
 
-`unson-ci-linux`は「CIの標準環境（Ubuntu 24.04、x64のNode 22、python3、PostgreSQL 16、共有の`~/.npm`）を入れ終えたLinuxランナー」を表す組織共通の目印で、特定の機械を指さない。EVO-X2のWSLのLinuxランナー12本に付いており、ほかの機械（Beelinkなど）は環境を確かめてから同じ目印を付けて加える。workflowで新しい目印を使う前に、必ずランナー側へ先に付ける。付いたランナーが1本もないと、jobは待ちのまま止まる。自前のランナーが止まったときや詰まったときは、変数`CI_RUNNER_BACKUP`を`on`にしてGitHub-hosted runner（`ubuntu-latest`）へ逃がす。
+`unson-ci-linux`は「CIの標準環境（Ubuntu 24.04、x64のNode 22、python3、PostgreSQL 16、共有の`~/.npm`）を入れ終えたLinuxランナー」を表す組織共通の目印で、特定の機械を指さない。EVO-X2のWSLのLinuxランナー12本に付いており、ほかの機械（Beelinkなど）は環境を確かめてから同じ目印を付けて加える。workflowで新しい目印を使う前に、必ずランナー側へ先に付ける。付いたランナーが1本もないと、jobは待ちのまま止まる。自前のランナーが止まったときや詰まったときは、対象ラベルのランナーの稼働状況と待ち行列を確認する。
 
 例外は、npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish jobだけで、`runs-on: ubuntu-latest`で実行する。npmはprovenanceをGitHub-hosted runnerからしか受け付けず、self-hosted runnerでは`npm publish --provenance`が`E422 Unsupported GitHub Actions runner environment: "self-hosted"`で拒否される（2026-10-15、0.41.5のrun 38713407935）。`test.yml`の`formal-release-validate-linux`は同じself-hostedラベルで実行する。このjobは`contents: read`だけを持ち、Secrets・OIDC・npm公開・deploy権限を持たない。publish jobはpull requestのheadを読まず、`main`とvalidate jobが作ったartifactだけを使う。
 

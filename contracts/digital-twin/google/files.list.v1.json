@@ -1,0 +1,28 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "google",
+  "method": "files.list",
+  "source": "vendor-docs",
+  "source_url": "https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "files": [
+          {
+            "id": "string",
+            "name": "string",
+            "mimeType": "string"
+          }
+        ],
+        "nextPageToken?": "string"
+      }
+    }
+  },
+  "sha256": "b5e123719f492d7be70482d4b6d6785e5659e217c5ab5b589984d9ff3d5ddbc4"
+}

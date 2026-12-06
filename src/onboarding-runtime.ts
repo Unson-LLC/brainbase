@@ -15,24 +15,26 @@ import {
 /** Shared state and receipt vocabulary for host onboarding runtimes. */
 export const ONBOARDING_RUNTIME_CONTRACT_VERSION = 'connected_onboarding.v1' as const;
 
-export const ONBOARDING_WORKFLOW_STATES = [
-  'initialized',
-  'source_ready',
-  'candidates_ready',
-  'promotion_reviewed',
-  'first_value_ready',
-  'first_value_answer_reviewed'
-] as const;
+export { ONBOARDING_WORKFLOW_STATES } from './connected-onboarding.js';
 
-export const ONBOARDING_SOURCE_MODES = ['mcp', 'drive', 'gmail', 'local_folder', 'single_document'] as const;
-export const ONBOARDING_SOURCE_STATUSES = ['ready', 'waiting_for_authorization', 'unavailable', 'error', 'unconfirmed'] as const;
-export const ONBOARDING_OBSERVATION_CLASSES = ['observed', 'inferred'] as const;
+export const ONBOARDING_SOURCE_MODES = Object.freeze(['mcp', 'drive', 'gmail', 'local_folder', 'single_document'] as const);
+export const ONBOARDING_SOURCE_STATUSES = Object.freeze(['ready', 'waiting_for_authorization', 'unavailable', 'error', 'unconfirmed'] as const);
+export const ONBOARDING_OBSERVATION_CLASSES = Object.freeze(['observed', 'inferred'] as const);
 
 export const FIRST_VALUE_PRESENTATION_CONTRACT = Object.freeze({
   version: 'first_value_clarity.v1',
-  sections: ['覚えていたこと', 'つながったこと', '次にできること'] as const,
+  sections: Object.freeze(['覚えていたこと', 'つながったこと', '次にできること'] as const),
   humanReviewRequired: true
 });
+
+/** Check the exact version and section order before accepting a first-value receipt. */
+export function matchesFirstValuePresentation(version: unknown, sections: unknown): boolean {
+  const contract = FIRST_VALUE_PRESENTATION_CONTRACT;
+  return version === contract.version
+    && Array.isArray(sections)
+    && sections.length === contract.sections.length
+    && contract.sections.every((section, index) => sections[index] === section);
+}
 
 export type {
   CandidateInput,
@@ -94,8 +96,8 @@ const PERMISSION_STRING_KEYS = new Set([
 const PERMISSION_STRING_LIST_KEYS = new Set(['scopes', 'roles', 'clearance']);
 const MAX_PERMISSION_ITEMS = 50;
 const MAX_PERMISSION_ITEM_LENGTH = 500;
-const MAX_FIRST_VALUE_ITEMS = 50;
-const MAX_FIRST_VALUE_ID_LENGTH = 200;
+export const MAX_FIRST_VALUE_ITEMS = 50;
+export const MAX_FIRST_VALUE_ID_LENGTH = 200;
 
 function requiredText(value: unknown, field: string, maxLength = 1000): string {
   if (typeof value !== 'string' || !value.trim() || value.length > maxLength) {

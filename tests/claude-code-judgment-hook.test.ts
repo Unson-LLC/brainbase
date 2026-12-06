@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
@@ -432,6 +432,7 @@ describe('judgment:install --target claude-code', () => {
       'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net/mcp', '--server', 'https://api.example.net',
       '--repositories', 'github.com/Acme/growin-app,github.com/acme/growin-api', '--settings', settings, '--config', config,
     ], out.io)).toBe(0);
+    expect(out.stdout()).toContain('Claude Codeを再起動してください。');
     const written = JSON.parse(await readFile(settings, 'utf8'));
     expect(written.permissions).toEqual({ allow: ['Read'] });
     expect(installedHookConfigPath(written.hooks.UserPromptSubmit[0].hooks[0])).toBe(config);
@@ -447,6 +448,107 @@ describe('judgment:install --target claude-code', () => {
     expect(await runCli(['judgment:install', '--target', 'claude-code', '--remove', '--settings', settings, '--config', config], removed.io)).toBe(0);
     expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ permissions: { allow: ['Read'] } });
     await expect(readFile(config, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('edits the settings file the system opens for a path with a symlink followed by ..', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'real', 'child'), { recursive: true });
+    await mkdir(join(dir, 'alias'));
+    await symlink(join(dir, 'real', 'child'), join(dir, 'alias', 'link'));
+    await writeFile(join(dir, 'real', 'settings.json'), JSON.stringify({ env: { PROFILE: 'selected' } }));
+    await writeFile(join(dir, 'alias', 'settings.json'), JSON.stringify({ env: { PROFILE: 'other' } }));
+    const config = join(dir, 'hook.json');
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', `${join(dir, 'alias', 'link')}/../settings.json`, '--config', config,
+    ], capture().io)).toBe(0);
+    const selected = JSON.parse(await readFile(join(dir, 'real', 'settings.json'), 'utf8'));
+    const other = JSON.parse(await readFile(join(dir, 'alias', 'settings.json'), 'utf8'));
+    expect(installedHookConfigPath(selected.hooks.UserPromptSubmit[0].hooks[0])).toBe(config);
+    expect(other).toEqual({ env: { PROFILE: 'other' } });
+    expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(await realpath(join(dir, 'real', 'settings.json')));
+  });
+
+  it('stops when a path with .. passes through a directory that does not exist yet', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'real', 'child'), { recursive: true });
+    await mkdir(join(dir, 'alias'));
+    await symlink(join(dir, 'real', 'child'), join(dir, 'alias', 'link'));
+    await writeFile(join(dir, 'real', 'settings.json'), JSON.stringify({ env: { PROFILE: 'selected' } }));
+    await writeFile(join(dir, 'alias', 'settings.json'), JSON.stringify({ env: { PROFILE: 'other' } }));
+    const out = capture();
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', `${join(dir, 'alias', 'link')}/../missing/../settings.json`, '--config', join(dir, 'hook.json'),
+    ], out.io)).toBe(1);
+    expect(out.stderr()).toContain('まだ無いディレクトリと ..');
+    expect(JSON.parse(await readFile(join(dir, 'real', 'settings.json'), 'utf8'))).toEqual({ env: { PROFILE: 'selected' } });
+    expect(JSON.parse(await readFile(join(dir, 'alias', 'settings.json'), 'utf8'))).toEqual({ env: { PROFILE: 'other' } });
+  });
+
+  it('recovers settings behind a link whose text has .. after another link', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'alias'));
+    await mkdir(join(dir, 'real', 'child'), { recursive: true });
+    await symlink('../real/child', join(dir, 'alias', 'sub'));
+    await symlink('sub/../settings.json', join(dir, 'alias', 'link.json'));
+    const real = join(dir, 'real', 'settings.json');
+    await writeFile(real, JSON.stringify({ fixture: 'previous' }));
+    const args = [
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', join(dir, 'alias', 'link.json'), '--config', join(dir, 'hook.json'),
+    ];
+    expect(await runCli(args, capture().io)).toBe(0);
+    // The state right after an install moved the settings aside and stopped.
+    await rename(real, `${real}.brainbase-install-previous`);
+    expect(await runCli(args, capture().io)).toBe(0);
+    expect(JSON.parse(await readFile(real, 'utf8')).fixture).toBe('previous');
+    await expect(readFile(`${real}.brainbase-install-previous`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('stops on a --settings path that ends with a slash', async () => {
+    const dir = await tempDir();
+    const other = join(dir, 'other.json');
+    await writeFile(other, JSON.stringify({ env: { PROFILE: 'other' } }));
+    const out = capture();
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', `${other}/`, '--config', join(dir, 'hook.json'),
+    ], out.io)).toBe(1);
+    expect(out.stderr()).toContain('末尾が /');
+    expect(JSON.parse(await readFile(other, 'utf8'))).toEqual({ env: { PROFILE: 'other' } });
+  });
+
+  it.skipIf(process.platform === 'win32')('recovers a settings file whose name ends with a backslash on POSIX', async () => {
+    const dir = await tempDir();
+    const real = join(dir, 'settings.json\\');
+    await writeFile(real, JSON.stringify({ fixture: 'previous' }));
+    await symlink('settings.json\\', join(dir, 'link.json'));
+    const args = [
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', join(dir, 'link.json'), '--config', join(dir, 'hook.json'),
+    ];
+    expect(await runCli(args, capture().io)).toBe(0);
+    // The state right after an install moved the settings aside and stopped.
+    await rename(real, `${real}.brainbase-install-previous`);
+    expect(await runCli(args, capture().io)).toBe(0);
+    expect(JSON.parse(await readFile(real, 'utf8')).fixture).toBe('previous');
+  });
+
+  it('stops instead of writing over a settings backup left by an earlier run', async () => {
+    const dir = await tempDir();
+    const settings = join(dir, 'settings.json');
+    const backup = `${settings}.brainbase-install-previous`;
+    await writeFile(settings, JSON.stringify({ env: { PROFILE: 'current' } }));
+    await writeFile(backup, JSON.stringify({ env: { PROFILE: 'backup' } }));
+    const out = capture();
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', settings, '--config', join(dir, 'hook.json'),
+    ], out.io)).toBe(1);
+    expect(out.stderr()).toContain('上書きせずに止めました');
+    expect(JSON.parse(await readFile(backup, 'utf8'))).toEqual({ env: { PROFILE: 'backup' } });
+    expect(JSON.parse(await readFile(settings, 'utf8'))).toEqual({ env: { PROFILE: 'current' } });
   });
 
   it('refuses settings and config that are the same file, also through a symlink, and a bare repository name', async () => {

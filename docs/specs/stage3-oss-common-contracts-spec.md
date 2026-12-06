@@ -4,12 +4,34 @@
 
 `normalizeRunReceipt(payload)`は、`run_receipt.v1` envelopeを検証し、次を返す。
 
-- `source`: `mana`、`codex_automations`、`github_actions`、`salestailor`、`openryoko`、`openclaw`のいずれか。
+- `source`: `mana`、`codex_automations`、`github_actions`、`salestailor`、`openryoko`、`openclaw`、`orca`のいずれか。
 - `run`: project、external run、status、evidence、timestamp、metrics、evidence refsを正規化する。本文、raw log、transcript、customer text、payloadは受け付けない。
 - `delivery`: canonical `idempotency_key`、attempt、sent_at。
 - `immutable`、`payload_digest`、`identity`、`projection`。
 
 `createRunReceiptIdentity`は`projectId`、`sourceType`、`externalRunId`からrun identityを、workflow idからworkflow identityを決定する。同じexternal runでもprojectまたはsourceが違えばidentityを分離する。OpenClawは完全なcron task run IDとworkflow job IDの一致を要求する。
+
+### Orca の任意フィールド
+
+| フィールド | 許容値 | 拒否時のコード |
+| --- | --- | --- |
+| `run.metrics.cost_usd`、`run.metrics.cost_usd_24h` | 非負の有限数値、`null`、省略 | `invalid_orca_cost` |
+| `run.metrics.staleness_threshold_sec` | 正整数、`null`、省略 | `invalid_orca_staleness_threshold` |
+| `run.cost_basis` | `run_estimated`、省略 | `unsupported_orca_cost_basis` |
+| `run.observed_at` | 実在する日付と時刻を含む RFC 3339 日時（秒は 00–59、タイムゾーン必須）、省略 | `invalid_timestamp` |
+| `run.stall_reason` | 前後に空白のない、制御文字と改行を含まない 1–300 UTF-16 コード単位の文字列、省略 | `missing_string`、`invalid_string`、`string_too_long` |
+
+メトリクスの `null` と 0 は区別して保持する。追加した `run` 直下の 3 キーは Orca 以外では `unknown_field` とする。共通のメトリクス型と禁止名、未知キーの拒否、confirmed 時の証拠必須、状態とアクションの規則、identity の算出は引き続き適用する。Orca 以外のメトリクスは共通規則で検証する。
+
+### Run receipt delivery scheduler — Develop
+
+`@unson/brainbase-mcp/run-receipt-scheduler` は、送信キューからグループごとに最新の受領を優先し、最後に試したグループの次から再開する。1回の件数と送達時間には呼び出し側が上限を指定する。`partitionReceiptQueue` は保管に回す古い受領を選ぶ。呼び出し側が排他、状態の永続化、HTTP、保管、既存IDでの再送を担当する。
+
+- `send` の例外は通信失敗として再試行する。個別の恒久エラーは連続失敗をリセットする。送信先全体の認証拒否などは `{ kind: 'fatal', code }` を返す。この場合、`stop: 'fatal'` と `fatalCode` を呼び出し側へ返し、該当する受領はキューに残す。
+- 失敗が閾値に達する前の有効な `Retry-After` は、指定された時刻を保存してその回を終える。閾値に達した場合や試しの送信が失敗した場合は、指数バックオフと受け手が指定した期限の遅い方まで待つ。
+- 保存状態が破損している場合は1件の試しの送信を許可し、結果の `recovered: 'corrupt-state'` で知らせる。ファイルがない場合は通常どおり送る。試す前に、再起動後の待機期限を保存する。
+
+この公開出口は開発候補。Released への移行は npm 公開版の確認後に記録する。利用側の取り込みと配備は別途検証する。
 
 ## Meeting automation
 

@@ -883,7 +883,7 @@ export function createCanonicalTaskSourceHeadGuard({
   }
   const lockedEntry = async (head: string, name: string) => {
     try {
-      const text = String((await execFile('git', ['-C', repoDir!, 'show', `${head}:${lockfilePath}`])).stdout);
+      const text = String((await execFile('git', ['-C', repoDir!, 'show', '--end-of-options', `${head}:${lockfilePath}`])).stdout);
       const lock = JSON.parse(text);
       const entry = lock?.packages?.[`node_modules/${name}`] ?? lock?.dependencies?.[name] ?? null;
       return entry ? { version: entry.version ?? null, resolved: entry.resolved ?? null, integrity: entry.integrity ?? null } : null;
@@ -896,7 +896,7 @@ export function createCanonicalTaskSourceHeadGuard({
     if (!fromHead || !toHead) return { allowed: false, reason: 'source_head_guard_head_missing' };
     if (fromHead === toHead) return { allowed: true, changedPaths: [] };
     try {
-      const { stdout } = await execFile('git', ['-C', repoDir, 'diff', '--name-only', `${fromHead}..${toHead}`, '--', ...guardedPaths]);
+      const { stdout } = await execFile('git', ['-C', repoDir, 'diff', '--name-only', '--end-of-options', `${fromHead}..${toHead}`, '--', ...guardedPaths]);
       const changedPaths = String(stdout).split('\n').map((line) => line.trim()).filter(Boolean);
       if (changedPaths.length > 0) return { allowed: false, reason: 'canonical_task_paths_changed', changedPaths };
       const changedPackages: string[] = [];

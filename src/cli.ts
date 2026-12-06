@@ -13,9 +13,9 @@ import {
 } from './personal-memory-handover.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync } from 'node:fs';
-import { access, chmod, link, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initializePersonalOs, loadPersonalOs, migrateCanonicalGraph, mutatePersonalOs } from './ssot.js';
 import { diagnoseGraph, type GraphDiagnosis } from './graph-diagnosis.js';
@@ -64,17 +64,39 @@ import { renderGuidedFirstRun, type GuidedTarget } from './guided-onboarding.js'
 import {
   blockedJudgmentOutput,
   processJudgmentHook,
-  resolveReasoningGateMode,
+  resolveSupportedReasoningGateMode,
   type JudgmentAutonomyMode,
   type JudgmentHookPayload,
-  type ReasoningGateHostConfig,
-  type ReasoningGateMode
+  type SupportedReasoningGateHostConfig,
+  type SupportedReasoningGateMode
 } from './judgment-host.js';
+import {
+  resolveAutonomyConfig,
+  resolveJudgmentJournalRoot
+} from './judgment-runtime-config.js';
 import { applyCanonicalWrites, buildCanonicalEdge } from './canonical-edge-builder.js';
-import { defaultJudgmentJournalRoot } from './judgment-value-proof-review.js';
 import { createWorldExtension, readWorldVocabulary } from './world-extension.js';
+import {
+  buildRevalidationQueue,
+  DEFAULT_REVALIDATION_QUEUE_TOP_K,
+  parseCatalogModelsPayload,
+  renderRevalidationQueueText,
+} from './world-model-revalidation-queue.js';
 import { createLocalWebHost, LOCAL_WEB_DEFAULT_PORT } from './local-web-host.js';
-import { assertCredentialsFilePath, BrainbaseLoginError, CREDENTIALS_SCHEMA_VERSION, defaultCredentialsPath, loginWithDeviceCode, normalizeServerUrl, readCredentials, removeCredentials, withCredentialsLock } from './brainbase-login.js';
+import {
+  assertCredentialsFilePath,
+  BrainbaseLoginError,
+  CREDENTIALS_SCHEMA_VERSION,
+  defaultCredentialsPath,
+  loginWithDeviceCode,
+  normalizeMcpResourceUrl,
+  normalizeMcpScope,
+  normalizeMcpTenant,
+  normalizeServerUrl,
+  readCredentials,
+  removeCredentials,
+  withCredentialsLock,
+} from './brainbase-login.js';
 import {
   CLAUDE_CODE_HOOK_CONFIG_SCHEMA,
   canonicalFilePath,
@@ -89,6 +111,23 @@ import {
   registerClaudeCodeJudgmentHooks,
   type ClaudeCodeHookConfig
 } from './claude-code-judgment-hook.js';
+import {
+  ANTIGRAVITY_HOOK_CONFIG_SCHEMA,
+  ANTIGRAVITY_HOOK_KEY,
+  antigravityFailOpenOutput,
+  antigravityHookCommand,
+  antigravityJudgmentHookEntry,
+  defaultAntigravityHookConfigPath,
+  defaultAntigravityHooksJsonPath,
+  handleAntigravityJudgmentHook,
+  hasInstalledAntigravityHooks,
+  isAntigravityHookConfigText,
+  normalizeAntigravityHookBaseUrl,
+  parseAntigravityHookConfig,
+  registerAntigravityJudgmentHooks,
+  resolveAntigravityHookEndpoint,
+  type AntigravityHookConfig
+} from './antigravity-judgment-hook.js';
 import type { CanonicalEntity, DecisionRecord, PersonalKgEntry, PersonalOs, RelationshipRecord } from './types.js';
 
 interface CliIo {
@@ -185,12 +224,16 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
         return await ontologyAudit(parsed, io);
       case 'ontology:migrate':
         return await ontologyMigrate(parsed, io);
+      case 'world-model:revalidation-queue':
+        return await worldModelRevalidationQueue(parsed, io);
       case 'judgment:hook':
         return await judgmentHook(parsed, io);
       case 'judgment:install':
         return await judgmentInstall(parsed, io);
       case 'judgment:claude-code-hook':
         return await judgmentClaudeCodeHook(parsed, io);
+      case 'judgment:antigravity-hook':
+        return await judgmentAntigravityHook(parsed, io);
       case 'login':
         return await login(parsed, io);
       case 'login:status':
@@ -221,18 +264,23 @@ function judgmentAutonomyOptions(parsed: ParsedArgs): {
   autonomyCanaryProjects?: string[];
 } {
   const rawMode = first(parsed, 'autonomy-mode');
-  if (rawMode !== undefined && !['off', 'canary', 'on'].includes(rawMode)) {
-    throw new Error('judgment_autonomy_mode_invalid');
-  }
   const project = first(parsed, 'autonomy-project')?.trim();
-  if (rawMode === 'canary' && !project) throw new Error('judgment_autonomy_canary_project_missing');
+  if (rawMode !== undefined) {
+    resolveAutonomyConfig(
+      {
+        autonomyMode: rawMode as JudgmentAutonomyMode,
+        ...(project ? { autonomyCanaryProjects: [project] } : {})
+      },
+      {}
+    );
+  }
   return {
     ...(rawMode ? { autonomyMode: rawMode as JudgmentAutonomyMode } : {}),
     ...(project ? { autonomyCanaryProjects: [project] } : {})
   };
 }
 
-function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConfig {
+function judgmentReasoningGateOptions(parsed: ParsedArgs): SupportedReasoningGateHostConfig {
   const rawMode = first(parsed, 'reasoning-gate-mode')?.trim();
   const rawProjects = parsed.values.get('reasoning-gate-projects')
     ?? parsed.values.get('reasoning-gate-project');
@@ -240,7 +288,7 @@ function judgmentReasoningGateOptions(parsed: ParsedArgs): ReasoningGateHostConf
     ? [...new Set(rawProjects.flatMap((value) => value.split(',')).map((value) => value.trim()).filter(Boolean))]
     : undefined;
   const resolvedMode = rawMode !== undefined
-    ? resolveReasoningGateMode({ reasoningGateMode: rawMode as ReasoningGateMode }, {})
+    ? resolveSupportedReasoningGateMode({ reasoningGateMode: rawMode as SupportedReasoningGateMode }, {})
     : undefined;
   return {
     ...(resolvedMode !== undefined ? { reasoningGateMode: resolvedMode } : {}),
@@ -273,7 +321,8 @@ async function judgmentHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
 async function judgmentInstall(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const target = first(parsed, 'target');
   if (target === 'claude-code') return await judgmentInstallClaudeCode(parsed, io);
-  if (target !== 'codex') throw new Error('judgment:install requires --target codex|claude-code');
+  if (target === 'antigravity') return await judgmentInstallAntigravity(parsed, io);
+  if (target !== 'codex') throw new Error('judgment:install requires --target codex|claude-code|antigravity');
   const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
   const autonomy = judgmentAutonomyOptions(parsed);
   const reasoningGate = judgmentReasoningGateOptions(parsed);
@@ -341,6 +390,30 @@ async function judgmentClaudeCodeHook(parsed: ParsedArgs, io: CliIo): Promise<nu
   return 0;
 }
 
+async function judgmentAntigravityHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  // Fail-open: whatever happens, Antigravity gets a valid hook answer and exit 0.
+  let eventName: unknown;
+  let output: Record<string, unknown>;
+  try {
+    const input = await readHookStdin(io.stdin ?? process.stdin, CLAUDE_CODE_HOOK_MAX_INPUT_BYTES);
+    const payload: unknown = JSON.parse(input || '{}');
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('judgment_hook_payload_invalid');
+    }
+    eventName = (payload as Record<string, unknown>).hookEventName;
+    const configPath = first(parsed, 'config');
+    const registrationId = first(parsed, 'registration');
+    output = await handleAntigravityJudgmentHook(payload as Record<string, unknown>, {
+      ...(configPath ? { configPath } : {}),
+      ...(registrationId ? { registrationId } : {}),
+    });
+  } catch {
+    output = antigravityFailOpenOutput(eventName);
+  }
+  write(io, `${JSON.stringify(output)}\n`);
+  return 0;
+}
+
 const HOOK_PROJECT_CODE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
 // Every option judgment:install --target claude-code reads. Anything else
@@ -371,18 +444,49 @@ function assertClaudeCodeInstallOptions(parsed: ParsedArgs): void {
   }
 }
 
+// The file the system opens for `path`. resolve() drops `link/..` as text, but
+// the system follows `link` first, so `alias/link/../settings.json` is a file
+// next to the link's target, not in `alias`. The parent directory is resolved
+// by the system and the last name added back. realpathSync.native, because
+// the JavaScript realpathSync also normalizes the text before following links.
+// When the parent does not exist yet, the text form opens the same file only
+// if the path has no `..`; with one, a link before it could lead elsewhere,
+// so the install stops instead of guessing.
+function settingsPathAsOpened(path: string): string {
+  // `file.json/` names a directory; dropping the slash would edit file.json.
+  // Only the system's separators count: on POSIX `settings.json\` is a file name.
+  if (process.platform === 'win32' ? /[\\/]$/u.test(path) : path.endsWith('/')) {
+    throw new Error(`--settings ${path} は末尾が / で、ファイルを指していないため止めました。settings.json のパスを指定してください。何も変えていません。`);
+  }
+  const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+  const name = basename(absolute);
+  if (name === '' || name === '.' || name === '..') return resolve(absolute);
+  try {
+    return join(realpathSync.native(dirname(absolute)), name);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    if (absolute.split(/[\\/]/u).includes('..')) {
+      throw new Error(`--settings ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`);
+    }
+    return resolve(absolute);
+  }
+}
+
 async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertClaudeCodeInstallOptions(parsed);
   // `--opt=value` or a bare `--opt` would otherwise fall back to the default
   // settings or config, and --remove would edit a file the user did not name.
-  const settingsPath = resolve(explicitValue(parsed, 'settings', '--settings <path>')
+  const settingsPath = settingsPathAsOpened(explicitValue(parsed, 'settings', '--settings <path>')
     ?? join(process.env.CLAUDE_CONFIG_DIR || join(process.env.HOME || '', '.claude'), 'settings.json'));
   // Absolute, because the registered command carries it to every hook run.
   const configPath = resolve(explicitValue(parsed, 'config', '--config <path>') ?? defaultClaudeCodeHookConfigPath());
-  const settingsReal = canonicalFilePath(settingsPath);
+  const settingsReal = await installSettingsTarget(settingsPath);
   const configReal = canonicalFilePath(configPath);
   if (settingsReal === configReal) {
     throw new Error('judgment:install --settings and --config must be different files');
+  }
+  if (configReal === settingsReal + INSTALL_SETTINGS_BACKUP_SUFFIX) {
+    throw new Error('judgment:install --config must not be the settings backup file');
   }
   if (configReal === canonicalFilePath(resolve(defaultCredentialsPath()))) {
     throw new Error('judgment:install --config must not be the brainbase login file');
@@ -451,7 +555,10 @@ async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise
     }
   };
   // A preview writes nothing, so it takes no lock.
-  return dryRun ? await run() : await withInstallLocks([settingsReal, configReal], run);
+  return dryRun ? await run() : await withInstallLocks([settingsReal, configReal], async () => {
+    await recoverInstallSettings(settingsReal);
+    return await run();
+  });
 }
 
 /**
@@ -490,6 +597,64 @@ async function withInstallLocks<T>(files: string[], task: () => Promise<T>): Pro
 }
 
 const SETTINGS_CHANGED_ATTEMPTS = 3;
+const INSTALL_SETTINGS_BACKUP_SUFFIX = '.brainbase-install-previous';
+
+// A settings symlink can be dangling precisely because its target was moved aside.
+// Each link is followed the way the system does (settingsPathAsOpened), since a
+// link's text such as `sub/../settings.json` names a file next to sub's target.
+async function installSettingsTarget(path: string): Promise<string> {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const seen = new Set<string>();
+  let target = path;
+  while (!seen.has(target)) {
+    seen.add(target);
+    const destination = await readlink(target).catch((error) => {
+      if (error.code === 'ENOENT' || error.code === 'EINVAL') return null;
+      throw error;
+    });
+    if (destination === null) return canonicalFilePath(target);
+    target = settingsPathAsOpened(isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`);
+  }
+  throw new Error(`${path} has a symbolic link loop`);
+}
+
+async function recoverInstallSettings(target: string): Promise<void> {
+  const current = await lstat(target).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (current) return;
+
+  const directory = dirname(target);
+  const name = basename(target);
+  const entries = await readdir(directory).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  // Older installers added a PID and eight hex digits before the suffix.
+  const backups = entries.filter((entry) => entry === name + INSTALL_SETTINGS_BACKUP_SUFFIX
+    || (entry.startsWith(name) && /^\.\d+\.[0-9a-f]{8}\.brainbase-install-previous$/u.test(entry.slice(name.length))));
+  if (backups.length === 0) return;
+  if (backups.length !== 1) {
+    throw new Error(`${target} has multiple judgment:install backups. Restore the correct settings file before retrying.`);
+  }
+  const backup = join(directory, backups[0]);
+  if (!(await lstat(backup)).isFile()) {
+    throw new Error(`${backup} is not a regular settings backup. Check the file before retrying.`);
+  }
+  try {
+    // A save by Claude Code made during recovery takes precedence.
+    await link(backup, target);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return;
+    throw error;
+  }
+  await rm(backup, { force: true });
+}
 
 /**
  * Reads `path` (following links) only when it is a regular file; null when
@@ -526,7 +691,7 @@ class SettingsChangedError extends Error {}
  */
 function brainbaseFileUse(value: Record<string, unknown>): string | null {
   const schema = value.schema_version;
-  if (schema === CLAUDE_CODE_HOOK_CONFIG_SCHEMA) return '判断フックの設定';
+  if (schema === CLAUDE_CODE_HOOK_CONFIG_SCHEMA || schema === ANTIGRAVITY_HOOK_CONFIG_SCHEMA) return '判断フックの設定';
   if (schema === CREDENTIALS_SCHEMA_VERSION) return 'brainbase login の保存ファイル';
   if (typeof schema === 'string' && schema.startsWith('brainbase')) return `brainbase のファイル（${schema}）`;
   return null;
@@ -594,7 +759,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     return 0;
   }
   if (remove) {
-    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
     // The config is deleted only when the registration it now carries was one
     // of the commands just taken out; otherwise a command elsewhere still uses it.
     const currentElsewhere = !!existingConfig && !removedIds.has(existingConfig.registration.id);
@@ -618,7 +783,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
   await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
   await replaceFileFollowingLinks(configPath, `${JSON.stringify(config, null, 2)}\n`, 0o600);
   try {
-    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
   } catch (error) {
     try {
       if (previousConfig === null) await rm(configPath, { force: true });
@@ -636,7 +801,223 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     ...(await readCredentials(defaultCredentialsPath()).catch(() => null)
       ? []
       : ['まだログインしていません。brainbase login --server <API のURL> を実行してください。']),
-    'Claude Codeを起動し直すと有効になります。',
+    '判断フックを有効にするには、Claude Codeを再起動してください。',
+    ''
+  ].join('\n'));
+  return 0;
+}
+
+const ANTIGRAVITY_INSTALL_VALUE_OPTIONS = new Set([
+  'target', 'settings', 'config', 'origin', 'endpoint', 'server', 'project', 'repositories', 'cwd-prefix',
+]);
+const ANTIGRAVITY_INSTALL_SWITCHES = new Set(['allow-non-git', 'remove', 'dry-run']);
+const ANTIGRAVITY_INSTALL_MULTI_OPTIONS = new Set(['repositories', 'cwd-prefix']);
+
+function assertAntigravityInstallOptions(parsed: ParsedArgs): void {
+  for (const name of [...parsed.flags, ...parsed.values.keys()]) {
+    if (ANTIGRAVITY_INSTALL_VALUE_OPTIONS.has(name) || ANTIGRAVITY_INSTALL_SWITCHES.has(name)) continue;
+    const base = name.split('=')[0] ?? name;
+    if (base !== name && (ANTIGRAVITY_INSTALL_VALUE_OPTIONS.has(base) || ANTIGRAVITY_INSTALL_SWITCHES.has(base))) {
+      const hint = ANTIGRAVITY_INSTALL_SWITCHES.has(base) ? `--${base}` : `--${base} <値>`;
+      throw new Error(`--${base}=… の形は使えません。${hint} のように書いてください。何も変えずに止めました。`);
+    }
+    throw new Error(`judgment:install --target antigravity は --${name} を知りません。何も変えずに止めました。`);
+  }
+  for (const name of ANTIGRAVITY_INSTALL_SWITCHES) {
+    if (parsed.values.has(name)) {
+      throw new Error(`--${name} は値をとりません（--${name} だけを書きます）。何も変えずに止めました。`);
+    }
+  }
+  for (const name of ANTIGRAVITY_INSTALL_VALUE_OPTIONS) {
+    if (!ANTIGRAVITY_INSTALL_MULTI_OPTIONS.has(name) && (parsed.values.get(name)?.length ?? 0) > 1) {
+      throw new Error(`--${name} は1回だけ書けます。何も変えずに止めました。`);
+    }
+  }
+}
+
+interface AntigravityRegistrationPlan {
+  settingsPath: string;
+  settingsReal: string;
+  configPath: string;
+  configReal: string;
+  config: AntigravityHookConfig | undefined;
+  command: string;
+  remove: boolean;
+  dryRun: boolean;
+}
+
+async function judgmentInstallAntigravity(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertAntigravityInstallOptions(parsed);
+  const settingsPath = resolve(explicitValue(parsed, 'settings', '--settings <hooks.json>')
+    ?? defaultAntigravityHooksJsonPath());
+  const configPath = resolve(explicitValue(parsed, 'config', '--config <path>')
+    ?? defaultAntigravityHookConfigPath());
+  const settingsReal = canonicalFilePath(settingsPath);
+  const configReal = canonicalFilePath(configPath);
+  if (settingsReal === configReal) {
+    throw new Error('judgment:install --settings and --config must be different files');
+  }
+  if (configReal === canonicalFilePath(resolve(defaultCredentialsPath()))) {
+    throw new Error('judgment:install --config must not be the brainbase login file');
+  }
+  const remove = parsed.flags.has('remove');
+  const dryRun = parsed.flags.has('dry-run');
+  const registrationId = randomBytes(16).toString('hex');
+  let config: AntigravityHookConfig | undefined;
+  if (!remove) {
+    const origin = explicitValue(parsed, 'origin', '--origin <baseUrl>');
+    if (!origin) throw new Error('judgment:install --target antigravity requires --origin <baseUrl>');
+    const endpoint = explicitValue(parsed, 'endpoint', '--endpoint <hook URL>');
+    const projectValue = explicitValue(parsed, 'project', '--project <code>');
+    const projectCode = projectValue?.trim();
+    if (projectValue !== undefined && !HOOK_PROJECT_CODE_PATTERN.test(projectCode ?? '')) {
+      throw new Error('judgment:install --project must match [a-z0-9][a-z0-9._-]{0,63}');
+    }
+    explicitValue(parsed, 'repositories', '--repositories <host/owner/name,...>');
+    const repositoryValues = parsed.values.get('repositories');
+    const repositories = (repositoryValues ?? [])
+      .flatMap((value) => value.split(',')).map((name) => name.trim()).filter(Boolean)
+      .map((name) => {
+        const normalized = normalizeRepositoryEntry(name);
+        if (!normalized) {
+          throw new Error(`judgment:install --repositories needs host/owner/name, e.g. github.com/example-org/app (got ${name})`);
+        }
+        return normalized;
+      });
+    if ((repositoryValues !== undefined || parsed.flags.has('repositories')) && repositories.length === 0) {
+      throw new Error('judgment:install --repositories needs at least one host/owner/name; leave the option out to audit every repository');
+    }
+    explicitValue(parsed, 'cwd-prefix', '--cwd-prefix <path>');
+    const rawPrefixes = parsed.values.get('cwd-prefix');
+    const cwdPrefixes = (rawPrefixes ?? [])
+      .map((entry) => entry.trim()).filter(Boolean)
+      .map((entry) => canonicalFilePath(entry));
+    if ((rawPrefixes !== undefined || parsed.flags.has('cwd-prefix')) && cwdPrefixes.length === 0) {
+      throw new Error('judgment:install --cwd-prefix needs a non-empty directory path');
+    }
+    const allowNonGit = parsed.flags.has('allow-non-git');
+    const loginServer = explicitValue(parsed, 'server', '--server <API URL>')
+      ?? (await readCredentials(defaultCredentialsPath()).catch(() => null))?.server_url;
+    if (!loginServer) {
+      throw new Error('judgment:install --target antigravity requires --server <API URL> (the server you log in to with brainbase login), or a saved login');
+    }
+    config = {
+      schema_version: ANTIGRAVITY_HOOK_CONFIG_SCHEMA,
+      origin: normalizeAntigravityHookBaseUrl(origin),
+      ...(endpoint ? { endpoint: normalizeAntigravityHookBaseUrl(endpoint) } : {}),
+      login_server: normalizeServerUrl(loginServer),
+      ...(projectCode ? { project_code: projectCode } : {}),
+      ...(allowNonGit ? { allow_non_git: true } : {}),
+      ...(cwdPrefixes.length > 0 ? { cwd_prefixes: [...new Set(cwdPrefixes)] } : {}),
+      ...(repositories.length > 0 ? { repositories: [...new Set(repositories)] } : {}),
+      registration: { id: registrationId, settings: settingsReal },
+    };
+    resolveAntigravityHookEndpoint(config);
+  }
+  const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
+  const command = antigravityHookCommand(process.execPath, cliPath, configPath, registrationId);
+  const plan: AntigravityRegistrationPlan = {
+    settingsPath, settingsReal, configPath, configReal, config, command, remove, dryRun,
+  };
+  const run = async (): Promise<number> => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await applyAntigravityRegistration(plan, io);
+      } catch (error) {
+        if (!(error instanceof SettingsChangedError)) throw error;
+        if (attempt >= SETTINGS_CHANGED_ATTEMPTS) {
+          throw new Error(`${settingsPath} は登録の途中で何度も別の保存が入ったため、何も変えずに止めました。設定の保存が落ち着いてから、もう一度実行してください。`);
+        }
+      }
+    }
+  };
+  return dryRun ? await run() : await withInstallLocks([settingsReal, configReal], run);
+}
+
+async function applyAntigravityRegistration(plan: AntigravityRegistrationPlan, io: CliIo): Promise<number> {
+  const { settingsPath, settingsReal, configPath, configReal, config, command, remove, dryRun } = plan;
+  let hooksJson: Record<string, unknown> = {};
+  const settingsText = await readRegularFile(settingsPath, '--settings');
+  if (settingsText !== null) {
+    const parsedSettings: unknown = JSON.parse(settingsText);
+    if (!parsedSettings || typeof parsedSettings !== 'object' || Array.isArray(parsedSettings)) {
+      throw new Error(`Antigravity hooks.json is not a JSON object: ${settingsPath}`);
+    }
+    hooksJson = parsedSettings as Record<string, unknown>;
+  }
+  const otherUse = brainbaseFileUse(hooksJson);
+  if (otherUse) {
+    throw new Error(`judgment:install --settings ${settingsPath} は${otherUse}で、Antigravity の hooks.json ではありません。何も変えずに止めました。Antigravity の hooks.json を指定してください。`);
+  }
+  const previousConfig = await readRegularFile(configPath, '--config');
+  const configExists = previousConfig !== null;
+  const configOwned = configExists && isAntigravityHookConfigText(previousConfig);
+  if (!remove && configExists && !configOwned) {
+    throw new Error(`judgment:install --config ${configPath} exists and is not a brainbase antigravity hook config; choose another path`);
+  }
+  const existingConfig = configOwned ? parseAntigravityHookConfig(previousConfig) : null;
+  const registeredElsewhere = configOwned && (existingConfig
+    ? canonicalFilePath(existingConfig.registration.settings) !== settingsReal
+    : !hasInstalledAntigravityHooks(hooksJson, configPath));
+  if (!remove && registeredElsewhere) {
+    throw new Error(`judgment:install --config ${configPath} is used by ${existingConfig?.registration.settings ?? 'another registration'}; choose another --config for ${settingsPath}`);
+  }
+  if (remove && !hasInstalledAntigravityHooks(hooksJson, configPath)) {
+    throw new Error(`judgment:install --remove found no registration for ${configPath} in ${settingsPath}; nothing was changed`);
+  }
+  const removedIds = new Set<string>();
+  const next = registerAntigravityJudgmentHooks(hooksJson, { command, configPath, remove, removedIds });
+  if (dryRun) {
+    write(io, `${JSON.stringify({
+      settingsPath,
+      configPath,
+      config: config ?? null,
+      hooks: {
+        key: ANTIGRAVITY_HOOK_KEY,
+        entry: remove ? null : antigravityJudgmentHookEntry(command),
+        remove_registration_ids: [...removedIds],
+      },
+    }, null, 2)}\n`);
+    return 0;
+  }
+  if (remove) {
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
+    const currentElsewhere = !!existingConfig && !removedIds.has(existingConfig.registration.id);
+    if (configOwned && !registeredElsewhere && !currentElsewhere) await rm(configReal, { force: true });
+    write(io, [
+      `Antigravityの判断フックを外しました（${settingsPath}）。`,
+      ...(configExists && !configOwned ? [`${configPath} は判断フックの設定ではないため、残しました。`] : []),
+      ...(registeredElsewhere ? [`${configPath} は ${existingConfig?.registration.settings ?? '別の登録'} の登録が使っているため、残しました。`] : []),
+      ...(!registeredElsewhere && currentElsewhere ? [`${configPath} は外した登録とは別の、いまの登録が使っているため、残しました。`] : []),
+      ''
+    ].join('\n'));
+    return 0;
+  }
+  await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
+  await replaceFileFollowingLinks(configPath, `${JSON.stringify(config, null, 2)}\n`, 0o600);
+  try {
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
+  } catch (error) {
+    try {
+      if (previousConfig === null) await rm(configPath, { force: true });
+      else await replaceFileFollowingLinks(configPath, previousConfig, 0o600);
+    } catch {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}; ${configPath} could not be put back, run judgment:install again`);
+    }
+    throw error;
+  }
+  const resolvedEndpoint = resolveAntigravityHookEndpoint(config!).toString();
+  write(io, [
+    `Antigravityの判断フックを登録しました（${settingsPath}）。`,
+    `送り先: ${resolvedEndpoint}`,
+    `project: ${config!.project_code ?? 'Hostが決める'}`,
+    ...(config!.allow_non_git ? ['非Gitディレクトリ: 許可（allow_non_git: true）'] : []),
+    ...(config!.cwd_prefixes ? [`対象ディレクトリ: ${config!.cwd_prefixes.join(', ')}`] : []),
+    `対象のリポジトリ: ${config!.repositories?.join(', ') ?? 'すべて'}`,
+    ...(await readCredentials(defaultCredentialsPath()).catch(() => null)
+      ? []
+      : ['まだログインしていません。brainbase login --server <API のURL> を実行してください。']),
+    'Antigravityを再起動すると有効になります。',
     ''
   ].join('\n'));
   return 0;
@@ -665,15 +1046,44 @@ function explicitValue(parsed: ParsedArgs, key: string, hint: string): string | 
  * back to the default path and delete the default login. Checked before the save
  * path is decided, so nothing is read, removed or sent.
  */
-function assertOnlyLoginOptions(parsed: ParsedArgs, command: string, allowed: readonly string[]): void {
-  const usageHint = `brainbase ${command} ${allowed.map((key) => `[--${key} <${key === 'server' ? 'url' : 'path'}>]`).join(' ')}`;
+const LOGIN_OPTION_VALUE_HINT: Record<string, string> = {
+  credentials: 'path',
+  server: 'url',
+  tenant: 'tenant',
+  scope: 'scope',
+  resource: 'url',
+};
+
+function assertOnlyLoginOptions(
+  parsed: ParsedArgs,
+  command: string,
+  allowed: readonly string[],
+  switches: readonly string[] = [],
+): void {
+  const hintFor = (key: string) => `--${key} <${LOGIN_OPTION_VALUE_HINT[key] ?? 'value'}>`;
+  const usageParts = [
+    ...allowed.map((key) => `[${hintFor(key)}]`),
+    ...switches.map((key) => `[--${key}]`),
+  ];
+  const usageHint = `brainbase ${command} ${usageParts.join(' ')}`;
   const stop = (what: string) => new Error(`${what}。${usageHint} の形で指定してください。何も変えずに止めました。`);
   // A known option without a value (or as --opt=value) gets its own, more precise message first.
-  for (const key of allowed) explicitValue(parsed, key, `--${key} <${key === 'server' ? 'url' : 'path'}>`);
+  for (const key of allowed) explicitValue(parsed, key, hintFor(key));
+  for (const key of switches) {
+    if (parsed.values.has(key)) {
+      throw new Error(`--${key} は値をとりません（--${key} だけを書きます）。何も変えずに止めました。`);
+    }
+    const prefix = `${key}=`;
+    if ([...parsed.flags, ...parsed.values.keys()].some((name) => name.startsWith(prefix))) {
+      throw new Error(`--${key}=… の形は使えません。--${key} だけを書いてください。何も変えずに止めました。`);
+    }
+  }
   for (const name of [...parsed.flags, ...parsed.values.keys()]) {
-    // `--known=value` is refused by explicitValue with its own message.
+    // `--known=value` is refused by explicitValue / switches check above with its own message.
     const base = name.includes('=') ? name.slice(0, name.indexOf('=')) : name;
-    if (!allowed.includes(base)) throw stop(`${command} は --${base} というオプションを知りません`);
+    if (!allowed.includes(base) && !switches.includes(base)) {
+      throw stop(`${command} は --${base} というオプションを知りません`);
+    }
   }
   for (const [key, list] of parsed.values) {
     if (list.length > 1) throw stop(`--${key} が${list.length}回指定されています。1回だけにしてください`);
@@ -690,13 +1100,37 @@ function credentialsPathOf(parsed: ParsedArgs): string {
 }
 
 async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertOnlyLoginOptions(parsed, 'login', ['credentials', 'server']);
+  assertOnlyLoginOptions(
+    parsed,
+    'login',
+    ['credentials', 'server', 'tenant', 'scope', 'resource'],
+    ['mcp'],
+  );
+  const mcp = parsed.flags.has('mcp');
+  const tenant = explicitValue(parsed, 'tenant', '--tenant <tenant>');
+  const scope = explicitValue(parsed, 'scope', '--scope <scope>');
+  const resource = explicitValue(parsed, 'resource', '--resource <url>');
+  if (!mcp && (tenant !== undefined || scope !== undefined || resource !== undefined)) {
+    throw new Error('--tenant / --scope / --resource は --mcp と一緒に指定してください。何も変えずに止めました。');
+  }
+  if (mcp) {
+    if (tenant !== undefined) normalizeMcpTenant(tenant);
+    if (scope !== undefined) normalizeMcpScope(scope);
+    if (resource !== undefined) normalizeMcpResourceUrl(resource);
+  }
   const credentialsPath = credentialsPathOf(parsed);
   const serverUrl = explicitValue(parsed, 'server', '--server <url>') ?? (await readCredentials(credentialsPath).catch(() => null))?.server_url;
   if (!serverUrl) throw new Error('login requires --server <url> (your Brainbase API URL)');
   const credentials = await loginWithDeviceCode({
     serverUrl,
     credentialsPath,
+    ...(mcp ? {
+      mcp: {
+        ...(tenant !== undefined ? { tenant } : {}),
+        ...(scope !== undefined ? { scope } : {}),
+        ...(resource !== undefined ? { resource } : {}),
+      },
+    } : {}),
     onPrompt: (prompt) => {
       write(io, [
         'ブラウザで次の URL を開き、ログインして承認してください。',
@@ -708,7 +1142,19 @@ async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
       ].join('\n'));
     }
   });
-  write(io, `ログインしました（${credentials.server_url}）。保存先: ${credentialsPath}\n`);
+  if (credentials.token_kind === 'mcp_oauth') {
+    write(io, [
+      `遠隔 MCP としてログインしました（${credentials.server_url}）。`,
+      ...(credentials.organization_id ? [`  組織: ${credentials.organization_id}`] : []),
+      ...(credentials.tenant_id ? [`  テナント: ${credentials.tenant_id}`] : []),
+      ...(credentials.scope ? [`  スコープ: ${credentials.scope}`] : []),
+      ...(credentials.resource ? [`  接続先 resource: ${credentials.resource}`] : []),
+      `  保存先: ${credentialsPath}`,
+      ''
+    ].join('\n'));
+  } else {
+    write(io, `ログインしました（${credentials.server_url}）。保存先: ${credentialsPath}\n`);
+  }
   return 0;
 }
 
@@ -723,6 +1169,13 @@ async function loginStatus(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const expired = Date.parse(credentials.expires_at) <= Date.now();
   write(io, [
     `サーバー: ${credentials.server_url}`,
+    ...(credentials.token_kind === 'mcp_oauth' ? [
+      '接続種別: 遠隔 MCP (OAuth Device Flow)',
+      `組織: ${credentials.organization_id ?? '未指定'}`,
+      `テナント: ${credentials.tenant_id ?? '未指定'}`,
+      `スコープ: ${credentials.scope ?? '未指定'}`,
+      `接続先 resource: ${credentials.resource ?? '未指定'}`,
+    ] : []),
     `token の期限: ${credentials.expires_at}${expired ? '（切れています）' : ''}`,
     `自動の更新: ${credentials.refresh_token ? 'できる' : 'できない（期限が来たら brainbase login をやり直す）'}`,
     `保存先: ${credentialsPath}`,
@@ -775,7 +1228,7 @@ export async function readHookStdin(input: AsyncIterable<string | Uint8Array>, m
  * file is only replaced while it still holds that text (swapInIfUnchanged);
  * otherwise a save made since stays and SettingsChangedError is thrown.
  */
-async function replaceFileFollowingLinks(path: string, content: string, mode: number, expected?: string | null): Promise<void> {
+async function replaceFileFollowingLinks(path: string, content: string, mode: number, expected?: string | null, recoverableBackup = false): Promise<void> {
   let target = resolve(path);
   let targetMode = mode;
   try {
@@ -793,7 +1246,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
     await chmod(temporary, targetMode);
     if (expected === undefined) await rename(temporary, target);
     else {
-      await swapInIfUnchanged(path, target, temporary, content, expected);
+      await swapInIfUnchanged(path, target, temporary, content, expected, recoverableBackup);
       await rm(temporary, { force: true });
     }
   } catch (error) {
@@ -815,7 +1268,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
  * Either way SettingsChangedError is thrown and the caller starts again from
  * the saved file. Nothing here replaces a file that is not ours.
  */
-async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null): Promise<void> {
+async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null, recoverableBackup: boolean): Promise<void> {
   const changed = () => new SettingsChangedError(`${path} was saved by someone else while it was being changed; nothing was written over it`);
   const tag = `${process.pid}.${randomBytes(4).toString('hex')}`;
   // A file system without hard links fails here, before the settings are touched.
@@ -834,7 +1287,15 @@ async function swapInIfUnchanged(path: string, target: string, temporary: string
   if (expected === null) {
     if (!(await placeOurs())) throw changed();
   } else {
-    const aside = `${target}.${tag}.brainbase-install-previous`;
+    const aside = (recoverableBackup ? target : `${target}.${tag}`) + INSTALL_SETTINGS_BACKUP_SUFFIX;
+    // rename() replaces whatever is at `aside`. A file already there is a
+    // backup from an earlier run that someone may still need; keep it.
+    if (recoverableBackup && await lstat(aside).then(() => true, (error) => {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
+      throw error;
+    })) {
+      throw new Error(`${aside} が残っているため、上書きせずに止めました。中身を確かめて、要らなければ消してから、もう一度実行してください。${path} は変えていません。`);
+    }
     try {
       await rename(target, aside);
     } catch (error) {
@@ -1767,9 +2228,14 @@ function graphDiagnosisExitCode(status: GraphDiagnosis['status']): number {
 
 async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise<number> {
   const dataDir = resolveDataDir(first(parsed, 'dir'));
-  const journalRoot = first(parsed, 'journal')
-    ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR
-    ?? defaultJudgmentJournalRoot(dataDir);
+  const explicitJournal = first(parsed, 'journal');
+  const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
+  // Preserve legacy web:serve/review:serve contract verbatim when --journal or
+  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set (keeps relative paths in
+  // `/api/local/status` and startup output, and fails closed on blank values).
+  const journalRoot = configuredJournal !== undefined
+    ? configuredJournal
+    : resolveJudgmentJournalRoot(process.env, { dataDir });
   const port = Number(first(parsed, 'port') ?? String(LOCAL_WEB_DEFAULT_PORT));
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`${command} requires --port to be an integer between 0 and 65535`);
@@ -1934,6 +2400,55 @@ async function ontologyMigrate(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return result.status === 'blocked' ? 1 : 0;
 }
 
+async function worldModelRevalidationQueue(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  if (parsed.flags.has('catalog')) {
+    throw new Error('world-model:revalidation-queue requires --catalog <json>');
+  }
+  const catalogPath = first(parsed, 'catalog')?.trim();
+  if (!catalogPath) {
+    throw new Error('world-model:revalidation-queue requires --catalog <json>');
+  }
+  if (parsed.flags.has('top')) {
+    throw new Error('world-model:revalidation-queue --top requires a positive integer');
+  }
+  if (parsed.values.has('json')) {
+    throw new Error('world-model:revalidation-queue --json does not take a value');
+  }
+  const rawTop = first(parsed, 'top');
+  let topK: number = DEFAULT_REVALIDATION_QUEUE_TOP_K;
+  if (rawTop !== undefined) {
+    if (!/^[1-9]\d*$/u.test(rawTop)) {
+      throw new Error('world-model:revalidation-queue --top must be a positive integer');
+    }
+    topK = Number(rawTop);
+    if (!Number.isSafeInteger(topK)) {
+      throw new Error('world-model:revalidation-queue --top must be a safe positive integer');
+    }
+  }
+
+  let rawText: string;
+  try {
+    rawText = await readFile(catalogPath, 'utf8');
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Failed to read catalog file "${catalogPath}": ${reason}`);
+  }
+
+  let payload: unknown;
+  try {
+    payload = JSON.parse(rawText);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(`Invalid JSON in catalog file "${catalogPath}": ${reason}`);
+  }
+
+  const models = parseCatalogModelsPayload(payload);
+  const queue = buildRevalidationQueue(models, { topK });
+  const asJson = parsed.flags.has('json');
+  write(io, asJson ? `${JSON.stringify(queue, null, 2)}\n` : renderRevalidationQueueText(queue));
+  return 0;
+}
+
 function proposedPersonalOs(
   os: PersonalOs,
   proposed: Pick<PersonalOs, 'graph' | 'relationships' | 'personalKg' | 'decisions'>
@@ -1975,11 +2490,14 @@ function usage(): string {
   brainbase memory:list [--dir path] [--format text|json]
   brainbase memory:register --id id [--id id...] [--dir path] [--write] [--format text|json]
   brainbase ontology:migrate [--dir path] [--write --expected-input-digest digest]
-  brainbase judgment:install --target codex [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm] [--reasoning-gate-projects code,code] [--dry-run] [--output path]
+  brainbase world-model:revalidation-queue --catalog path [--top n] [--json]
+  brainbase judgment:install --target codex [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code] [--dry-run] [--output path]
   brainbase judgment:install --target claude-code --origin url [--server url] [--project code] [--repositories name,name] [--settings path] [--config path] [--dry-run] [--remove]
+  brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
-  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm] [--reasoning-gate-projects code,code]
-  brainbase login --server url [--credentials path]
+  brainbase judgment:antigravity-hook [--config path] [--registration id]
+  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
+  brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
   brainbase login:status [--credentials path]
   brainbase logout [--credentials path]
   brainbase doctor [--dir path] [--judgment-hooks path]

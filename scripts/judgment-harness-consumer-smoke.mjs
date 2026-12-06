@@ -91,9 +91,19 @@ const reasoningAudit = await import('@unson/brainbase-mcp/judgment-reasoning-aud
 
 const importSpecs = [
   ['@unson/brainbase-mcp/judgment-host', 'buildJudgmentRequest'],
+  ['@unson/brainbase-mcp/remote-judgment-hook-http', 'handleRemoteJudgmentHookRequest'],
+  ['@unson/brainbase-mcp/judgment-lifecycle-core', 'createJudgmentLifecycleCore'],
+  ['@unson/brainbase-mcp/judgment-host-contract', 'runManagedJudgmentTurn'],
+  ['@unson/brainbase-mcp/judgment-audit-tools', 'handleJudgmentAuditToolCall'],
+  ['@unson/brainbase-mcp/judgment-node-tools', 'handleJudgmentNodeToolCall'],
+  ['@unson/brainbase-mcp/judgment-resolution-tools', 'handleJudgmentResolutionToolCall'],
+  ['@unson/brainbase-mcp/judgment-state-tools', 'handleJudgmentStateToolCall'],
+  ['@unson/brainbase-mcp/judgment-value-proof-adapter', 'buildJudgmentValueProofProjection'],
+  ['@unson/brainbase-mcp/judgment-value-proof-tools', 'handleJudgmentValueProofToolCall'],
   ['@unson/brainbase-mcp/judgment-execution-outcome', 'normalizeJudgmentExecutionOutcome'],
   ['@unson/brainbase-mcp/judgment-node-evidence', 'normalizeJudgmentNodeResult'],
   ['@unson/brainbase-mcp/judgment-event-adapter', 'sanitizeJudgmentAnswer'],
+  ['@unson/brainbase-mcp/judgment-event-outbox-http', 'createJudgmentKnowledgeEventOssDeliveryPort'],
   ['@unson/brainbase-mcp/judgment-event-outbox', 'enqueueJudgmentKnowledgeEvent'],
   ['@unson/brainbase-mcp/judgment-reasoning-audit', 'auditJudgmentReasoning']
 ];
@@ -258,12 +268,57 @@ try {
     throw new Error('judgment-reasoning-audit consumer smoke check failed');
   }
 
+  // RFC-004 plan A stage 1: mode resolution, high-risk categories and the
+  // mode_exempt evaluation must be importable from the published subpath.
+  const modeReceipt = (classification) => ({
+    classification,
+    selected_dag_ids: [],
+    active_node_definitions: [
+      { id: 'problem-frame', execution_contract: 'judgment-node-evidence-v1' },
+      { id: 'decide', execution_contract: 'judgment-node-evidence-v1' }
+    ]
+  });
+  const routineReceipt = modeReceipt({ intent: 'implement', action_kind: 'write', risk: 'medium' });
+  const criticalReceipt = modeReceipt({ intent: 'operate', action_kind: 'write', risk: 'critical' });
+  const resolveMode = (value) => nodeEvidence.resolveJudgmentNodeEvidenceMode(
+    value === undefined ? {} : { BRAINBASE_JUDGMENT_NODE_EVIDENCE: value }
+  );
+  const scopedExempt = nodeEvidence.evaluateJudgmentNodeEvidenceForMode([], routineReceipt, { mode: 'scoped' });
+  const offExempt = nodeEvidence.evaluateJudgmentNodeEvidenceForMode([], criticalReceipt, { mode: 'off' });
+  const scopedRequired = nodeEvidence.evaluateJudgmentNodeEvidenceForMode([], criticalReceipt, { mode: 'scoped' });
+  const enabledDefault = nodeEvidence.evaluateJudgmentNodeEvidenceForMode([], routineReceipt);
+  const unsupported = nodeEvidence.evaluateJudgmentNodeEvidenceForMode([], routineReceipt, { mode: 'unsupported' });
+  if (
+    resolveMode(undefined) !== 'enabled'
+    || resolveMode('') !== 'enabled'
+    || resolveMode('sometimes') !== 'enabled'
+    || resolveMode(' Scoped ') !== 'scoped'
+    || resolveMode('OFF') !== 'off'
+    || resolveMode('unsupported') !== 'unsupported'
+    || nodeEvidence.judgmentNodeEvidenceHighRiskCategory(criticalReceipt) !== 'critical_or_external'
+    || nodeEvidence.judgmentNodeEvidenceHighRiskCategory(routineReceipt) !== null
+    || scopedExempt.status !== 'mode_exempt'
+    || scopedExempt.node_evidence_mode !== 'scoped'
+    || scopedExempt.exempt_node_ids.join(',') !== 'problem-frame,decide'
+    || offExempt.status !== 'mode_exempt'
+    || offExempt.node_evidence_mode !== 'off'
+    || scopedRequired.status !== 'missing'
+    || enabledDefault.status !== 'missing'
+    || JSON.stringify(enabledDefault) !== JSON.stringify(nodeEvidence.evaluateJudgmentNodeEvidence([], routineReceipt))
+    || unsupported.status !== 'host_unsupported'
+    || nodeEvidence.judgmentNodeEvidenceReferenceGuidanceEnabled('scoped') !== true
+    || nodeEvidence.judgmentNodeEvidenceReferenceGuidanceEnabled('off') !== false
+  ) {
+    throw new Error('judgment-node-evidence mode consumer smoke check failed');
+  }
+
   process.stdout.write(JSON.stringify({
     packageRoot,
     subpathImports: imports,
     hostApi: typeof host.buildJudgmentRequest === 'function' ? 'passed' : 'failed',
     executionOutcome: 'passed',
     nodeEvidence: typeof nodeEvidence.normalizeJudgmentNodeResult === 'function' ? 'passed' : 'failed',
+    nodeEvidenceModes: 'passed',
     eventAdapter: typeof eventAdapter.sanitizeJudgmentAnswer === 'function' ? 'passed' : 'failed',
     reasoningAudit: {
       status: 'passed',

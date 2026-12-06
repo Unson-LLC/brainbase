@@ -1,0 +1,28 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "google",
+  "method": "calendarList.list",
+  "source": "vendor-docs",
+  "source_url": "https://developers.google.com/workspace/calendar/api/v3/reference/calendarList/list",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "kind": "enum:calendar#calendarList",
+        "items": [
+          {
+            "id": "string",
+            "primary?": "boolean"
+          }
+        ],
+        "nextPageToken?": "string"
+      }
+    }
+  },
+  "sha256": "cb78254f94895ed259a27c80a1c86a8140f67f74f08433efc42a4bb2166aaf18"
+}

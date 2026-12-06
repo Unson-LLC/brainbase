@@ -9,9 +9,11 @@
  */
 
 import { districtTaskActors } from './world-placement.js';
+import { exitHrefKind } from './world-exits.js';
 
 import {
   makeWorkspaceElement as el,
+  workspaceRailHead,
   workspaceRailBlock,
   workspaceDefinition,
   workspaceButton,
@@ -655,8 +657,11 @@ export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnt
   return {
     node,
     hide() { node.hidden = true; },
-    /** The world: `world` from `worldPulse`; `connected` false when the host has no task store. */
-    showWorld({ world, connected }) {
+    /**
+     * The world: `world` from `worldPulse`; `connected` false when the host has no task store; `agents`
+     * the line from `worldAgentPulseLine` (its own row with its source, never added to the businesses).
+     */
+    showWorld({ world, connected, agents = null }) {
       node.hidden = false;
       node.dataset.level = 'world';
       setCrumbs([{ text: '世界' }]);
@@ -679,6 +684,11 @@ export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnt
           list.append(item);
         }
         nodes.push(list, note('事業を選ぶと、その中の動きを見られます。'));
+      }
+      if (agents) {
+        const line = el(doc, 'div', { className: `bb-world-pulse-agents is-${agents.tone}` });
+        line.append(el(doc, 'p', { className: 'bb-world-pulse-agents-count', text: agents.text }), el(doc, 'p', { className: 'bb-world-pulse-agents-source', text: agents.source }));
+        nodes.splice(1, 0, line);
       }
       body.replaceChildren(...nodes);
     },
@@ -763,4 +773,321 @@ export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnt
       body.replaceChildren(...nodes);
     },
   };
+}
+
+/*
+ * ---------------------------------------------------------------------------------------------
+ * AI agents on the world (story-world-agents-step1-v1, design item #707).
+ *
+ * A host may hand the world an execution-state projection of its AI agents (`world-agents.v1`, for
+ * example Orca run receipts).  It is not Brainbase's judgment record: the agents never stand in the
+ * plaza, and every place they appear says where they came from.  The world only draws what the host
+ * decided; it never infers a state, and anything it cannot confirm is said to be unconfirmed — never
+ * idle, never zero (ledger P9).  The overview is quiet when everything is normal: needs_you is the
+ * strongest sign, blocked the second (another colour and shape), working is a low dot, idle melts
+ * into the scenery (the reverse of the district's running > waiting light, which suits one street
+ * but would bury the exceptions in an overview of many agents).
+ * ---------------------------------------------------------------------------------------------
+ */
+
+export const WORLD_AGENTS_CONTRACT_VERSION = 'world-agents.v1';
+/** The footer every agent detail carries: the projection is not the judgment record. */
+export const WORLD_AGENT_SOURCE_TEXT = '出典: Orca 実行状態投影（Brainbase 判断記録とは別系統）';
+const AGENT_STATE_KEYS = ['idle', 'working', 'needs_you', 'blocked', 'unconfirmed'];
+const AGENT_FRESHNESS_KEYS = ['fresh', 'stale', 'unconfirmed'];
+
+export const WORLD_AGENT_LOOKS = Object.freeze({
+  needs_you: { label: '要決裁', badge: '?', rank: 5 },
+  blocked: { label: '停止', badge: '!', rank: 4 },
+  working: { label: '稼働中', rank: 3 },
+  stale: { label: '最新未確認', rank: 2 },
+  idle: { label: '待機中', rank: 1 },
+  unconfirmed: { label: '稼働未確認', rank: 0 },
+});
+
+const agentText = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+const agentCount = (value) => (Number.isInteger(value) && value >= 0 ? value : null);
+
+function agentAgeSeconds(agent, checkedAt) {
+  const observed = Date.parse(agent?.observed_at ?? '');
+  const checked = Date.parse(checkedAt ?? '');
+  const reported = Number.isFinite(agent?.age_sec) && agent.age_sec >= 0 ? agent.age_sec : null;
+  const measured = Number.isFinite(observed) && Number.isFinite(checked) && checked >= observed
+    ? (checked - observed) / 1000 : null;
+  return measured === null ? reported : Math.max(reported ?? 0, measured);
+}
+
+function worldAgentAvatarUrl(value, origin) {
+  const source = agentText(value);
+  if (!source || /[\\%]/.test(source.split(/[?#]/, 1)[0])) return null;
+  try {
+    const url = new URL(source, origin);
+    if (url.username || url.password || !/\.(?:png|jpe?g|gif|webp|avif)$/i.test(url.pathname)) return null;
+    const localRaster = url.origin === origin && /^https?:$/.test(url.protocol) && url.pathname.startsWith('/icons/world-agents/');
+    const slackAvatar = url.origin === 'https://avatars.slack-edge.com';
+    return localRaster || slackAvatar ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export function worldAgentAvatar(doc, agent) {
+  const firstWord = agent.name.split(/[\s｜|]+/u).find(Boolean) ?? agent.name;
+  const initials = Array.from(firstWord.toUpperCase()).slice(0, 2).join('');
+  // A stable palette assignment keeps each role recognizable across projections.
+  const role = agent.role ?? agent.slug ?? agent.id;
+  let tone = 0;
+  for (const char of role) tone = (tone * 31 + char.codePointAt(0)) % 3;
+  const avatar = el(doc, 'span', { className: `bb-world-agent-avatar is-tone-${tone}`, attrs: { 'aria-hidden': 'true' } });
+  const fallback = el(doc, 'span', { text: initials });
+  avatar.append(fallback);
+  const url = worldAgentAvatarUrl(agent.avatar_url, doc.location?.origin ?? globalThis.location?.origin);
+  if (url) {
+    const image = el(doc, 'img', { attrs: { alt: '', referrerpolicy: 'no-referrer' } });
+    image.hidden = true;
+    image.addEventListener('load', () => {
+      fallback.hidden = true;
+      image.hidden = false;
+    }, { once: true });
+    image.addEventListener('error', () => {
+      image.remove();
+      fallback.hidden = false;
+    }, { once: true });
+    avatar.append(image);
+    image.src = url;
+  }
+  return avatar;
+}
+
+export function expireWorldAgent(agent, now = Date.now()) {
+  if (agent.stale_at === null || now < agent.stale_at) return false;
+  agent.age_minutes = Math.floor((agent.age_sec * 1000 + Math.max(0, now - agent.received_at)) / 60000);
+  agent.stale_at = null;
+  agent.freshness = 'stale';
+  Object.assign(agent, worldAgentLook(agent));
+  return true;
+}
+
+/**
+ * The look of one agent from the state and freshness the host decided.  A stale working (or idle) agent
+ * loses its light (it may have stopped); a stale needs_you or blocked keeps its strong sign with a
+ * freshness caution (missing it costs most); anything unconfirmed is drawn as unconfirmed, never idle.
+ */
+export function worldAgentLook(agent) {
+  const state = AGENT_STATE_KEYS.includes(agent?.state) ? agent.state : 'unconfirmed';
+  if (state === 'unconfirmed') return { look: 'unconfirmed', caution: false };
+  // A freshness the contract does not know (a future value, a typo, missing) is not the host's explicit
+  // `stale` / `unconfirmed`: it fails closed to unconfirmed, never a strong sign counted as waiting.
+  if (!AGENT_FRESHNESS_KEYS.includes(agent?.freshness)) return { look: 'unconfirmed', caution: false };
+  const freshness = agent.freshness;
+  if (state === 'needs_you' || state === 'blocked') return { look: state, caution: freshness !== 'fresh' };
+  if (freshness === 'unconfirmed') return { look: 'unconfirmed', caution: false };
+  if (freshness === 'stale') return { look: 'stale', caution: false };
+  return { look: state, caution: false };
+}
+
+/**
+ * The host's `world-agents.v1` answer in the form the world draws.  null when the host gave none (the
+ * feature is off, or the host has no such projection): the world is then drawn exactly as before.  An
+ * answer that failed or does not keep the contract is `unavailable` — said out loud, never zero.
+ */
+export function normalizeWorldAgents(answer) {
+  if (answer === null || answer === undefined) return null;
+  if (typeof answer !== 'object' || answer.status === 'failed') {
+    return { read: 'unavailable', reason: agentText(answer?.reason) ?? 'request_failed', agents: [], checked_at: null, viewer_scope: null };
+  }
+  if (answer.contract_version !== WORLD_AGENTS_CONTRACT_VERSION || !Array.isArray(answer.agents)) {
+    return { read: 'unavailable', reason: 'contract_mismatch', agents: [], checked_at: null, viewer_scope: null };
+  }
+  if (answer.is_canonical_judgment !== false) {
+    // The projection must say it is not the judgment record; one that does not is not drawn as agents.
+    return { read: 'unavailable', reason: 'canonical_flag_missing', agents: [], checked_at: null, viewer_scope: null };
+  }
+  const checkedAt = agentText(answer.checked_at);
+  const receivedAt = Date.now();
+  const ttl = Number.isFinite(answer.stale_threshold_sec) && answer.stale_threshold_sec > 0
+    ? answer.stale_threshold_sec : 300;
+  const agents = [];
+  const seen = new Set();
+  for (const entry of answer.agents) {
+    const id = agentText(entry?.agent_id);
+    const name = agentText(entry?.display_name);
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    const age = agentAgeSeconds(entry, checkedAt);
+    const freshness = entry.freshness === 'fresh' && age === null ? 'unconfirmed' : entry.freshness;
+    const { look, caution } = worldAgentLook({ state: entry.state, freshness });
+    const drilldown = entry.drilldown && typeof entry.drilldown === 'object' ? entry.drilldown : {};
+    const href = drilldown.available === true && exitHrefKind(drilldown.href) ? drilldown.href : null;
+    const agent = {
+      id,
+      slug: agentText(entry.slug),
+      name,
+      role: agentText(entry.role_summary),
+      zone: entry.zone === 'business' ? 'business' : 'hq',
+      home: agentText(entry.home_project_code),
+      current: agentText(entry.current_project_code),
+      state: AGENT_STATE_KEYS.includes(entry.state) ? entry.state : 'unconfirmed',
+      freshness: AGENT_FRESHNESS_KEYS.includes(freshness) ? freshness : 'unconfirmed',
+      look,
+      caution,
+      observed_at: agentText(entry.observed_at),
+      age_minutes: age === null ? null : Math.floor(age / 60),
+      age_sec: age,
+      received_at: receivedAt,
+      stale_at: freshness === 'fresh' ? receivedAt + (ttl - age) * 1000 : null,
+      avatar_url: agentText(entry.avatar_url),
+      summary: agentText(entry.summary_line),
+      blocker: agentText(entry.blocker_code),
+      needs_you_count: agentCount(entry.metrics?.needs_you_count),
+      drilldown: { href, reason: href ? null : agentText(drilldown.unavailable_reason) ?? '降り口がありません' },
+    };
+    expireWorldAgent(agent, receivedAt);
+    agents.push(agent);
+  }
+  // Strongest first, so lists and the HQ rows begin with what needs a person.
+  agents.sort((a, b) => WORLD_AGENT_LOOKS[b.look].rank - WORLD_AGENT_LOOKS[a.look].rank);
+  const read = answer.read_state === 'unavailable' ? 'unavailable' : answer.read_state === 'partial' ? 'partial' : 'confirmed';
+  return { read, reason: read === 'unavailable' ? agentText(answer.reason) ?? 'read_state_unavailable' : null, agents, checked_at: checkedAt, viewer_scope: answer.viewer_scope === 'member' ? 'member' : 'owner' };
+}
+
+/** Counts of the looks, for the pulse line and the one actionable banner row. */
+export function worldAgentCounts(projection) {
+  const counts = { total: 0, working: 0, needs_you: 0, blocked: 0, stale: 0, idle: 0, unconfirmed: 0 };
+  for (const agent of projection?.agents ?? []) {
+    counts.total += 1;
+    counts[agent.look] += 1;
+  }
+  return counts;
+}
+
+/**
+ * The line under 世界のいま, kept apart from the businesses' own count (never added to it):
+ * `稼働中のAI（Orca投影）: M / N`, with the exceptions only when there are some.
+ */
+export function worldAgentPulseLine(projection) {
+  if (!projection) return null;
+  if (projection.read === 'unavailable') {
+    return { text: '稼働中のAI（Orca投影）: 稼働未確認／0件とは確認できません', tone: 'unconfirmed', source: WORLD_AGENT_SOURCE_TEXT };
+  }
+  const counts = worldAgentCounts(projection);
+  const extra = [
+    counts.needs_you ? `要確認 ${counts.needs_you}` : null,
+    counts.blocked ? `停止 ${counts.blocked}` : null,
+    counts.unconfirmed ? `未確認 ${counts.unconfirmed}` : null,
+  ].filter(Boolean);
+  return {
+    text: `稼働中のAI（Orca投影）: ${counts.working} / ${counts.total}${extra.length ? `（${extra.join('・')}）` : ''}${projection.read === 'partial' ? '・一部だけ読めた' : ''}`,
+    tone: counts.needs_you || counts.blocked ? 'attention' : 'info',
+    source: WORLD_AGENT_SOURCE_TEXT,
+  };
+}
+
+/** The state words of one agent: `要決裁（Orca投影・3分前確認）`, with the freshness caution when it applies. */
+export function worldAgentStateText(agent) {
+  const look = WORLD_AGENT_LOOKS[agent.look];
+  const age = agent.age_minutes === null ? '確認時刻不明' : `${agent.age_minutes}分前確認`;
+  if (agent.look === 'unconfirmed') return '稼働未確認／0件とは確認できません';
+  if (agent.look === 'stale') return `${agent.state === 'working' ? '稼働期限切れ' : '待機中'}（最終確認 ${agent.age_minutes === null ? '時刻不明' : `${agent.age_minutes}分前`}・最新未確認）`;
+  if (agent.caution) return `${look.label}（鮮度注意：${agent.age_minutes === null ? '確認時刻不明' : `${agent.age_minutes}分前時点`}・最新未確認）`;
+  return `${look.label}（Orca投影・${age}）`;
+}
+
+/**
+ * Where each agent stands on the world map.  An agent of a business stands at the entrance of its city
+ * (the side facing the plaza, never in the plaza); one whose business is not on the map, and every
+ * cross-business agent, stands in the common headquarters, a zone outside the ring of cities, in the
+ * widest gap between them, so the plaza of judgments stays its own place (P9).
+ * `layout` is `layoutWorld`'s answer; returns the agents' points, the HQ zone and the extent it needs.
+ */
+/**
+ * The code of the city (business) an agent's home project stands in: the business itself, or the business a
+ * sub-project (engagement, e.g. `eng-1` under `zeims`) belongs to.  null when neither is on the map.  The map
+ * placement and the card / lists use this one rule, so they never disagree about where an agent is.
+ */
+export function worldAgentCityCode(code, businesses = []) {
+  if (!code) return null;
+  if (businesses.some((business) => business?.code === code)) return code;
+  const parent = businesses.find((business) => (business?.engagements ?? []).some((engagement) => engagement?.code === code));
+  return parent?.code ?? null;
+}
+
+export function placeWorldAgents(projection, layout, { plazaRadius = 7, cityRing = 30 } = {}) {
+  const agents = projection?.agents ?? [];
+  const cities = layout?.cities ?? [];
+  const cityByCode = new Map(cities.filter((city) => city.business?.code).map((city) => [city.business.code, city]));
+  const businesses = cities.map((city) => city.business).filter(Boolean);
+  const placed = [];
+  const hqAgents = [];
+  const atCity = new Map();
+  for (const agent of agents) {
+    const city = agent.zone === 'business' && agent.home ? cityByCode.get(worldAgentCityCode(agent.home, businesses)) ?? null : null;
+    if (city) {
+      if (!atCity.has(city)) atCity.set(city, []);
+      atCity.get(city).push(agent);
+    } else {
+      hqAgents.push({ agent, fallback: agent.zone === 'business' ? 'business_not_on_map' : null });
+    }
+  }
+  for (const [city, list] of atCity) {
+    const distance = Math.hypot(city.x, city.z) || 1;
+    const toward = { x: -city.x / distance, z: -city.z / distance };
+    const side = { x: -toward.z, z: toward.x };
+    const gate = city.size / 2 + 1.6;
+    list.forEach((agent, index) => {
+      const offset = (index - (list.length - 1) / 2) * 1.5;
+      placed.push({ agent, zone: 'business', city: city.business.code, x: city.x + toward.x * gate + side.x * offset, z: city.z + toward.z * gate + side.z * offset, fallback: null });
+    });
+  }
+  // The widest gap between the cities' directions, so the HQ stands clear of every city and of the plaza.
+  const angles = cities.map((city) => Math.atan2(city.z, city.x)).sort((a, b) => a - b);
+  let angle = Math.PI / 4;
+  if (angles.length) {
+    let widest = -1;
+    angles.forEach((value, index) => {
+      const next = index === angles.length - 1 ? angles[0] + Math.PI * 2 : angles[index + 1];
+      if (next - value > widest) {
+        widest = next - value;
+        angle = value + (next - value) / 2;
+      }
+    });
+  }
+  const columns = 4;
+  const spacing = 2.4;
+  const rows = Math.max(1, Math.ceil(hqAgents.length / columns));
+  const hqWidth = columns * spacing + 2;
+  const hqDepth = rows * spacing + 2;
+  const reach = Math.max(hqWidth, hqDepth) / 2;
+  const cityReach = cities.reduce((max, city) => Math.max(max, Math.hypot(city.x, city.z) + city.size * 0.75), 0);
+  const radius = Math.max(cityRing, plazaRadius + 14, cities.length ? cityReach + reach + 4 : 0);
+  const hq = { x: Math.cos(angle) * radius, z: Math.sin(angle) * radius, width: hqWidth, depth: hqDepth, angle, count: hqAgents.length };
+  hqAgents.forEach(({ agent, fallback }, index) => {
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    placed.push({ agent, zone: 'hq', city: null, x: hq.x + (column - (columns - 1) / 2) * spacing, z: hq.z + (row - (rows - 1) / 2) * spacing, fallback });
+  });
+  return { placed, hq: hqAgents.length ? hq : null, extent: Math.max(layout?.extent ?? 0, hqAgents.length ? radius + reach + 2 : 0) };
+}
+
+/**
+ * What opening one agent shows (at most five items, no approve or rewrite button): who it is and
+ * where it belongs, its projected state and when it was seen, one non-confidential line, one way down
+ * (or why there is none), and the source line.
+ */
+export function worldAgentCardBlocks(doc, agent, { businessName = null } = {}) {
+  const belongs = agent.zone === 'business' && businessName ? `担当事業：${businessName}` : agent.zone === 'business' ? `担当事業：${agent.home ?? '未記録'}（地図に無いため共通本部に表示）` : '共通本部';
+  const way = agent.drilldown.href
+    ? el(doc, 'a', { className: 'bb-world-agent-drilldown', text: 'Orcaでタスクを見る', attrs: { href: agent.drilldown.href } })
+    : el(doc, 'span', { className: 'bb-world-agent-drilldown is-unavailable', text: `開けません：${agent.drilldown.reason}`, attrs: { 'aria-disabled': 'true' } });
+  return [
+    workspaceRailHead(doc, { kicker: 'AI（Orca投影）', title: agent.name, sub: belongs, lead: agent.role ?? undefined }),
+    workspaceRailBlock(doc, {
+      title: '状態',
+      className: `bb-world-agent-state is-${agent.look}${agent.caution ? ' is-caution' : ''}`,
+      content: workspaceDefinition(doc, [['投影状態', el(doc, 'span', { text: worldAgentStateText(agent), attrs: { 'data-world-agent-state': agent.id } })], ['最終確認', shortTime(agent.observed_at) ?? '未確認']]),
+    }),
+    workspaceRailBlock(doc, { title: '要約', content: { text: agent.summary ?? '要約の記録はありません' } }),
+    workspaceRailBlock(doc, { title: 'タスク', content: way }),
+    el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }),
+  ];
 }

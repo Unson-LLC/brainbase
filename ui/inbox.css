@@ -292,7 +292,7 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-card-title { margin: 0; padding: 0; border: 0; background: transparent; color: var(--bb-color-ink); font: inherit; font-weight: 600; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
 .bb-inbox-card :is(.bb-inbox-facts, .bb-inbox-meta) { margin: 0; }
 .bb-inbox-card .bb-inbox-row-actions { flex-wrap: wrap; justify-content: flex-end; flex-shrink: 0; gap: 8px; padding-top: 2px; }
-.bb-inbox-card .bb-ws-button { min-height: 32px; height: 32px; padding: 0 13px; border-radius: 6px; font-size: 12.5px; font-weight: 500; line-height: normal; white-space: nowrap; }
+.bb-inbox-card .bb-ws-button { min-height: 32px; padding: var(--bb-space-1) 13px; border-radius: 6px; font-size: 12.5px; font-weight: 500; line-height: normal; white-space: nowrap; }
 .bb-inbox-card .bb-inbox-card-detail { margin-top: 16px; padding: 16px; border: 1px solid var(--bb-color-border); border-radius: 8px; background: var(--bb-color-canvas); }
 .bb-inbox-card-detail[hidden] { display: none; }
 .bb-inbox-card-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--bb-space-3); margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--bb-color-border); }
@@ -342,7 +342,7 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox.is-cards .bb-inbox-count { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 6px; border-radius: var(--bb-radius-pill); line-height: 18px; font-size: 11px; font-weight: 600; background: var(--bb-color-border); }
 .bb-inbox.is-cards .bb-inbox-tab.is-selected .bb-inbox-count { background: var(--bb-color-mint); color: var(--bb-color-accent); }
 .bb-inbox-card-filters { gap: 6px; padding-bottom: 6px; }
-.bb-inbox-card-filters .bb-ws-button { gap: 0; min-height: 28px; height: 28px; padding: 0 10px; font-weight: 500; color: var(--bb-color-muted); }
+.bb-inbox-card-filters .bb-ws-button { gap: 0; min-height: var(--bb-control-small-height); padding: var(--bb-space-1) 10px; font-weight: 500; color: var(--bb-color-muted); }
 .bb-inbox-card-filters .bb-ws-button[aria-pressed="true"] { color: var(--bb-color-action-text); }
 
 /* The approved inline preview shares its container with the summary. */

@@ -1,5 +1,10 @@
 import type { JudgmentJournalTurnInput } from './judgment-journal-turn-publisher.js';
-import type { ReasoningGateMode } from './judgment-reasoning-gate-prompt.js';
+import {
+  isReasoningGateMode,
+  SUPPORTED_REASONING_GATE_MODES,
+  type ReasoningGateMode,
+  type SupportedReasoningGateMode,
+} from './judgment-reasoning-gate-prompt.js';
 import type { SessionWorldModelUpdaterV2 } from './judgment-session-world-model.js';
 
 /** Minimal identity verified by the consuming host's authentication boundary. */
@@ -23,10 +28,20 @@ export interface RemoteJudgmentHookDispatchResult {
 }
 
 /**
- * `remote`: a remote runtime. `claude-code`: Claude Code on
- * the owner's loopback bridge or authenticated with a person's hosted JWT.
+ * Additive `RemoteJudgmentHookDispatchResult` that may also report the opt-in
+ * v3.2 gate (`compact_non_exposed_v32`). Every `RemoteJudgmentHookDispatchResult`
+ * is assignable to it.
  */
-export type RemoteJudgmentHookHost = 'remote' | 'claude-code';
+export interface SupportedRemoteJudgmentHookDispatchResult
+  extends Omit<RemoteJudgmentHookDispatchResult, 'reasoningGateMode'> {
+  reasoningGateMode?: SupportedReasoningGateMode;
+}
+
+/**
+ * `remote`: a remote runtime. `claude-code` / `antigravity`: interactive CLI
+ * hosts on the owner's loopback bridge or authenticated with a person's hosted JWT.
+ */
+export type RemoteJudgmentHookHost = 'remote' | 'claude-code' | 'antigravity';
 
 /**
  * Authentication context verified by the Host before it reaches the hook
@@ -65,6 +80,29 @@ export type RemoteJudgmentHookDispatch = (
   projectCode: string | undefined,
   options: RemoteJudgmentHookDispatchOptions,
 ) => Promise<RemoteJudgmentHookDispatchResult>;
+
+/** Additive dispatcher that may report `SupportedReasoningGateMode`. */
+export type SupportedRemoteJudgmentHookDispatch = (
+  payload: Record<string, unknown>,
+  projectCode: string | undefined,
+  options: RemoteJudgmentHookDispatchOptions,
+) => Promise<SupportedRemoteJudgmentHookDispatchResult>;
+
+/** Reasoning gate telemetry passed to the legacy `onReasoningGateTelemetry`. */
+export interface RemoteJudgmentHookReasoningGateTelemetry {
+  eventName: string;
+  sessionId: string;
+  turnId: string;
+  projectCode?: string;
+  reasoning_gate_applied: boolean;
+  reasoning_gate_mode: ReasoningGateMode;
+}
+
+/** Reasoning gate telemetry for every supported mode, including v3.2. */
+export interface SupportedRemoteJudgmentHookReasoningGateTelemetry
+  extends Omit<RemoteJudgmentHookReasoningGateTelemetry, 'reasoning_gate_mode'> {
+  reasoning_gate_mode: SupportedReasoningGateMode;
+}
 
 export interface RemoteJudgmentHookRequest {
   method?: string;
@@ -126,6 +164,18 @@ export interface RemoteJudgmentHookRequest {
   }) => void;
 }
 
+/**
+ * Additive request accepted by `handleRemoteJudgmentHookRequest`. Every
+ * `RemoteJudgmentHookRequest` is assignable to it. The legacy
+ * `onReasoningGateTelemetry` still receives only `ReasoningGateMode`; use
+ * `onSupportedReasoningGateTelemetry` to observe `compact_non_exposed_v32`.
+ */
+export interface SupportedRemoteJudgmentHookRequest extends Omit<RemoteJudgmentHookRequest, 'dispatch'> {
+  dispatch: SupportedRemoteJudgmentHookDispatch;
+  /** Optional non-digest telemetry observer for every supported mode (fail-open). */
+  onSupportedReasoningGateTelemetry?: (details: SupportedRemoteJudgmentHookReasoningGateTelemetry) => void;
+}
+
 export interface RemoteJudgmentHookResponse {
   status: number;
   headers?: Record<string, string>;
@@ -156,6 +206,21 @@ function isInternalJudgmentControlTool(payload: Record<string, unknown>): boolea
       'mcp__brainbase__brainbase_judgment_repair_read'].includes(toolName);
 }
 
+function invokeFailOpenObserver<T>(observer: ((details: T) => void) | undefined, details: T): void {
+  if (!observer) return;
+  try {
+    const result: unknown = observer(details);
+    if (result !== null && (typeof result === 'object' || typeof result === 'function')
+      && typeof (result as PromiseLike<unknown>).then === 'function') {
+      Promise.resolve(result).catch(() => {
+        /* Fail-open observer cannot affect the hook response or emit unhandled rejections. */
+      });
+    }
+  } catch {
+    /* Fail-open observer cannot affect the hook response. */
+  }
+}
+
 function safeCauseReasonCode(error: unknown): string | undefined {
   let current = typeof error === 'object' && error && 'cause' in error ? error.cause : undefined;
   const visited = new Set<unknown>();
@@ -175,7 +240,7 @@ type HostedProjectResolution =
   | { kind: 'lookup_failed' };
 
 async function resolveHostedProjectCode(
-  request: RemoteJudgmentHookRequest,
+  request: SupportedRemoteJudgmentHookRequest,
   principal: RemoteJudgmentHookPrincipal,
 ): Promise<HostedProjectResolution> {
   const repository = request.repository?.trim();
@@ -197,7 +262,7 @@ async function resolveHostedProjectCode(
 }
 
 export async function handleRemoteJudgmentHookRequest(
-  request: RemoteJudgmentHookRequest,
+  request: SupportedRemoteJudgmentHookRequest,
 ): Promise<RemoteJudgmentHookResponse | null> {
   if (request.method !== 'POST' || request.url !== REMOTE_JUDGMENT_HOOK_PATH) return null;
 
@@ -229,24 +294,30 @@ export async function handleRemoteJudgmentHookRequest(
 
   const personHostedClaudeCode = request.personHostedClaudeCodeAllowed === true
     && request.trustedAuthKind === 'brainbase-jwt';
-  const host: RemoteJudgmentHookHost = request.declaredHost === undefined || request.declaredHost === ''
-    ? 'remote' : 'claude-code';
-  if (host === 'claude-code'
-    && (request.declaredHost !== 'claude-code' || (request.localClaudeCodeAllowed !== true && !personHostedClaudeCode))) {
+  let host: RemoteJudgmentHookHost;
+  if (request.declaredHost === undefined || request.declaredHost === '') {
+    host = 'remote';
+  } else if (request.declaredHost === 'claude-code' || request.declaredHost === 'antigravity') {
+    host = request.declaredHost;
+  } else {
+    return { status: 400, body: { error: 'judgment_hook_host_unsupported' } };
+  }
+  const isInteractiveHost = host === 'claude-code' || host === 'antigravity';
+  if (isInteractiveHost && (request.localClaudeCodeAllowed !== true && !personHostedClaudeCode)) {
     return { status: 400, body: { error: 'judgment_hook_host_unsupported' } };
   }
   if (host === 'remote' && !SUPPORTED_HOOK_EVENTS.has(eventName)) {
     return { status: 400, body: { error: 'unsupported_hook_event' } };
   }
-  // A local Claude Code turn may leave the project to the Host, which derives
+  // A local interactive turn may leave the project to the Host, which derives
   // it from the turn's cwd exactly as for Codex.
-  const requiresProjectScope = host === 'remote' || (host === 'claude-code' && personHostedClaudeCode);
-  if (host === 'claude-code' && personHostedClaudeCode
+  const requiresProjectScope = host === 'remote' || (isInteractiveHost && personHostedClaudeCode);
+  if (isInteractiveHost && personHostedClaudeCode
     && !request.trustedPrincipal?.tenantId?.trim()) {
     return { status: 403, body: { error: 'authenticated_history_principal_unavailable' } };
   }
   let projectCode = request.projectCode;
-  if (host === 'claude-code' && personHostedClaudeCode && request.trustedPrincipal
+  if (isInteractiveHost && personHostedClaudeCode && request.trustedPrincipal
     && (projectCode === undefined || projectCode === '')) {
     // A person's Claude Code need not name the project. The Host decides it:
     // its own repository mapping first, then the person's only project. When
@@ -301,20 +372,24 @@ export async function handleRemoteJudgmentHookRequest(
     if (!output || typeof output !== 'object' || Array.isArray(output)) {
       return { status: 503, body: { error: 'judgment_hook_output_invalid' } };
     }
+    // Observers only see modes this package defines; an untyped dispatcher's
+    // unknown mode string reaches neither of them.
     if (typeof dispatchResult.reasoningGateApplied === 'boolean'
-      && dispatchResult.reasoningGateMode !== undefined) {
-      try {
-        request.onReasoningGateTelemetry?.({
-          eventName,
-          sessionId,
-          turnId,
-          ...(projectCode ? { projectCode } : {}),
-          reasoning_gate_applied: dispatchResult.reasoningGateApplied,
-          reasoning_gate_mode: dispatchResult.reasoningGateMode,
-        });
-      } catch {
-        /* Non-digest telemetry cannot affect the hook response. */
+      && dispatchResult.reasoningGateMode !== undefined
+      && (SUPPORTED_REASONING_GATE_MODES as readonly string[]).includes(dispatchResult.reasoningGateMode)) {
+      const telemetry: SupportedRemoteJudgmentHookReasoningGateTelemetry = {
+        eventName,
+        sessionId,
+        turnId,
+        ...(projectCode ? { projectCode } : {}),
+        reasoning_gate_applied: dispatchResult.reasoningGateApplied,
+        reasoning_gate_mode: dispatchResult.reasoningGateMode,
+      };
+      const legacyMode = telemetry.reasoning_gate_mode;
+      if (isReasoningGateMode(legacyMode)) {
+        invokeFailOpenObserver(request.onReasoningGateTelemetry, { ...telemetry, reasoning_gate_mode: legacyMode });
       }
+      invokeFailOpenObserver(request.onSupportedReasoningGateTelemetry, telemetry);
     }
     // The remote runtime's stream validator needs an audit line per tool. A
     // local Claude Code turn has no such validator; the Host decides alone.
@@ -329,7 +404,7 @@ export async function handleRemoteJudgmentHookRequest(
         || !/^[a-f0-9]{64}$/.test(dispatchResult.routeResolutionSha256))) {
       return { status: 503, body: { error: 'judgment_hook_route_receipt_missing' } };
     }
-    if (eventName === 'Stop' && host === 'claude-code' && personHostedClaudeCode
+    if (eventName === 'Stop' && isInteractiveHost && personHostedClaudeCode
       && request.localClaudeCodeAllowed !== true) {
       const report = (reason: string) => {
         try { console.warn(reason); } catch { /* Logging cannot affect the hook response. */ }
@@ -379,7 +454,7 @@ export async function handleRemoteJudgmentHookRequest(
       ? error.code
       : undefined;
     const causeReasonCode = safeCauseReasonCode(error);
-    request.onDispatchError?.({
+    invokeFailOpenObserver(request.onDispatchError, {
       eventName,
       reason,
       errorName: error instanceof Error ? error.name : 'UnknownError',

@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - develop
+      - main
     paths:
       - README.md
       - AGENTS.md
@@ -56,7 +57,7 @@ permissions:
 jobs:
   validate-and-publish:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    runs-on: [self-hosted, Linux, X64, unson-ci-linux]
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -83,7 +84,7 @@ jobs:
       - name: Build VitePress site
         run: npm run docs:build
 
-      - name: Smoke-test built HTML
+      - name: Validate public readback expectations against the VitePress build
         run: npm run docs:smoke
 
       - name: Validate bounded Worker secret target
@@ -167,10 +168,11 @@ jobs:
 
       - name: Deploy verified build to Cloudflare Pages
         if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
-        uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: '3.90.0'
           command: pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-dirty=true
 
       - name: Read back the public site
@@ -188,7 +190,7 @@ jobs:
           {
             echo '## Documentation CI failure/cancellation summary'
             echo
-            echo '- Protection: docs contracts, publication contracts, VitePress build, smoke check, and required post-deploy public readback.'
+            echo '- Protection: docs contracts, publication contracts, VitePress build, local readback expectations, and required post-deploy public readback.'
             echo '- Reproduce: `npm ci --ignore-scripts && npm run docs:check && npx vitest run tests/public-message-promotion.test.ts tests/repo-hygiene.test.ts && npm run docs:build && npm run docs:smoke`.'
             echo '- Expected: validation passes before a deploy; a main push or approved manual deploy from main also passes `docs:verify-public`.'
             echo '- Unknown: inspect the failed step; if deployment/readback failed, the public site state requires a fresh readback.'

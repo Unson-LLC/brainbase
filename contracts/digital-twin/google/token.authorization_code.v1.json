@@ -1,0 +1,31 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "google",
+  "method": "token.authorization_code",
+  "source": "vendor-docs",
+  "source_url": "https://developers.google.com/identity/protocols/oauth2/web-server",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/x-www-form-urlencoded",
+    "required": [
+      "grant_type",
+      "code",
+      "redirect_uri",
+      "client_id",
+      "client_secret"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "access_token": "string",
+        "token_type": "enum:Bearer",
+        "expires_in": "number",
+        "scope": "string",
+        "refresh_token": "string"
+      }
+    }
+  },
+  "sha256": "ae0ff1c17cb25f9f9f3cb32d55d052d2dac3de34cb5707dd0e50714f6770cf5f"
+}

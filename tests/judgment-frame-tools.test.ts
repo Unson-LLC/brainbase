@@ -38,6 +38,8 @@ async function catalogDigest(): Promise<string> {
   return (result as { data: { catalog_digest: string } }).data.catalog_digest;
 }
 
+const PUBLIC_FRAME = { summary: '承認境界を決める', reason: '安全に自動化するため' };
+
 async function frame(overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
   return {
     record_version: 'judgment-frame-record.v1',
@@ -56,17 +58,58 @@ async function frame(overrides: Record<string, unknown> = {}): Promise<Record<st
       ],
     }],
     chosen_option: 'アーキテクチャ変更だけ承認を戻す',
+    public_frame: PUBLIC_FRAME,
     ...overrides,
   };
 }
 
 describe('判断の枠組みのMCPツール', () => {
+  it('昇格した両 Tier 1 制約の違反・緊張を記録結果に返す', async () => {
+    const ids = ['fnd_unson_philosophy_long_term_v1', 'phi_people_as_partners'];
+    const deps = dependencies({
+      ...RECORDS,
+      philosophy: ids.map((id) => ({
+        id, entity_type: 'philosophy', lifecycle_status: 'active',
+        payload: { statement: 'Tier 1 constraint fixture', tier: 1, priority: 'core', status: 'active' },
+      })),
+    });
+    const catalogResult = await handleJudgmentFrameToolCall('brainbase_judgment_frame_catalog', {}, deps);
+    const digest = (catalogResult as { data: { catalog_digest: string } }).data.catalog_digest;
+    for (const [violated, tension] of [ids, [...ids].reverse()]) {
+      const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', await frame({
+        catalog_digest: digest,
+        selections: [
+          ...ids.map((ref) => ({ ref, kind: 'philosophy', why: '選択肢を制約するため' })),
+          { ref: 'fnd_objective_fewer_waits', kind: 'objective', why: '承認待ちを減らすため' },
+        ],
+        none: { model: 'モデルを使わない制約の比較' },
+        options: [{
+          label: 'A',
+          uses: [
+            { ref: violated, role: 'constraint', verdict: 'violated', note: '制約に反する' },
+            { ref: tension, role: 'constraint', verdict: 'tension', note: '制約と緊張関係にある' },
+            { ref: 'fnd_objective_fewer_waits', role: 'criterion', note: '待ち時間を短縮する' },
+          ],
+        }],
+        chosen_option: 'A',
+      }), deps);
+      expect(result).toMatchObject({
+        status: 'ok',
+        data: { escalations: [
+          { code: 'chosen_violates_philosophy', refs: [violated] },
+          { code: 'chosen_philosophy_tension', refs: [tension] },
+        ] },
+      });
+    }
+  });
+
   it('2つのツールを読み取りとして公開し、記録の入力定義にoneOfを使わない', () => {
     expect(judgmentFrameTools.map((tool) => tool.name)).toEqual(['brainbase_judgment_frame_catalog', 'brainbase_judgment_frame_record']);
     expect(judgmentFrameTools.every((tool) => tool.annotations?.readOnlyHint === true)).toBe(true);
     // Codex renders only oneOf variants into the model-facing type (Unson-LLC/brainbase#622).
     expect(JSON.stringify(judgmentFrameTools[1].inputSchema)).not.toContain('oneOf');
     expect(judgmentFrameTools[1].inputSchema).toMatchObject({
+      required: expect.arrayContaining(['public_frame']),
       properties: {
         public_frame: {
           type: 'object',
@@ -131,6 +174,7 @@ describe('判断の枠組みのMCPツール', () => {
         chosen_option: 'アーキテクチャ変更だけ承認を戻す',
         escalations: [],
         prediction_checks: { held: 0, failed: 0, unchecked: 1 },
+        public_frame: { ...PUBLIC_FRAME, digest: judgmentFramePublicFrameDigest(PUBLIC_FRAME) },
         digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
       },
     });
@@ -139,7 +183,7 @@ describe('判断の枠組みのMCPツール', () => {
   it('明示された公開frameだけを同じ値で返し、frameの変更をdigestへ含める', async () => {
     const input = await frame({
       public_frame: {
-        summary: '本番変更の承認境界を維持する',
+        summary: ' 本番変更の承認境界を維持する ',
         reason: '無制御な自動化を避けるため',
       },
     });
@@ -159,15 +203,26 @@ describe('判断の枠組みのMCPツール', () => {
 
     const changed = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', await frame({
       public_frame: {
-        summary: '本番変更の承認境界を維持する',
+        summary: ' 本番変更の承認境界を維持する ',
         reason: '所有者に再確認してもらうため',
       },
     }), dependencies());
     expect(result.status === 'ok' && changed.status === 'ok' && result.data.digest)
       .not.toBe(changed.status === 'ok' && changed.data.digest);
+  });
 
-    const withoutFrame = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', await frame(), dependencies());
-    expect(withoutFrame?.status === 'ok' && withoutFrame.data).not.toHaveProperty('public_frame');
+  it('新規記録では欠落・null・空オブジェクトを拒否する', async () => {
+    const { public_frame: _, ...withoutFrame } = await frame();
+    for (const input of [withoutFrame, { ...withoutFrame, public_frame: null }, { ...withoutFrame, public_frame: {} }]) {
+      const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', input, dependencies());
+      expect(result).toMatchObject({
+        status: 'error',
+        error: {
+          code: 'judgment_frame_invalid',
+          details: { issues: [{ code: 'frame_public_absent', path: 'public_frame' }] },
+        },
+      });
+    }
   });
 
   it('公開frameの未知key、credential、制御文字を拒否する', async () => {
@@ -177,6 +232,8 @@ describe('判断の枠組みのMCPツール', () => {
       { summary: '要約', reason: '理由\n改行' },
       { summary: ' '.repeat(2_001), reason: '理由' },
       { summary: '   ', reason: '理由' },
+      { summary: '要約', reason: '' },
+      { summary: '要約' },
     ]) {
       const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', await frame({ public_frame }), dependencies());
       expect(result).toMatchObject({ status: 'error', error: { code: 'judgment_frame_invalid' } });
