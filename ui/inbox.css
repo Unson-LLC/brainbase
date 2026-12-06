@@ -20,16 +20,6 @@
   text-align: center;
 }
 
-.bb-inbox-loading {
-  height: 2px;
-  margin: 0 0 10px;
-  overflow: hidden;
-  background: var(--bb-color-accent-soft);
-  --bb-color-muted: var(--bb-color-muted-on-surface);
-  color: transparent;
-  font-size: 0;
-}
-
 .bb-inbox-group {
   margin: 0 0 var(--bb-space-5);
 }
