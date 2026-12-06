@@ -25,7 +25,7 @@ import {
   typeLabel,
   validityText,
 } from './graph-view-shared.js';
-import { workspaceDefinition, workspaceNotice } from './workspace-kit.js';
+import { workspaceDefinition, workspaceNotice, workspaceSkeleton } from './workspace-kit.js';
 import { normalizeProjectOverview, renderProjectOverview } from './project-overview.js';
 
 export const PROJECT_WORKSPACE_CONTRACT_VERSION = 'brainbase.project-workspace.v1';
@@ -343,17 +343,6 @@ function renderEntityRelations(doc, edges, direction, entity, asOf, onSelect) {
   return list.children.length > 0 ? list : null;
 }
 
-function skeletonBars(doc, count = 3) {
-  const stack = makeElement(doc, 'div', { className: 'bb-pkw-skeleton-stack', attrs: { 'aria-hidden': 'true' } });
-  for (let index = 0; index < count; index += 1) {
-    stack.append(makeElement(doc, 'span', {
-      className: `bb-pkw-skeleton-bar bb-pkw-skeleton-bar-${(index % 3) + 1}`,
-      attrs: { 'aria-hidden': 'true' },
-    }));
-  }
-  return stack;
-}
-
 function contextSectionSkeleton(doc, { title = null, message = null } = {}) {
   const group = makeElement(doc, 'section', {
     className: 'bb-pkw-context-group bb-pkw-context-group-loading',
@@ -361,7 +350,7 @@ function contextSectionSkeleton(doc, { title = null, message = null } = {}) {
   });
   if (title) group.append(makeElement(doc, 'h4', { text: title }));
   if (message) group.append(makeElement(doc, 'p', { className: 'bb-pkw-muted', text: message }));
-  group.append(skeletonBars(doc));
+  group.append(workspaceSkeleton(doc, { variant: 'drawer', ariaLabel: `${title ?? '補足情報'}を読み込み中` }));
   return group;
 }
 
@@ -415,7 +404,7 @@ function renderProjectContextGroup(doc, item, onTaskOpen) {
   if (item.message && !['failed', 'unavailable'].includes(item.state)) group.append(makeElement(doc, 'p', { className: 'bb-pkw-muted', text: item.message }));
   if (item.asOf) group.append(makeElement(doc, 'small', { className: 'bb-pkw-muted', text: `読み取った時点: ${formatDateTime(item.asOf)}` }));
   if (item.state === 'loading') {
-    group.append(skeletonBars(doc));
+    group.append(workspaceSkeleton(doc, { variant: 'drawer', ariaLabel: `${item.title}を読み込み中` }));
   } else if (item.state === 'failed') {
     group.append(workspaceNotice(doc, { label: '読み取り失敗', text: item.message ?? 'このセクションを読み取れませんでした。', tone: 'danger', role: 'alert' }));
   } else if (item.state === 'unavailable') {
@@ -485,8 +474,8 @@ export function renderProjectKnowledgeSkeleton(doc, { context = null } = {}) {
   panel.append(renderContextDirectory(doc, context));
   const columns = makeElement(doc, 'div', { className: 'bb-pkw-columns' });
   for (const title of ['目的と現在地', '関係者と役割']) {
-    const item = makeElement(doc, 'section', { className: 'bb-pkw-section bb-pkw-skeleton-section', attrs: { 'aria-label': title, 'aria-busy': 'true' } });
-    item.append(makeElement(doc, 'h3', { text: title }), skeletonBars(doc));
+    const item = makeElement(doc, 'section', { className: 'bb-pkw-section', attrs: { 'aria-label': title, 'aria-busy': 'true' } });
+    item.append(makeElement(doc, 'h3', { text: title }), workspaceSkeleton(doc, { variant: 'drawer', ariaLabel: `${title}を読み込み中` }));
     columns.append(item);
   }
   panel.append(columns);

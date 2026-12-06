@@ -22,6 +22,7 @@ import {
   workspaceHostActions,
   workspaceHostNotice,
   workspaceLedger,
+  workspaceSkeleton,
   workspaceMetrics,
   workspaceNotice,
   workspacePageHeader,
@@ -672,7 +673,7 @@ function renderObjectiveList(root, state, callbacks) {
     makeElement('p', { className: 'objective-editor-muted', text: '目的本文、評価基準、利用可能な版を正本から確認します。' }),
   );
   if (state.objectives.state === 'loading') {
-    for (let index = 0; index < 3; index += 1) section.append(makeElement('div', { className: 'objective-editor-skeleton', text: '目的を読み込んでいます。' }));
+    section.append(workspaceSkeleton(root.ownerDocument ?? getDocument(), { variant: 'cards', ariaLabel: '目的を読み込んでいます。' }));
     return section;
   }
   if (['permission_denied', 'api_unavailable', 'error_retryable', 'unknown'].includes(state.objectives.state)) {
@@ -1111,13 +1112,15 @@ function renderObjectiveLedger(doc, state, callbacks) {
   if (FAILED_STATES.includes(objectives.state)) {
     return workspaceStatusNotice(doc, objectives, { label: '目的', onRetry: callbacks.onReload, retryLabel: '再読込' });
   }
-  const loading = objectives.state === 'loading' || objectives.state === 'idle';
-  const records = loading ? [] : objectives.records ?? [];
+  if (objectives.state === 'loading' || objectives.state === 'idle') {
+    return workspaceSkeleton(doc, { variant: 'cards', ariaLabel: '目的を読み込んでいます。' });
+  }
+  const records = objectives.records ?? [];
   const ledger = workspaceLedger(doc, {
     className: 'bb-objective-ledger',
     ariaLabel: '目的の一覧',
     columns: OBJECTIVE_COLUMNS,
-    empty: loading ? '目的を読み込んでいます。' : '目的はまだ登録されていません。',
+    empty: '目的はまだ登録されていません。',
     rows: records.map((objective) => {
       const period = periodText(objective.evaluationPeriod, { compact: true });
       return {
@@ -1134,7 +1137,7 @@ function renderObjectiveLedger(doc, state, callbacks) {
       };
     }),
   });
-  if (!loading && objectives.state === 'empty' && objectives.correctionGuidance) {
+  if (objectives.state === 'empty' && objectives.correctionGuidance) {
     const wrapper = makeElement('div', { className: 'bb-objective-ledger-with-guidance' });
     wrapper.append(ledger, renderCorrectionGuidance(objectives.correctionGuidance));
     return wrapper;
