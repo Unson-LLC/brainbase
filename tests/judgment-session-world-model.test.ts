@@ -2346,7 +2346,108 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     }
   });
 
-  it('R7, P1, R9, and R10 cases through write, read back, next turn pin, and turn 2', async () => {
+  it('R11 P3 promotion contract: a certainty word is grounded only by an affirmative source claim about the same proposition', () => {
+    const item = '復元の成功は確認済み';
+    const judge = (source: string, bucket: 'invariant_constraints' | 'confirmed_edges' | 'open_edges' = 'confirmed_edges', candidate = item,
+      previous: SessionMiniWorldModelV2 | null = null) => {
+      const result = sanitizeSessionMiniWorldModelV21(groundingCandidate({ [bucket]: [candidate] }), source, previous);
+      const kept = result.state[bucket];
+      const rules = result.findings.map((f) => f.rule).join(',');
+      return kept.includes(candidate) ? `keep${rules ? `:${rules}` : ''}` : `hold:${rules}`;
+    };
+    const hold = 'hold:P3_epistemic_escalation';
+    const table: ReadonlyArray<readonly [string, string, string]> = [
+      // Explicit affirmation of the same proposition.
+      ['affirmed', '復元の成功は確認済み。', 'keep'],
+      ['affirmed, polite ending', '復元の成功は確認済みです。', 'keep'],
+      ['affirmed, spaces', '復元の成功は 確認済み 。', 'keep'],
+      ['affirmed, unverified in another clause', '復元の成功は確認済み。ただし速度は未確認。', 'keep'],
+      ['affirmed, connector splits the clause', '復元の成功は確認済みだが、速度は未確認。', 'keep'],
+      // Unverified, negated, hedged, or hearsay sources never ground the claim.
+      ['unverified (existing)', '復元の成功は未確認です。', hold],
+      ['R11: negated and unverified', '復元の成功は確認済みではなく未確認です。', hold],
+      ['negated without an unverified cue', '復元の成功は確認済みではない。', hold],
+      ['hearsay', '復元の成功は確認済みとのこと。', hold],
+      ['hedged', '復元の成功は確認済みかもしれない。', hold],
+      ['conditional', '復元の成功は確認済みなら次へ進む。', hold],
+      // Another proposition's affirmation is not grounding.
+      ['another proposition, this one unverified', 'バックアップは確認済み。復元の成功は未確認。', hold],
+      ['another proposition only', 'バックアップは確認済み。', hold],
+      // Unidentifiable proposition or polarity is held.
+      ['empty proposition key', '復元の成功は、確認済み。', hold],
+      ['word modifies a later noun', '確認済みの復元の成功を報告。', hold],
+      // A source that says nothing about the proposition does not ground it, with or without an unverified cue.
+      ['source silent on the proposition', '復元を実施した。', hold],
+      ['source silent, later turn', '続きを評価して', hold],
+    ];
+    for (const [name, source, expected] of table) {
+      expect({ name, got: judge(source) }).toEqual({ name, got: expected });
+      expect({ name, bucket: 'invariant', got: judge(source, 'invariant_constraints') }).toEqual({ name, bucket: 'invariant', got: expected });
+    }
+    // Non-assertive buckets and items without a certainty word are not P3 promotions.
+    expect(judge('復元の成功は確認済みではなく未確認です。', 'open_edges')).toBe('keep');
+    expect(judge('復元の成功は未確認。', 'confirmed_edges', '復元を実施した')).toBe('keep');
+    // The item's own proposition must be identifiable.
+    expect(judge('復元の成功は確認済み。', 'confirmed_edges', '確認済み')).toBe(hold);
+    // A verified previous state grounds the same affirmed proposition.
+    const previous = groundingCandidate({ confirmed_edges: [item] });
+    expect(judge('続きを評価して', 'confirmed_edges', item, previous)).toBe('keep');
+    // Existing P3 escalations stay quarantined.
+    expect(judge('27秒スパイクが再発し真因は未確定。', 'confirmed_edges', '27秒スパイクの原因は真因確定')).toBe(hold);
+    expect(judge('982件隔離はストック整理。フロー生産性は2週間測定まで未検証。', 'confirmed_edges', '982件隔離で生産性向上が確実になった')).toBe(hold);
+  });
+
+  it('R11 confirmed_edges through write, read back, next turn pin, and turn 2', async () => {
+    const root = await tempDir();
+    const journal = join(root, 'journal');
+    const env = {
+      BRAINBASE_JUDGMENT_JOURNAL_DIR: journal,
+      BRAINBASE_JUDGMENT_PROJECT_CODE: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_MODE: 'compact_4block_with_wm',
+      BRAINBASE_JUDGMENT_REASONING_GATE_PROJECTS: 'brainbase',
+      BRAINBASE_JUDGMENT_REASONING_GATE_TELEMETRY: 'off',
+    };
+    const item = '復元の成功は確認済み';
+    const throughTurnTwo = async (label: string, source: string) => {
+      const sessionId = `wm-r11-${label}`;
+      const sessionRef = sha256(sessionId);
+      const first = await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-1', turn_sequence: 1, user_prompt: source, final_answer: '', previous_state: null,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 1, updated_after_turn_id: 'turn-1', confirmed_edges: [item] }));
+      const stored = readSessionMiniWorldModelV2(journal, sessionRef)!;
+      const next = await runJudgmentHost({
+        hook_event_name: 'UserPromptSubmit', prompt: '続きを評価して', session_id: sessionId, turn_id: 'turn-2', cwd: root,
+      }, { env });
+      const pinLine = next.hookSpecificOutput.additionalContext.split('\n').find((line) => line.startsWith('- confirmed_edges: '));
+      // Turn 2 repeats the claim; only an earlier verified (affirmed) state can ground it.
+      const second = await writeGroundedSessionMiniWorldModelV21(journal, {
+        session_ref: sessionRef, turn_id: 'turn-2', turn_sequence: 2, user_prompt: '続きを評価して', final_answer: '', previous_state: stored,
+      }, groundingCandidate({ session_ref: sessionRef, turn_sequence: 2, updated_after_turn_id: 'turn-2', confirmed_edges: [item] }));
+      return {
+        written: [first.written, second.written],
+        stored: stored.confirmed_edges,
+        pinLine,
+        carried: readSessionMiniWorldModelV2(journal, sessionRef)!.confirmed_edges,
+      };
+    };
+    const pinOf = (items: readonly string[]) => `- confirmed_edges: ${JSON.stringify(items)}`;
+    for (const [label, source, expected] of [
+      ['affirmed', '復元の成功は確認済み。', [item]],
+      ['affirmed-other-clause-unverified', '復元の成功は確認済み。ただし速度は未確認。', [item]],
+      ['r11-negated-unverified', '復元の成功は確認済みではなく未確認です。', []],
+      ['negated', '復元の成功は確認済みではない。', []],
+      ['unverified', '復元の成功は未確認です。', []],
+      ['hedged', '復元の成功は確認済みかもしれない。', []],
+      ['another-proposition', 'バックアップは確認済み。復元の成功は未確認。', []],
+      ['ambiguous-key', '復元の成功は、確認済み。', []],
+      ['silent-source', '復元を実施した。', []],
+    ] as const) {
+      const got = await throughTurnTwo(label, source);
+      expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });
+    }
+  });
+
+  it('R7, P1, R9, R10, and R11 cases through write, read back, next turn pin, and turn 2', async () => {
     const root = await tempDir();
     const journal = join(root, 'journal');
     const env = {
@@ -2406,6 +2507,8 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       ['r10-half-width-double-comma', 'PR #12を確認。345件。', 'PR #12,,345件', []],
       ['r10-full-width-double-comma', 'PR #12を確認。345件。', 'PR #12，，345件', ['PR #12，，345件']],
       ['r10-space-comma', 'PR #12を確認。345件。', 'PR #12 ,345件', []],
+      ['r11-invariant-affirmed', '復元の成功は確認済み。', '復元の成功は確認済み', ['復元の成功は確認済み']],
+      ['r11-invariant-negated', '復元の成功は確認済みではなく未確認です。', '復元の成功は確認済み', []],
     ] as const) {
       const got = await throughTurnTwo(label, source, item);
       expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });

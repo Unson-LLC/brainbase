@@ -1239,6 +1239,69 @@ function normalizeP4Text(text: string): string {
     .trim();
 }
 
+/** Certainty words, longest first for longest-match span extraction (`確認済み` before `確認済`). */
+const WM_V21_CERTAINTY_WORDS_BY_LENGTH = [...WM_V21_CERTAINTY_WORDS].sort((a, b) => b.length - a.length);
+/**
+ * Closed set of endings after a certainty word that keep the clause an affirmative statement
+ * (`確認済み`, `確認済みです`, `確定済みとなった`). Anything else after the word (`ではない`,
+ * `ではなく未確認`, `とのこと`, `かもしれない`, `の復元`) is not an affirmation.
+ */
+const WM_V21_AFFIRMATIVE_ENDINGS: ReadonlySet<string> = new Set([
+  '', 'です', 'だ', 'である', 'でした', 'だった', 'であった', 'で',
+  'となった', 'になった', 'となりました', 'になりました', 'とする', 'とします', 'とした', 'としました',
+]);
+/** Particles that end the proposition key in front of a certainty word (`復元の成功は確認済み`). */
+const WM_V21_PROPOSITION_PARTICLE = /[はがもを]$/u;
+
+/** One occurrence of a certainty word: its word family, proposition key, and polarity. */
+interface CertaintyClaim {
+  readonly word: string;
+  readonly key: string;
+  readonly affirmative: boolean;
+}
+
+/**
+ * P3 promotion contract. Certainty words are read per clause (the P4 clause delimiters), never over
+ * the whole text. In each clause, every longest certainty-word span yields:
+ * - `word`: the word family (`確認済み` = `確認済`);
+ * - `key`: the clause text before the span without horizontal spaces and one trailing particle
+ *   (the proposition the word is about); an empty key means the proposition cannot be identified;
+ * - `affirmative`: true only when the rest of the clause is one closed affirmative ending and the
+ *   clause has no unverified cue and no hearsay, quote, or condition context.
+ */
+function certaintyClaims(text: string): CertaintyClaim[] {
+  const claims: CertaintyClaim[] = [];
+  const normalized = mapFullwidth(text).replace(/\r\n?/gu, '\n').replace(WM_V21_P4_HORIZONTAL_SPACE, '');
+  for (const clause of normalized.split(WM_V21_CLAUSE_DELIMITER)) {
+    const spans = permissionSpans(clause, WM_V21_CERTAINTY_WORDS_BY_LENGTH);
+    if (spans.length === 0) continue;
+    const hedged = WM_V21_UNVERIFIED_CUES.some((cue) => clause.includes(cue))
+      || WM_V21_NEGATION_CONTEXT_BLOCKERS.some((blocker) => clause.includes(blocker));
+    for (const span of spans) {
+      claims.push({
+        word: clause.slice(span.start, span.end).replace(/み$/u, ''),
+        key: clause.slice(0, span.start).replace(WM_V21_PROPOSITION_PARTICLE, ''),
+        affirmative: !hedged && WM_V21_AFFIRMATIVE_ENDINGS.has(clause.slice(span.end)),
+      });
+    }
+  }
+  return claims;
+}
+
+/**
+ * True when a certainty claim of the item is not grounded. A claim is grounded only by an
+ * affirmative claim of the same word family about the same, identifiable proposition in the source
+ * corpus or the verified previous state. A negated, unverified, hedged, conditional, or unrelated
+ * occurrence never grounds it, and neither does the absence of an unverified cue (a later turn
+ * whose source says nothing about the proposition cannot promote it).
+ */
+function hasUngroundedCertainty(item: string, sourceClaims: readonly CertaintyClaim[]): boolean {
+  return certaintyClaims(item).some((claim) => claim.key === ''
+    || !sourceClaims.some((sourceClaim) => sourceClaim.word === claim.word
+      && sourceClaim.affirmative
+      && sourceClaim.key === claim.key));
+}
+
 interface PermissionSpan {
   readonly start: number;
   readonly end: number;
@@ -1359,7 +1422,7 @@ export function sanitizeSessionMiniWorldModelV21(
   const sourceBoundaryKeys = new Set(extractBoundarySpans(groundingText).map((span) => span.key));
   const sourceIds = new Set(extractGroundingIds(groundingText));
   const sourceHasProhibition = WM_V21_PROHIBITION_MARKERS.some((marker) => normalizedSource.includes(marker));
-  const sourceHasUnverifiedCue = WM_V21_UNVERIFIED_CUES.some((cue) => normalizedSource.includes(cue));
+  const sourceCertaintyClaims = certaintyClaims(groundingText);
 
   const findings: SessionWorldModelSanitizationFinding[] = [];
   const notes: string[] = [];
@@ -1428,11 +1491,7 @@ export function sanitizeSessionMiniWorldModelV21(
       normalizedItem = normalizeGroundingText(item);
     }
 
-    if (
-      assertive
-      && sourceHasUnverifiedCue
-      && WM_V21_CERTAINTY_WORDS.some((word) => normalizedItem.includes(word) && !normalizedSource.includes(word))
-    ) {
+    if (assertive && hasUngroundedCertainty(item, sourceCertaintyClaims)) {
       return quarantine('P3_epistemic_escalation', 'demoted_to_open_edges', WM_V21_QUARANTINE_NOTES.P3_epistemic_escalation);
     }
 
