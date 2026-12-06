@@ -208,6 +208,67 @@ describe('GraphAPISource member_of read', () => {
     });
   });
 
+  it('sends the member_of read with the same host-resolved scope headers as the entity reads', async () => {
+    const fetcher = graphFetch(edgesFor);
+    const source = new GraphAPISource('http://localhost:31013', tokenProvider(), ['alpha-project'], {
+      resolveRequestScope: (token, defaults) => {
+        assert.strictEqual(token, 'mock-token');
+        assert.strictEqual(defaults.projects, 'alpha-project');
+        return { projects: 'scoped-project', role: 'viewer', clearance: 'internal' };
+      },
+    });
+    await source.initialize();
+    const seen = fetcher.mock.calls.map(call => {
+      const init = call.arguments[1] as RequestInit | undefined;
+      const headers = new Headers(init?.headers);
+      return {
+        path: new URL(String(call.arguments[0])).pathname,
+        auth: headers.get('authorization'),
+        projects: headers.get('x-brainbase-projects'),
+        role: headers.get('x-brainbase-role'),
+        clearance: headers.get('x-brainbase-clearance'),
+        redirect: init?.redirect,
+      };
+    });
+    const edgeReads = seen.filter(call => call.path === '/api/info/graph/edges');
+    assert.strictEqual(edgeReads.length, 1);
+    for (const call of seen) {
+      assert.deepStrictEqual(
+        { auth: call.auth, projects: call.projects, role: call.role, clearance: call.clearance, redirect: call.redirect },
+        { auth: 'Bearer mock-token', projects: 'scoped-project', role: 'viewer', clearance: 'internal', redirect: 'error' },
+      );
+    }
+  });
+
+  it('restarts the whole snapshot once after a 401 on the member_of read, and fails on a second 401', async () => {
+    let edgeStatus = 401;
+    let edgeReads = 0;
+    graphFetch(url => {
+      edgeReads += 1;
+      if (edgeReads === 1) return new Response('', { status: 401 });
+      return edgeStatus === 401 ? new Response('', { status: 401 }) : edgesFor(url);
+    });
+    const tokens = tokenProvider();
+    edgeStatus = 200;
+    const source = new GraphAPISource('http://localhost:31013', tokens);
+    await source.initialize();
+    assert.strictEqual((tokens.refresh as unknown as ReturnType<typeof mock.fn>).mock.callCount(), 1);
+    assert.strictEqual(edgeReads, 2);
+    assert.strictEqual((await source.getPeople()).find(p => p.id === 'per_conflict')!.org, 'アルファ株式会社');
+
+    edgeReads = 0;
+    edgeStatus = 401;
+    const rejected = tokenProvider();
+    const failing = new GraphAPISource('http://localhost:31014', rejected);
+    await assert.rejects(failing.initialize(), (error: unknown) => {
+      assert.ok(error instanceof GraphSourceUnavailableError);
+      assert.strictEqual(error.status, 401);
+      return true;
+    });
+    assert.strictEqual((rejected.refresh as unknown as ReturnType<typeof mock.fn>).mock.callCount(), 1);
+    assert.strictEqual(edgeReads, 2);
+  });
+
   it('rejects a malformed edge response instead of treating it as no membership', async () => {
     graphFetch(() => Response.json({ entities: [] }));
     const source = new GraphAPISource('http://localhost:31013', tokenProvider());
