@@ -918,6 +918,26 @@ export function workspaceLoadingCard(doc, { title = 'ロード中' } = {}) {
   return card;
 }
 
+const SKELETON_BAR_COUNTS = Object.freeze({ rows: 3, cards: 2, drawer: 1, table: 4 });
+
+/** Decorative placeholders grouped under one accessible loading label. */
+export function workspaceSkeleton(doc, { variant = 'rows', count = 3, ariaLabel = '読み込み中' } = {}) {
+  const layout = Object.hasOwn(SKELETON_BAR_COUNTS, variant) ? variant : 'rows';
+  const skeleton = el(doc, 'div', {
+    className: `bb-ws-skeleton bb-ws-skeleton--${layout}`,
+    attrs: { role: 'group', 'aria-busy': 'true', 'aria-label': ariaLabel },
+  });
+  const itemCount = Number.isFinite(count) ? Math.floor(count) : 0;
+  for (let index = 0; index < itemCount; index += 1) {
+    const item = el(doc, 'div', { className: 'bb-ws-skeleton-item', attrs: { 'aria-hidden': 'true' } });
+    for (let bar = 0; bar < SKELETON_BAR_COUNTS[layout]; bar += 1) {
+      item.append(el(doc, 'span', { className: 'bb-ws-skeleton-bar' }));
+    }
+    skeleton.append(item);
+  }
+  return skeleton;
+}
+
 /** Friendly, centered loading stage for a whole screen. */
 export function workspaceLoadingStage(doc, { title = '準備しています', detail, slow = false } = {}) {
   const stage = el(doc, 'div', {

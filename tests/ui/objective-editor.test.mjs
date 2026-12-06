@@ -928,7 +928,10 @@ describe('Objective editor common UI contract', () => {
       };
       const controller = createObjectiveEditorController({ root, rail, port, context: {}, canEdit: true, autoLoad: false, constraintsEditable: false });
       const loading = controller.loadObjectives();
+      const skeleton = byClass(root, 'bb-ws-skeleton--cards')[0];
+      expect(skeleton.attributes['aria-busy']).toBe('true');
       await nextTick();
+      expect(byClass(root, 'bb-ws-skeleton--cards')).toHaveLength(0);
       await controller.selectObjective({ id: 'objective-target', type: 'objective', revision: '2' });
       olderCheck.resolve({ ready: true, issues: [] });
       await loading;

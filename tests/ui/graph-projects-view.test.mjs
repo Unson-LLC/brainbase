@@ -264,13 +264,13 @@ describe('プロジェクトと関係者: workspace', () => {
     await waitFor(() => typeof progressContext === 'function');
     await waitFor(() => view.state.list.state === 'ok');
     expect(collectText(root)).toContain('タスク1件取得済み');
-    expect(byClass(root, 'bb-pkw-skeleton-bar').length).toBeGreaterThan(0);
+    expect(byClass(root, 'bb-ws-skeleton-bar').length).toBeGreaterThan(0);
     expect(findAll(root, (node) => node.attributes['aria-busy'] === 'true').length).toBeGreaterThan(0);
     const loadingPanel = byClass(root, 'bb-pkw-overview-loading')[0];
-    const firstSkeleton = byClass(loadingPanel, 'bb-pkw-skeleton-section')[0];
+    const overviewColumns = byClass(loadingPanel, 'bb-pkw-columns')[0];
     const directory = byClass(loadingPanel, 'bb-pkw-context-directory')[0];
     expect(collectText(directory)).toContain('知識件数未確認読み込み中');
-    expect(loadingPanel.children.indexOf(directory)).toBeLessThan(loadingPanel.children.indexOf(firstSkeleton.parentNode));
+    expect(loadingPanel.children.indexOf(directory)).toBeLessThan(loadingPanel.children.indexOf(overviewColumns));
 
     detailGate.resolve();
     await reading;
