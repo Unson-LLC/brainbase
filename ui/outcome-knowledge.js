@@ -1,4 +1,4 @@
-import { workspaceDetailDrawer, workspaceHelp, workspaceButton, workspaceSkeleton } from './workspace-kit.js';
+import { workspaceDetailDrawer, workspaceHelp, workspaceButton, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 import { knowledgeDirectoryToolbar, knowledgeRegistrationChooser } from './knowledge-directory.js';
 
 /*
