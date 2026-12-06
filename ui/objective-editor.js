@@ -29,7 +29,7 @@ import {
   workspaceHelp,
   workspaceRailBlock,
   workspaceRailHead,
-} from './workspace-kit.js';
+} from './workspace-kit.js?capability=workspace-skeleton-v1';
 import { normalizeObjectiveReadback } from './objective-readback-contract.js';
 
 export const OBJECTIVE_EDITOR_CONTRACT_VERSION = 'brainbase.objective-editor.v1';
