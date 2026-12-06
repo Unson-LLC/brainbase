@@ -8,9 +8,9 @@
  * review host.
  */
 
-// A new lazy screen must not reuse the pre-loading-stage kit cached by an open tab.
+// A new lazy screen must not reuse the pre-skeleton kit cached by an open tab.
 // The capability query gives this compatible kit its own browser module identity.
-import * as workspaceKit from './workspace-kit.js?capability=loading-stage-v1';
+import * as workspaceKit from './workspace-kit.js?capability=workspace-skeleton-v1';
 const {
   makeWorkspaceElement,
   workspaceButton,
@@ -24,6 +24,7 @@ const {
   workspaceRailBlock,
   workspaceRailHead,
   workspaceLoadingStage,
+  workspaceSkeleton,
 } = workspaceKit;
 
 export const JUDGMENT_HISTORY_UI_CONTRACT_VERSION = 'brainbase.judgment-history-ui.v1';
@@ -1594,14 +1595,6 @@ function publicErrorText(error) {
   return '';
 }
 
-function prefersReducedMotion() {
-  try {
-    return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
-  } catch {
-    return false;
-  }
-}
-
 function sourceDetail(doc, home) {
   const details = makeWorkspaceElement(doc, 'details', { className: 'bb-jh-source-detail' });
   details.append(makeWorkspaceElement(doc, 'summary', { text: '取得元の詳細' }));
@@ -1840,19 +1833,6 @@ function makeEntrypointStatus(doc, row) {
   const status = judgmentStatusLabel(row.judgment?.status);
   if (status) wrap.append(makeWorkspaceElement(doc, 'small', { className: 'bb-jh-waiting', text: status }));
   return wrap;
-}
-
-function skeletonRows(doc, count = 5) {
-  return Array.from({ length: count }, (_, index) => ({
-    key: `skeleton-${index}`,
-    className: 'bb-jh-skeleton-row',
-    cells: [
-      makeWorkspaceElement(doc, 'span', { className: 'bb-jh-skeleton is-date' }),
-      makeWorkspaceElement(doc, 'span', { className: 'bb-jh-skeleton is-decision' }),
-      makeWorkspaceElement(doc, 'span', { className: 'bb-jh-skeleton is-reference' }),
-      makeWorkspaceElement(doc, 'span', { className: 'bb-jh-skeleton is-status' }),
-    ],
-  }));
 }
 
 // Have any rows arrived in the raw payload, regardless of the active
@@ -2426,7 +2406,7 @@ export function createJudgmentHistoryUI({
         status: state.home?.status ?? 'unavailable', rows: [], visibleCount: 0, stats: {}, coverage: state.home?.coverage ?? null,
       });
     const wrapper = makeWorkspaceElement(doc, 'div', {
-      className: `bb-jh${prefersReducedMotion() ? ' is-reduced-motion' : ''}`,
+      className: 'bb-jh',
       attrs: { 'data-contract-version': JUDGMENT_HISTORY_UI_CONTRACT_VERSION, 'aria-busy': loading ? 'true' : 'false' },
     });
     if (pageHeader) {
@@ -2523,9 +2503,10 @@ export function createJudgmentHistoryUI({
       className: 'bb-jh-ledger',
       ariaLabel: '判断履歴',
       columns: ['日時', '行った判断', '使った参照', '判断したAI'],
-      rows: loading ? [...dataRows, ...skeletonRows(doc)] : dataRows,
+      rows: dataRows,
       empty: emptyText,
     }));
+    if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = loading ? null : paginationControls(doc, aggregate, () => {
       if (aggregate.pagination?.nextCursor) {
         state.cursor = aggregate.pagination.nextCursor;

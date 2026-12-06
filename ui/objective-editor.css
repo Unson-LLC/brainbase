@@ -176,7 +176,6 @@
 .objective-editor-badge-missing,
 .objective-editor-badge-saved_unverified { border-color: color-mix(in srgb, var(--objective-red) 35%, var(--objective-line)); color: var(--objective-red); background: var(--objective-red-soft); }
 .objective-editor-empty { padding: 1.5rem 0; color: var(--objective-muted); }
-.objective-editor-skeleton { height: 3.5rem; margin-bottom: .4rem; border-bottom: 1px solid var(--objective-line); color: var(--objective-quiet); font-size: .76rem; }
 
 /* State boxes. */
 .objective-editor-notice { display: grid; gap: .25rem; justify-items: start; border-radius: var(--bb-radius-sm, 7px); padding: 11px 12px; background: var(--objective-canvas); }
