@@ -735,10 +735,11 @@ export class GraphAPISource implements EntitySource {
           { entityType: 'member_of' },
         );
       }
-      // A missing payload means no end date; any other non-object payload is a
-      // malformed row whose end date cannot be read, so the snapshot fails.
-      if (raw.payload !== undefined && raw.payload !== null
-        && (typeof raw.payload !== 'object' || Array.isArray(raw.payload))) {
+      // A missing payload means no end date; any other non-object payload
+      // (including an explicit null) is a malformed row whose end date cannot
+      // be read, so the snapshot fails.
+      if (raw.payload !== undefined
+        && (raw.payload === null || typeof raw.payload !== 'object' || Array.isArray(raw.payload))) {
         throw new GraphSourceUnavailableError(
           `Graph API snapshot incomplete: member_of response included an invalid payload at index ${index}`,
           { entityType: 'member_of' },
@@ -1080,6 +1081,9 @@ export class GraphAPISource implements EntitySource {
   private convertToPerson(entity: GraphEntity): Person {
     const payload = entity.payload;
     const recordedOrg = (payload.org as string) || '';
+    // The stored org is free text from older writers and is not type-checked
+    // upstream, so only a string can be compared with the canonical names.
+    const recordedOrgText = typeof payload.org === 'string' ? payload.org.trim() : '';
     const title = boundedString(payload.title);
     const membership = entity.membership;
     const orgNames = membership?.status === 'resolved'
@@ -1088,9 +1092,9 @@ export class GraphAPISource implements EntitySource {
     // Canonical member_of wins over the recorded text. The text stays only as a
     // note when it says something else, so callers can see the conflict.
     const org = orgNames.length > 0 ? orgNames.join('、') : recordedOrg;
-    const orgNote = orgNames.length > 0 && recordedOrg.trim()
-      && !orgNames.includes(recordedOrg.trim()) && !membership!.org_ids.includes(recordedOrg.trim())
-      ? recordedOrg
+    const orgNote = orgNames.length > 0 && recordedOrgText
+      && !orgNames.includes(recordedOrgText) && !membership!.org_ids.includes(recordedOrgText)
+      ? payload.org as string
       : undefined;
     return {
       id: entity.entity_id,

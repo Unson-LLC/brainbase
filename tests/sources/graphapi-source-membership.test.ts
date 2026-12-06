@@ -59,6 +59,14 @@ function project(entities: GraphEntity[], edges: GraphEdgeRecord[] | null): Map<
 }
 
 describe('GraphAPISource person projection', () => {
+  it('does not fail on a stored org that is not a string when member_of resolves', () => {
+    const odd: GraphEntity = { entity_id: 'per_odd', entity_type: 'person', payload: { name: '例示 七郎', org: ['旧社名商事'] } };
+    const person = project([...ORGS, odd], [{ from_id: 'per_odd', to_id: 'org_alpha', rel_type: 'member_of', lifecycle_status: 'active' }]).get('per_odd')!;
+    assert.strictEqual(person.org, 'アルファ株式会社');
+    assert.strictEqual(person.org_source, 'member_of');
+    assert.strictEqual('org_note' in person, false);
+  });
+
   it('keeps title and role as separate fields', () => {
     const person = project([...ORGS, ...PEOPLE], EDGES).get('per_conflict')!;
     assert.strictEqual(person.title, '営業部長');
@@ -273,7 +281,7 @@ describe('GraphAPISource member_of read', () => {
     assert.strictEqual(person.membership_status, 'none');
   });
 
-  for (const payload of [[{ valid_to: '2020-01-01T00:00:00Z' }], 'ended', 0]) {
+  for (const payload of [[{ valid_to: '2020-01-01T00:00:00Z' }], 'ended', 0, null]) {
     it(`rejects an edge whose payload is ${JSON.stringify(payload)} instead of treating it as current`, async () => {
       graphFetch(() => Response.json({
         records: [{ from_id: 'per_conflict', to_id: 'org_alpha', rel_type: 'member_of', lifecycle_status: 'active', payload }],
