@@ -27,7 +27,8 @@ import {
   workspaceRailBlock,
   workspaceRailHead,
   workspaceSectionTitle,
-} from './workspace-kit.js';
+  workspaceSkeleton,
+} from './workspace-kit.js?capability=workspace-skeleton-v1';
 
 export const VALUE_PROOF_REVIEW_UI_CONTRACT_VERSION = 'value-proof-review-ui.v3';
 
@@ -1068,8 +1069,8 @@ export function renderValueProofReview(root, state, callbacks = {}, options = {}
   const unreadable = { mark: '!', title: '判断を表示できません', text: '記録の範囲の注記を確かめてください。' };
 
   if (state.phase === 'loading' && !state.home) {
-    surface.append(workspaceNotice(doc, { label: '記録の範囲', text: '判断の記録を読み込んでいます。' }));
-    return finish(null, { mark: '…', title: '読み込んでいます', text: '判断の記録を読み込んでいます。' });
+    surface.append(workspaceSkeleton(doc, { variant: 'rows', ariaLabel: '判断の記録を読み込み中' }));
+    return finish(rail ? workspaceSkeleton(doc, { variant: 'drawer', ariaLabel: '判断の詳細を読み込み中' }) : null);
   }
   if (state.phase === 'error') {
     const retry = workspaceButton(doc, { text: '再試行', onClick: () => void callbacks.onReload?.() });
