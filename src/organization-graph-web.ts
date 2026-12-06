@@ -101,6 +101,22 @@ export function projectVocabularyTerms(records: readonly unknown[]): GraphVocabu
   return terms.sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/**
+ * What the world's display filter reads from a project record (story-world-agents-step1-v1): both status
+ * fields as recorded (the entity's `status` keeps only one of them), a test mark and a hidden mark.
+ */
+function projectWorldFlags(payload: Record<string, unknown>): Record<string, unknown> {
+  const operational = text(payload.operational_status);
+  const recorded = text(payload.status);
+  const visibility = text(payload.world_visibility);
+  return {
+    ...(operational ? { operational_status: operational } : {}),
+    ...(recorded ? { record_status: recorded } : {}),
+    ...(payload.is_test === true ? { is_test: true } : {}),
+    ...(visibility ? { world_visibility: visibility } : {})
+  };
+}
+
 /** A project's code, parent and repositories as the organization Graph states them. */
 function projectPlacement(record: OrganizationRecord, payload: Record<string, unknown>, catalogByCode: ReadonlyMap<string, string>): Record<string, unknown> {
   const scope = text(record.project_code);
@@ -161,7 +177,8 @@ export function projectOrganizationGraph(records: OrganizationGraphRecords, owne
           ...(type === 'project' && status ? { status } : {}),
           ...(type === 'project' && text(payload.kind) ? { kind: text(payload.kind) } : {}),
           ...(type === 'decision' && text(payload.decided_at) ? { decided_at: text(payload.decided_at) } : {}),
-          ...(type === 'project' ? projectPlacement(record, payload, catalogByCode) : {})
+          ...(type === 'project' ? projectPlacement(record, payload, catalogByCode) : {}),
+          ...(type === 'project' ? projectWorldFlags(payload) : {})
         }
       });
       ids.set(record.id, type);

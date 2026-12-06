@@ -68,6 +68,20 @@ export interface CanonicalTaskPostgresRepositoryOptions {
   passthroughErrorCodes?: Iterable<string>;
 }
 
+export interface CanonicalTaskAssignmentScope {
+  /** Project codes whose ownership has already been verified by the host. */
+  projectCodes: readonly string[];
+  statuses: readonly string[];
+}
+
+const OPEN_ASSIGNMENT_SCOPE = `
+  record_kind = 'work'
+  AND to_jsonb(canonical_tasks)->>'archived_at' IS NULL
+  AND status = ANY($1::text[])
+  AND project_codes && $2::text[]
+  AND project_codes <@ $2::text[]
+`;
+
 export interface CanonicalTaskPurposeLabels {
   labels: Array<{ purpose_label: string; task_count: number }>;
   truncated: boolean;
@@ -75,6 +89,7 @@ export interface CanonicalTaskPurposeLabels {
 
 const STATUSES = new Set(['pending', 'in_progress', 'waiting', 'completed', 'cancelled']);
 const PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
+const SEARCH_CURSOR_TIMESTAMP = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
 const SEARCH_CURSOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MUTABLE_COLUMNS: Readonly<Record<string, string>> = Object.freeze({
   title: 'title',
@@ -136,7 +151,7 @@ function isoOrNull(value: unknown): string | null {
 }
 
 function encodeSearchCursor(row: JsonRecord): string {
-  return Buffer.from(JSON.stringify({ v: 1, created_at: isoOrNull(row.created_at), id: String(row.id) }), 'utf8')
+  return Buffer.from(JSON.stringify({ v: 1, created_at: row.created_at_cursor, id: String(row.id) }), 'utf8')
     .toString('base64url');
 }
 
@@ -144,8 +159,11 @@ function decodeSearchCursor(cursor: unknown): { createdAt: string; id: string } 
   if (!cursor) return null;
   try {
     const decoded = JSON.parse(Buffer.from(String(cursor), 'base64url').toString('utf8'));
-    const createdAt = isoOrNull(decoded.created_at);
-    if (decoded.v !== 1 || !createdAt || !SEARCH_CURSOR_ID.test(String(decoded.id || ''))) throw new Error();
+    const createdAt = String(decoded.created_at ?? '');
+    const normalized = isoOrNull(createdAt);
+    if (decoded.v !== 1 || !SEARCH_CURSOR_TIMESTAMP.test(createdAt)
+      || normalized?.slice(0, 19) !== createdAt.slice(0, 19)
+      || !SEARCH_CURSOR_ID.test(String(decoded.id || ''))) throw new Error();
     return { createdAt, id: String(decoded.id) };
   } catch {
     throw storeError('validation_failed', 'Canonical Task search cursor is invalid', 422, {
@@ -438,7 +456,7 @@ export class CanonicalTaskPostgresRepository {
     const { assigneePersonId } = filters;
     const limit = Number(filters.limit ?? 20);
     const after = decodeSearchCursor(filters.cursor);
-    const conditions: string[] = [];
+    const conditions = ["record_kind = 'work'"];
     const values: unknown[] = [];
     const param = (value: unknown) => { values.push(value); return `$${values.length}`; };
     const add = (sql: string, value: unknown) => conditions.push(sql.replace('?', param(value)));
@@ -454,10 +472,10 @@ export class CanonicalTaskPostgresRepository {
       const id = param(after.id);
       conditions.push(`(created_at, id) < (${createdAt}::timestamptz, ${id}::uuid)`);
     }
-    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     values.push(limit + 1);
     const result = await this.query(
-      `SELECT * FROM canonical_tasks ${where}
+      `SELECT *, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_cursor
+       FROM canonical_tasks WHERE ${conditions.join(' AND ')}
        ORDER BY created_at DESC, id DESC
        LIMIT $${values.length}`,
       values,
@@ -493,6 +511,48 @@ export class CanonicalTaskPostgresRepository {
       [[projectCode], JSON.stringify([{ type: 'meeting_minutes', run_id: runId }]), limit],
     );
     return result.rows.map((row) => this.normalize(row));
+  }
+
+  async countOpenAssignments({
+    projectCodes, statuses, assigneePersonIds, client,
+  }: CanonicalTaskAssignmentScope & {
+    assigneePersonIds: readonly string[];
+    client?: CanonicalTaskPgClient;
+  }): Promise<Map<string, number>> {
+    const counts = new Map(assigneePersonIds.map((id) => [id, 0]));
+    if (counts.size === 0) return counts;
+    const sql = `SELECT assignee_person_id, COUNT(*)::int AS open_count
+      FROM canonical_tasks
+      WHERE ${OPEN_ASSIGNMENT_SCOPE} AND assignee_person_id = ANY($3::text[])
+      GROUP BY assignee_person_id`;
+    const parameters = [statuses, projectCodes, [...counts.keys()]];
+    const { rows } = await (client ? client.query(sql, parameters) : this.query(sql, parameters));
+    for (const { assignee_person_id, open_count } of rows) {
+      counts.set(assignee_person_id, open_count);
+    }
+    return counts;
+  }
+
+  async listUnassignedOpenWork({
+    projectCodes, statuses, limit,
+  }: CanonicalTaskAssignmentScope & { limit: number }) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      throw storeError('assignment_list_limit_invalid', 'Assignment list limit must be between 1 and 200', 400);
+    }
+    const { rows } = await this.query(
+      `SELECT * FROM canonical_tasks
+       WHERE ${OPEN_ASSIGNMENT_SCOPE}
+         AND (assignee_person_id IS NULL OR btrim(assignee_person_id) = '')
+       ORDER BY created_at ASC, id ASC
+       LIMIT $3`,
+      [statuses, projectCodes, limit + 1],
+    );
+    const truncated = rows.length > limit;
+    return {
+      items: rows.slice(0, limit).map((row) => this.normalize(row)),
+      truncated,
+      list_status: truncated ? 'truncated' as const : 'exact' as const,
+    };
   }
 
   async findByIdempotencyKey(key: string, storageScope?: string): Promise<JsonRecord | null> {

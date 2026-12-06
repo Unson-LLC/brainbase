@@ -32,7 +32,7 @@ import { createDistrictView, DISTRICT_LEGEND } from './world-district.js';
 import { createWorldCanvasUI, SKY_MODES, skyModeLabel, skyModeIconSvg } from './world-canvas-ui.js';
 import { workCanvasNotes } from './world-canvas-notes.js';
 import { canvasTexture, drawFacade, FACADE_SIZES, FACADE_UNITS, gableRoof, hashUnit, muted, paintVertices, roundedPlate, valueNoise } from './world-scenery.js';
-import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks } from './world-work-rail.js';
+import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks, normalizeWorldAgents, placeWorldAgents, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
 import { exitHrefKind, exitLegend, exitsRailBlock, normalizeBusinessExits } from './world-exits.js';
 import {
   makeWorkspaceElement as el,
@@ -435,7 +435,25 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
       instanced.receiveShadow = true;
       scene.add(instanced);
     }
+    plantedTrees.push({ trunks: [trunks, treePlacements.slice()], foliage: [[lower, conifers], [upper, conifers], [crowns, broadleaves]] });
     treePlacements.length = 0;
+  }
+  /** The trees planted so far, kept so a place built later (the agents' headquarters) can clear its ground. */
+  const plantedTrees = [];
+  /** Hides the planted trees within `radius` of (x, z); scenery only. */
+  function clearTrees(x, z, radius) {
+    const hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (const { trunks, foliage } of plantedTrees) {
+      for (const [instanced, placements] of [trunks, ...foliage]) {
+        let changed = false;
+        placements.forEach(([px, pz], index) => {
+          if (index >= instanced.count || Math.hypot(px - x, pz - z) > radius) return;
+          instanced.setMatrixAt(index, hidden);
+          changed = true;
+        });
+        if (changed) instanced.instanceMatrix.needsUpdate = true;
+      }
+    }
   }
 
   // --- scenery (no data) -----------------------------------------------------
@@ -888,7 +906,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
   const markers = { cities: new Map(), plaza: new Map() };
   /** code → { city (layout), group, label } */
   const cityIndex = new Map();
-  function buildCities({ cities, sectors, extent }, judgmentsByBusiness = new Map()) {
+  function buildCities({ cities, sectors, extent }, judgmentsByBusiness = new Map(), reserve = []) {
     fitExtent(extent);
     const landRadius = buildTerrain(extent);
     const roads = [];
@@ -967,12 +985,114 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
         tree(x + Math.cos(a) * size * 0.42, z + Math.sin(a) * size * 0.42, 0.8, 0.45);
       }
     }
-    countryside(landRadius, cities, roads);
+    // `reserve`: places another layer stands on (the agents' headquarters), kept clear of groves.
+    countryside(landRadius, [...cities, ...reserve], roads);
     plantTrees();
     placeLamps();
     for (const { kind, angle } of sectors) {
       addLabel(kindEntry(kind).label, new THREE.Vector3(Math.cos(angle) * 21, 0.2, Math.sin(angle) * 21), 'is-sector', { priority: LABEL_PRIORITY.sector });
     }
+  }
+
+  // --- AI agents (story-world-agents-step1-v1) --------------------------------------------------------
+  // Fixed places, no wandering: a figure's own colour is quiet; its state is one sign above it whose
+  // strength follows WORLD_AGENT_LOOKS (needs_you > blocked > working > idle). Unconfirmed is a grey
+  // figure on a dashed ring, never an idle one.
+  const agentBreaths = [];
+  const agentBoardTextures = new Map();
+  function agentBoardTexture(look) {
+    if (!agentBoardTextures.has(look)) {
+      const entry = WORLD_AGENT_LOOKS[look];
+      agentBoardTextures.set(look, canvasTexture(doc, 64, 64, (ctx, w, h) => {
+        ctx.fillStyle = entry.color;
+        ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 46px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(entry.badge ?? '', w / 2, h / 2 + 2);
+      }));
+    }
+    return agentBoardTextures.get(look);
+  }
+  function agentFigure(agent) {
+    const entry = WORLD_AGENT_LOOKS[agent.look];
+    const faded = agent.look === 'unconfirmed' || agent.look === 'stale';
+    const group = new THREE.Group();
+    const body = standard(faded ? 0xb4b9bb : agent.look === 'idle' ? 0xd5d8d2 : 0xe3e0d6, { roughness: 0.85, transparent: faded, opacity: faded ? 0.7 : 1 });
+    group.add(mesh(new THREE.CapsuleGeometry(0.3, 0.42, 4, 12), body, { y: 0.55 }));
+    group.add(mesh(new THREE.SphereGeometry(0.27, 14, 12), standard(faded ? 0xc9cdce : 0xfbf7ee, { roughness: 0.6, transparent: faded, opacity: faded ? 0.7 : 1 }), { y: 1.2 }));
+    let light = null;
+    if (entry.badge) {
+      // The two strong signs differ in shape too: a square board (?) for needs_you, an octagon (!) for blocked.
+      const face = standard(0xffffff, { map: agentBoardTexture(agent.look), emissive: new THREE.Color(entry.color), emissiveIntensity: entry.light, emissiveMap: agentBoardTexture(agent.look) });
+      const edge = standard(0xf3efe6);
+      const board = entry.shape === 'octagon'
+        ? mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.08, 8), [edge, face, edge], { y: 2.05, shadow: false })
+        : mesh(new THREE.BoxGeometry(0.72, 0.72, 0.08), [edge, edge, edge, edge, face, face], { y: 2.05, shadow: false });
+      if (entry.shape === 'octagon') board.rotation.x = Math.PI / 2;
+      group.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6), standard(0x4b524e), { y: 1.55, shadow: false }));
+      group.add(board);
+      light = face;
+    } else if (entry.light > 0) {
+      // Working: one small, steady dot (weaker than either strong sign, and never bouncing).
+      light = standard(0xffffff, { emissive: new THREE.Color(entry.color), emissiveIntensity: entry.light, roughness: 0.4 });
+      group.add(mesh(new THREE.SphereGeometry(0.1, 10, 8), light, { y: 1.6, shadow: false }));
+    }
+    if (agent.look === 'unconfirmed' || agent.caution) {
+      // A dashed ring on the ground: unconfirmed (grey), or a strong sign whose freshness is in doubt.
+      const points = [];
+      for (let i = 0; i <= 48; i += 1) points.push(new THREE.Vector3(Math.cos((i / 48) * Math.PI * 2) * 0.75, 0.06, Math.sin((i / 48) * Math.PI * 2) * 0.75));
+      const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineDashedMaterial({ color: agent.look === 'unconfirmed' ? 0x7d8589 : 0x6f6a60, dashSize: 0.18, gapSize: 0.12 }));
+      ring.computeLineDistances();
+      group.add(ring);
+    }
+    group.userData.light = light;
+    group.userData.lightLevel = light ? entry.light : 0;
+    return group;
+  }
+  /** Draws the agents at the places `placeWorldAgents` gave, and the common headquarters they share. */
+  function buildAgents({ placed, hq }) {
+    if (hq) {
+      const zone = new THREE.Group();
+      zone.position.set(hq.x, 0, hq.z);
+      zone.rotation.y = -hq.angle + Math.PI / 2;
+      zone.add(mesh(roundedPlate(hq.width + 0.8, hq.depth + 0.8, 0.16, 1.2), standard(0xc9c4b6, { roughness: 1 })));
+      zone.add(mesh(roundedPlate(hq.width, hq.depth, 0.32, 1), standard(0xe6e2d6, { roughness: 0.95 })));
+      scene.add(zone);
+      register(zone, { kind: 'agentHq' });
+      // The exceptions at the headquarters are counted on its name too, so a hidden overlapping name never hides one.
+      const here = placed.filter((place) => place.zone === 'hq').map((place) => place.agent);
+      const exceptions = [['needs_you', '要決裁'], ['blocked', '停止']].map(([look, word]) => [word, here.filter((agent) => agent.look === look).length]).filter(([, count]) => count > 0);
+      const label = addLabel(`共通本部（AI・Orca投影）${exceptions.map(([word, count]) => `・${word} ${count}`).join('')}`, new THREE.Vector3(hq.x, 0.6, hq.z + hq.depth / 2 + 1), `is-agent-hq${exceptions.length ? ' has-exception' : ''}`, { priority: exceptions.length ? LABEL_PRIORITY.plaza : LABEL_PRIORITY.sector, owner: zone });
+      label.node.classList.add('is-enterable');
+      label.node.title = '共通本部のAIを見る';
+      label.node.addEventListener('click', () => onPick({ kind: 'agentHq' }, new THREE.Vector3(hq.x, 0, hq.z)));
+    }
+    for (const place of placed) {
+      const { agent } = place;
+      const figure = agentFigure(agent);
+      figure.position.set(place.x, place.zone === 'hq' ? 0.32 : 0, place.z);
+      scene.add(figure);
+      register(figure, { ...figure.userData, kind: 'agent', agent });
+      if (figure.userData.light && WORLD_AGENT_LOOKS[agent.look].breathe) agentBreaths.push(figure.userData);
+      const strong = agent.look === 'needs_you' || agent.look === 'blocked';
+      // Only the exceptions are named from afar; the others are named once the viewer comes close.
+      const label = addLabel(strong ? `${agent.name}・${WORLD_AGENT_LOOKS[agent.look].label}${agent.caution ? '（鮮度注意）' : ''}` : agent.name, new THREE.Vector3(place.x, 2.7, place.z), `is-agent is-${agent.look}${agent.caution ? ' is-caution' : ''}`, { minZoom: strong ? 0 : 2.4, priority: strong ? LABEL_PRIORITY.city : LABEL_PRIORITY.engagement, owner: figure });
+      label.node.classList.add('is-enterable');
+      label.node.title = `${agent.name}の状態を見る`;
+      label.node.addEventListener('click', () => onPick({ kind: 'agent', agent }, figure.position.clone()));
+    }
+  }
+
+  /**
+   * The agents arriving after the world was drawn (their read is optional and never holds the world back):
+   * the headquarters' ground is cleared of trees and the view is fitted to reach it, then they are drawn.
+   */
+  function addAgents(places) {
+    if (places.hq) clearTrees(places.hq.x, places.hq.z, Math.hypot(places.hq.width, places.hq.depth) / 2 + 1);
+    if (places.extent > worldExtent) fitExtent(places.extent);
+    buildAgents(places);
   }
 
   // --- selection & hover -------------------------------------------------
@@ -1405,6 +1525,8 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
         ring.scale.setScalar(1 + 0.08 * Math.sin(time / 900));
       }
       if (selectionRing.visible) selectionRing.material.opacity = 0.6 + 0.35 * wave;
+      // needs_you breathes once every 3.6 s (never a blink); under reduced motion it stays still.
+      for (const agent of agentBreaths) agent.light.emissiveIntensity = agent.lightLevel * (0.82 + 0.18 * (1 + Math.sin((time / 3600) * Math.PI * 2)) / 2);
     }
     if (!flight) controls.update();
     renderer.render(scene, camera);
@@ -1415,6 +1537,8 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
   return {
     buildPlaza,
     buildCities,
+    buildAgents,
+    addAgents,
     markChanges,
     /** The sky: 'auto' follows the hour; 'day', 'dusk' or 'night' fix it.  Returns the phase shown. */
     setSky(mode) {
@@ -1551,7 +1675,7 @@ const NIGHT_STATES = {
 /** The memory loop as world notes (story-world-memory-status-v1).  Unknown is never shown as zero. */
 function memoryLines(answer) {
   if (answer.status === 'not_connected') {
-    return [{ text: '記憶の整理：未接続。この画面は夜の整理の結果と記憶の候補を受け取れません。候補の件数は0件とは確認できません。', tone: 'info', summary: '記憶の整理：未接続' }];
+    return [{ text: '記憶の整理：未接続。この画面は夜の整理の結果と記憶の候補を受け取れません。候補の件数は0件とは確認できません。', tone: 'info', summary: '記憶の整理：未接続', tier: 'constraint' }];
   }
   if (answer.status !== 'available' && answer.status !== 'partial') {
     return [{ text: `記憶の整理：読めない（${answer.reason ?? '理由不明'}）。候補の件数は0件とは確認できません。`, tone: 'warning', summary: '記憶の整理：読めない' }];
@@ -1638,13 +1762,69 @@ function waitingLines(proofs, judgmentHref) {
   return lines;
 }
 
+/**
+ * @param {() => (object | null | Promise<object | null>)} [options.worldAgents] The AI agents a host projects onto
+ *   the world (story-world-agents-step1-v1): a `world-agents.v1` answer (see `WorldAgentsResponse` in
+ *   world-extension).  Without it, or when it answers null (the host's feature flag is off or it has no such
+ *   projection, e.g. a 404), the world is drawn exactly as before.  A failed read is said as 稼働未確認, never 0.
+ */
+async function readWorldAgents(worldAgents, timeoutMs = WORLD_AGENTS_READ_TIMEOUT_MS) {
+  if (typeof worldAgents !== 'function') return null;
+  let timer = null;
+  try {
+    // A read that never answers is said as unconfirmed after a while, never left as nothing (P9).
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); });
+    return normalizeWorldAgents(await Promise.race([Promise.resolve().then(() => worldAgents()), timeout]));
+  } catch (error) {
+    return normalizeWorldAgents({ status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** How long the optional agents' read may take before it is said as unconfirmed (the world never waits for it). */
+export const WORLD_AGENTS_READ_TIMEOUT_MS = 15000;
+
+/**
+ * The path of the world's businesses.  `?include_test=1` on the page (an owner checking the display filter)
+ * is forwarded to the API, so the filtered projects are drawn too; without it the path is unchanged.
+ */
+export function worldBusinessesPath(search = globalThis.location?.search ?? '') {
+  let value = null;
+  try {
+    value = new URLSearchParams(search ?? '').get('include_test');
+  } catch {
+    value = null;
+  }
+  const on = value !== null && !['', '0', 'false', 'no', 'off'].includes(value.trim().toLowerCase());
+  return on ? '/api/extensions/world/businesses?include_test=1' : '/api/extensions/world/businesses';
+}
+
+/**
+ * A `worldAgents` for a host that serves the projection at `path` (an organization web's
+ * `GET /api/extensions/world/agents`): 404 means the host has none (null: the world stays as before);
+ * any other failure is thrown, so the world says the agents are unconfirmed.
+ */
+export function fetchWorldAgents(fetcher, path = '/api/extensions/world/agents') {
+  return async () => {
+    const response = await fetcher(path);
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return response.json();
+  };
+}
+
 /** 判断の履歴 in the local web (it was 今日, `#today`, until 2026-10-11; the shell still opens old links). */
 function defaultJudgmentHref(decisionAttemptId) {
   return decisionAttemptId ? `#value-proofs?decision=${encodeURIComponent(decisionAttemptId)}` : '#value-proofs';
 }
 
-export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null }) {
+export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null }) {
   const exitsEnabled = typeof businessExits === 'function';
+  /** The agents' projection once read: null while the host gives none (then nothing about agents is drawn). */
+  let agentsProjection = null;
+  /** The cities' layout as first drawn (without the agents), so agents arriving later stand in the same world. */
+  let worldLayout = null;
   const doc = explicitDocument ?? globalThis.document;
   const reducedMotion = Boolean(globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
   const canvasMode = presentation === 'canvas';
@@ -1748,6 +1928,8 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     wrap.append(stage);
     canvasUI = createWorldCanvasUI({
       doc, stage, reducedMotion,
+      // Tier A: at most three actionable rows stand at the top; the standing limits gather behind one chip.
+      questLimit: 3,
       context: {
         purpose: '事業と案件、関連する仕事を地図で確認します。',
         knownCityAction: '都市を選ぶと、その事業の区画に入ります。',
@@ -1838,7 +2020,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const business = current.level !== 'world' && current.code ? businessOf(current.code) : null;
     let view;
     if (!business) {
-      view = { level: 'world', world: worldPulse(knownBusinesses, workSummaries), connected: workConnected };
+      view = { level: 'world', world: worldPulse(knownBusinesses, workSummaries), connected: workConnected, agents: worldAgentPulseLine(agentsProjection) };
     } else {
       const work = workCache.get(business.code);
       if (workConnected === false || work?.status === 'not_connected') view = { level: 'city', state: NOT_CONNECTED_PULSE };
@@ -2603,17 +2785,17 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const result = await readJson(fetcher, '/api/extensions/world/work-summary');
     if (disposed) return;
     if (!result.ok) {
-      note('仕事', `仕事の要約を読めません（${result.error}）。都市を選ぶと、その事業の仕事を読みにいきます。0件とは確認できません。`, 'warning', '仕事の要約：読込失敗');
+      note('仕事', `仕事の要約を読めません（${result.error}）。都市を選ぶと、その事業の仕事を読みにいきます。0件とは確認できません。`, 'warning', '仕事の要約：読込失敗', null, { incident: true });
       return;
     }
     if (result.data?.status === 'not_connected') {
       workConnected = false;
       refreshPulse();
-      note('仕事', 'この画面はタスクの正本に接続していないため、都市の中の仕事は描いていません（0件とは確認できません）。', 'warning', '仕事：未接続（0件とは確認できません）');
+      note('仕事', 'この画面はタスクの正本に接続していないため、都市の中の仕事は描いていません（0件とは確認できません）。', 'warning', '仕事：未接続（0件とは確認できません）', null, { tier: 'constraint' });
       return;
     }
     if (result.data?.status !== 'ok') {
-      note('仕事', `仕事の要約を読めません（${result.data?.reason ?? result.data?.status ?? '理由不明'}）。0件とは確認できません。`, 'warning', '仕事の要約：読めない');
+      note('仕事', `仕事の要約を読めません（${result.data?.reason ?? result.data?.status ?? '理由不明'}）。0件とは確認できません。`, 'warning', '仕事の要約：読めない', null, { incident: true });
       return;
     }
     workConnected = true;
@@ -2653,7 +2835,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       if (unreadable) note('仕事の読込', `仕事を読めなかった事業${unreadable}件。0件とは確認できません。`, 'warning', `仕事が読めない事業 ${unreadable}件`);
       if (partial) {
         const reasons = [...new Set(readable.filter((entry) => entry.state === 'partial').map((entry) => readReasonShort(entry.reason) ?? '理由の記録なし'))].join('・');
-        note('仕事の範囲', `一部だけ読めた事業${partial}件（${reasons}）。件数は読めた範囲です。区画の入口で、事業ごとの理由と次にすることを見られます。`, 'warning', `仕事が一部だけ読めた事業 ${partial}件（${reasons}）`, null, { action: { label: '理由を見る', onClick: showEntrances } });
+        note('仕事の範囲', `一部だけ読めた事業${partial}件（${reasons}）。件数は読めた範囲です。区画の入口で、事業ごとの理由と次にすることを見られます。`, 'warning', `仕事が一部だけ読めた事業 ${partial}件（${reasons}）`, null, { action: { label: '理由を見る', onClick: showEntrances }, tier: 'constraint' });
       }
       if (needs) note('仕事の記録', `読めた未完了の仕事${needs}件（${cities}事業）に、記録から把握できていないことがあります。仕事の失敗や停止を意味しません。`, 'attention', `記録の要確認 ${needs}件・${cities}事業`, null, { action: { label: '区画を選ぶ', onClick: showEntrances } });
     }
@@ -2668,6 +2850,14 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   }
 
   function onPick(data, position) {
+    if (data.kind === 'agent') {
+      showAgent(data.agent);
+      return;
+    }
+    if (data.kind === 'agentHq') {
+      showAgentsRail('hq');
+      return;
+    }
     if (data.kind === 'site') {
       openSite(data.business, data.site);
       return;
@@ -2773,10 +2963,73 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     }
   }
 
+  // --- AI agents (story-world-agents-step1-v1): drawn only when the host gives the projection ------------
+  /** One actionable row for the exceptions, or one for a failed read; the normal state stays in help only. */
+  function agentNotes(note) {
+    const pulse = worldAgentPulseLine(agentsProjection);
+    if (agentsProjection.read === 'unavailable') {
+      note('AI', `稼働中のAIを読めません（${agentsProjection.reason ?? '理由不明'}）。稼働未確認です。0件とは確認できません。${WORLD_AGENT_SOURCE_TEXT}。`, 'warning', 'AIの稼働：未確認（0件とは確認できません）', null, { incident: true });
+      return;
+    }
+    const counts = worldAgentCounts(agentsProjection);
+    const exceptions = [counts.needs_you ? `確認待ち ${counts.needs_you}体` : null, counts.blocked ? `停止中 ${counts.blocked}体` : null].filter(Boolean);
+    const text = `${pulse.text}。${WORLD_AGENT_SOURCE_TEXT}。判断の記録（広場）とは別に、各事業の入口と共通本部に立っています。`;
+    if (exceptions.length) note('AI', text, 'attention', `AI（Orca投影）：${exceptions.join('・')}`, null, { action: { label: '見る', onClick: () => showAgentsRail('exceptions') } });
+    else note('AI', text);
+  }
+  /** The business (city) an agent's home stands in, a sub-project resolved to its parent city as on the map. */
+  function agentBusiness(agent) {
+    const code = worldAgentCityCode(agent.home, knownBusinesses);
+    return code ? businessOf(code) : null;
+  }
+  /** Opens one agent's minimal card in the rail (at most five items; no approve or rewrite button). */
+  function showAgent(agent) {
+    showRail(worldAgentCardBlocks(doc, agent, { businessName: agentBusiness(agent)?.name ?? null }));
+    canvasUI?.openRail();
+  }
+  /** The agents as a list in the rail: the exceptions, those at the headquarters, or all. */
+  function showAgentsRail(which = 'all') {
+    if (!agentsProjection) return;
+    const agents = agentsProjection.agents.filter((agent) => which === 'exceptions' ? agent.look === 'needs_you' || agent.look === 'blocked' : which === 'hq' ? agent.zone === 'hq' || !agentBusiness(agent) : true);
+    const list = el(doc, 'ul', { className: 'bb-world-agent-list' });
+    for (const agent of agents) {
+      const item = el(doc, 'li');
+      const button = el(doc, 'button', { className: `bb-world-agent-row is-${agent.look}${agent.caution ? ' is-caution' : ''}`, attrs: { type: 'button' } });
+      button.append(el(doc, 'span', { className: 'bb-world-agent-mark', attrs: { 'aria-hidden': 'true' }, text: WORLD_AGENT_LOOKS[agent.look].badge ?? '' }), el(doc, 'span', { className: 'bb-world-agent-name', text: agent.name }), el(doc, 'span', { className: 'bb-world-agent-row-state', text: worldAgentStateText(agent) }));
+      button.addEventListener('click', () => showAgent(agent));
+      item.append(button);
+      list.append(item);
+    }
+    showRail([
+      workspaceRailHead(doc, { kicker: 'AI（Orca投影）', title: which === 'hq' ? '共通本部' : which === 'exceptions' ? '確認待ち・停止中のAI' : 'AI', lead: worldAgentPulseLine(agentsProjection).text }),
+      workspaceRailBlock(doc, { title: '', content: agents.length ? list : { text: 'ありません' } }),
+      el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }),
+    ]);
+    canvasUI?.openRail();
+  }
+  /** Without 3D the agents are a list under the businesses, each opening the same card. */
+  function renderAgentList(container) {
+    const section = el(doc, 'div', { className: 'bb-world-fallback bb-world-agent-fallback' });
+    section.append(el(doc, 'h2', { text: 'AI（Orca投影）' }), el(doc, 'p', { text: worldAgentPulseLine(agentsProjection).text }));
+    const list = el(doc, 'ul', { className: 'bb-world-agent-list' });
+    for (const agent of agentsProjection.agents) {
+      const item = el(doc, 'li');
+      const button = el(doc, 'button', { className: `bb-world-agent-row is-${agent.look}${agent.caution ? ' is-caution' : ''}`, attrs: { type: 'button' } });
+      const where = agent.zone === 'business' && agentBusiness(agent) ? agentBusiness(agent).name : '共通本部';
+      button.append(el(doc, 'span', { className: 'bb-world-agent-name', text: `${agent.name}（${where}）` }), el(doc, 'span', { className: 'bb-world-agent-row-state', text: worldAgentStateText(agent) }));
+      button.addEventListener('click', () => showAgent(agent));
+      item.append(button);
+      list.append(item);
+    }
+    section.append(list, el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }));
+    container.append(section);
+  }
+
   async function load() {
     const memoryRead = readMemoryStatus(memoryStatus);
     const queuesRead = readWaitingQueues(waitingQueues);
-    const businessesResult = await readJson(fetcher, '/api/extensions/world/businesses');
+    const agentsRead = readWorldAgents(worldAgents);
+    const businessesResult = await readJson(fetcher, worldBusinessesPath());
     if (disposed) return;
     // A world drawn from an organization's Graph shows only that organization's judgments: the host keeps
     // the others (another company's work, or unknown) back and sends only how many it kept back.
@@ -2798,9 +3051,9 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     }
     if (disposed) return;
     notices.replaceChildren();
-    const note = (label, textValue, tone = 'info', summary = null, link = null, { action = null, reason = null } = {}) => {
+    const note = (label, textValue, tone = 'info', summary = null, link = null, { action = null, reason = null, tier = null, incident = false } = {}) => {
       if (canvasUI) {
-        setCanvasNote(`${label}:${summary ?? 'detail'}`, { label, text: textValue, tone, summary, link, action, reason });
+        setCanvasNote(`${label}:${summary ?? 'detail'}`, { label, text: textValue, tone, summary, link, action, reason, tier, incident });
         return;
       }
       const line = el(doc, 'p', { className: `bb-world-hud-line is-${tone}`, attrs: tone === 'info' ? {} : { role: 'alert' } });
@@ -2814,7 +3067,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     if (exitsEnabled) renderExitLegend();
     if (!businessesResult.ok || businessPayload?.status !== 'ok') {
       const reason = businessesResult.ok ? `${BUSINESS_STATE_TEXT[businessPayload?.status] ?? '状態不明'}（${businessPayload?.reason ?? '理由不明'}）` : `取得に失敗しました（${businessesResult.error}）`;
-      note('事業', `${reason}。事業の件数は未確認です。0件とは確認できません。`, 'warning', '事業：読めない（0件とは確認できません）');
+      note('事業', `${reason}。事業の件数は未確認です。0件とは確認できません。`, 'warning', '事業：読めない（0件とは確認できません）', null, { incident: true });
     } else {
       const extra = [];
       if (businessPayload.unplaced.length) extra.push(`親の事業がGraphに無い案件${businessPayload.unplaced.length}件は描いていません`);
@@ -2826,7 +3079,9 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
         extra.push('組織の用語を読めないため、分類の名前は語彙ファイルか値のままです');
         if (canvasMode) note('用語', '組織の用語を読めないため、分類の名前は語彙ファイルか値のままです。', 'warning', '組織の用語：読めない');
       }
-      if (canvasMode && businessPayload.unplaced.length) note('案件', '親の事業がGraphに無い案件は描いていません。', 'warning', `親の事業が見つからない案件 ${businessPayload.unplaced.length}件`);
+      if (canvasMode && businessPayload.unplaced.length) note('案件', '親の事業がGraphに無い案件は描いていません。', 'warning', `親の事業が見つからない案件 ${businessPayload.unplaced.length}件`, null, { tier: 'constraint' });
+      // The display filter keeps test and finished projects off the map; how many is said, never dropped silently.
+      if (Number.isInteger(businessPayload.filtered_out_count) && businessPayload.filtered_out_count > 0) extra.push(`テスト用・終了した事業など${businessPayload.filtered_out_count}件は地図に出していません（記録は消していません）`);
       note('事業', `${sourceText}の事業${businesses.length}件・案件${businesses.reduce((sum, business) => sum + business.engagements.length, 0)}件。${extra.join('。')}${extra.length ? '。' : ''}`);
     }
     const home = homeResult.ok ? homeResult.data : null;
@@ -2837,8 +3092,8 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       judgmentsUnavailable = JUDGMENT_UNAVAILABLE_TEXT[reason]
         ? { title: '判断の記録：未接続', text: `${JUDGMENT_UNAVAILABLE_TEXT[reason]}。`, short: JUDGMENT_UNAVAILABLE_SHORT[reason] }
         : { title: '判断の記録：読めない', text: `判断の記録を読めません（${reason}）。判断の記録の件数は未確認です。0件とは確認できません。`, short: `理由：${reason}` };
-      if (JUDGMENT_UNAVAILABLE_TEXT[reason]) note('判断', `${JUDGMENT_UNAVAILABLE_TEXT[reason]}。事業だけを描いています。`, 'warning', '判断の記録：未接続', null, { reason: judgmentsUnavailable.short });
-      else note('判断', judgmentsUnavailable.text, 'warning', '判断の記録：読めない', null, { reason: judgmentsUnavailable.short });
+      if (JUDGMENT_UNAVAILABLE_TEXT[reason]) note('判断', `${JUDGMENT_UNAVAILABLE_TEXT[reason]}。事業だけを描いています。`, 'warning', '判断の記録：未接続', null, { reason: judgmentsUnavailable.short, tier: 'constraint' });
+      else note('判断', judgmentsUnavailable.text, 'warning', '判断の記録：読めない', null, { reason: judgmentsUnavailable.short, incident: true });
     } else {
       proofs = proofIndex(home);
       judgmentsConnected = true;
@@ -2864,7 +3119,28 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const rowItems = new Map(rows.map((row) => [row.key, Array.isArray(row.items) ? row.items : []]));
     const memory = await memoryRead;
     if (disposed) return;
-    for (const line of memoryLines(memory)) note('記憶', line.text, line.tone, line.summary, line.link);
+    for (const line of memoryLines(memory)) note('記憶', line.text, line.tone, line.summary, line.link, { tier: line.tier ?? null });
+    // The agents' read is optional: the world is drawn now with whatever it answered so far (nothing while it
+    // is still pending), and the agents are added to it when it answers (applyAgents below).
+    const AGENTS_PENDING = Symbol('pending');
+    const agentsEarly = await Promise.race([agentsRead, Promise.resolve(AGENTS_PENDING)]);
+    if (disposed) return;
+    const agentsPending = agentsEarly === AGENTS_PENDING;
+    agentsProjection = agentsPending ? null : agentsEarly;
+    if (agentsProjection) agentNotes(note);
+    /** Draws the agents that arrived after the world: the banner row, the list or the figures, and the pulse line. */
+    const applyAgents = (projection) => {
+      if (disposed || !projection) return;
+      agentsProjection = projection;
+      agentNotes(note);
+      if (scene && worldLayout) scene.addAgents(placeWorldAgents(projection, worldLayout, { plazaRadius: PLAZA_RADIUS, cityRing: CITY_RING }));
+      else if (fallbackStage) renderAgentList(fallbackStage);
+      refreshPulse();
+    };
+    let fallbackStage = null;
+    const lateAgents = () => {
+      if (agentsPending) void agentsRead.then(applyAgents);
+    };
 
     knownBusinesses = businesses;
     canvasUI?.setCities(businesses, current.code);
@@ -2873,8 +3149,10 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       if (webgl === 'slow') note('表示', 'この環境ではGPUを使えず、3Dの描画が非常に遅いため、一覧で出しています。', 'warning', '3D表示が遅い環境・一覧表示');
       else note('表示', 'この環境では3Dを表示できないため、一覧で出しています。', 'warning', '3D表示を利用できません・一覧表示');
       const exitSlot = exitsEnabled ? fallbackExitSlot : null;
+      fallbackStage = stage;
       if (canvasMode) {
         renderFallbackList(doc, stage, businesses, rows, exitSlot);
+        if (agentsProjection) renderAgentList(stage);
         pulseReady = true;
         refreshPulse();
         showEmptyRail();
@@ -2883,14 +3161,22 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       } else {
         stage.classList.add('is-fallback');
         renderFallbackList(doc, stage, businesses, rows, exitSlot);
+        if (agentsProjection) renderAgentList(stage);
       }
       for (const business of exitsEnabled ? businesses : []) loadExits(business);
+      lateAgents();
       return;
     }
     scene = createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear: clearAll, onEscape: goUp, onSign: (business, code) => showSignMeaning(business ?? knownBusinesses.find((entry) => entry.code === code) ?? null) });
     scene.setSky(SKY_MODES[skyIndex].value);
     scene.buildPlaza(rows, rowItems, (row) => (rowItems.get(row.key) ?? []).filter((ref) => isWaiting(proofs.get(ref.decision_attempt_id))).length, Date.now(), { state: judgmentsUnavailable ? judgmentsUnavailable.title.replace('判断の記録：', '') : null });
-    scene.buildCities(layoutWorld(businesses), placement.byBusiness);
+    const layout = layoutWorld(businesses);
+    worldLayout = { ...layout };
+    // The agents' places come first, so the land reaches their headquarters (nothing changes without them).
+    const agentPlaces = agentsProjection ? placeWorldAgents(agentsProjection, layout, { plazaRadius: PLAZA_RADIUS, cityRing: CITY_RING }) : null;
+    if (agentPlaces) layout.extent = agentPlaces.extent;
+    scene.buildCities(layout, placement.byBusiness, agentPlaces?.hq ? [{ x: agentPlaces.hq.x, z: agentPlaces.hq.z, size: Math.max(agentPlaces.hq.width, agentPlaces.hq.depth) }] : []);
+    if (agentPlaces) scene.buildAgents(agentPlaces);
     showChangesSinceLastVisit(note, businesses, rows);
     knownBusinesses = businesses;
     pulseReady = true;
@@ -2899,6 +3185,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     if (!current.code) showEmptyRail();
     restoreSelection();
     void loadWorkSummary(note);
+    lateAgents();
   }
 
   /**

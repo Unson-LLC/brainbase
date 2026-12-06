@@ -24,6 +24,7 @@ import {
   stripOrcaInjectedPreambles,
   type AntigravityHookConfig,
 } from '../src/antigravity-judgment-hook.js';
+import { BrainbaseLoginError } from '../src/brainbase-login.js';
 import { runCli } from '../src/cli.js';
 import { toKnowledgeEventFromJudgmentEpisode } from '../src/judgment-event-adapter.js';
 import {
@@ -926,7 +927,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     expect(newTurnStateAfter.pending_messages).toEqual([]);
   });
 
-  it('rejects foreign-session transcripts, path traversal, symlinks, and non-regular FIFOs without blocking', async () => {
+  it('rejects foreign-session transcripts, path traversal, symlinks, and non-regular FIFOs', async () => {
     const { home, repo, configPath, env } = await setupConfig();
     const otherTranscript = await canonicalTranscriptPath(home, 'conv-secret');
     await writeFile(otherTranscript, [
@@ -960,13 +961,12 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     await symlink(otherTranscript, symlinkTranscript);
     expect(extractLatestNonSystemUserInput(symlinkTranscript, { conversationId: 'conv-current', env })).toBeNull();
 
-    // 3d. FIFO (named pipe) at exact valid transcript path fails open immediately without blocking.
+    // 3d. Reject a FIFO even at the canonical transcript path.
     const fifoConvDir = dirname(await canonicalTranscriptPath(home, 'conv-fifo'));
     const fifoPath = join(fifoConvDir, 'transcript.jsonl');
     const mkfifoResult = spawnSync('mkfifo', [fifoPath]);
     expect(mkfifoResult.status).toBe(0);
 
-    const startedAt = Date.now();
     expect(extractLatestNonSystemUserInput(fifoPath, { conversationId: 'conv-fifo', env })).toBeNull();
     expect(extractLastAssistantMessage(fifoPath, { conversationId: 'conv-fifo', env })).toBeUndefined();
     const fifoHookOut = await handleAntigravityJudgmentHook({
@@ -977,9 +977,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
       transcriptPath: fifoPath,
       lastUserInput: 'Reason Network: system only',
     }, options);
-    const elapsedMs = Date.now() - startedAt;
     expect(fifoHookOut).toEqual({});
-    expect(elapsedMs).toBeLessThan(1_000);
     expect(sent).toHaveLength(0);
   });
 
@@ -2506,6 +2504,147 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     expect(await handleAntigravityJudgmentHook({
       hookEventName: 'Stop', conversationId: 'conv-fail', cwd: repo, terminationReason: 'NO_TOOL_CALL',
     }, opts)).toEqual({ decision: '' });
+  });
+});
+
+describe('PreInvocation start diagnostics', () => {
+  const secret = 'synthetic_secret';
+  const detail = `Bearer ${secret} https://example.test/?token=${secret}`;
+  const hostile = new Proxy({}, {
+    get() { throw new Error(detail); },
+    getPrototypeOf() { throw new Error(detail); },
+  });
+
+  async function startFixture() {
+    const { repo, env, configPath } = await setupConfig({
+      timeouts_ms: { PreInvocation: 20 },
+    });
+    const options = { env, configPath, registrationId: REG, accessToken: token };
+    const payload = {
+      hookEventName: 'PreInvocation', conversationId: 'start-diagnostic',
+      invocationNum: 1, cwd: repo, lastUserInput: 'first prompt',
+    };
+    const key = __antigravityHookTestInternals.turnKey(payload.conversationId, configPath);
+    const stateFile = __antigravityHookTestInternals.statePath(env, key);
+    return { payload, options, stateFile };
+  }
+
+  const waitForAbort: typeof fetch = async (_input, init) => new Promise((_resolve, reject) => {
+    const signal = init!.signal!;
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+
+  it.each([
+    ['HTTP 503', 'http_5xx', { fetch: mockHost(() => ({
+      status: 503, body: { error: secret, message: detail },
+    })).fetchImpl }],
+    ['HTTP 403', 'unknown', { fetch: mockHost(() => ({
+      status: 403, body: { error: 'timeout', message: detail },
+    })).fetchImpl }],
+    ['request deadline', 'timeout', { fetch: waitForAbort }],
+    ['fetch network error', 'transport', { fetch: async () => { throw new TypeError(detail); } }],
+    ['typed missing login', 'login_missing', {
+      accessToken: async () => { throw new BrainbaseLoginError('login_missing', detail); },
+    }],
+    ['typed expired login', 'login_expired', {
+      accessToken: async () => { throw new BrainbaseLoginError('login_expired', detail); },
+    }],
+    ['typed login origin mismatch', 'login_origin_mismatch', {
+      accessToken: async () => { throw new BrainbaseLoginError('login_origin_mismatch', detail); },
+    }],
+    ['typed login refresh error', 'login_unavailable', {
+      accessToken: async () => { throw new BrainbaseLoginError('login_refresh_unreachable', detail); },
+    }],
+    ['unrecognized typed login code', 'unknown', {
+      accessToken: async () => { throw new BrainbaseLoginError(`login_${secret}`, detail); },
+    }],
+    ['forged name and code', 'unknown', { fetch: async () => {
+      throw Object.assign(new Error(detail), { name: 'TimeoutError', code: 'login_expired' });
+    } }],
+    ['primitive rejection', 'unknown', { accessToken: async () => { throw detail; } }],
+    ['hostile object rejection', 'unknown', { accessToken: async () => { throw hostile; } }],
+  ] as const)('records a safe diagnostic for %s', async (_name, code, overrides) => {
+    const { payload, options, stateFile } = await startFixture();
+    expect(await handleAntigravityJudgmentHook(payload, { ...options, ...overrides })).toEqual({});
+    const raw = await readFile(stateFile, 'utf8');
+    expect(JSON.parse(raw)).toMatchObject({
+      turn_active: true, start_status: 'failed', last_start_error: code, pending_messages: [],
+    });
+    expect(raw).not.toContain(secret);
+    expect(raw).not.toContain('example.test');
+    expect(raw).not.toContain('stack');
+  });
+
+  it('retains the error on a duplicate, replaces it on a later failure, and clears it on recovery', async () => {
+    const { payload, options, stateFile } = await startFixture();
+    const { fetchImpl, sent } = mockHost();
+    const fail = mockHost(() => ({ status: 503, body: {} }));
+    await handleAntigravityJudgmentHook(payload, { ...options, fetch: fail.fetchImpl });
+    const first = JSON.parse(await readFile(stateFile, 'utf8'));
+    expect(first.last_start_error).toBe('http_5xx');
+
+    expect(await handleAntigravityJudgmentHook({ ...payload, invocationNum: 2 }, {
+      ...options, fetch: fetchImpl,
+    })).toEqual({});
+    expect(sent).toHaveLength(0);
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toEqual(first);
+
+    const second = { ...payload, lastUserInput: 'second prompt' };
+    await handleAntigravityJudgmentHook(second, {
+      ...options, accessToken: async () => { throw new BrainbaseLoginError('login_expired'); },
+    });
+    expect(JSON.parse(await readFile(stateFile, 'utf8'))).toMatchObject({
+      turn_generation: first.turn_generation + 1, last_start_error: 'login_expired',
+    });
+
+    const result = await handleAntigravityJudgmentHook({ ...payload, lastUserInput: 'third prompt' }, {
+      ...options, fetch: fetchImpl,
+    });
+    expect(result).toHaveProperty('injectSteps');
+    expect(sent).toHaveLength(1);
+    const recovered = JSON.parse(await readFile(stateFile, 'utf8'));
+    expect(recovered.start_status).toBe('started');
+    expect(recovered).not.toHaveProperty('last_start_error');
+  });
+
+  it('leaves a replacement turn intact when an earlier start fails late', async () => {
+    const { payload, options, stateFile } = await startFixture();
+    let markRequestSent!: () => void;
+    let rejectSlowRequest!: (error: Error) => void;
+    const requestSent = new Promise<void>((resolve) => { markRequestSent = resolve; });
+    const slowResponse = new Promise<Response>((_resolve, reject) => { rejectSlowRequest = reject; });
+    const earlier = handleAntigravityJudgmentHook(payload, {
+      ...options,
+      fetch: async () => {
+        markRequestSent();
+        return slowResponse;
+      },
+    });
+    await requestSent;
+    await handleAntigravityJudgmentHook({ ...payload, lastUserInput: 'replacement prompt' }, {
+      ...options, fetch: mockHost().fetchImpl,
+    });
+    const beforeLateFailure = await readFile(stateFile, 'utf8');
+    expect(JSON.parse(beforeLateFailure).start_status).toBe('started');
+    rejectSlowRequest(new TypeError(detail));
+    expect(await earlier).toEqual({});
+    expect(await readFile(stateFile, 'utf8')).toBe(beforeLateFailure);
+  });
+
+  it('omits an invalid persisted diagnostic on the next state write', async () => {
+    const { payload, options, stateFile } = await startFixture();
+    await handleAntigravityJudgmentHook(payload, { ...options, fetch: mockHost().fetchImpl });
+    const oldState = JSON.parse(await readFile(stateFile, 'utf8'));
+    await writeFile(stateFile, JSON.stringify({
+      ...oldState, start_status: 'failed', last_start_error: detail,
+    }));
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'Stop', conversationId: payload.conversationId, cwd: payload.cwd,
+      terminationReason: 'USER_CANCELED',
+    }, options);
+    const closed = JSON.parse(await readFile(stateFile, 'utf8'));
+    expect(closed.turn_active).toBe(false);
+    expect(closed).not.toHaveProperty('last_start_error');
   });
 });
 

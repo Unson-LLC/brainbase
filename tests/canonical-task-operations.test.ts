@@ -310,7 +310,7 @@ describe('Canonical Task operation and readiness adapters', () => {
       guardedPackages: ['@unson/brainbase-mcp'],
       execFile: async (_file, args) => {
         if (args[2] === 'diff') return { stdout: '' };
-        if (args[3] === 'old:package-lock.json') return { stdout: JSON.stringify({ packages: {} }) };
+        if (args.includes('old:package-lock.json')) return { stdout: JSON.stringify({ packages: {} }) };
         return { stdout: JSON.stringify({ packages: { 'node_modules/@unson/brainbase-mcp': { version: '0.44.0' } } }) };
       },
     });

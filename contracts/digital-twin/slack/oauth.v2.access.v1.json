@@ -1,0 +1,37 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "slack",
+  "method": "oauth.v2.access",
+  "source": "vendor-docs",
+  "source_url": "https://docs.slack.dev/reference/methods/oauth.v2.access/",
+  "captured_at": "2026-12-02",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/x-www-form-urlencoded",
+    "required": [
+      "code",
+      "client_id",
+      "client_secret",
+      "redirect_uri"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "ok": "true",
+        "access_token": "string",
+        "scope": "string",
+        "token_type": "string",
+        "bot_user_id?": "string",
+        "team": {
+          "id": "string",
+          "name": "string"
+        },
+        "authed_user": {
+          "id?": "string"
+        }
+      }
+    }
+  },
+  "sha256": "3260a117ab653ecf97def87f2ec1a919fc20e02895038c28e65e79e5fd47d394"
+}

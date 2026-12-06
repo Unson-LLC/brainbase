@@ -1,5 +1,10 @@
 import type { JudgmentJournalTurnInput } from './judgment-journal-turn-publisher.js';
-import type { ReasoningGateMode } from './judgment-reasoning-gate-prompt.js';
+import {
+  isReasoningGateMode,
+  SUPPORTED_REASONING_GATE_MODES,
+  type ReasoningGateMode,
+  type SupportedReasoningGateMode,
+} from './judgment-reasoning-gate-prompt.js';
 import type { SessionWorldModelUpdaterV2 } from './judgment-session-world-model.js';
 
 /** Minimal identity verified by the consuming host's authentication boundary. */
@@ -20,6 +25,16 @@ export interface RemoteJudgmentHookDispatchResult {
   /** Optional non-digest reasoning gate telemetry surfaced by the Host dispatcher. */
   reasoningGateApplied?: boolean;
   reasoningGateMode?: ReasoningGateMode;
+}
+
+/**
+ * Additive `RemoteJudgmentHookDispatchResult` that may also report the opt-in
+ * v3.2 gate (`compact_non_exposed_v32`). Every `RemoteJudgmentHookDispatchResult`
+ * is assignable to it.
+ */
+export interface SupportedRemoteJudgmentHookDispatchResult
+  extends Omit<RemoteJudgmentHookDispatchResult, 'reasoningGateMode'> {
+  reasoningGateMode?: SupportedReasoningGateMode;
 }
 
 /**
@@ -65,6 +80,29 @@ export type RemoteJudgmentHookDispatch = (
   projectCode: string | undefined,
   options: RemoteJudgmentHookDispatchOptions,
 ) => Promise<RemoteJudgmentHookDispatchResult>;
+
+/** Additive dispatcher that may report `SupportedReasoningGateMode`. */
+export type SupportedRemoteJudgmentHookDispatch = (
+  payload: Record<string, unknown>,
+  projectCode: string | undefined,
+  options: RemoteJudgmentHookDispatchOptions,
+) => Promise<SupportedRemoteJudgmentHookDispatchResult>;
+
+/** Reasoning gate telemetry passed to the legacy `onReasoningGateTelemetry`. */
+export interface RemoteJudgmentHookReasoningGateTelemetry {
+  eventName: string;
+  sessionId: string;
+  turnId: string;
+  projectCode?: string;
+  reasoning_gate_applied: boolean;
+  reasoning_gate_mode: ReasoningGateMode;
+}
+
+/** Reasoning gate telemetry for every supported mode, including v3.2. */
+export interface SupportedRemoteJudgmentHookReasoningGateTelemetry
+  extends Omit<RemoteJudgmentHookReasoningGateTelemetry, 'reasoning_gate_mode'> {
+  reasoning_gate_mode: SupportedReasoningGateMode;
+}
 
 export interface RemoteJudgmentHookRequest {
   method?: string;
@@ -124,6 +162,18 @@ export interface RemoteJudgmentHookRequest {
     errorCode?: string;
     causeReasonCode?: string;
   }) => void;
+}
+
+/**
+ * Additive request accepted by `handleRemoteJudgmentHookRequest`. Every
+ * `RemoteJudgmentHookRequest` is assignable to it. The legacy
+ * `onReasoningGateTelemetry` still receives only `ReasoningGateMode`; use
+ * `onSupportedReasoningGateTelemetry` to observe `compact_non_exposed_v32`.
+ */
+export interface SupportedRemoteJudgmentHookRequest extends Omit<RemoteJudgmentHookRequest, 'dispatch'> {
+  dispatch: SupportedRemoteJudgmentHookDispatch;
+  /** Optional non-digest telemetry observer for every supported mode (fail-open). */
+  onSupportedReasoningGateTelemetry?: (details: SupportedRemoteJudgmentHookReasoningGateTelemetry) => void;
 }
 
 export interface RemoteJudgmentHookResponse {
@@ -190,7 +240,7 @@ type HostedProjectResolution =
   | { kind: 'lookup_failed' };
 
 async function resolveHostedProjectCode(
-  request: RemoteJudgmentHookRequest,
+  request: SupportedRemoteJudgmentHookRequest,
   principal: RemoteJudgmentHookPrincipal,
 ): Promise<HostedProjectResolution> {
   const repository = request.repository?.trim();
@@ -212,7 +262,7 @@ async function resolveHostedProjectCode(
 }
 
 export async function handleRemoteJudgmentHookRequest(
-  request: RemoteJudgmentHookRequest,
+  request: SupportedRemoteJudgmentHookRequest,
 ): Promise<RemoteJudgmentHookResponse | null> {
   if (request.method !== 'POST' || request.url !== REMOTE_JUDGMENT_HOOK_PATH) return null;
 
@@ -322,16 +372,24 @@ export async function handleRemoteJudgmentHookRequest(
     if (!output || typeof output !== 'object' || Array.isArray(output)) {
       return { status: 503, body: { error: 'judgment_hook_output_invalid' } };
     }
+    // Observers only see modes this package defines; an untyped dispatcher's
+    // unknown mode string reaches neither of them.
     if (typeof dispatchResult.reasoningGateApplied === 'boolean'
-      && dispatchResult.reasoningGateMode !== undefined) {
-      invokeFailOpenObserver(request.onReasoningGateTelemetry, {
+      && dispatchResult.reasoningGateMode !== undefined
+      && (SUPPORTED_REASONING_GATE_MODES as readonly string[]).includes(dispatchResult.reasoningGateMode)) {
+      const telemetry: SupportedRemoteJudgmentHookReasoningGateTelemetry = {
         eventName,
         sessionId,
         turnId,
         ...(projectCode ? { projectCode } : {}),
         reasoning_gate_applied: dispatchResult.reasoningGateApplied,
         reasoning_gate_mode: dispatchResult.reasoningGateMode,
-      });
+      };
+      const legacyMode = telemetry.reasoning_gate_mode;
+      if (isReasoningGateMode(legacyMode)) {
+        invokeFailOpenObserver(request.onReasoningGateTelemetry, { ...telemetry, reasoning_gate_mode: legacyMode });
+      }
+      invokeFailOpenObserver(request.onSupportedReasoningGateTelemetry, telemetry);
     }
     // The remote runtime's stream validator needs an audit line per tool. A
     // local Claude Code turn has no such validator; the Host decides alone.

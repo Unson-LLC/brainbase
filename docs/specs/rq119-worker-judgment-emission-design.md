@@ -114,7 +114,7 @@ Worker はこの経路のどこにも接続していない。履歴表示の正�
 
 Worker が「履歴に出す判断本文」を得る道筋は、Codex が使う明示的なフレーム記録と同じ契約にする。推測で本文を合成しない。
 
-- 生成・記録（明示のみ）: Codex は `brainbase_judgment_frame_record`（MCP tool。本リポジトリ正本 `src/judgment-frame.ts:607-654`、Codex host 側のラッパは `/workspace/repos/brainbase-unson/scripts/codex-hooks/judgment-resolver-host.mjs:8021` 付近＝findings）で、選択した catalog 参照と option 評価を記録する。公開本文 `public_frame`（summary / reason）は **呼び手が「このまま owner-only 投影に出す」と明示したときだけ** 渡す optional 値であり、Core は回答・tool 応答・内部推論から導出しない（tool 説明 `:608`、型 `:55-58`／schema `:591-599`、キー `PUBLIC_FRAME_KEYS=['summary','reason']` `:209`、各非空・最大 2000 字 `MAX_PUBLIC_FRAME_TEXT` `:49`）。
+- 生成・記録（明示のみ）: Claude Code と Codex は、通常の判断を `brainbase_judgment_frame_record` で記録するときに `public_frame: { summary, reason }` を必ず渡す。所有者向け履歴に載せられる結論と根拠を、各項目 2000 字以内の空でない文字列で渡す。Core は入力を検証してダイジェストを返す。回答本文、ツールの入出力、内部推論、認証情報は含めない。
 - Worker も同契約: Claude Code / opencode アダプタは、Worker が同じ `brainbase_judgment_frame_record` 相当を明示的に呼んで記録した `public_frame` **だけ** を拾う。アダプタが本文を生成・推定して補完してはならない（§3.2 の「詰め替えのみ」原則）。
 - 記録の digest: 記録時に `public_frame` の digest を付す（`judgmentFramePublicFrameDigest` `:241`、`sha256:` 形）。これが §6 の content_digest と、§4.3 の履歴 record への投影の正本になる。
 - 永続化の担当（Worker 側）: 既存の `brainbase_judgment_frame_record` は **検証結果と `public_frame` を返すだけで、turn 別の journal には永続化しない**。したがって記録された `public_frame`（と digest）を **session/turn と紐付けてローカル journal に書く担当は Worker 側のアダプタ**（opencode はプラグイン側、Claude Code は hook スクリプト側）が持つ。保存先は Worker 用 journal root 下に turn 単位で置く（Codex の `journalPaths()` の `<sessionRef>/<sha256(turnId)>.*.json` に倣う。§2.1）。キーは `sessionRef=sha256(session_id)` / `turnRef=sha256(turn_id)` と `public_frame` の digest。書き込みは記録段階（`brainbase_judgment_frame_record` の呼び出し直後）で行う。

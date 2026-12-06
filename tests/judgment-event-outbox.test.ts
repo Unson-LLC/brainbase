@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createJudgmentKnowledgeEventOssConsumer, resolveJudgmentKnowledgeEventOssPaths } from '../src/judgment-event-outbox-oss-adapter.js';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,7 +18,7 @@ import {
   type JudgmentOutboxPaths,
   type JudgmentOutboxReadback
 } from '../src/judgment-event-outbox.js';
-import type { JudgmentKnowledgeEvent } from '../src/judgment-event-adapter.js';
+import { toKnowledgeEventFromJudgmentEpisode, type JudgmentKnowledgeEvent } from '../src/judgment-event-adapter.js';
 
 const roots: string[] = [];
 
@@ -78,7 +79,8 @@ function runEnqueueWorker(directory: string, candidate: JudgmentKnowledgeEvent):
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
     child.once('error', reject);
-    child.once('exit', (code) => {
+    // The child can exit before the parent finishes reading its output.
+    child.once('close', (code) => {
       if (code !== 0) {
         reject(new Error(`enqueue worker failed (${code}): ${stderr}`));
         return;
@@ -1013,4 +1015,47 @@ describe('portable judgment knowledge event outbox', () => {
       pending: 5
     });
   });
+});
+
+it('keeps the legacy queue available for retry when delivery is unavailable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-consumer-'));
+  roots.push(root);
+  const paths = resolveJudgmentKnowledgeEventOssPaths({
+    env: { BRAINBASE_JUDGMENT_JOURNAL_DIR: join(root, 'journal') },
+  });
+  expect(paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ varDir: root }));
+  const consumer = createJudgmentKnowledgeEventOssConsumer({ paths });
+  expect(consumer.enqueue(event())).toMatchObject({ status: 'queued' });
+  expect(consumer.enqueue(event())).toMatchObject({ status: 'existing' });
+  expect(await consumer.deliverPending()).toMatchObject({ status: 'unavailable' });
+  expect(await readdir(paths.outboxDir)).toHaveLength(1);
+});
+
+it('projects legacy route scope together with the host-verified organization', () => {
+  const episode = {
+    episode_id: 'episode-1',
+    session_id: 'session-1',
+    turn_id: 'turn-1',
+    finalized_at: '2026-10-18T00:00:00.000Z',
+    answer_digest: 'body-hash-1',
+    completion_status: 'complete',
+    final_summary: 'A completed judgment.',
+    initial_route_receipt: { project_code: 'demo' },
+    organization_id: 'unverified',
+  };
+  const event = toKnowledgeEventFromJudgmentEpisode(episode, {
+    organizationId: 'verified', useInitialRouteProjectCode: true,
+  });
+  expect(event).toMatchObject({
+    organization_id: 'verified',
+    applicability_scope: { project_code: 'demo', organization_id: 'verified' },
+  });
+  const defaultEvent = toKnowledgeEventFromJudgmentEpisode(episode);
+  expect(defaultEvent).toMatchObject({ applicability_scope: { project_code: 'brainbase' } });
+  expect(defaultEvent).not.toHaveProperty('organization_id');
+
+  const invalidRoute = { ...episode, initial_route_receipt: { project_code: 'Invalid project code' } };
+  expect(toKnowledgeEventFromJudgmentEpisode(invalidRoute)).toEqual(defaultEvent);
+  expect(() => toKnowledgeEventFromJudgmentEpisode(invalidRoute, { useInitialRouteProjectCode: true }))
+    .toThrow('project_code is invalid');
 });

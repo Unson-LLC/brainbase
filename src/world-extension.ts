@@ -128,6 +128,57 @@ export interface WorldBusinessProjection {
   /** Projects that name a parent the Graph does not hold (kept visible as a count, never dropped silently). */
   readonly unplaced: readonly WorldEngagement[];
   readonly excluded: { readonly inactive: number };
+  /**
+   * Projects kept off the map by the display filter (story-world-agents-step1-v1 AC-01/02): archived or
+   * finished businesses, projects marked as tests or hidden, and projects named like test leftovers.
+   * The Graph is never changed; only how many were kept off is said (P9: never dropped silently).
+   * Optional on this public type so consumers that build the earlier three-field shape keep compiling;
+   * `projectWorldFromGraph` and the businesses API always emit it.  Read it as `filtered_out_count ?? 0`.
+   */
+  readonly filtered_out_count?: number;
+}
+
+/** What `projectWorldFromGraph` returns: the projection with the display filter's count always present. */
+export type WorldBusinessProjectionResult = WorldBusinessProjection & { readonly filtered_out_count: number };
+
+/** Options for the world's display filter; `includeTest` draws the filtered projects too (for checking only). */
+export interface WorldProjectionOptions {
+  readonly includeTest?: boolean;
+}
+
+/** Lifecycle states that are no longer a business on the map (as the organization Graph records them). */
+const INACTIVE_LIFECYCLE = new Set(['retired', 'merged', 'inactive', 'superseded']);
+/** Record statuses of a business that is over (the same words the project directory treats as archived). */
+const ARCHIVED_STATUS = new Set(['archived', 'completed', 'closed']);
+/**
+ * Names of the probes and acceptance runs that were left in Graphs as active projects.  A project whose
+ * code or name matches one is kept off the map by default (layer 2; layer 1 is the record's own flags).
+ */
+export const WORLD_TEST_PROJECT_PATTERNS: readonly RegExp[] = Object.freeze([
+  /^zz[\s_-]*probe/iu,
+  /^agent-live-acceptance-/iu,
+  /^codex-(crud|lock-probe)/iu,
+  /(^|[-_])(e2e|smoke|test)[-_]/iu,
+]);
+
+function lowerText(value: unknown): string | null {
+  return text(value)?.toLowerCase() ?? null;
+}
+
+/**
+ * Why a project is kept off the world by default, or null when it is drawn.  `top` is true for a
+ * business (a city): a finished business is kept off, while a finished engagement inside a city stays
+ * as its empty lot (story-world-size-and-activity-v1).
+ */
+export function worldProjectFilterReason(entity: Pick<CanonicalEntity, 'name' | 'metadata'>, { top = true }: { readonly top?: boolean } = {}): 'lifecycle' | 'archived' | 'test_flag' | 'hidden' | 'test_name' | null {
+  const metadata = entity.metadata ?? {};
+  if (INACTIVE_LIFECYCLE.has(lowerText(metadata.lifecycle_status) ?? '')) return 'lifecycle';
+  if (metadata.is_test === true) return 'test_flag';
+  if (lowerText(metadata.world_visibility) === 'hidden') return 'hidden';
+  if (top && [metadata.status, metadata.operational_status, metadata.record_status].some((value) => ARCHIVED_STATUS.has(lowerText(value) ?? ''))) return 'archived';
+  const names = [text(metadata.code), text(entity.name)].filter((value): value is string => value !== null);
+  if (names.some((value) => WORLD_TEST_PROJECT_PATTERNS.some((pattern) => pattern.test(value)))) return 'test_name';
+  return null;
 }
 
 export type WorldSource =
@@ -137,6 +188,67 @@ export type WorldSource =
 export type WorldBusinessesResponse =
   | ({ readonly status: 'ok'; readonly version: typeof WORLD_EXTENSION_VERSION; readonly source: WorldSource; readonly as_of: string; readonly vocabulary: WorldVocabulary } & WorldBusinessProjection)
   | { readonly status: 'not_initialized' | 'migration_required' | 'unavailable'; readonly version: typeof WORLD_EXTENSION_VERSION; readonly reason: string };
+
+/**
+ * The AI agents a host projects onto the world (story-world-agents-step1-v1, design item #707 §1.3).
+ * It is an execution-state projection (for example Orca run receipts), never Brainbase's judgment record:
+ * the plaza (判断) is not touched by it, and the world says where it came from.  This package only draws
+ * it; the host computes the states on its server, with its own organization and member boundaries.
+ */
+export const WORLD_AGENTS_CONTRACT_VERSION = 'world-agents.v1' as const;
+
+/** Where an agent stands: the common headquarters (cross-business work) or a business it serves. */
+export type WorldAgentZone = 'hq' | 'business';
+/** What the agent is doing, decided by the host; `unconfirmed` when it could not be confirmed (never idle). */
+export type WorldAgentState = 'idle' | 'working' | 'needs_you' | 'blocked' | 'unconfirmed';
+/** How recent the observation is, against the host's `stale_threshold_sec`. */
+export type WorldAgentFreshness = 'fresh' | 'stale' | 'unconfirmed';
+
+export interface WorldAgent {
+  readonly agent_id: string;
+  readonly slug: string;
+  readonly display_name: string;
+  /** One line on what the agent is for. */
+  readonly role_summary: string | null;
+  readonly zone: WorldAgentZone;
+  /** The business code the agent belongs to (its city), or the organization's own code for `hq`. */
+  readonly home_project_code: string | null;
+  /** Where the agent works now (Step 2); null while only the home is known. */
+  readonly current_project_code: string | null;
+  readonly state: WorldAgentState;
+  readonly freshness: WorldAgentFreshness;
+  /** When the state was observed (ISO 8601), or null when never observed. */
+  readonly observed_at: string | null;
+  readonly age_sec: number | null;
+  /** A non-confidential line the host composes from fixed phrases (no item titles, no chat text). */
+  readonly summary_line: string | null;
+  readonly blocker_code: string | null;
+  readonly metrics: {
+    readonly active_workers: number | null;
+    readonly needs_you_count: number | null;
+    readonly open_items_count: number | null;
+  };
+  /** The one way down; `href` only when `available`, else why there is none (story-world-clickable-honesty-v1 AC-03). */
+  readonly drilldown: {
+    readonly available: boolean;
+    readonly href: string | null;
+    readonly unavailable_reason: string | null;
+  };
+}
+
+export interface WorldAgentsResponse {
+  readonly contract_version: typeof WORLD_AGENTS_CONTRACT_VERSION;
+  readonly organization_id: string;
+  readonly viewer_scope: 'owner' | 'member';
+  readonly source: string;
+  /** Always false: the projection is not Brainbase's judgment record. */
+  readonly is_canonical_judgment: false;
+  readonly snapshot_interval_sec: number;
+  readonly stale_threshold_sec: number;
+  readonly read_state: 'confirmed' | 'partial' | 'unavailable';
+  readonly checked_at: string;
+  readonly agents: readonly WorldAgent[];
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -164,9 +276,37 @@ function engagementOf(entity: CanonicalEntity): WorldEngagement {
  * Nothing here knows any organization's words: kinds and statuses are the
  * Graph's own values.
  */
-export function projectWorldFromGraph(graph: Pick<GraphFileV2, 'entities'> & { readonly edges?: GraphFileV2['edges'] }, now: Date = new Date()): WorldBusinessProjection {
+export function projectWorldFromGraph(
+  graph: Pick<GraphFileV2, 'entities'> & { readonly edges?: GraphFileV2['edges'] },
+  now: Date = new Date(),
+  options: WorldProjectionOptions = {}
+): WorldBusinessProjectionResult {
   const projects = graph.entities.filter((entity) => entity.type === 'project');
-  const active = projects.filter((entity) => !entity.validTo || Date.parse(entity.validTo) > now.getTime());
+  const current = projects.filter((entity) => !entity.validTo || Date.parse(entity.validTo) > now.getTime());
+  // The display filter (two layers: the record's own flags, then test-like names).  A project under a
+  // filtered one goes with it, so it is not miscounted as an engagement whose business is missing.
+  const filtered = new Set<string>();
+  if (!options.includeTest) {
+    const currentById = new Map(current.map((entity) => [entity.id, entity]));
+    const isTop = (entity: CanonicalEntity) => {
+      const parentId = text(entity.metadata?.parent_project_id);
+      return !parentId || parentId === entity.id || !currentById.has(parentId);
+    };
+    for (const entity of current) {
+      if (worldProjectFilterReason(entity, { top: isTop(entity) })) filtered.add(entity.id);
+    }
+    for (let grew = filtered.size > 0; grew;) {
+      grew = false;
+      for (const entity of current) {
+        const parentId = text(entity.metadata?.parent_project_id);
+        if (!filtered.has(entity.id) && parentId && filtered.has(parentId)) {
+          filtered.add(entity.id);
+          grew = true;
+        }
+      }
+    }
+  }
+  const active = current.filter((entity) => !filtered.has(entity.id));
   const byId = new Map(active.map((entity) => [entity.id, entity]));
   // A district hangs on its top-level ancestor, so nested projects stay in one city.
   const topOf = (entity: CanonicalEntity): CanonicalEntity | null => {
@@ -249,7 +389,8 @@ export function projectWorldFromGraph(graph: Pick<GraphFileV2, 'entities'> & { r
   return {
     businesses: businesses.sort((a, b) => a.name.localeCompare(b.name, 'ja')),
     unplaced,
-    excluded: { inactive: projects.length - active.length },
+    excluded: { inactive: projects.length - current.length },
+    filtered_out_count: filtered.size,
   };
 }
 
@@ -333,7 +474,7 @@ export async function readWorldVocabulary(path: string): Promise<WorldVocabulary
  */
 export async function readWorldBusinesses(
   context: Pick<LocalWebModuleContext, 'dataDir'>,
-  options: { readonly vocabulary?: WorldVocabularyConfig; readonly now?: () => Date } = {}
+  options: { readonly vocabulary?: WorldVocabularyConfig; readonly now?: () => Date } & WorldProjectionOptions = {}
 ): Promise<WorldBusinessesResponse> {
   const now = (options.now ?? (() => new Date()))();
   let graph: Pick<GraphFileV2, 'entities'>;
@@ -351,7 +492,7 @@ export async function readWorldBusinesses(
   } catch (error) {
     return { status: 'unavailable', version: WORLD_EXTENSION_VERSION, reason: error instanceof Error ? error.message : 'graph_unreadable' };
   }
-  const projection = projectWorldFromGraph(graph, now);
+  const projection = projectWorldFromGraph(graph, now, { includeTest: options.includeTest === true });
   return {
     status: 'ok',
     version: WORLD_EXTENSION_VERSION,
@@ -369,7 +510,7 @@ export async function readWorldBusinesses(
  */
 export function projectOrganizationWorld(
   records: { readonly projects: readonly unknown[]; readonly decisions?: readonly unknown[]; readonly glossaryTerms?: readonly unknown[] },
-  options: { readonly server: string; readonly vocabulary?: WorldVocabularyConfig; readonly now?: Date }
+  options: { readonly server: string; readonly vocabulary?: WorldVocabularyConfig; readonly now?: Date } & WorldProjectionOptions
 ): WorldBusinessesResponse {
   const now = options.now ?? new Date();
   const { graph } = projectOrganizationGraph({
@@ -377,7 +518,7 @@ export function projectOrganizationWorld(
     memberOf: [],
     assignedTo: [],
   });
-  const projection = projectWorldFromGraph(graph, now);
+  const projection = projectWorldFromGraph(graph, now, { includeTest: options.includeTest === true });
   return {
     status: 'ok',
     version: WORLD_EXTENSION_VERSION,
@@ -430,17 +571,19 @@ async function readJsonFile(path: string): Promise<unknown> {
   }
 }
 
-function createWorldModule(context: LocalWebModuleContext, read: () => Promise<WorldBusinessesResponse>): LocalWebModule {
+function createWorldModule(context: LocalWebModuleContext, read: (options: WorldProjectionOptions) => Promise<WorldBusinessesResponse>): LocalWebModule {
   const workspaces = new Map<string, string | null>();
   return {
     id: WORLD_EXTENSION_ID,
     uiFiles: [],
     async handle(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
       if (request.method !== 'GET') return false;
-      const path = requestUrl(request).pathname;
+      const url = requestUrl(request);
+      const path = url.pathname;
       if (path === `/api/extensions/${WORLD_EXTENSION_ID}/businesses`) {
         response.setHeader('Cache-Control', 'no-store');
-        writeJson(response, 200, await read());
+        // The single owner may look at what the display filter keeps off the map (for checking only).
+        writeJson(response, 200, await read({ includeTest: url.searchParams.get('include_test') === '1' }));
         return true;
       }
       // This Mac keeps no Canonical Task store, so the work inside a city is not connected here
@@ -468,6 +611,6 @@ export function createWorldExtension(options: { readonly vocabulary?: WorldVocab
     screenEntry: 'world-view.js',
     // P17: the world sits above the home and opens first.
     navPosition: 'first',
-    createModule: (context) => createWorldModule(context, () => readWorldBusinesses(context, { vocabulary: options.vocabulary, now: context.now })),
+    createModule: (context) => createWorldModule(context, (read) => readWorldBusinesses(context, { vocabulary: options.vocabulary, now: context.now, ...read })),
   };
 }

@@ -1,4 +1,5 @@
 import { execFile as execFileCallback } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { CanonicalTaskPgClient, CanonicalTaskPgPool } from './canonical-task-postgres.js';
 
@@ -45,6 +46,10 @@ export interface CanonicalTaskOperationRepositoryOptions {
   writerEnabled?: boolean;
   operationWaitTimeoutMs?: number;
   operationPollIntervalMs?: number;
+  /** Shared mode uses per-operation leases and store-wide readiness. */
+  writerMode?: 'exclusive' | 'shared';
+  operationReclaimAfterMs?: number;
+  operationHeartbeatMs?: number;
 }
 
 export interface CanonicalTaskReadinessRow {
@@ -63,9 +68,9 @@ const READINESS_COLUMNS = `ready, writer_token, manifest_hash, schema_version, s
                     evidence_hash, evidence_path, reason, updated_at`;
 
 /**
- * Single-writer coordination for Canonical Task mutations
- * (`contracts/canonical-task/operation-schema.sql`). One process owns the
- * writer token; every mutation is recorded by scope and operation key so a
+ * PostgreSQL coordination for Canonical Task mutations
+ * (`contracts/canonical-task/operation-schema.sql`). The default mode binds the store to one writer.
+ * Every mutation is recorded by scope and operation key so a
  * retry with the same input replays and a different input conflicts.
  */
 export class CanonicalTaskOperationRepository {
@@ -80,6 +85,9 @@ export class CanonicalTaskOperationRepository {
   readonly writerEnabled: boolean;
   readonly operationWaitTimeoutMs: number;
   readonly operationPollIntervalMs: number;
+  readonly writerMode: 'exclusive' | 'shared';
+  private readonly operationReclaimAfterMs: number;
+  private readonly operationHeartbeatMs: number;
   writerClaimed = false;
   activeOperations = 0;
 
@@ -90,9 +98,21 @@ export class CanonicalTaskOperationRepository {
     writerEnabled = false,
     operationWaitTimeoutMs = 5000,
     operationPollIntervalMs = 10,
+    writerMode = 'exclusive',
+    operationReclaimAfterMs = 60_000,
+    operationHeartbeatMs = Math.max(1, Math.floor(operationReclaimAfterMs / 3)),
   }: CanonicalTaskOperationRepositoryOptions = {}) {
     this.pool = pool;
-    this.writerToken = writerToken;
+    if (writerMode !== 'exclusive' && writerMode !== 'shared') throw new TypeError('Invalid Canonical Task writer mode');
+    if (writerMode === 'shared' && (!Number.isSafeInteger(operationHeartbeatMs)
+      || !Number.isSafeInteger(operationReclaimAfterMs) || operationHeartbeatMs < 1
+      || operationHeartbeatMs >= operationReclaimAfterMs || operationHeartbeatMs > 2_147_483_647)) {
+      throw new RangeError('Canonical Task heartbeat must be shorter than the operation lease');
+    }
+    this.writerMode = writerMode;
+    this.operationReclaimAfterMs = operationReclaimAfterMs;
+    this.operationHeartbeatMs = operationHeartbeatMs;
+    this.writerToken = writerToken ?? (writerMode === 'shared' ? `process:${randomUUID()}` : null);
     this.processIdentity = processIdentity;
     this.writerEnabled = writerEnabled === true;
     this.operationWaitTimeoutMs = operationWaitTimeoutMs;
@@ -148,6 +168,10 @@ export class CanonicalTaskOperationRepository {
   async claimWriter({ sourceHead }: { sourceHead?: string | null } = {}): Promise<JsonRecord> {
     this.assertWriterEnabled();
     this.assertConfigured();
+    if (this.writerMode === 'shared') {
+      this.writerClaimed = true;
+      return { writer_token: this.writerToken, process_identity: this.processIdentity };
+    }
     const client = await this.connect();
     try {
       await client.query('BEGIN');
@@ -199,6 +223,7 @@ export class CanonicalTaskOperationRepository {
   async assertWriter(client: CanonicalTaskPgClient | null = this.pool): Promise<void> {
     this.assertWriterEnabled();
     this.assertConfigured();
+    if (this.writerMode === 'shared') return;
     const result = await client!.query(
       `SELECT 1 FROM canonical_task_writer
        WHERE singleton_id = TRUE AND writer_token = $1
@@ -226,6 +251,7 @@ export class CanonicalTaskOperationRepository {
   } = {}): Promise<CanonicalTaskReadinessRow | null> {
     this.assertWriterEnabled();
     this.assertConfigured();
+    if (this.writerMode === 'shared') return this.readReadiness();
     const client = await this.connect();
     try {
       await client.query('BEGIN');
@@ -308,6 +334,10 @@ export class CanonicalTaskOperationRepository {
 
   async releaseWriter(): Promise<boolean> {
     if (!this.pool || !this.writerToken || !this.writerClaimed || this.activeOperations > 0) return false;
+    if (this.writerMode === 'shared') {
+      this.writerClaimed = false;
+      return false;
+    }
     const result = await this.pool.query(
       `DELETE FROM canonical_task_writer
        WHERE singleton_id = TRUE AND writer_token = $1
@@ -376,13 +406,16 @@ export class CanonicalTaskOperationRepository {
             `UPDATE canonical_task_operations
              SET writer_token = $3, updated_at = NOW()
              WHERE scope = $1 AND operation_key = $2
-               AND state = 'running' AND writer_token = $4`,
-            [scope, operationKey, this.writerToken, row.writer_token],
+               AND state = 'running' AND writer_token = $4${this.writerMode === 'shared'
+                 ? " AND updated_at <= NOW() - ($5::bigint * interval '1 millisecond')" : ''}`,
+            [scope, operationKey, this.writerToken, row.writer_token,
+              ...(this.writerMode === 'shared' ? [this.operationReclaimAfterMs] : [])],
           );
-          if (reclaimed.rowCount !== 1) {
+          if (reclaimed.rowCount !== 1 && this.writerMode === 'exclusive') {
             throw canonicalTaskOperationError('canonical_task_operation_in_progress', 'Canonical Task operation is already in progress', 409);
           }
-          shouldRecover = true;
+          waitForExisting = reclaimed.rowCount !== 1;
+          shouldRecover = !waitForExisting;
           await client.query('COMMIT');
         } else {
           waitForExisting = true;
@@ -414,16 +447,27 @@ export class CanonicalTaskOperationRepository {
       return persistedResult as T;
     }
 
+    const heartbeat = this.writerMode === 'shared' ? setInterval(() => {
+      void this.pool!.query(
+        `UPDATE canonical_task_operations SET updated_at = NOW()
+         WHERE scope = $1 AND operation_key = $2 AND writer_token = $3 AND state = 'running'`,
+        [scope, operationKey, this.writerToken],
+      ).catch(() => {});
+    }, this.operationHeartbeatMs) : null;
+    heartbeat?.unref();
     try {
       const recovery = shouldRecover ? await recover!() : null;
       const result = recovery?.recovered ? recovery.result as T : await run();
       await this.assertWriter();
-      await this.pool!.query(
+      const completed = await this.pool!.query(
         `UPDATE canonical_task_operations
          SET state = 'completed', result_json = $3::jsonb, updated_at = NOW()
          WHERE scope = $1 AND operation_key = $2 AND writer_token = $4`,
         [scope, operationKey, JSON.stringify(projectResult(result)), this.writerToken],
       );
+      if (this.writerMode === 'shared' && completed.rowCount !== 1) {
+        throw canonicalTaskOperationError('canonical_task_operation_in_progress', 'Canonical Task operation lease was lost', 409);
+      }
       return result;
     } catch (error: any) {
       await this.pool!.query(
@@ -433,6 +477,8 @@ export class CanonicalTaskOperationRepository {
         [scope, operationKey, JSON.stringify({ code: error?.code || null, message: error?.message || String(error) }), this.writerToken],
       ).catch(() => {});
       throw error;
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
     }
   }
 
@@ -706,12 +752,25 @@ interface CanonicalTaskReadinessLogger {
   warn?(message: string): void;
 }
 
+export type CanonicalTaskReadinessPort = Pick<CanonicalTaskOperationRepository,
+  'writerToken' | 'claimWriter' | 'reconcileReadiness'
+> & Partial<Pick<CanonicalTaskOperationRepository, 'readReadiness' | 'rebindReadinessSourceHead' | 'writerMode'>>;
+
+export interface CanonicalTaskReadinessOptions {
+  operationRepository?: CanonicalTaskReadinessPort | null;
+  manifestHash?: string | null;
+  schemaVersion?: string | null;
+  sourceHead?: string | null;
+  sourceHeadRebindGuard?: CanonicalTaskSourceHeadRebindGuard | null;
+  logger?: CanonicalTaskReadinessLogger | null;
+}
+
 /**
  * Opens Canonical Task mutation only while the persisted readiness row was
  * blessed for this release: the same writer, manifest, schema and source head.
  */
 export class CanonicalTaskReadiness {
-  readonly operationRepository: CanonicalTaskOperationRepository | null;
+  readonly operationRepository: CanonicalTaskReadinessPort | null;
   readonly expected: { manifestHash: string | null; schemaVersion: string | null; sourceHead: string | null };
   readonly sourceHeadRebindGuard: CanonicalTaskSourceHeadRebindGuard | null;
   readonly logger: CanonicalTaskReadinessLogger | null;
@@ -726,14 +785,7 @@ export class CanonicalTaskReadiness {
     sourceHead = null,
     sourceHeadRebindGuard = null,
     logger = console,
-  }: {
-    operationRepository?: CanonicalTaskOperationRepository | null;
-    manifestHash?: string | null;
-    schemaVersion?: string | null;
-    sourceHead?: string | null;
-    sourceHeadRebindGuard?: CanonicalTaskSourceHeadRebindGuard | null;
-    logger?: CanonicalTaskReadinessLogger | null;
-  } = {}) {
+  }: CanonicalTaskReadinessOptions = {}) {
     this.operationRepository = operationRepository;
     this.expected = { manifestHash, schemaVersion, sourceHead };
     this.sourceHeadRebindGuard = sourceHeadRebindGuard;
@@ -755,11 +807,13 @@ export class CanonicalTaskReadiness {
   matches(row: CanonicalTaskReadinessRow | null): boolean {
     return Boolean(
       row?.ready
-      && row.writer_token === this.operationRepository?.writerToken
       && row.manifest_hash === this.expected.manifestHash
       && row.schema_version === this.expected.schemaVersion
-      && row.source_head === this.expected.sourceHead
-      && row.evidence_hash,
+      && (this.operationRepository?.writerMode === 'shared'
+        ? this.expected.manifestHash && this.expected.schemaVersion
+        : row.writer_token === this.operationRepository?.writerToken
+          && row.source_head === this.expected.sourceHead
+          && row.evidence_hash),
     );
   }
 
@@ -782,7 +836,8 @@ export class CanonicalTaskReadiness {
   // process on a newer HEAD, mutation stays fail-closed unless the guard proves
   // that nothing Canonical-Task-relevant changed between the two heads.
   async attemptSourceHeadRebind(): Promise<boolean> {
-    if (!this.sourceHeadRebindGuard || typeof this.operationRepository?.rebindReadinessSourceHead !== 'function') return false;
+    if (!this.sourceHeadRebindGuard || this.operationRepository?.writerMode === 'shared'
+      || !this.operationRepository?.readReadiness || !this.operationRepository.rebindReadinessSourceHead) return false;
     const row = await this.operationRepository.readReadiness();
     const rebindCandidate = Boolean(
       row?.ready
@@ -883,7 +938,7 @@ export function createCanonicalTaskSourceHeadGuard({
   }
   const lockedEntry = async (head: string, name: string) => {
     try {
-      const text = String((await execFile('git', ['-C', repoDir!, 'show', `${head}:${lockfilePath}`])).stdout);
+      const text = String((await execFile('git', ['-C', repoDir!, 'show', '--end-of-options', `${head}:${lockfilePath}`])).stdout);
       const lock = JSON.parse(text);
       const entry = lock?.packages?.[`node_modules/${name}`] ?? lock?.dependencies?.[name] ?? null;
       return entry ? { version: entry.version ?? null, resolved: entry.resolved ?? null, integrity: entry.integrity ?? null } : null;
@@ -896,7 +951,7 @@ export function createCanonicalTaskSourceHeadGuard({
     if (!fromHead || !toHead) return { allowed: false, reason: 'source_head_guard_head_missing' };
     if (fromHead === toHead) return { allowed: true, changedPaths: [] };
     try {
-      const { stdout } = await execFile('git', ['-C', repoDir, 'diff', '--name-only', `${fromHead}..${toHead}`, '--', ...guardedPaths]);
+      const { stdout } = await execFile('git', ['-C', repoDir, 'diff', '--name-only', '--end-of-options', `${fromHead}..${toHead}`, '--', ...guardedPaths]);
       const changedPaths = String(stdout).split('\n').map((line) => line.trim()).filter(Boolean);
       if (changedPaths.length > 0) return { allowed: false, reason: 'canonical_task_paths_changed', changedPaths };
       const changedPackages: string[] = [];

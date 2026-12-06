@@ -2,6 +2,54 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.52.1 candidate — npm公開前
+
+Canonical Task をホストに組み込むための公開サブパスと SQL スキーマを追加します。詳細は `docs/releases/0.52.1.md` を参照してください。
+
+## 0.52.0 — npm公開済み
+
+判断フレームに公開用の要約と理由を必須とし、組織の判断履歴を読むホスト向け MCP ツールと、ターン解決の読み取りドメインを追加しました。詳細は `docs/releases/0.52.0.md` を参照してください。
+
+## 0.51.16 — npm公開済み
+
+- RFC-004 の #1138・#1139・#1159・#1160 を取り込みます。判断ゲート v3.2、判断ノードの根拠評価モード、リモート HTTP フックのテレメトリーを追加します。詳細は `docs/releases/0.51.16.md` を参照してください。
+
+## 0.51.15 — npm公開済み
+
+- `0.51.14`（`main` / `d545e9ce1`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）と、`develop` `b57ef77eb` までの ADR-003 OSS 部品11件（#1147・#1152・#1142・#1143・#1144・#1151・#1141・#1148・#1149・#1157・#1145）を順に cherry-pick したパッチ候補。RFC-004 の #1138・#1139 は含みません。
+- 議事録 context の受領・MCP 部品、Honcho client、Canonical Task、MCP ツール、判断 MCP 契約、会議自動化、Graph MCP、知識イベントと学習の追加 subpath を公開します。議事録の outbox は、中断した処理を再開でき、実行済みか分からない処理は二度実行しません。詳細は `docs/releases/0.51.15.md` を参照してください。
+
+## 0.51.14 candidate — npm公開前
+
+- `0.51.13` の `main`（`74ec96254`）に #1150（`5e3a4b652`）の実行レシート送達スケジューラを移植しました。
+- 公開サブパス `run-receipt-scheduler` を追加します。送達する件数と時間の上限、再試行の待機を利用側から設定できます。詳しくは `docs/releases/0.51.14.md` を参照してください。
+
+## 0.51.13 candidate — npm公開前
+
+- `0.51.12`（`main` / `6e99b4eac`）に #1154（`cab43c808`）を取り込んだパッチ候補。
+- 対応する manifest で、過去の判断と本人の知識を参照する分類を選べます。公開型 `JudgmentRuntimeDomain` は従来の6分類を保ちます。詳細は `docs/releases/0.51.13.md` を参照してください。
+
+## 0.51.12 candidate — npm公開前
+
+- `0.51.11`（`main` / `560d58fe2`）に #1133（`883312017`、Item #933）を単独で cherry-pick したパッチ候補。
+- Slack、Google、Plaud、Tactiq の状態付き Digital Twin をテスト用に追加します。詳細は `docs/releases/0.51.12.md` を参照してください。
+
+## 0.51.11 candidate — npm公開前
+
+- `0.51.10`（`main` / `4f0cd113a`）に、`cross-spawn` のロック更新 #1129 と World View Step 1 #1128 を順に cherry-pick したパッチ候補。
+- `world-agents.v1` の AI 投影、テスト用 PJ の表示フィルタ、計器の制約チップを追加します。詳細は `docs/releases/0.51.11.md` を参照してください。
+
+## 0.51.10 candidate — npm公開前
+
+- `0.51.9`（`main` / `d86936d50`）に、Canonical Task のコメント一覧 #1117、コメント追加 #1118、アーカイブ指定付きタスク一覧 #1120 を順に cherry-pick したパッチ候補。
+- `canonical-task-comment-tools` と `canonical-task-list-tools` の JS・型定義を公開します。詳細は `docs/releases/0.51.10.md` を参照してください。
+
+## 0.51.9 candidate — npm公開前
+
+- `0.51.8`（`main` / `db93501fc`）に #1123（`821df897ced4`、Item #561 / #172）を単独で cherry-pick したパッチ候補。
+- Antigravity CLI 判断フックが転送開始の失敗を分類し、`last_start_error` にコードを保存する。後続ターンの開始が成功するとコードを消去する。
+- 詳細は `docs/releases/0.51.9.md` を参照。npm 公開と利用ホストへの配備は別途確認する。
+
 ## 0.51.8 candidate — npm公開前
 
 - `0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補。
