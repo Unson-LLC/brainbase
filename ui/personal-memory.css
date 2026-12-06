@@ -18,16 +18,6 @@
   font-size: 13px;
 }
 
-.bb-pm-loading {
-  height: 2px;
-  margin: 0 0 10px;
-  overflow: hidden;
-  background: var(--bb-color-accent-soft);
-  --bb-color-muted: var(--bb-color-muted-on-surface);
-  color: transparent;
-  font-size: 0;
-}
-
 .bb-pm-filter-bar {
   margin: 0 0 14px;
 }

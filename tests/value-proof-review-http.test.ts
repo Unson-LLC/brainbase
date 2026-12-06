@@ -113,7 +113,7 @@ describe('value proof review host', () => {
     expect((await fetch(`${base}/ui/value-proof-review.css`)).status).toBe(200);
     // Every module the part imports must be served, or the page cannot start.
     const imports = [...(await part.text()).matchAll(/from '\.\/([^']+)'/gu)].map((match) => match[1]);
-    expect(imports).toContain('workspace-kit.js');
+    expect(imports).toContain('workspace-kit.js?capability=workspace-skeleton-v1');
     for (const file of imports) expect((await fetch(`${base}/ui/${file}`)).status, file).toBe(200);
     expect((await fetch(`${base}/ui/workspace-kit.css`)).status).toBe(200);
     expect((await fetch(`${base}/ui/judgment-view.js`)).status).toBe(404);
