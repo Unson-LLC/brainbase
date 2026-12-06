@@ -1,6 +1,7 @@
-import { getStorageType } from '../entity-indexer.js';
+import { getStorageType, isActiveLifecycle } from '../entity-indexer.js';
 import { authenticateProject, toolError, type AuthenticatedApiDependencies, type AuthenticatedProjectContext, type ToolResult } from '../host-tools/authenticated-api-tool.js';
 import { retrieveGraph, type Embedder, type GraphNode, type GraphEdge, type RetrievalPlan } from '../retrieval/engine.js';
+import { applyPersonMembership, GraphAPISource, GraphSourceUnavailableError } from '../sources/graphapi-source.js';
 
 export const DEFAULT_GRAPH_RETRIEVAL_TYPES = ['decision', 'project', 'org', 'app', 'philosophy', 'glossary_term', 'document', 'person', 'brand'];
 export type GraphRetrievalDependencies = AuthenticatedApiDependencies & { embed?: Embedder };
@@ -44,14 +45,17 @@ function edge(row: unknown): GraphEdge {
   if (!isRecord(row) || !text(row.from_id) || !text(row.to_id) || !text(row.rel_type)) throw new RetrievalError('graph_retrieval_response_invalid', 'Malformed Graph edge');
   return row as unknown as GraphEdge;
 }
-async function rows(deps: GraphRetrievalDependencies, ctx: AuthenticatedProjectContext, kind: string, params: Record<string, string>): Promise<unknown[]> {
-  let response: Response;
+async function requestGraphRows(deps: GraphRetrievalDependencies, ctx: AuthenticatedProjectContext, kind: string, params: URLSearchParams, deadline?: AbortSignal): Promise<Response> {
+  const requestTimeout = AbortSignal.timeout(20000);
   try {
-    response = await (deps.fetch ?? fetch)(`${deps.apiUrl.replace(/\/+$/, '')}/api/info/graph/${kind}?${new URLSearchParams(params)}`, {
+    return await (deps.fetch ?? fetch)(`${deps.apiUrl.replace(/\/+$/, '')}/api/info/graph/${kind}?${params}`, {
       headers: { Authorization: `Bearer ${ctx.token}`, 'x-brainbase-projects': ctx.scope.join(','), accept: 'application/json' },
-      signal: AbortSignal.timeout(20000),
+      signal: deadline ? AbortSignal.any([requestTimeout, deadline]) : requestTimeout,
     });
   } catch { throw new RetrievalError('brainbase_api_unavailable', 'Graph request failed or timed out'); }
+}
+async function rows(deps: GraphRetrievalDependencies, ctx: AuthenticatedProjectContext, kind: string, params: Record<string, string>, deadline?: AbortSignal): Promise<unknown[]> {
+  const response = await requestGraphRows(deps, ctx, kind, new URLSearchParams(params), deadline);
   if (!response.ok) throw new RetrievalError('graph_retrieval_api_error', `Graph ${kind} returned HTTP ${response.status}`, response.status);
   let data: unknown;
   try { data = await response.json(); } catch { throw new RetrievalError('graph_retrieval_response_invalid', 'Graph returned invalid JSON'); }
@@ -263,6 +267,24 @@ export async function handleGraphRetrievalToolCall(name: string, args: Record<st
 
 /** Read a known identity without depending on the lazily populated entity index. */
 export async function retrieveGraphEntity(args: Record<string, unknown>, deps: GraphRetrievalDependencies): Promise<ToolResult> {
+  return retrieveExactGraphEntity(args, deps, false);
+}
+
+/** Read a known identity and resolve a person's affiliation within the exact read's scope. */
+export async function retrieveGraphEntityWithMembership(args: Record<string, unknown>, deps: GraphRetrievalDependencies): Promise<ToolResult> {
+  return retrieveExactGraphEntity(args, deps, true);
+}
+
+/** Format the fields shared by Graph MCP profile formatters. */
+export function formatGraphProfileLines(entity: Record<string, unknown>): string[] {
+  const lines: string[] = [];
+  if (entity.role) lines.push(`- **Role**: ${entity.role}`);
+  if (entity.org) lines.push(`- **Organization**: ${entity.org}`);
+  if (entity.type === 'person' && text(entity.title)) lines.push(`- **Title**: ${entity.title.trim()}`);
+  return lines;
+}
+
+async function retrieveExactGraphEntity(args: Record<string, unknown>, deps: GraphRetrievalDependencies, includeMembership: boolean): Promise<ToolResult> {
   let scope: string[] = [];
   try {
     if (!text(args.id) || args.id.includes(',') || !text(args.type) || args.type.includes(',')
@@ -286,9 +308,40 @@ export async function retrieveGraphEntity(args: Record<string, unknown>, deps: G
       || (args.project && entity.project_code !== args.project)))) {
       throw new RetrievalError('brainbase_project_not_accessible', 'Graph entity is outside the authorized project scope');
     }
-    return { status: 'ok', scope: { project_codes: scope }, data: { entity: entities[0] ?? null, absence_confirmed: false } };
+    const entity = entities[0];
+    if (includeMembership && entity?.entity_type === 'person') {
+      const person = { ...entity, entity_id: entity.id };
+      const project: Record<string, string> = typeof args.project === 'string' ? { project: args.project } : {};
+      const deadline = AbortSignal.timeout(45000);
+      const orgs = isActiveLifecycle(person)
+        ? (await rows(deps, auth, 'entities', { ...project, type: 'org', limit: '500' }, deadline)).map(node)
+        : [];
+      if (orgs.length >= 500) {
+        throw new RetrievalError('graph_retrieval_response_incomplete', 'Graph org list reached the 500-row limit', 503);
+      }
+      const visibleOrgs = orgs.filter(org => org.entity_type === 'org' && isActiveLifecycle(org)
+        && (!org.project_code || scope.includes(org.project_code))
+        && (!args.project || org.project_code === args.project))
+        .map(org => ({ ...org, entity_id: org.id }));
+      const edges = visibleOrgs.length === 0 ? [] : await GraphAPISource.fetchMembershipEdges(
+        [person.entity_id],
+        visibleOrgs.map(org => org.entity_id),
+        params => {
+          if (project.project) params.set('project', project.project);
+          return requestGraphRows(deps, auth, 'edges', params, deadline);
+        },
+      );
+      const [projected] = applyPersonMembership([person, ...visibleOrgs], edges);
+      return { status: 'ok', scope: { project_codes: scope }, data: {
+        entity: { ...entity, membership: projected.membership }, absence_confirmed: false,
+      } };
+    }
+    return { status: 'ok', scope: { project_codes: scope }, data: { entity: entity ?? null, absence_confirmed: false } };
   } catch (error) {
     if (error instanceof RetrievalError) return toolError(error.httpStatus && error.httpStatus >= 500 || error.code === 'brainbase_api_unavailable' ? 'unavailable' : 'error', error.code, error.message, scope, error.httpStatus);
+    if (error instanceof GraphSourceUnavailableError) {
+      return toolError(error.status && error.status < 500 ? 'error' : 'unavailable', error.code, error.message, scope, error.status);
+    }
     return toolError('unavailable', 'graph_retrieval_engine_unavailable', error instanceof Error ? error.message : 'Graph entity retrieval failed', scope);
   }
 }
