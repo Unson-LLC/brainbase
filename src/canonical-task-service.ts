@@ -202,6 +202,7 @@ export interface CanonicalTaskTransactionClient {
 export interface CanonicalTaskRepository {
   /** Durable PostgreSQL repositories require a release readiness binding. */
   requiresReadiness?: boolean;
+  assertAvailable?(): Promise<void>;
   list(filters: CanonicalTaskListFilters, storageScope?: string): Promise<CanonicalTaskPage>;
   search(filters: CanonicalTaskSearchFilters, storageScope?: string): Promise<CanonicalTaskPage>;
   get(taskId: string, storageScope?: string): Promise<CanonicalTaskRecord | null>;
@@ -775,6 +776,12 @@ export class CanonicalTaskService {
     this.baseUrl = options.baseUrl;
     if (typeof options.baseUrl === 'string' && options.baseUrl && !validHttpUrl(options.baseUrl)) {
       throw new Error('Canonical Task baseUrl must be an HTTP(S) URL');
+    }
+  }
+
+  async assertAvailable(): Promise<void> {
+    if (this.repository.assertAvailable) {
+      await this.read(() => this.repository.assertAvailable!());
     }
   }
 
@@ -1656,3 +1663,5 @@ export class CanonicalTaskService {
     return response;
   }
 }
+
+export { canonicalTaskIsVisible, type CanonicalTaskVisibilityScope } from './canonical-task-visibility.js';
