@@ -642,7 +642,7 @@ export class GraphAPISource implements EntitySource {
       .map(entity => entity.entity_id);
     const edges = orgIds.length === 0
       ? []
-      : await this.fetchMembershipEdges(personIds, orgIds, token, signal);
+      : await this.fetchMembershipEdges(personIds, orgIds, headers, signal);
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
@@ -661,7 +661,7 @@ export class GraphAPISource implements EntitySource {
   private async fetchMembershipEdges(
     personIds: string[],
     orgIds: string[],
-    token: string,
+    headers: Record<string, string>,
     signal: AbortSignal,
   ): Promise<GraphEdgeRecord[] | null> {
     const edges: GraphEdgeRecord[] = [];
@@ -685,9 +685,8 @@ export class GraphAPISource implements EntitySource {
       });
       const response = await this.fetchWithRetry(
         `${this.apiUrl}/api/info/graph/edges?${params.toString()}`,
-        token,
+        headers,
         signal,
-        false,
       );
       if (response.status === 403 || response.status === 404) {
         console.error(`[GraphAPISource] member_of edges unavailable (${response.status}); keeping person.org as recorded text`);
