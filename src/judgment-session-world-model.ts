@@ -1330,14 +1330,18 @@ interface ScannedSentence {
 
 /**
  * Lexical scan for P3 context. Quote depth is tracked per code unit; terminators inside a quote do
- * not end the outer sentence. Returns null when the quotes are not balanced (a closer without its
- * opener, or an opener left open), because the quoted range cannot be identified safely.
+ * not end the outer sentence. A run of consecutive terminators outside quotes (`！？`, `?!`, `。？`)
+ * is one terminator, and the sentence it ends is a question when any mark in the run is a question
+ * mark. Returns null when the quotes are not balanced (a closer without its opener, or an opener
+ * left open), because the quoted range cannot be identified safely.
  */
 function scanCertaintySentences(normalized: string): ScannedSentence[] | null {
   const sentences: ScannedSentence[] = [];
   const stack: string[] = [];
   let text = '';
   let quoted: boolean[] = [];
+  /** Question flag of the terminator run being read, or null when no run is open. */
+  let run: boolean | null = null;
   const close = (question: boolean) => {
     sentences.push({ text, question, quoted });
     text = '';
@@ -1346,6 +1350,14 @@ function scanCertaintySentences(normalized: string): ScannedSentence[] | null {
   for (const ch of normalized) {
     const top = stack[stack.length - 1];
     const isQuoteChar = top === ch || ch in WM_V21_QUOTE_PAIRS || WM_V21_QUOTE_CLOSERS.has(ch);
+    if (stack.length === 0 && !isQuoteChar && WM_V21_SENTENCE_TERMINATOR.test(ch)) {
+      run = (run ?? false) || WM_V21_QUESTION_TERMINATOR.test(ch);
+      continue;
+    }
+    if (run !== null) {
+      close(run);
+      run = null;
+    }
     if (top !== undefined && ch === top) {
       stack.pop();
     } else if (ch in WM_V21_QUOTE_PAIRS) {
@@ -1353,15 +1365,11 @@ function scanCertaintySentences(normalized: string): ScannedSentence[] | null {
     } else if (WM_V21_QUOTE_CLOSERS.has(ch)) {
       return null;
     }
-    if (stack.length === 0 && !isQuoteChar && WM_V21_SENTENCE_TERMINATOR.test(ch)) {
-      close(WM_V21_QUESTION_TERMINATOR.test(ch));
-      continue;
-    }
     for (let unit = 0; unit < ch.length; unit += 1) quoted.push(stack.length > 0 || isQuoteChar);
     text += ch;
   }
   if (stack.length > 0) return null;
-  close(false);
+  close(run ?? false);
   return sentences;
 }
 
