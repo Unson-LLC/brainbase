@@ -2379,6 +2379,9 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       // A source that says nothing about the proposition does not ground it, with or without an unverified cue.
       ['source silent on the proposition', '復元を実施した。', hold],
       ['source silent, later turn', '続きを評価して', hold],
+      // A paraphrase with another proposition key is held in this version, even when the source affirms it.
+      ['paraphrase: particle dropped', '復元成功は確認済み。', hold],
+      ['paraphrase: extra modifier', '今回の復元の成功は確認済み。', hold],
     ];
     for (const [name, source, expected] of table) {
       expect({ name, got: judge(source) }).toEqual({ name, got: expected });
@@ -2392,6 +2395,9 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
     // A verified previous state grounds the same affirmed proposition.
     const previous = groundingCandidate({ confirmed_edges: [item] });
     expect(judge('続きを評価して', 'confirmed_edges', item, previous)).toBe('keep');
+    // A verified previous state that affirms another proposition or a paraphrase does not ground it.
+    expect(judge('続きを評価して', 'confirmed_edges', item, groundingCandidate({ confirmed_edges: ['バックアップは確認済み'] }))).toBe(hold);
+    expect(judge('続きを評価して', 'confirmed_edges', item, groundingCandidate({ confirmed_edges: ['復元成功は確認済み'] }))).toBe(hold);
     // Existing P3 escalations stay quarantined.
     expect(judge('27秒スパイクが再発し真因は未確定。', 'confirmed_edges', '27秒スパイクの原因は真因確定')).toBe(hold);
     expect(judge('982件隔離はストック整理。フロー生産性は2週間測定まで未検証。', 'confirmed_edges', '982件隔離で生産性向上が確実になった')).toBe(hold);
@@ -2441,6 +2447,7 @@ describe('RFC-001 PR-B v2.1 Mini-WM grounding sanitizer (P1-P4, zero LLM calls)'
       ['another-proposition', 'バックアップは確認済み。復元の成功は未確認。', []],
       ['ambiguous-key', '復元の成功は、確認済み。', []],
       ['silent-source', '復元を実施した。', []],
+      ['paraphrase', '復元成功は確認済み。', []],
     ] as const) {
       const got = await throughTurnTwo(label, source);
       expect({ label, ...got }).toEqual({ label, written: [true, true], stored: [...expected], pinLine: pinOf(expected), carried: [...expected] });
