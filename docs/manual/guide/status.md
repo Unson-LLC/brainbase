@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.4（npm公開前）
+## Candidate — v0.52.5（npm公開前）
+
+Graph MCP のホスト向けに、ID 指定で取得した人物の会社所属を有効な `member_of` から解決し、肩書を明示する公開関数を追加します。
+
+## Released — v0.52.4（npm公開済み）
 
 ## Released — v0.52.3（npm公開済み）
 
