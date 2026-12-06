@@ -190,7 +190,7 @@ describe('outcome knowledge UI contract', () => {
     const root = new FakeElement('div');
     renderKnowledgeList(root, { state: 'loading', records: null });
     expect(collectText(root)).toContain('知識・判断');
-    expect(findAll(root, 'div').some((node) => node.className.includes('knowledge-skeleton-row'))).toBe(true);
+    expect(findAll(root, 'div').some((node) => node.className.includes('bb-ws-skeleton--rows'))).toBe(true);
 
     renderKnowledgeList(root, { state: 'empty', records: [], absence_confirmed: false });
     expect(collectText(root)).toContain('この条件に一致する知識はありません');
