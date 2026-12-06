@@ -468,6 +468,26 @@ describe('judgment:install --target claude-code', () => {
     expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(await realpath(join(dir, 'real', 'settings.json')));
   });
 
+  // UNS-5603: the JavaScript realpathSync reads `link/..` as text, so this
+  // settings link pointed back at itself and the install never ended.
+  it('installs through a settings link whose target goes through another link and ..', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'real', 'child'), { recursive: true });
+    await mkdir(join(dir, 'profile'));
+    await symlink(join(dir, 'real', 'child'), join(dir, 'profile', 'link'));
+    await symlink('link/../settings.json', join(dir, 'profile', 'settings.json'));
+    await writeFile(join(dir, 'real', 'settings.json'), JSON.stringify({ env: { PROFILE: 'selected' } }));
+    const config = join(dir, 'hook.json');
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', join(dir, 'profile', 'settings.json'), '--config', config,
+    ], capture().io)).toBe(0);
+    const result = JSON.parse(await readFile(join(dir, 'real', 'settings.json'), 'utf8'));
+    expect(result.env).toEqual({ PROFILE: 'selected' });
+    expect(JSON.stringify(result.hooks)).toContain(config);
+    expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(await realpath(join(dir, 'real', 'settings.json')));
+  }, 10_000);
+
   it('stops when a path with .. passes through a directory that does not exist yet', async () => {
     const dir = await tempDir();
     await mkdir(join(dir, 'real', 'child'), { recursive: true });
@@ -503,6 +523,20 @@ describe('judgment:install --target claude-code', () => {
     expect(await runCli(args, capture().io)).toBe(0);
     expect(JSON.parse(await readFile(real, 'utf8')).fixture).toBe('previous');
     await expect(readFile(`${real}.brainbase-install-previous`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  // UNS-5603: on POSIX `\` is part of a name, so a directory `new\..` that does
+  // not exist yet is an ordinary name, not a `..` step.
+  it.skipIf(process.platform === 'win32')('installs under a directory not yet made whose name holds a backslash and .. on POSIX', async () => {
+    const dir = await tempDir();
+    const settings = join(dir, 'new\\..', 'settings.json');
+    const out = capture();
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', settings, '--config', join(dir, 'hook.json'),
+    ], out.io)).toBe(0);
+    expect(out.stderr()).not.toContain('まだ無いディレクトリと ..');
+    expect(JSON.parse(await readFile(settings, 'utf8')).hooks).toBeDefined();
   });
 
   it('stops on a --settings path that ends with a slash', async () => {

@@ -1,4 +1,3 @@
-import { workspaceTabStrip } from './workspace-kit.js';
 /*
  * Shared project knowledge workspace.
  *
@@ -25,7 +24,7 @@ import {
   typeLabel,
   validityText,
 } from './graph-view-shared.js';
-import { workspaceDefinition, workspaceNotice, workspaceCardRow, workspacePills, workspaceDotPill, workspaceSearchControl, workspaceSkeleton } from './workspace-kit.js';
+import { workspaceDefinition, workspaceNotice, workspaceCardRow, workspacePills, workspaceDotPill, workspaceSearchControl, workspaceSkeleton, workspaceTabStrip } from './workspace-kit.js?capability=workspace-skeleton-v1';
 import { normalizeProjectOverview, renderProjectOverview, renderProjectDetailOverview, renderProjectOverviewMaterials } from './project-overview.js';
 
 export const PROJECT_WORKSPACE_CONTRACT_VERSION = 'brainbase.project-workspace.v1';
