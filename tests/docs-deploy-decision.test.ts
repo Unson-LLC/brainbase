@@ -516,6 +516,8 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     commit('docsChange', { 'docs/manual/guide/architecture.md': '# システム構成\n\nC2\n' });
     commit('docsRevert', { 'docs/manual/guide/architecture.md': '# システム構成\n\nA\n' });
     git('checkout', '-q', '--detach', shas.A);
+    commit('versionAndSrc', { 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.7'), 'src/runtime.txt': 'runtime\n' });
+    git('checkout', '-q', '--detach', shas.A);
     commit('side', { 'docs/manual/guide/architecture.md': '# システム構成\n\nside\n' });
     git('checkout', '-q', '--detach', shas.srcAfterA);
     git('merge', '-q', '--no-ff', '-m', 'merge side', shas.side);
@@ -596,6 +598,14 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     const result = newer(shas.A, shas.docsRevert);
     expect(result.status).toBe(3);
     expect(result.stderr).toContain(shas.docsChange);
+  });
+
+  it('reads a later commit with the version fields and src/ the same way as the classify job: a write that stops the older build', () => {
+    const entrance = decide(shas.A, shas.versionAndSrc);
+    expect(entrance.outputs.pages).toBe('write');
+    const later = newer(shas.A, shas.versionAndSrc);
+    expect(later.status).toBe(3);
+    expect(later.stderr).toContain(shas.versionAndSrc);
   });
 
   it('stops when the range from the build cannot be closed on the first-parent history of main', () => {

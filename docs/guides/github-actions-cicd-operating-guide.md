@@ -28,7 +28,7 @@
 
 書き込みは`deploy-pages`ジョブだけが行い、資格情報もこのジョブの書き込みのstepだけが読む。`main`へのpushとdeployを有効にした手動実行は、このジョブで1つの列（`concurrency.queue: max`、`cancel-in-progress: false`）に入り、1つずつ書き込む。バージョン上げだけのpushはこのジョブに入らないので、実行中や待機中の前のrunを取り消さず、押し出しもしない。pull requestとdevelopへのpushは、今までどおり同じrefの古いrunを取り消す。
 
-列は、入った順に進み、pushの順には進まない。そこで書き込む直前に、そのbuildより後の`main`のcommitを1つずつ見て、Pagesのrunを起動するpathの変更が3つの値のほかにあるかを確かめる。変更をあとで戻したcommitも、変更として数える。あれば、そのbuildは書き込まずにstepを失敗させる。後のrunが書き込んだかは確かめないので、必要なら手動実行で公開する。Pagesのrunを起動しないpathだけの変更は、書き込みを止めない。
+列は、入った順に進み、pushの順には進まない。そこで書き込む直前に、そのbuildより後の`main`のcommitを1つずつ見る。Pagesのrunを起動するpathを含むcommitは、差分の全体を`classify`ジョブと同じ規則で判定し、npmのバージョン上げだけでなければ、そのbuildは書き込まずにstepを失敗させる。変更をあとで戻したcommitも、変更として数える。1回のpushに複数のcommitがあると、gitだけではpushの区切りが分からないので、この確認はcommitごとに判定する。後のrunが書き込んだかは確かめないので、必要なら手動実行で公開する。Pagesのrunを起動しないpathだけの変更は、書き込みを止めない。
 
 buildの識別子は、チェックアウトした実際のcommitの40桁のSHAと取得元のブランチである。手動実行は、選んだrefではなく実行時の`main`をbuildする。検証したbuildは、識別子、run、attemptと一緒にまとめて`deploy-pages`ジョブへ渡す。`deploy-pages`ジョブは、同じrun、同じattempt、同じSHA、同じ内容であることを確かめてから書き込み、公開後に同じSHAを読み戻す。`deploy-pages`ジョブだけを再実行すると、新しいattemptのbuildが無いので止まる。書き直すときは、すべてのジョブを再実行するか、手動実行で検証からやり直す。判定は`scripts/docs-deploy-decision.mjs`と`scripts/docs-build-identity.mjs`が行う。
 

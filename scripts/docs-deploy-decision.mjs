@@ -21,7 +21,12 @@
 //    when no first-parent commit on main after it changes a file that starts a
 //    Pages run (the push paths below), other than the three version fields.
 //    Each commit is checked on its own, so a change and its revert still stop
-//    an older build. Changes outside those
+//    an older build. A commit that touches a Pages path is classified on its
+//    full diff, the same way the classify job reads a push. Commits are not
+//    pushes: when one push to main holds several first-parent commits, git
+//    alone cannot recover the push boundary, so an npm-only commit and a
+//    source-only commit pushed together are read as two commits here while
+//    the classify job read them as one write push. Changes outside those
 //    paths start no Pages run and do not stop it. When main does hold a later
 //    Pages change, this build is not written and the step fails visibly: the
 //    later run may have written, failed, or never started, so it points to the
@@ -211,9 +216,10 @@ export function newerCandidate(root, { build, main }) {
     const parent = git(root, ['rev-parse', `${commit}^1`]).trim();
     const step = readRange(root, parent, commit);
     if (!step.range) return { write: null, reason: `commit ${commit} cannot be read: ${step.reason}` };
-    const pagesFiles = step.range.files.filter((file) => startsPagesRun(file.path));
-    if (pagesFiles.length === 0) continue;
-    const later = classifyRange({ files: pagesFiles, manifests: step.range.manifests });
+    // A commit with no Pages path starts no Pages run. A commit with one is
+    // classified on its full diff, exactly as the classify job does.
+    if (!step.range.files.some((file) => startsPagesRun(file.path))) continue;
+    const later = classifyRange(step.range);
     if (later.pages === 'npm-only') continue;
     return {
       write: null,
