@@ -6,13 +6,19 @@
 // Every other push keeps the previous rule, which deploys a main push.
 //
 // Invariants:
-// - Only a push whose whole range is the release shape skips the deploy.
-//   Any other file, or any other change inside an allowed file, deploys as before.
-// - A range that cannot be compared exactly never deploys: a missing or zero
-//   before SHA, a checkout that is not the pushed SHA, a non-ancestor before SHA
-//   (a force push), unreadable JSON, or a version that does not increase.
-// - This script only reads git. It never decides pull requests, develop pushes,
-//   or workflow_dispatch runs; the workflow keeps those rules in shell.
+// - A push whose own range (event before..after) changes anything beyond the
+//   release shape deploys, as before, without any other input.
+// - A push that would skip the deploy is measured again from the commit the
+//   public site serves, not from the event's previous commit. A run that the
+//   concurrency group cancelled or replaced never deployed, so its docs are
+//   still in that wider range and this push deploys them.
+// - When that comparison cannot be made exactly (the site SHA cannot be read or
+//   resolved, it is not an ancestor, the checkout is not the pushed SHA, JSON is
+//   unreadable, or the version does not increase), nothing deploys and the step
+//   fails, so a person sees it and can run the manual deploy.
+// - This script only reads git and the public site. It never decides pull
+//   requests, develop pushes, or workflow_dispatch runs; the workflow keeps those
+//   rules in shell.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -171,66 +177,141 @@ function fileAt(root, sha, path) {
   }
 }
 
-/**
- * Reads the exact push range from git. Returns null with a reason when the
- * range cannot be compared, so the caller does not deploy.
- */
-export function readPushRange(root, beforeSha, afterSha) {
-  if (!FULL_SHA.test(beforeSha ?? '') || ZERO_SHA.test(beforeSha)) {
-    return { range: null, reason: 'the push has no previous commit to compare' };
+function isAncestor(root, ancestor, descendant) {
+  try {
+    git(root, ['merge-base', '--is-ancestor', ancestor, descendant]);
+    return true;
+  } catch {
+    return false;
   }
-  if (!FULL_SHA.test(afterSha ?? '')) return { range: null, reason: 'the pushed SHA is not a full SHA' };
+}
+
+function checkoutIs(root, afterSha) {
+  if (!FULL_SHA.test(afterSha ?? '')) return 'the pushed SHA is not a full SHA';
   let head;
   try {
     head = git(root, ['rev-parse', 'HEAD']).trim();
   } catch {
-    return { range: null, reason: 'the checkout has no HEAD' };
+    return 'the checkout has no HEAD';
   }
-  if (head !== afterSha) return { range: null, reason: `the checkout ${head} is not the pushed SHA` };
+  return head === afterSha ? null : `the checkout ${head} is not the pushed SHA`;
+}
+
+/**
+ * Reads the exact range base..after from git. Returns null with a reason when
+ * the range cannot be compared.
+ */
+export function readRange(root, baseSha, afterSha) {
+  if (!FULL_SHA.test(baseSha ?? '') || ZERO_SHA.test(baseSha)) {
+    return { range: null, reason: 'there is no previous commit to compare' };
+  }
   try {
-    git(root, ['cat-file', '-e', `${beforeSha}^{commit}`]);
-    git(root, ['merge-base', '--is-ancestor', beforeSha, afterSha]);
+    git(root, ['cat-file', '-e', `${baseSha}^{commit}`]);
   } catch {
-    return { range: null, reason: 'the previous commit is missing or is not an ancestor of the pushed SHA' };
+    return { range: null, reason: `${baseSha} is not a commit in this checkout` };
+  }
+  if (!isAncestor(root, baseSha, afterSha)) {
+    return { range: null, reason: `${baseSha} is not an ancestor of the pushed SHA` };
   }
   let names;
   try {
-    names = git(root, ['diff', '--no-renames', '--name-only', '-z', beforeSha, afterSha]).split('\0').filter(Boolean);
+    names = git(root, ['diff', '--no-renames', '--name-only', '-z', baseSha, afterSha]).split('\0').filter(Boolean);
   } catch {
     return { range: null, reason: 'git could not list the changed files' };
   }
   const files = names.map((path) => ({
     path,
-    before: fileAt(root, beforeSha, path),
+    before: fileAt(root, baseSha, path),
     after: fileAt(root, afterSha, path)
   }));
   return { range: { files }, reason: null };
 }
 
-export function decideMainPush(root, beforeSha, afterSha) {
-  const { range, reason } = readPushRange(root, beforeSha, afterSha);
-  if (!range) return { deploy: false, kind: 'indeterminate', reason };
-  const classification = classifyPushRange(range);
-  return { deploy: shouldDeployMainPush(classification), ...classification };
+/** Resolves the 12-character build SHA that the public site prints. */
+export function resolvePublishedSha(root, shortSha) {
+  if (!/^[0-9a-f]{12}$/u.test(shortSha ?? '')) return { sha: null, reason: 'the public site shows no build SHA' };
+  let full;
+  try {
+    full = git(root, ['rev-parse', '--verify', '--quiet', `${shortSha}^{commit}`]).trim();
+  } catch {
+    return { sha: null, reason: `the published build ${shortSha} is missing or ambiguous in this checkout` };
+  }
+  return FULL_SHA.test(full) ? { sha: full, reason: null } : { sha: null, reason: `the published build ${shortSha} did not resolve` };
+}
+
+export function publishedShortShaFromHtml(html) {
+  const match = /Build ([0-9a-f]{12}) · /u.exec(html ?? '');
+  return match ? match[1] : null;
+}
+
+/**
+ * @param {string} root
+ * @param {{ before: string, after: string, publishedShortSha: string | null }} input
+ */
+export function decideMainPush(root, { before, after, publishedShortSha }) {
+  const checkout = checkoutIs(root, after);
+  if (checkout) return { deploy: false, kind: 'indeterminate', base: null, reason: checkout };
+
+  const event = readRange(root, before, after);
+  if (event.range) {
+    const eventClass = classifyPushRange(event.range);
+    if (eventClass.kind === 'other') return { deploy: true, base: before, ...eventClass };
+  }
+
+  const published = resolvePublishedSha(root, publishedShortSha);
+  if (!published.sha) return { deploy: false, kind: 'indeterminate', base: null, reason: published.reason };
+  if (published.sha !== after && isAncestor(root, after, published.sha)) {
+    return { deploy: false, kind: 'superseded', base: published.sha, reason: 'the public site already serves a newer commit' };
+  }
+  if (published.sha === after) {
+    return { deploy: true, kind: 'other', base: published.sha, reason: 'the public site already serves this commit; redeploying it changes nothing' };
+  }
+  const fromPublished = readRange(root, published.sha, after);
+  if (!fromPublished.range) return { deploy: false, kind: 'indeterminate', base: published.sha, reason: fromPublished.reason };
+  const classification = classifyPushRange(fromPublished.range);
+  return { deploy: shouldDeployMainPush(classification), base: published.sha, ...classification };
+}
+
+export async function fetchPublishedShortSha(url, { attempts = 3, delayMs = 2000, timeoutMs = 10000 } = {}) {
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      const response = await fetch(url, { headers: { 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(timeoutMs) });
+      if (response.ok) {
+        const short = publishedShortShaFromHtml(await response.text());
+        if (short) return short;
+      }
+    } catch {
+      // Try again below; the caller treats a final miss as "cannot compare".
+    }
+    if (attempt < attempts) await new Promise((done) => setTimeout(done, delayMs));
+  }
+  return null;
 }
 
 function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index += 2) {
     const key = argv[index];
-    if (key !== '--before' && key !== '--after') throw new Error(`Unknown argument: ${key}`);
+    if (!['--before', '--after', '--published-url'].includes(key)) throw new Error(`Unknown argument: ${key}`);
     args[key.slice(2)] = argv[index + 1] ?? '';
   }
   return args;
 }
 
-function main() {
-  const { before = '', after = '' } = parseArgs(process.argv.slice(2));
-  const decision = decideMainPush(process.cwd(), before, after);
+async function main() {
+  const { before = '', after = '', 'published-url': publishedUrl = '' } = parseArgs(process.argv.slice(2));
+  if (!publishedUrl) throw new Error('--published-url is required');
+  const root = process.cwd();
+  // Read the site only when the push's own range would not deploy.
+  const event = readRange(root, before, after);
+  const needsSite = !(event.range && classifyPushRange(event.range).kind === 'other');
+  const publishedShortSha = needsSite ? await fetchPublishedShortSha(publishedUrl) : null;
+  const decision = decideMainPush(root, { before, after, publishedShortSha });
   const summary = [
     '## Public docs deploy decision',
     '',
     `- Push range: \`${before || '(none)'}\` -> \`${after || '(none)'}\``,
+    `- Compared from: \`${decision.base ?? '(none)'}\``,
     `- Classification: ${decision.kind}`,
     `- Reason: ${decision.reason}`,
     `- Deploy to Cloudflare Pages: ${decision.deploy}`
@@ -239,11 +320,16 @@ function main() {
     summary.push('- Validation still ran in full. To publish this commit, run this workflow manually on main with deploy enabled.');
   }
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
-  if (decision.kind === 'indeterminate') console.error(`::warning::Docs deploy skipped: ${decision.reason}`);
-  else console.error(`Docs deploy ${decision.deploy ? 'proceeds' : 'skipped'}: ${decision.reason}`);
+  if (decision.kind === 'indeterminate') {
+    console.error(`::error::Docs deploy not run because the push cannot be compared: ${decision.reason}`);
+    process.stdout.write('false');
+    process.exitCode = 3;
+    return;
+  }
+  console.error(`Docs deploy ${decision.deploy ? 'proceeds' : 'skipped'}: ${decision.reason}`);
   process.stdout.write(decision.deploy ? 'true' : 'false');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  main();
+  await main();
 }

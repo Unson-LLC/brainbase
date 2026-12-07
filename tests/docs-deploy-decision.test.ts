@@ -1,4 +1,6 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -134,7 +136,9 @@ describe('classifyPushRange', () => {
 
 describe('docs workflow deploy decision, legacy step versus this step (no deploy is performed)', () => {
   let repo: string;
-  let script: string;
+  let server: Server;
+  let siteUrl = '';
+  let servedSha: string | null = null;
   const shas: Record<string, string> = {};
 
   function git(...args: string[]) {
@@ -145,51 +149,83 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
       mkdirSync(dirname(join(repo, path)), { recursive: true });
       writeFileSync(join(repo, path), content);
     }
-    git('add', '-A', '--', '.', ':!scripts/docs-deploy-decision.mjs');
+    git('add', '-A', '--', '.', ':!scripts/docs-deploy-decision.mjs', ':!.github-output', ':!.summary');
     git('commit', '-q', '--allow-empty', '-m', name);
     shas[name] = git('rev-parse', 'HEAD');
+  }
+  function from(name: string) {
+    git('checkout', '-q', '--detach', shas[name]);
+  }
+  // The public site prints `Build <12 hex> · main`, as docs/.vitepress/config.mjs writes it.
+  function serve(name: string | null) {
+    servedSha = name === null ? null : name.startsWith('raw:') ? name.slice(4) : shas[name];
   }
   function runStep(run: string, env: Record<string, string>, checkout?: string) {
     if (checkout) git('checkout', '-q', '--detach', checkout);
     const output = join(repo, '.github-output');
     writeFileSync(output, '');
-    const result = spawnSync('bash', ['-e', '-c', run], {
-      cwd: repo,
-      encoding: 'utf8',
-      env: { PATH: process.env.PATH ?? '', HOME: repo, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(repo, '.summary'), MANUAL_DEPLOY: '', BEFORE_SHA: '', PUSHED_SHA: '', ...env }
+    writeFileSync(join(repo, '.summary'), '');
+    return new Promise<{ status: number | null; output: string; stderr: string }>((done) => {
+      const child = spawn('bash', ['-e', '-c', run], {
+        cwd: repo,
+        env: { PATH: process.env.PATH ?? '', HOME: repo, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(repo, '.summary'), MANUAL_DEPLOY: '', BEFORE_SHA: '', PUSHED_SHA: '', PUBLISHED_URL: siteUrl, ...env }
+      });
+      let stderr = '';
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      child.on('close', (status) => done({ status, output: readFileSync(output, 'utf8').trim(), stderr }));
     });
-    expect(result.status, result.stderr).toBe(0);
-    return readFileSync(output, 'utf8').trim();
   }
-  function bothSteps(env: Record<string, string>, checkout?: string) {
-    return { legacy: runStep(legacyDecideRun, env, checkout), current: runStep(decideStep?.run ?? '', env, checkout) };
+  async function bothSteps(env: Record<string, string>, checkout?: string) {
+    const legacy = await runStep(legacyDecideRun, env, checkout);
+    expect(legacy.status, legacy.stderr).toBe(0);
+    const current = await runStep(decideStep?.run ?? '', env, checkout);
+    return { legacy: legacy.output, current: current.status === 0 ? current.output : `failed:${current.output || 'no output'}` };
   }
   const push = (ref: string, before: string, after: string) => ({ EVENT_NAME: 'push', GITHUB_REF: ref, BEFORE_SHA: before, PUSHED_SHA: after });
+  const mainPush = (before: string, after: string) => push('refs/heads/main', shas[before] ?? before, shas[after]);
+  const docsEdit = (text: string) => ({ 'docs/manual/guide/architecture.md': `# システム構成\n\n${text}\n` });
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    server = createServer((request, response) => {
+      if (servedSha === null) {
+        response.writeHead(503).end('unavailable');
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'text/html' }).end(`<footer>Build ${servedSha.slice(0, 12)} · main · Released under the MIT License.</footer>`);
+    });
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    siteUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+
     repo = mkdtempSync(join(tmpdir(), 'docs-deploy-decision-'));
     git('init', '-q', '-b', 'main');
     git('config', 'user.email', 'test@example.invalid');
     git('config', 'user.name', 'docs deploy decision test');
     git('config', 'commit.gpgsign', 'false');
-    script = join(repo, 'scripts/docs-deploy-decision.mjs');
+    const script = join(repo, 'scripts/docs-deploy-decision.mjs');
     mkdirSync(dirname(script), { recursive: true });
     copyFileSync(join(repoRoot, 'scripts/docs-deploy-decision.mjs'), script);
     commit('base', base);
     commit('npmOnly', { ...base, ...versionBump });
-    git('checkout', '-q', shas.base);
+    from('base');
     commit('pr1207', { ...base, ...pr1207 });
-    git('checkout', '-q', shas.base);
-    commit('docs', { ...base, 'docs/manual/guide/architecture.md': '# システム構成\n\n更新した本文\n' });
-    git('checkout', '-q', shas.base);
-    commit('mixed', { ...base, ...pr1207, 'docs/manual/guide/architecture.md': '# システム構成\n\n更新\n' });
-    git('checkout', '-q', shas.base);
+    from('base');
+    commit('docs', { ...base, ...docsEdit('更新した本文') });
+    from('base');
+    commit('mixed', { ...base, ...pr1207, ...docsEdit('更新') });
+    from('base');
     commit('unrelated', { ...base, 'src/index.ts': 'export const value = 2;\n' });
+    // Z and A are ordinary docs pushes, B is the npm-only push right after A, C is a later docs push.
+    from('base');
+    commit('Z', { ...base, ...docsEdit('Z') });
+    commit('A', { ...base, ...docsEdit('A') });
+    commit('B', { ...base, ...docsEdit('A'), ...pr1207 });
+    commit('C', { ...base, ...docsEdit('C'), ...pr1207 });
     git('checkout', '-q', '--orphan', 'other');
     commit('orphan', { ...base, ...pr1207 });
   });
 
-  afterAll(() => {
+  afterAll(async () => {
+    await new Promise((done) => server.close(done));
     rmSync(repo, { recursive: true, force: true });
   });
 
@@ -201,52 +237,89 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
       expect(step?.run).toBe(legacyDecideRun);
     }
     expect(legacyDecideRun).toContain('SHOULD_DEPLOY=true');
-    expect(decideStep?.run).toContain('node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$PUSHED_SHA"');
+    expect(decideStep?.run).toContain('node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$PUSHED_SHA" --published-url "$PUBLISHED_URL"');
   });
 
-  it('the #1207-equivalent push deployed before and is now held back', () => {
-    expect(bothSteps(push('refs/heads/main', shas.base, shas.pr1207), shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+  it('the #1207-equivalent push deployed before and is now held back', async () => {
+    serve('base');
+    expect(await bothSteps(mainPush('base', 'pr1207'), shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
     expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: release-only');
   });
 
-  it('an npm-only push deployed before and is now held back', () => {
-    expect(bothSteps(push('refs/heads/main', shas.base, shas.npmOnly), shas.npmOnly)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+  it('an npm-only push deployed before and is now held back', async () => {
+    serve('base');
+    expect(await bothSteps(mainPush('base', 'npmOnly'), shas.npmOnly)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
   });
 
-  it('an ordinary main docs push still deploys', () => {
-    expect(bothSteps(push('refs/heads/main', shas.base, shas.docs), shas.docs)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-  });
-
-  it('a mixed release and docs push still deploys', () => {
-    expect(bothSteps(push('refs/heads/main', shas.base, shas.mixed), shas.mixed)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-  });
-
-  it('a push of an unrelated change keeps the legacy decision', () => {
-    expect(bothSteps(push('refs/heads/main', shas.base, shas.unrelated), shas.unrelated)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-  });
-
-  it('an uncomparable push does not deploy', () => {
-    const cases = [
-      push('refs/heads/main', ZERO_SHA, shas.pr1207),
-      push('refs/heads/main', '', shas.pr1207),
-      push('refs/heads/main', 'f'.repeat(40), shas.pr1207),
-      push('refs/heads/main', shas.base, shas.orphan),
-      push('refs/heads/main', shas.base, shas.docs)
-    ];
-    const checkouts = [shas.pr1207, shas.pr1207, shas.pr1207, shas.orphan, shas.pr1207];
-    for (const [index, env] of cases.entries()) {
-      expect(bothSteps(env, checkouts[index]), JSON.stringify(env)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+  it('ordinary, mixed and unrelated main pushes still deploy, without reading the site', async () => {
+    serve(null);
+    for (const name of ['docs', 'mixed', 'unrelated']) {
+      expect(await bothSteps(mainPush('base', name), shas[name]), name).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
     }
   });
 
-  it('a develop push, a pull request, and a validation-only manual run do not deploy, before or now', () => {
-    expect(bothSteps(push('refs/heads/develop', shas.base, shas.docs), shas.docs)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
-    expect(bothSteps({ EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1207/merge' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
-    expect(bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'false' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
+  // Reproduces the review finding on 5ec855f: both runs share one concurrency group, so B
+  // cancels A while A runs, or replaces A while A waits behind Z. A never deploys.
+  it('A docs then B npm-only: the event range alone would drop A', () => {
+    const git2 = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
+    const files = git2('diff', '--name-only', shas.A, shas.B).split('\n').filter(Boolean);
+    const range = { files: files.map((path) => ({ path, before: git2('show', `${shas.A}:${path}`), after: git2('show', `${shas.B}:${path}`) })) };
+    expect(classifyPushRange(range).kind).toBe('release-only');
   });
 
-  it('an explicit manual deploy still deploys, also for a release-only commit', () => {
-    expect(bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'true' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+  it('A docs then B npm-only, A cancelled while running: B deploys and carries A', async () => {
+    serve('Z');
+    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain(`Compared from: \`${shas.Z}\``);
+  });
+
+  it('A docs then B npm-only, A replaced while waiting behind Z: B deploys and carries A', async () => {
+    serve('base');
+    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+  });
+
+  it('A docs deployed, then B npm-only: B is held back', async () => {
+    serve('A');
+    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+  });
+
+  it('an npm-only run that starts after a newer docs deploy does not roll the site back', async () => {
+    serve('C');
+    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: superseded');
+  });
+
+  it('a release push with no previous commit is compared from the site', async () => {
+    serve('base');
+    expect(await bothSteps(mainPush(ZERO_SHA, 'pr1207'), shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+  });
+
+  it('a release push that cannot be compared fails the step and does not deploy', async () => {
+    const cases: Array<[string | null, Record<string, string>, string]> = [
+      [null, mainPush('base', 'pr1207'), shas.pr1207],
+      ['raw:abcdefabcdef0000000000000000000000000000', mainPush('base', 'pr1207'), shas.pr1207],
+      ['orphan', mainPush('base', 'pr1207'), shas.pr1207],
+      ['base', mainPush('base', 'pr1207'), shas.docs],
+      ['base', mainPush('base', 'orphan'), shas.orphan]
+    ];
+    for (const [site, env, checkout] of cases) {
+      serve(site);
+      const result = await bothSteps(env, checkout);
+      expect(result.legacy, JSON.stringify(env)).toBe('should_deploy=true');
+      expect(result.current, `${site} ${JSON.stringify(env)}`).toMatch(/^failed:/u);
+    }
+  }, 60_000);
+
+  it('a develop push, a pull request, and a validation-only manual run do not deploy, before or now', async () => {
+    serve(null);
+    expect(await bothSteps(push('refs/heads/develop', shas.base, shas.docs), shas.docs)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
+    expect(await bothSteps({ EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1207/merge' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
+    expect(await bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'false' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
+  });
+
+  it('an explicit manual deploy still deploys, also for a release-only commit', async () => {
+    serve(null);
+    expect(await bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'true' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
   });
 });
 
@@ -277,9 +350,15 @@ describe('docs workflow shape', () => {
     expect(steps.at(-1)?.name).toBe('Summarize failed or cancelled documentation validation');
   });
 
+  it('checks out the pushed SHA on a push, not the moving branch ref', () => {
+    const checkout = workflowText.match(/^\s+ref: (.*)$/mu)?.[1];
+    expect(checkout).toBe("${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'push' && github.sha || github.ref }}");
+  });
+
   it('passes the push range from the event and rejects any decision other than true or false', () => {
     expect(workflowText).toContain('BEFORE_SHA: ${{ github.event.before }}');
     expect(workflowText).toContain('PUSHED_SHA: ${{ github.sha }}');
+    expect(workflowText).toContain('PUBLISHED_URL: https://brainbase.pages.dev/');
     expect(decideStep?.run).toContain('set -euo pipefail');
     expect(decideStep?.run).toMatch(/case "\$SHOULD_DEPLOY" in\n\s+true\|false\) ;;/u);
   });

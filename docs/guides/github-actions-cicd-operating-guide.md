@@ -16,12 +16,14 @@
 
 `docs-cloudflare-pages.yml`のpush deploy入力は、`docs/manual/**`、`docs/.vitepress/**`、`docs/publication/public-message.json`、`docs/publication/organization-teaser.json`、`package.json`、`package-lock.json`、同workflow自身に限定する。CIガイドやStoryなど内部文書だけの変更ではdeployしない。
 
-`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしない。バージョン上げだけのpushとは、push前後の差分が次の範囲に収まり、バージョンが上がっているpushを指す。
+`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしない。バージョン上げだけのpushとは、比べる範囲が次に収まり、バージョンが上がっているpushを指す。
 
 - `package.json`と`package-lock.json`のバージョンの値
 - `docs/manual/guide/status.md`と`docs/manual/reference/version-history.md`のうち、新旧2つのバージョンの節
 
-このpushでもドキュメント検証は全件行う。push前のcommitと比べられないとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときもdeployしない。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にする。判定は`scripts/docs-deploy-decision.mjs`が行う。
+push前後の差分がこの範囲を超えるpushは、これまでどおりdeployする。範囲に収まるpushは、公開サイトが表示している`Build <SHA>`のcommitから比べ直す。同じconcurrency groupで後のpushが前のrunを取り消すと、前のrunのdocsが公開されないまま残るためである。比べ直した範囲にほかの変更があればdeployする。公開サイトがこのpushより新しいcommitを表示していればdeployしない。
+
+このpushでもドキュメント検証は全件行う。公開サイトのSHAを読めないとき、そのcommitが祖先でないとき、チェックアウトがpushされたcommitと違うとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときは、判定のstepを失敗させてdeployしない。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にする。判定は`scripts/docs-deploy-decision.mjs`が行う。
 
 `.vibepro/**`だけのPull Requestは、Story metadataやローカル証跡としてpackage/docs CIの対象外とする。`.vibepro`の設定がCI実行、package、docs、publicationの生成へ作用する変更を追加する場合は、この免除を使わず対象workflowの入力へ追加し、安全側で検証する。
 

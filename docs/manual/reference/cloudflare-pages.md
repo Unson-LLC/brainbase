@@ -32,12 +32,14 @@ pull requestからはdeployしません。
 - 状態ページとMCP referenceが取得できる
 - 配信HTMLにmerge commitの短縮SHAが含まれる
 
-`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、push前後の差分が次の範囲に収まり、バージョンが上がっているpushを指します。
+`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、比べる範囲が次に収まり、バージョンが上がっているpushを指します。
 
 - `package.json`と`package-lock.json`のバージョンの値
 - `docs/manual/guide/status.md`と`docs/manual/reference/version-history.md`のうち、新旧2つのバージョンの節
 
-このpushでもドキュメント検証は全件行います。push前のcommitと比べられないとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときもdeployしません。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にします。判定は`scripts/docs-deploy-decision.mjs`が行います。
+push前後の差分がこの範囲を超えるpushは、これまでどおりdeployします。範囲に収まるpushは、公開サイトが表示している`Build <SHA>`のcommitから比べ直します。同じconcurrency groupで後のpushが前のrunを取り消すと、前のrunのdocsが公開されないまま残るためです。比べ直した範囲にほかの変更があればdeployします。公開サイトがこのpushより新しいcommitを表示していればdeployしません。
+
+このpushでもドキュメント検証は全件行います。公開サイトのSHAを読めないとき、そのcommitが祖先でないとき、チェックアウトがpushされたcommitと違うとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときは、判定のstepを失敗させてdeployしません。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にします。判定は`scripts/docs-deploy-decision.mjs`が行います。
 
 Cloudflare Pages project `brainbase`のproduction branchは`main`でなければなりません。workflowはdeploy前にCloudflare APIで`production_branch`を読み、`main`でなければdeployせずに止まります。`develop`のままだと`main`からのdeployはpreview（`main.brainbase.pages.dev`）になり、`https://brainbase.pages.dev`は更新されません。
 

@@ -63,7 +63,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.ref }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'push' && github.sha || github.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -120,13 +120,16 @@ jobs:
           MANUAL_DEPLOY: ${{ inputs.deploy }}
           BEFORE_SHA: ${{ github.event.before }}
           PUSHED_SHA: ${{ github.sha }}
+          PUBLISHED_URL: https://brainbase.pages.dev/
         run: |
           set -euo pipefail
           SHOULD_DEPLOY=false
           if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             # A push that only bumps the npm release and its status sections does not
-            # redeploy the manual; an uncomparable range does not deploy either.
-            SHOULD_DEPLOY="$(node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$PUSHED_SHA")"
+            # redeploy the manual. Such a push is measured from the commit the public
+            # site serves, so docs from a cancelled or replaced run still deploy.
+            # A push that cannot be compared fails this step and does not deploy.
+            SHOULD_DEPLOY="$(node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$PUSHED_SHA" --published-url "$PUBLISHED_URL")"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MANUAL_DEPLOY" = "true" ]; then
             SHOULD_DEPLOY=true
           fi
@@ -200,6 +203,6 @@ jobs:
             echo
             echo '- Protection: docs contracts, publication contracts, VitePress build, local readback expectations, and required post-deploy public readback.'
             echo '- Reproduce: `npm ci --ignore-scripts && npm run docs:check && npx vitest run tests/public-message-promotion.test.ts tests/repo-hygiene.test.ts && npm run docs:build && npm run docs:smoke`.'
-            echo '- Expected: validation passes before a deploy; a main push that deploys, or an approved manual deploy from main, also passes `docs:verify-public`. A main push that only bumps the npm release skips the deploy.'
+            echo '- Expected: validation passes before a deploy; a main push that deploys, or an approved manual deploy from main, also passes `docs:verify-public`. A main push that only bumps the npm release, measured from the published build, skips the deploy.'
             echo '- Unknown: inspect the failed step; if deployment/readback failed, the public site state requires a fresh readback.'
           } >> "$GITHUB_STEP_SUMMARY"
