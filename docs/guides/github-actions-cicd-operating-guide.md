@@ -16,14 +16,19 @@
 
 `docs-cloudflare-pages.yml`のpush deploy入力は、`docs/manual/**`、`docs/.vitepress/**`、`docs/publication/public-message.json`、`docs/publication/organization-teaser.json`、`package.json`、`package-lock.json`、同workflow自身に限定する。CIガイドやStoryなど内部文書だけの変更ではdeployしない。
 
-`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしない。バージョン上げだけのpushとは、比べる範囲が次に収まり、バージョンが上がっているpushを指す。
+`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしない。バージョン上げだけのpushとは、push前後の差分が次に収まり、バージョンが上がっているpushを指す。
 
 - `package.json`と`package-lock.json`のバージョンの値
 - `docs/manual/guide/status.md`と`docs/manual/reference/version-history.md`のうち、新旧2つのバージョンの節
 
-push前後の差分がこの範囲を超えるpushは、これまでどおりdeployする。範囲に収まるpushは、公開サイトが表示している`Build <SHA>`のcommitから比べ直す。同じconcurrency groupで後のpushが前のrunを取り消すと、前のrunのdocsが公開されないまま残るためである。比べ直した範囲にほかの変更があればdeployする。公開サイトがこのpushより新しいcommitを表示していればdeployしない。
+判定は次の順に行い、後の規則が前の規則を覆すことはない。
 
-このpushでもドキュメント検証は全件行う。公開サイトのSHAを読めないとき、そのcommitが祖先でないとき、チェックアウトがpushされたcommitと違うとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときは、判定のstepを失敗させてdeployしない。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にする。判定は`scripts/docs-deploy-decision.mjs`が行う。
+1. push前後の両方のcommitで、`package.json`の`version`、`package-lock.json`の`version`と`packages[""].version`が一致しなければ、判定のstepを失敗させてdeployしない。変更ファイルの一覧ではなく、両端のファイルの中身を照合する。
+2. 前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違うなど、比べられないpushは判定のstepを失敗させてdeployしない。
+3. バージョン上げだけのpushはdeployしない。公開サイトは読まず、push前後の差分だけで決める。
+4. それ以外のpushは、公開サイトが表示している`Build <SHA>`がこのcommitか、その祖先のときだけdeployする。公開サイトがより新しいcommitを表示していれば、古いpushの再実行とみなしてdeployしない。公開サイトのSHAを読めない、または関係づけられないときは判定のstepを失敗させる。
+
+同じrefのrunは取り消しも置き換えもせず、順番待ちの列（`concurrency.queue: max`、`cancel-in-progress: false`）で1つずつ実行する。後のバージョン上げだけのpushが、まだdeployしていない前のdocs更新のrunを取り消さないためである。バージョン上げだけのpushでもドキュメント検証は全件行う。そのバージョンを公開するときや判定のstepが失敗したときは、手動dispatchで`main`をbuildしてdeployを有効にする。判定は`scripts/docs-deploy-decision.mjs`が行う。
 
 `.vibepro/**`だけのPull Requestは、Story metadataやローカル証跡としてpackage/docs CIの対象外とする。`.vibepro`の設定がCI実行、package、docs、publicationの生成へ作用する変更を追加する場合は、この免除を使わず対象workflowの入力へ追加し、安全側で検証する。
 

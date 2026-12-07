@@ -32,14 +32,19 @@ pull requestからはdeployしません。
 - 状態ページとMCP referenceが取得できる
 - 配信HTMLにmerge commitの短縮SHAが含まれる
 
-`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、比べる範囲が次に収まり、バージョンが上がっているpushを指します。
+`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、push前後の差分が次に収まり、バージョンが上がっているpushを指します。
 
 - `package.json`と`package-lock.json`のバージョンの値
 - `docs/manual/guide/status.md`と`docs/manual/reference/version-history.md`のうち、新旧2つのバージョンの節
 
-push前後の差分がこの範囲を超えるpushは、これまでどおりdeployします。範囲に収まるpushは、公開サイトが表示している`Build <SHA>`のcommitから比べ直します。同じconcurrency groupで後のpushが前のrunを取り消すと、前のrunのdocsが公開されないまま残るためです。比べ直した範囲にほかの変更があればdeployします。公開サイトがこのpushより新しいcommitを表示していればdeployしません。
+判定は次の順に行い、後の規則が前の規則を覆すことはありません。
 
-このpushでもドキュメント検証は全件行います。公開サイトのSHAを読めないとき、そのcommitが祖先でないとき、チェックアウトがpushされたcommitと違うとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときは、判定のstepを失敗させてdeployしません。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にします。判定は`scripts/docs-deploy-decision.mjs`が行います。
+1. push前後の両方のcommitで、`package.json`の`version`、`package-lock.json`の`version`と`packages[""].version`が一致しなければ、判定のstepを失敗させてdeployしません。変更ファイルの一覧ではなく、両端のファイルの中身を照合します。
+2. 前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違うなど、比べられないpushは判定のstepを失敗させてdeployしません。
+3. バージョン上げだけのpushはdeployしません。公開サイトは読まず、push前後の差分だけで決めます。
+4. それ以外のpushは、公開サイトが表示している`Build <SHA>`がこのcommitか、その祖先のときだけdeployします。公開サイトがより新しいcommitを表示していれば、古いpushの再実行とみなしてdeployしません。公開サイトのSHAを読めない、または関係づけられないときは判定のstepを失敗させます。
+
+同じrefのrunは取り消しも置き換えもせず、順番待ちの列（`concurrency.queue: max`、`cancel-in-progress: false`）で1つずつ実行します。後のバージョン上げだけのpushが、まだdeployしていない前のdocs更新のrunを取り消さないためです。バージョン上げだけのpushでもドキュメント検証は全件行います。そのバージョンを公開するときや判定のstepが失敗したときは、手動dispatchで`main`をbuildしてdeployを有効にします。判定は`scripts/docs-deploy-decision.mjs`が行います。
 
 Cloudflare Pages project `brainbase`のproduction branchは`main`でなければなりません。workflowはdeploy前にCloudflare APIで`production_branch`を読み、`main`でなければdeployせずに止まります。`develop`のままだと`main`からのdeployはpreview（`main.brainbase.pages.dev`）になり、`https://brainbase.pages.dev`は更新されません。
 

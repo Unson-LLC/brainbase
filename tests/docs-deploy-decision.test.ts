@@ -220,6 +220,18 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
     commit('A', { ...base, ...docsEdit('A') });
     commit('B', { ...base, ...docsEdit('A'), ...pr1207 });
     commit('C', { ...base, ...docsEdit('C'), ...pr1207 });
+    // R2 review cases: from A, a manifest-only bump and a bump whose lock disagrees.
+    from('A');
+    commit('manifestOnly', { ...base, ...docsEdit('A'), 'package.json': pkg('0.52.7') });
+    from('A');
+    commit('mismatch', { ...base, ...docsEdit('A'), 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.8') });
+    commit('afterMismatch', { ...base, ...docsEdit('after mismatch'), 'package.json': pkg('0.52.8'), 'package-lock.json': lock('0.52.8') });
+    from('A');
+    commit('manifestOnly1207', { ...base, ...docsEdit('A'), 'package.json': pkg('0.52.7'), 'docs/manual/guide/status.md': fixture('status.after.md'), 'docs/manual/reference/version-history.md': fixture('version-history.after.md') });
+    // P1-1: W3 changes source outside the docs push paths, then an npm-only push follows.
+    from('A');
+    commit('W3', { ...base, ...docsEdit('A'), 'src/index.ts': 'export const value = 3;\n' });
+    commit('npmAfterW3', { ...base, ...docsEdit('A'), 'src/index.ts': 'export const value = 3;\n', ...pr1207 });
     git('checkout', '-q', '--orphan', 'other');
     commit('orphan', { ...base, ...pr1207 });
   });
@@ -251,62 +263,93 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
     expect(await bothSteps(mainPush('base', 'npmOnly'), shas.npmOnly)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
   });
 
-  it('ordinary, mixed and unrelated main pushes still deploy, without reading the site', async () => {
-    serve(null);
-    for (const name of ['docs', 'mixed', 'unrelated']) {
-      expect(await bothSteps(mainPush('base', name), shas[name]), name).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+  it('an npm-only push never reads the site: an outage or an unknown build does not change it', async () => {
+    for (const site of [null, 'raw:abcdefabcdef0000000000000000000000000000', 'orphan', 'C']) {
+      serve(site);
+      expect(await bothSteps(mainPush('base', 'pr1207'), shas.pr1207), String(site)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+      expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Public site build: `(not read)`');
     }
   });
 
-  // Reproduces the review finding on 5ec855f: both runs share one concurrency group, so B
-  // cancels A while A runs, or replaces A while A waits behind Z. A never deploys.
-  it('A docs then B npm-only: the event range alone would drop A', () => {
+  // P1-1 on 92b23cb: the site served an older build, and an earlier source-only push (W3) sat
+  // between it and this npm-only push. Measured from the site, the range held W3 and deployed.
+  it('an npm-only push after a source-only push does not deploy, even when the site is older', async () => {
+    for (const site of ['base', 'Z', 'A', 'W3']) {
+      serve(site);
+      expect(await bothSteps(mainPush('W3', 'npmAfterW3'), shas.npmAfterW3), site).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+    }
+  });
+
+  it('ordinary, mixed and unrelated main pushes still deploy when the site serves an ancestor', async () => {
+    serve('base');
+    for (const name of ['docs', 'mixed', 'unrelated']) {
+      expect(await bothSteps(mainPush('base', name), shas[name]), name).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+    }
+    serve('docs');
+    expect(await bothSteps(mainPush('base', 'docs'), shas.docs)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+  });
+
+  // R2 P1-2: a re-run of an older ordinary push checks out that old SHA.
+  it('a re-run of an older ordinary push does not roll back a newer published site', async () => {
+    serve('C');
+    expect(await bothSteps(mainPush('Z', 'A'), shas.A)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: superseded');
+  });
+
+  it('an ordinary push fails closed when the site build cannot be read or related', async () => {
+    for (const site of [null, 'raw:abcdefabcdef0000000000000000000000000000', 'orphan', 'docs']) {
+      serve(site);
+      expect((await bothSteps(mainPush('Z', 'A'), shas.A)).current, String(site)).toMatch(/^failed:/u);
+    }
+  });
+
+  // R2 P1-1: the version check runs on both ends before the range shape or the site.
+  it('a version mismatch never deploys, whatever the site serves', async () => {
+    for (const site of ['A', 'base', 'Z', null]) {
+      serve(site);
+      for (const name of ['manifestOnly', 'mismatch', 'manifestOnly1207']) {
+        const result = await bothSteps(mainPush('A', name), shas[name]);
+        expect(result.legacy, `${name} ${site}`).toBe('should_deploy=true');
+        expect(result.current, `${name} ${site}`).toMatch(/^failed:/u);
+        expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: version-mismatch');
+      }
+    }
+  }, 60_000);
+
+  it('a version mismatch at the previous commit also never deploys', async () => {
+    serve('A');
+    const result = await bothSteps(mainPush('mismatch', 'afterMismatch'), shas.afterMismatch);
+    expect(result.current).toMatch(/^failed:/u);
+    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: version-mismatch');
+  });
+
+  // A docs then B npm-only. B never deploys, so A must deploy in its own run. The workflow queues
+  // main runs (queue: max, no cancel), so B neither cancels A nor replaces A while A waits.
+  it('A docs then B npm-only: A deploys in its own run and B does not', async () => {
     const git2 = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
     const files = git2('diff', '--name-only', shas.A, shas.B).split('\n').filter(Boolean);
     const range = { files: files.map((path) => ({ path, before: git2('show', `${shas.A}:${path}`), after: git2('show', `${shas.B}:${path}`) })) };
     expect(classifyPushRange(range).kind).toBe('release-only');
-  });
-
-  it('A docs then B npm-only, A cancelled while running: B deploys and carries A', async () => {
     serve('Z');
-    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain(`Compared from: \`${shas.Z}\``);
-  });
-
-  it('A docs then B npm-only, A replaced while waiting behind Z: B deploys and carries A', async () => {
-    serve('base');
-    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-  });
-
-  it('A docs deployed, then B npm-only: B is held back', async () => {
-    serve('A');
-    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-  });
-
-  it('an npm-only run that starts after a newer docs deploy does not roll the site back', async () => {
-    serve('C');
-    expect(await bothSteps(mainPush('A', 'B'), shas.B)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: superseded');
-  });
-
-  it('a release push with no previous commit is compared from the site', async () => {
-    serve('base');
-    expect(await bothSteps(mainPush(ZERO_SHA, 'pr1207'), shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-  });
-
-  it('a release push that cannot be compared fails the step and does not deploy', async () => {
-    const cases: Array<[string | null, Record<string, string>, string]> = [
-      [null, mainPush('base', 'pr1207'), shas.pr1207],
-      ['raw:abcdefabcdef0000000000000000000000000000', mainPush('base', 'pr1207'), shas.pr1207],
-      ['orphan', mainPush('base', 'pr1207'), shas.pr1207],
-      ['base', mainPush('base', 'pr1207'), shas.docs],
-      ['base', mainPush('base', 'orphan'), shas.orphan]
-    ];
-    for (const [site, env, checkout] of cases) {
+    expect(await bothSteps(mainPush('Z', 'A'), shas.A)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+    for (const site of ['Z', 'A', 'C']) {
       serve(site);
+      expect(await bothSteps(mainPush('A', 'B'), shas.B), site).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+    }
+  });
+
+  it('a main push that cannot be compared fails the step and does not deploy', async () => {
+    serve('base');
+    const cases: Array<[Record<string, string>, string]> = [
+      [mainPush(ZERO_SHA, 'pr1207'), shas.pr1207],
+      [mainPush(ZERO_SHA, 'docs'), shas.docs],
+      [mainPush('base', 'pr1207'), shas.docs],
+      [mainPush('base', 'orphan'), shas.orphan]
+    ];
+    for (const [env, checkout] of cases) {
       const result = await bothSteps(env, checkout);
       expect(result.legacy, JSON.stringify(env)).toBe('should_deploy=true');
-      expect(result.current, `${site} ${JSON.stringify(env)}`).toMatch(/^failed:/u);
+      expect(result.current, JSON.stringify(env)).toMatch(/^failed:/u);
     }
   }, 60_000);
 
@@ -348,6 +391,11 @@ describe('docs workflow shape', () => {
       expect(step.if, step.name).toBe("${{ steps.deployment.outputs.should_deploy == 'true' }}");
     }
     expect(steps.at(-1)?.name).toBe('Summarize failed or cancelled documentation validation');
+  });
+
+  it('queues runs of one ref instead of cancelling or replacing them', () => {
+    const concurrency = (yaml.load(workflowText) as { concurrency: Record<string, unknown> }).concurrency;
+    expect(concurrency).toEqual({ group: 'brainbase-public-docs-${{ github.ref }}', 'cancel-in-progress': false, queue: 'max' });
   });
 
   it('checks out the pushed SHA on a push, not the moving branch ref', () => {

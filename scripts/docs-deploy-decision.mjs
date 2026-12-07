@@ -3,22 +3,30 @@
 //
 // A push whose only change is an npm release bump must not redeploy the manual:
 // npm publication and Pages publication are separate decisions (Item #1843).
-// Every other push keeps the previous rule, which deploys a main push.
 //
-// Invariants:
-// - A push whose own range (event before..after) changes anything beyond the
-//   release shape deploys, as before, without any other input.
-// - A push that would skip the deploy is measured again from the commit the
-//   public site serves, not from the event's previous commit. A run that the
-//   concurrency group cancelled or replaced never deployed, so its docs are
-//   still in that wider range and this push deploys them.
-// - When that comparison cannot be made exactly (the site SHA cannot be read or
-//   resolved, it is not an ancestor, the checkout is not the pushed SHA, JSON is
-//   unreadable, or the version does not increase), nothing deploys and the step
-//   fails, so a person sees it and can run the manual deploy.
-// - This script only reads git and the public site. It never decides pull
-//   requests, develop pushes, or workflow_dispatch runs; the workflow keeps those
-//   rules in shell.
+// Invariants, checked in this order. A later rule never overrides an earlier one.
+// 1. Version mismatch never deploys. At both ends of the push, package.json
+//    "version", package-lock.json "version" and package-lock.json
+//    packages[""].version must be one valid version. Otherwise the step fails.
+//    This is read from the two commits, not from the list of changed files.
+// 2. A push that cannot be compared never deploys. No previous commit, a
+//    previous commit that is missing or not an ancestor, or a checkout that is
+//    not the pushed SHA fails the step.
+// 3. An npm-only push never deploys. The push is measured only over its own
+//    event range (before..after). The public site is not read for it, so an
+//    older published build or a site outage cannot turn it into a deploy.
+// 4. An older commit never deploys. Any other push is an ordinary push. It
+//    deploys only when the site serves this commit or an ancestor of it. When
+//    the site serves a newer commit (a re-run of an old push), it does not
+//    deploy. When the site SHA cannot be read or related, the step fails.
+// 5. Otherwise an ordinary push deploys, as before.
+//
+// Docs from an earlier push are not carried by a later npm-only push. The
+// workflow keeps them alive by queueing main runs instead of cancelling or
+// replacing them (concurrency queue: max, cancel-in-progress: false).
+// This script only reads git and the public site. It never decides pull
+// requests, develop pushes, or workflow_dispatch runs; the workflow keeps those
+// rules in shell.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -161,10 +169,6 @@ export function classifyPushRange({ files }) {
   return { kind: 'release-only', reason: `npm release ${pkg.before} -> ${pkg.after} with only its release metadata` };
 }
 
-export function shouldDeployMainPush(classification) {
-  return classification.kind === 'other';
-}
-
 function git(root, args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
@@ -245,31 +249,75 @@ export function publishedShortShaFromHtml(html) {
 }
 
 /**
- * @param {string} root
- * @param {{ before: string, after: string, publishedShortSha: string | null }} input
+ * Reads the release version at one commit. All three version fields must agree.
+ * @returns {{ version: string | null, reason: string | null }}
  */
-export function decideMainPush(root, { before, after, publishedShortSha }) {
+export function releaseVersionAt(root, sha) {
+  const pkgText = fileAt(root, sha, 'package.json');
+  const lockText = fileAt(root, sha, 'package-lock.json');
+  if (pkgText === null || lockText === null) return { version: null, reason: `package.json or package-lock.json is missing at ${sha}` };
+  const pkg = parseJson(pkgText);
+  const lock = parseJson(lockText);
+  if (!pkg.ok || !lock.ok) return { version: null, reason: `package.json or package-lock.json is not valid JSON at ${sha}` };
+  const manifest = pkg.value?.version;
+  const lockVersion = lock.value?.version;
+  const lockRoot = lock.value?.packages?.['']?.version;
+  if (!parseVersion(manifest)) return { version: null, reason: `package.json has no valid version at ${sha}` };
+  if (manifest !== lockVersion || manifest !== lockRoot) {
+    return {
+      version: null,
+      reason: `package.json and package-lock.json disagree on the version at ${sha} (package.json ${manifest}, package-lock.json ${lockVersion}, packages[""] ${lockRoot})`
+    };
+  }
+  return { version: manifest, reason: null };
+}
+
+/**
+ * Classifies a main push from its own event range only. Never reads the site.
+ * @returns {{ kind: 'release-only' | 'other' | 'indeterminate' | 'version-mismatch', reason: string }}
+ */
+export function classifyMainPush(root, { before, after }) {
   const checkout = checkoutIs(root, after);
-  if (checkout) return { deploy: false, kind: 'indeterminate', base: null, reason: checkout };
-
+  if (checkout) return { kind: 'indeterminate', reason: checkout };
+  // Invariant 1 runs before the range shape is read, so no later rule can override it.
+  const afterVersion = releaseVersionAt(root, after);
+  if (!afterVersion.version) return { kind: 'version-mismatch', reason: afterVersion.reason };
   const event = readRange(root, before, after);
-  if (event.range) {
-    const eventClass = classifyPushRange(event.range);
-    if (eventClass.kind === 'other') return { deploy: true, base: before, ...eventClass };
-  }
+  if (!event.range) return { kind: 'indeterminate', reason: event.reason };
+  const beforeVersion = releaseVersionAt(root, before);
+  if (!beforeVersion.version) return { kind: 'version-mismatch', reason: beforeVersion.reason };
+  return classifyPushRange(event.range);
+}
 
+/**
+ * Invariant 4: an ordinary push deploys only when the site serves this commit or an ancestor.
+ * @returns {{ deploy: boolean, kind: 'other' | 'superseded' | 'indeterminate', base: string | null, reason: string }}
+ */
+export function checkNotOlderThanPublished(root, after, publishedShortSha) {
   const published = resolvePublishedSha(root, publishedShortSha);
-  if (!published.sha) return { deploy: false, kind: 'indeterminate', base: null, reason: published.reason };
-  if (published.sha !== after && isAncestor(root, after, published.sha)) {
-    return { deploy: false, kind: 'superseded', base: published.sha, reason: 'the public site already serves a newer commit' };
-  }
+  if (!published.sha) return { deploy: false, kind: 'indeterminate', base: null, reason: `cannot confirm that this push is not older than the public site: ${published.reason}` };
   if (published.sha === after) {
     return { deploy: true, kind: 'other', base: published.sha, reason: 'the public site already serves this commit; redeploying it changes nothing' };
   }
-  const fromPublished = readRange(root, published.sha, after);
-  if (!fromPublished.range) return { deploy: false, kind: 'indeterminate', base: published.sha, reason: fromPublished.reason };
-  const classification = classifyPushRange(fromPublished.range);
-  return { deploy: shouldDeployMainPush(classification), base: published.sha, ...classification };
+  if (isAncestor(root, after, published.sha)) {
+    return { deploy: false, kind: 'superseded', base: published.sha, reason: 'the public site already serves a newer commit; deploying this one would roll it back' };
+  }
+  if (!isAncestor(root, published.sha, after)) {
+    return { deploy: false, kind: 'indeterminate', base: published.sha, reason: `the published build ${published.sha} is not an ancestor of the pushed SHA` };
+  }
+  return { deploy: true, kind: 'other', base: published.sha, reason: 'the public site serves an ancestor of this commit' };
+}
+
+/**
+ * @param {string} root
+ * @param {{ before: string, after: string, publishedShortSha?: string | null }} input
+ * publishedShortSha is read only for an ordinary push (invariant 4).
+ */
+export function decideMainPush(root, { before, after, publishedShortSha = null }) {
+  const classification = classifyMainPush(root, { before, after });
+  if (classification.kind !== 'other') return { deploy: false, base: before || null, ...classification };
+  const guard = checkNotOlderThanPublished(root, after, publishedShortSha);
+  return { ...guard, reason: `${classification.reason}; ${guard.reason}` };
 }
 
 export async function fetchPublishedShortSha(url, { attempts = 3, delayMs = 2000, timeoutMs = 10000 } = {}) {
@@ -302,26 +350,26 @@ async function main() {
   const { before = '', after = '', 'published-url': publishedUrl = '' } = parseArgs(process.argv.slice(2));
   if (!publishedUrl) throw new Error('--published-url is required');
   const root = process.cwd();
-  // Read the site only when the push's own range would not deploy.
-  const event = readRange(root, before, after);
-  const needsSite = !(event.range && classifyPushRange(event.range).kind === 'other');
+  // Read the site only for an ordinary push, to keep an older commit from rolling it back.
+  // An npm-only push, a version mismatch, or a push that cannot be compared never reads it.
+  const needsSite = classifyMainPush(root, { before, after }).kind === 'other';
   const publishedShortSha = needsSite ? await fetchPublishedShortSha(publishedUrl) : null;
   const decision = decideMainPush(root, { before, after, publishedShortSha });
   const summary = [
     '## Public docs deploy decision',
     '',
     `- Push range: \`${before || '(none)'}\` -> \`${after || '(none)'}\``,
-    `- Compared from: \`${decision.base ?? '(none)'}\``,
+    `- Public site build: \`${needsSite ? (publishedShortSha ?? '(unreadable)') : '(not read)'}\``,
     `- Classification: ${decision.kind}`,
     `- Reason: ${decision.reason}`,
     `- Deploy to Cloudflare Pages: ${decision.deploy}`
   ];
-  if (!decision.deploy) {
-    summary.push('- Validation still ran in full. To publish this commit, run this workflow manually on main with deploy enabled.');
+  if (!decision.deploy && decision.kind !== 'superseded') {
+    summary.push('- Validation still ran in full. To publish the manual from main, run this workflow manually on main with deploy enabled.');
   }
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
-  if (decision.kind === 'indeterminate') {
-    console.error(`::error::Docs deploy not run because the push cannot be compared: ${decision.reason}`);
+  if (decision.kind === 'indeterminate' || decision.kind === 'version-mismatch') {
+    console.error(`::error::Docs deploy not run (${decision.kind}): ${decision.reason}`);
     process.stdout.write('false');
     process.exitCode = 3;
     return;
