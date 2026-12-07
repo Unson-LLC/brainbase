@@ -18,8 +18,10 @@
 //      stops and the run prints the manual route for normal docs.
 // 2. newer (the deploy job, right before it writes): the queue runs writes in
 //    the order they entered it, not the push order. A candidate writes only
-//    when main has no later change to a file that starts a Pages run (the push
-//    paths below), other than the three version fields. Changes outside those
+//    when no first-parent commit on main after it changes a file that starts a
+//    Pages run (the push paths below), other than the three version fields.
+//    Each commit is checked on its own, so a change and its revert still stop
+//    an older build. Changes outside those
 //    paths start no Pages run and do not stop it. When main does hold a later
 //    Pages change, this build is not written and the step fails visibly: the
 //    later run may have written, failed, or never started, so it points to the
@@ -186,14 +188,31 @@ export function newerCandidate(root, { build, main }) {
   if (tip === build) return { write: true, reason: `the build ${build} is main` };
   const { range, reason } = readRange(root, build, tip);
   if (!range) return { write: null, reason: `main ${tip} cannot be compared with the build: ${reason}` };
-  const pagesFiles = range.files.filter((file) => startsPagesRun(file.path));
-  if (pagesFiles.length === 0) return { write: true, reason: `main ${tip} changes no Pages path after the build` };
-  const later = classifyRange({ files: pagesFiles, manifests: range.manifests });
-  if (later.pages === 'npm-only') return { write: true, reason: `main ${tip} adds only an npm release after the build (${later.reason})` };
-  return {
-    write: null,
-    reason: `main ${tip} holds a later Pages change (${later.reason}); this older build is not written. Check that the later run wrote and read back Pages`
-  };
+  // Each first-parent commit is checked on its own, so a change and its revert
+  // still count as a later Pages change even when the net diff is empty.
+  let commits;
+  try {
+    commits = git(root, ['rev-list', '--first-parent', '--reverse', `${build}..${tip}`]).split('\n').filter(Boolean);
+  } catch {
+    return { write: null, reason: `the commits from ${build} to ${tip} cannot be listed` };
+  }
+  if (!commits.length || !isAncestor(root, build, `${commits[0]}^1`)) {
+    return { write: null, reason: `the build ${build} is not on the first-parent history of main ${tip}` };
+  }
+  for (const commit of commits) {
+    const parent = git(root, ['rev-parse', `${commit}^1`]).trim();
+    const step = readRange(root, parent, commit);
+    if (!step.range) return { write: null, reason: `commit ${commit} cannot be read: ${step.reason}` };
+    const pagesFiles = step.range.files.filter((file) => startsPagesRun(file.path));
+    if (pagesFiles.length === 0) continue;
+    const later = classifyRange({ files: pagesFiles, manifests: step.range.manifests });
+    if (later.pages === 'npm-only') continue;
+    return {
+      write: null,
+      reason: `commit ${commit} on main after the build holds a later Pages change (${later.reason}); this older build is not written. Check that the later run wrote and read back Pages`
+    };
+  }
+  return { write: true, reason: `main ${tip} adds no Pages change after the build other than npm releases` };
 }
 
 function parseArgs(argv) {

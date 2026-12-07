@@ -512,6 +512,9 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     commit('mixed', { 'package.json': pkg('0.52.9', { description: 'changed' }), 'package-lock.json': lock('0.52.9', '0.52.9', '1.0.1'), 'src/index.ts': 'export const value = 9;\n' });
     commit('inconsistent', { 'package.json': pkg('0.53.0') });
     commit('B2', { 'package.json': pkg('0.53.1', { description: 'changed' }), 'package-lock.json': lock('0.53.1', '0.53.1', '1.0.1') });
+    git('checkout', '-q', '--detach', shas.A);
+    commit('docsChange', { 'docs/manual/guide/architecture.md': '# システム構成\n\nC2\n' });
+    commit('docsRevert', { 'docs/manual/guide/architecture.md': '# システム構成\n\nA\n' });
     git('checkout', '-q', '--orphan', 'unrelated');
     commit('orphan', base);
   });
@@ -581,6 +584,13 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     expect(result.outputs.write).toBe('false');
     expect(result.stderr).toContain('later Pages change');
     expect(result.stderr).toContain('gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true');
+  });
+
+  it('an older build stops after a later docs change and its revert, though the net diff is empty', () => {
+    expect(git('diff', '--name-only', shas.A, shas.docsRevert)).toBe('');
+    const result = newer(shas.A, shas.docsRevert);
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain(shas.docsChange);
   });
 
   it('a re-run of an old candidate stops once main holds later docs', () => {
