@@ -202,6 +202,22 @@ describe('Graph search type translation and upstream checks', () => {
     assert.doesNotMatch(JSON.stringify(result), /raci_out/);
   });
 
+  it('reports a pending index as partial and starts no reindex or full scan from the search', async () => {
+    const fetch = vi.fn(async (input: any) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith('/search')) throw new Error(`no other Graph read may run: ${url.pathname}`);
+      return new Response(JSON.stringify({records: [{...raci('raci_1'), score: 0.7}], coverage: 'partial', partial_reasons: ['embedding_index_pending'], index: {model: 'fixture-model', ready: 1, pending: 3}}));
+    });
+    const d = {apiUrl: 'https://fixture.invalid', tokenManager: {getToken: async () => `x.${Buffer.from(JSON.stringify({projectCodes:['p']})).toString('base64url')}.x`}, fetch: fetch as typeof globalThis.fetch,
+      embed: async () => { throw new Error('local embedding must not run'); }};
+    const result = await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci'], inspect_relations: false}, d) as any;
+    expect(result).toMatchObject({status: 'ok', data: {coverage: 'partial', absence_confirmed: false, index: {pending: 3}}});
+    assert.ok(result.data.partial_reasons.includes('embedding_index_pending'));
+    assert.ok(result.data.partial_reasons.includes('index_pending'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    assert.equal((fetch.mock.calls[0] as any)[1].method, 'POST');
+  });
+
   it('matches a relation plan target_type of raci against stored raci_assignment nodes', async () => {
     const d = searchDeps([raci('raci_1')], [{id: 'e1', from_id: 'prj_seed', to_id: 'raci_1', rel_type: 'has_raci', lifecycle_status: 'active'}]);
     const result = await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci'], plan: {seed_ids: ['prj_seed'], steps: [{relation: 'has_raci', direction: 'outgoing', target_type: 'raci'}]}}, d) as any;
