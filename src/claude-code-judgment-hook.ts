@@ -714,8 +714,11 @@ export function forwardedToolPayload(payload: ClaudeCodeHookPayload): ClaudeCode
   return summarized;
 }
 
-// What a person reads next to the codes of a run that gave up to answer in time.
+// What a person reads next to known failure codes.
+const RESTART_WITH_ORGANIZATION_CLIENT = '組織接続クライアントで起動し直してください';
 const REASON_NOTES: Record<string, string> = {
+  judgment_hook_login_missing: RESTART_WITH_ORGANIZATION_CLIENT,
+  judgment_hook_login_origin_mismatch: RESTART_WITH_ORGANIZATION_CLIENT,
   judgment_hook_login_busy: 'ログインの更新のロック待ちで時間切れ',
   judgment_hook_login_deadline: 'ログインの更新が時間内に終わらない',
   judgment_hook_timeout: '判断ハーネスの応答が時間内に来ない',

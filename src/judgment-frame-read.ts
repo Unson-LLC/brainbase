@@ -5,6 +5,7 @@ import {
   type JudgmentFrameKind,
   type JudgmentFrameRecordsPage,
   type JudgmentFrameSourceRecord,
+  objectiveBodyText,
 } from './judgment-frame.js';
 
 const KINDS = ['philosophy', 'objective', 'model'] as const;
@@ -89,9 +90,7 @@ function itemBody(kind: JudgmentFrameKind, payload: Record<string, unknown>): st
     if (!statement) return undefined;
     return name && name !== statement ? `${name}：${statement}` : statement;
   }
-  if (kind === 'objective') {
-    return text(foundation.desiredState) ?? text(foundation.meaning) ?? text(payload.statement);
-  }
+  if (kind === 'objective') return objectiveBodyText(payload);
   // A model title is a label, not a readable world-model body. Require a
   // meaning/statement so a name-only catalog item cannot become evidence.
   return text(foundation.meaning) ?? text(payload.statement);

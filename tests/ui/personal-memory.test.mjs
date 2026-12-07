@@ -54,7 +54,7 @@ function fakePort(overrides = {}) {
   };
 }
 
-async function mount(options = {}) {
+function setup(options = {}) {
   const document = new FakeDocument();
   const root = document.createElement('div');
   const rail = options.rail === null ? null : document.createElement('aside');
@@ -70,8 +70,13 @@ async function mount(options = {}) {
     onRouteChange: options.onRouteChange ?? ((route) => { routes.push(route); view.applyRoute(route); }),
     now: () => NOW,
   });
-  await view.load();
   return { view, root, rail, routes };
+}
+
+async function mount(options) {
+  const mounted = setup(options);
+  await mounted.view.load();
+  return mounted;
 }
 
 const rows = (root) => findAll(root, (node) => node.attributes?.role === 'row' && node.tagName === 'BUTTON');
@@ -187,6 +192,34 @@ describe('マイメモリ (story-personal-memory-viewer-v1)', () => {
     view.destroy();
   });
 
+  it('replaces the initial list and drawer skeletons as their data arrives', async () => {
+    let resolveList;
+    let resolveDetail;
+    const port = fakePort({
+      listMemories: () => new Promise((resolve) => { resolveList = resolve; }),
+      readMemory: () => new Promise((resolve) => { resolveDetail = resolve; }),
+    });
+    const item = MEMORIES[0];
+    const { view, root, rail } = setup({ port, route: { memoryId: item.id } });
+    const skeletons = (container) => findAll(container, (node) => node.className?.split(' ').includes('bb-ws-skeleton'));
+
+    const loading = view.load();
+    expect(skeletons(root).map((node) => node.className)).toEqual(['bb-ws-skeleton bb-ws-skeleton--rows']);
+    expect(rows(root)).toHaveLength(0);
+
+    resolveList({ status: 'ok', items: [item], nextCursor: null });
+    await waitFor(() => Boolean(resolveDetail));
+    expect(skeletons(root)).toHaveLength(0);
+    expect(rows(root)).toHaveLength(1);
+    expect(skeletons(rail).map((node) => node.className)).toEqual(['bb-ws-skeleton bb-ws-skeleton--drawer']);
+
+    resolveDetail({ status: 'ok', item });
+    await loading;
+    expect(skeletons(rail)).toHaveLength(0);
+    expect(visibleText(rail)).toContain(item.text);
+    view.destroy();
+  });
+
   it('tells zero memories from memories it could not read, and keeps the list while reloading (AC-09)', async () => {
     const empty = await mount({ port: fakePort({ listMemories: vi.fn(async () => ({ status: 'ok', items: [], nextCursor: null })) }) });
     expect(visibleText(empty.root)).toContain('まだ記憶はありません');
@@ -204,10 +237,17 @@ describe('マイメモリ (story-personal-memory-viewer-v1)', () => {
     findAll(broken.root, (node) => node.tagName === 'BUTTON' && collectText(node) === '再試行')[0].dispatch('click');
     await waitFor(() => rows(broken.root).length === 3);
 
+    broken.view.openMemory('m-active');
+    await waitFor(() => visibleText(broken.rail).includes(MEMORIES[0].text));
+
     let release;
     port.listMemories.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     const reload = broken.view.load();
     expect(rows(broken.root).length).toBe(3);
+    expect(visibleText(broken.rail)).toContain(MEMORIES[0].text);
+    for (const container of [broken.root, broken.rail]) {
+      expect(findAll(container, (node) => node.className?.split(' ').includes('bb-ws-skeleton'))).toHaveLength(0);
+    }
     expect(visibleText(broken.root)).toContain('読み込んでいます');
     release({ status: 'ok', items: [], nextCursor: null });
     await reload;

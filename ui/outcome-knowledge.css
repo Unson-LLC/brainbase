@@ -316,11 +316,6 @@
 .knowledge-outcome .knowledge-selection-guide { padding-top: .25rem; }
 .knowledge-outcome .knowledge-selection-guide h4 { margin-top: 1.1rem; color: var(--knowledge-muted); }
 .knowledge-outcome .knowledge-selection-guide-list { display: grid; gap: .45rem; margin: .55rem 0 0; padding: 0 0 0 1.1rem; color: var(--knowledge-ink); font-size: .78rem; }
-.knowledge-outcome .knowledge-skeleton-row { display: grid; grid-template-columns: 4rem minmax(0, 1fr) 3rem; gap: .6rem; padding: .8rem .35rem; }
-.knowledge-outcome .knowledge-skeleton-line { display: block; height: .72rem; border-radius: 999px; background: linear-gradient(90deg, var(--knowledge-canvas), #fff, var(--knowledge-canvas)); background-size: 220% 100%; animation: knowledge-shimmer 1.4s linear infinite; }
-.knowledge-outcome .knowledge-skeleton-line.short { width: 4rem; }
-.knowledge-outcome .knowledge-skeleton-line.tiny { width: 3rem; }
-@keyframes knowledge-shimmer { to { background-position: -220% 0; } }
 
 /* The inspector's details are separated by rules and hierarchy instead of
    repeated rounded containers. */
@@ -454,7 +449,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .knowledge-outcome .knowledge-skeleton-line { animation: none; }
   .knowledge-outcome .knowledge-button { transition: none; }
 }
 
