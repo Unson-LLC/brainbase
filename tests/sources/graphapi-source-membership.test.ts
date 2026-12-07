@@ -8,6 +8,7 @@ import { mock } from 'node:test';
 import assert from 'node:assert';
 import {
   GRAPH_EDGE_PAGE_LIMIT,
+  GRAPH_ENTITY_PAGE_LIMIT,
   GraphAPISource,
   GraphSourceUnavailableError,
   applyPersonMembership,
@@ -304,5 +305,94 @@ describe('GraphAPISource member_of read', () => {
     await source.initialize();
     const people = await source.getPeople();
     assert.ok(people.every(person => person.membership_status === 'none'));
+  });
+});
+
+/**
+ * Growin 3-C: MCP must agree with the organization Web "人と会社" rule on which
+ * memberships are current, and must keep "no edge" apart from "could not read
+ * every org". Synthetic fixture only.
+ */
+describe('GraphAPISource member_of validity (organization Web parity)', () => {
+  const member = (to: string, payload?: Record<string, unknown>): GraphEdgeRecord => ({
+    from_id: 'per_probe', to_id: to, rel_type: 'member_of', lifecycle_status: 'active', ...(payload ? { payload } : {}),
+  });
+  const probe: GraphEntity = { entity_id: 'per_probe', entity_type: 'person', payload: { name: '検証 相手', org: '記録だけの会社' } };
+  const one = (edges: GraphEdgeRecord[] | null, entities: GraphEntity[] = [...ORGS, probe]) => project(entities, edges).get('per_probe')!;
+
+  it('shows the org of a visible current member_of edge, not the recorded text', () => {
+    const person = one([member('org_beta')]);
+    assert.strictEqual(person.org, 'ベータ合同会社');
+    assert.strictEqual(person.org_source, 'member_of');
+    assert.strictEqual(person.membership_status, 'resolved');
+    assert.deepStrictEqual(person.org_ids, ['org_beta']);
+    assert.strictEqual(person.org_note, '記録だけの会社');
+  });
+
+  it('keeps a person with no member_of edge apart from an unreadable affiliation', () => {
+    const noEdge = one([]);
+    assert.strictEqual(noEdge.membership_status, 'none');
+    assert.deepStrictEqual(noEdge.org_ids, []);
+    assert.strictEqual(noEdge.org_source, 'payload');
+    const unreadable = one(null);
+    assert.strictEqual(unreadable.membership_status, 'unavailable');
+    assert.deepStrictEqual(unreadable.org_ids, []);
+  });
+
+  it('does not count a membership that starts in the future', () => {
+    for (const key of ['valid_from', 'validFrom', 'effective_at', 'started_at']) {
+      assert.strictEqual(one([member('org_alpha', { [key]: '2027-01-01T00:00:00Z' })]).membership_status, 'none', key);
+      assert.deepStrictEqual(one([member('org_alpha', { [key]: '2026-01-01' })]).org_ids, ['org_alpha'], key);
+    }
+  });
+
+  it('honours every end-date key the Web reads', () => {
+    for (const key of ['valid_to', 'validTo', 'valid_until', 'expires_at', 'ended_at', 'retired_at', 'superseded_at']) {
+      assert.strictEqual(one([member('org_alpha', { [key]: '2026-12-01T00:00:00Z' })]).membership_status, 'none', key);
+      assert.deepStrictEqual(one([member('org_alpha', { [key]: '2027-01-01T00:00:00Z' })]).org_ids, ['org_alpha'], key);
+    }
+  });
+
+  it('treats an unreadable start date as not current', () => {
+    assert.strictEqual(isActiveGraphEdge({ ...member('org_alpha'), payload: { valid_from: 'soon' } }, NOW), false);
+    assert.strictEqual(isActiveGraphEdge({ ...member('org_alpha'), payload: { started_at: 20260101 } }, NOW), false);
+  });
+
+  it('does not show an org whose own validity has ended or not begun', () => {
+    const ended: GraphEntity = { entity_id: 'org_ended', entity_type: 'org', payload: { name: '終了商事', valid_to: '2026-06-01T00:00:00Z' } };
+    const future: GraphEntity = { entity_id: 'org_future', entity_type: 'org', payload: { name: '設立前商事', valid_from: '2027-04-01T00:00:00Z' } };
+    const person = one([member('org_ended'), member('org_future'), member('org_alpha')], [...ORGS, ended, future, probe]);
+    assert.deepStrictEqual(person.org_ids, ['org_alpha']);
+  });
+
+  it('gives a person whose own validity has ended no membership', () => {
+    const left: GraphEntity = { ...probe, payload: { ...probe.payload, valid_to: '2026-06-01T00:00:00Z' } };
+    assert.strictEqual(one([member('org_alpha')], [...ORGS, left]).membership_status, 'none');
+  });
+});
+
+describe('GraphAPISource member_of read with a full org page', () => {
+  const originalFetch = global.fetch;
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it('marks affiliation unavailable instead of none when the org list fills the page', async () => {
+    const orgs = Array.from({ length: GRAPH_ENTITY_PAGE_LIMIT }, (_, i) => ({
+      entity_id: `org_${i}`, entity_type: 'org', payload: { name: `会社${i}` },
+    }));
+    const fetcher = mock.fn(async (input: string) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/api/info/graph/edges') throw new Error('edge read must not run on an incomplete org list');
+      const type = url.searchParams.get('type');
+      return Response.json({ entities: type === 'org' ? orgs : type === 'person' ? PEOPLE : [] });
+    });
+    global.fetch = fetcher as unknown as typeof fetch;
+    const source = new GraphAPISource('http://localhost:31013', tokenProvider());
+    await source.initialize();
+    const person = (await source.getPeople()).find(p => p.id === 'per_conflict')!;
+    assert.strictEqual(person.membership_status, 'unavailable');
+    assert.strictEqual(person.org, '旧社名商事');
+    assert.strictEqual(person.org_source, 'payload');
   });
 });
