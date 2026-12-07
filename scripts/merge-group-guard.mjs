@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { checkPrBody } from './check-pr-brainbase-line.mjs';
 
-export const DEFAULT_ALLOWED_BASES = Object.freeze(['develop', 'main']);
+export const DEFAULT_ALLOWED_BASES = Object.freeze(['develop']);
 const SHA = /^[0-9a-f]{40}$/;
 const QUEUE_REF = /^refs\/heads\/gh-readonly-queue\/(.+)\/pr-([1-9][0-9]*)-([0-9a-f]{40})$/;
 

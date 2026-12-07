@@ -67,9 +67,11 @@ test('rejects other actions, bases, refs, repositories and SHAs', () => {
   rejects(() => validateMergeGroupEvent({ ...event(), action: 'destroyed' }, { repository: REPO }), /action/);
   rejects(() => validateMergeGroupEvent({ action: 'checks_requested', repository: { full_name: REPO } }, { repository: REPO }), /merge_group object/);
   rejects(() => validateMergeGroupEvent(event({ base_ref: 'refs/heads/release' }), { repository: REPO }), /not an allowed base/);
+  rejects(() => validateMergeGroupEvent(event({ base_ref: 'refs/heads/main', head_ref: `refs/heads/gh-readonly-queue/main/pr-104-${QUEUE_BASE}` }), { repository: REPO }), /not an allowed base/);
   rejects(() => validateMergeGroupEvent(event({ base_ref: 'refs/tags/develop' }), { repository: REPO }), /not a branch ref/);
   rejects(() => validateMergeGroupEvent(event({ head_ref: 'refs/heads/feature/x' }), { repository: REPO }), /merge queue ref/);
   rejects(() => validateMergeGroupEvent(event({ head_ref: `refs/heads/gh-readonly-queue/main/pr-104-${QUEUE_BASE}` }), { repository: REPO }), /different base/);
+  assert.equal(validateMergeGroupEvent(event({ base_ref: 'refs/heads/main', head_ref: `refs/heads/gh-readonly-queue/main/pr-104-${QUEUE_BASE}` }), { repository: REPO, allowedBases: ['main'] }).baseBranch, 'main');
   rejects(() => validateMergeGroupEvent(event({ head_sha: 'abc' }), { repository: REPO }), /head_sha/);
   rejects(() => validateMergeGroupEvent(event({ base_sha: undefined }), { repository: REPO }), /base_sha/);
   rejects(() => validateMergeGroupEvent(event({ head_sha: BASE }), { repository: REPO }), /no changes/);
@@ -204,10 +206,14 @@ for (const [name, spec] of Object.entries(WORKFLOWS)) {
   test(`${name} runs on merge_group with the guard`, () => {
     const text = fs.readFileSync(path.join(root, '.github/workflows', name), 'utf8');
     assert.match(text, spec.pr, 'existing pull_request trigger is unchanged');
-    assert.match(text, /\n  merge_group:\n    types: \[checks_requested\]\n    branches: \[develop, main\]\n/);
+    assert.match(text, /\n  merge_group:\n    types: \[checks_requested\]\n    # Only develop is in scope for the merge queue.\n    branches: \[develop\]\n/);
     const guard = jobBlock(text, 'merge-group-guard');
     assert.match(guard, /if: \$\{\{ github\.event_name == 'merge_group' \}\}/);
-    assert.match(guard, /runs-on: ubuntu-latest/);
+    assert.match(guard, /runs-on: \[self-hosted, Linux, X64, unson-ci-light\]/);
+    // The guard only checks out the trusted base; the group's code never reaches it.
+    assert.equal(guard.match(/actions\/checkout@/g).length, 1);
+    assert.doesNotMatch(guard, /head_sha|head_ref|github\.sha/);
+    assert.match(guard, /sparse-checkout: \|\n            scripts\/merge-group-guard\.mjs\n            scripts\/check-pr-brainbase-line\.mjs\n/);
     assert.match(guard, /ref: \$\{\{ github\.event\.merge_group\.base_sha \}\}/);
     assert.match(guard, /pull-requests: read/);
     assert.doesNotMatch(guard, /write/);
