@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countInboxWaiting,
@@ -1037,6 +1038,26 @@ describe('行の操作の手触り', () => {
 });
 
 describe('opt-in compact inbox cards', () => {
+  it('keeps card layout dimensions in shared or card-scoped tokens', () => {
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//gu, '');
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)];
+    const scopedTokens = rules.filter(([, , declarations]) => /--inbox-card-[\w-]+\s*:/u.test(declarations));
+    expect(scopedTokens.length).toBeGreaterThan(0);
+    for (const [, selector] of scopedTokens) {
+      expect(selector.trim()).toBe('.bb-inbox.is-cards');
+    }
+
+    const cardRules = rules.filter(([, selector]) => /\.bb-inbox\.is-cards\b|\.bb-inbox-card\b/u.test(selector));
+
+    expect(cardRules.length).toBeGreaterThan(0);
+    for (const [, selector, declarations] of cardRules) {
+      expect(declarations, selector.trim()).not.toMatch(
+        /(?:^|;)\s*(?:(?:margin|padding|gap|min-width|width|min-height|height|border-radius|top|bottom|grid-template-columns)(?:-[\w-]+)?)\s*:[^;]*\dpx\b/u,
+      );
+    }
+  });
+
   it('maps four tabs to existing routes without fabricating notices', async () => {
     const { root, routes } = await mount({ layout: 'cards' });
     const tabs = () => findAll(root, n => n.attributes?.role === 'tab');
