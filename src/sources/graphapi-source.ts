@@ -35,6 +35,7 @@ import {
   type EntityTypeRegistration,
 } from '../indexer/ontology.js';
 import { isActiveLifecycle } from '../entity-indexer.js';
+import { objectiveBodyText } from '../judgment-frame.js';
 import type { DecisionReviewPromise, GraphDecision, GraphEntityMetadata } from '../indexer/types.js';
 
 export interface GraphEntity {
@@ -1356,18 +1357,22 @@ export class GraphAPISource implements EntitySource {
       title,
       status: typeof payload.status === 'string' ? payload.status : undefined,
       payload,
-      content: this.contentFromPayload(payload),
+      content: this.contentFromPayload(payload, entity.entity_type),
       retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
       ...graphMetadata(entity),
     };
   }
 
-  private contentFromPayload(payload: Record<string, unknown>): string {
+  private contentFromPayload(payload: Record<string, unknown>, entityType?: string): string {
     for (const field of ['content', 'markdown', 'body_summary', 'summary', 'description', 'notes', 'statement', 'decision', 'body', 'rationale']) {
       const value = payload[field];
       if (hasSubstantiveValue(value)) return typeof value === 'string' ? value : JSON.stringify(value);
     }
+    // An objective keeps its body under payload.foundation. Read it with the
+    // judgment frame's rule, after every flat field, so direct content and a
+    // legacy statement keep their place and no other foundation value is read.
+    if (entityType === 'objective') return objectiveBodyText(payload) ?? '';
     return '';
   }
 
