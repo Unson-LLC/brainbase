@@ -1,52 +1,234 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { classifyPushRange, withoutReleaseSections } from '../scripts/docs-deploy-decision.mjs';
+import { PAGES_PUSH_PATHS, classifyRange } from '../scripts/docs-deploy-decision.mjs';
+import { checkDist, packSite, verifySite } from '../scripts/docs-build-identity.mjs';
 
-// Item #1843: an npm release push must keep the full docs validation and must not
-// redeploy Cloudflare Pages. Every other deploy decision stays as it was.
-// The legacy step is the "Decide whether to deploy" step at main aeaa023
-// (the base of the 0.52.7 release PR #1207, head 851fefc).
+// Item #1843: a push to main that only raises the npm version keeps the full
+// docs validation and never reaches the Pages write. Every other docs deploy
+// decision stays as it was. Nothing here deploys: the workflow conditions are
+// evaluated from the workflow file, and the scripts run against temporary git
+// repositories.
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const fixtureDir = join(repoRoot, 'tests/fixtures/docs-deploy-decision');
 const fixture = (name: string) => readFileSync(join(fixtureDir, name), 'utf8');
-const LEGACY_BASE_SHA = 'aeaa02325ac2f0d1d0b80462fe83981f4a8f0011';
 const ZERO_SHA = '0'.repeat(40);
 
-type Workflow = { jobs: Record<string, { steps: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string> }> }> };
+type Step = { name?: string; id?: string; if?: string; run?: string; uses?: string; env?: Record<string, string>; with?: Record<string, string> };
+type Job = { if?: string; needs?: string | string[]; concurrency?: { group: string; 'cancel-in-progress': boolean | string; queue?: string }; steps: Step[] };
+type Workflow = { concurrency: { group: string; 'cancel-in-progress': boolean | string; queue?: string }; permissions: Record<string, string>; jobs: Record<string, Job> };
 const workflowText = readFileSync(join(repoRoot, '.github/workflows/docs-cloudflare-pages.yml'), 'utf8');
 const workflow = yaml.load(workflowText) as Workflow;
-const steps = workflow.jobs['validate-and-publish'].steps;
-const stepNamed = (name: string) => {
-  const step = steps.find((candidate) => candidate.name === name);
-  if (!step) throw new Error(`no step ${name}`);
+const jobs = workflow.jobs;
+const stepOf = (job: string, name: string) => {
+  const step = jobs[job].steps.find((candidate) => candidate.name === name);
+  if (!step) throw new Error(`no step ${name} in ${job}`);
   return step;
 };
-const decideStep = stepNamed('Decide whether to deploy');
-const identityStep = stepNamed('Pin the build identity');
-const orderStep = stepNamed('Skip a build older than the public site');
+const decideRun = stepOf('classify', 'Decide whether to deploy').run ?? '';
 const legacyDecideRun = fixture('legacy-decide-step.sh');
 
-function pkg(version: string, extra: Record<string, unknown> = {}) {
-  return `${JSON.stringify({ name: '@unson/brainbase-mcp', version, license: 'MIT', ...extra }, null, 2)}\n`;
+// The concurrency of main aeaa023 (the base of the release PR #1207).
+const LEGACY_CONCURRENCY = { group: 'brainbase-public-docs-${{ github.ref }}', 'cancel-in-progress': true };
+
+// ---- A small evaluator for the GitHub expressions this workflow uses. ----
+type Value = string | number | boolean | null | Record<string, unknown>;
+type Context = Record<string, unknown>;
+
+function tokenize(source: string) {
+  const tokens: string[] = [];
+  const pattern = /\s*(\|\||&&|==|!=|!|\(|\)|,|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.-]*|\d+)/yu;
+  let index = 0;
+  while (index < source.trim().length + (source.length - source.trimEnd().length) && index < source.length) {
+    pattern.lastIndex = index;
+    const match = pattern.exec(source);
+    if (!match) {
+      if (source.slice(index).trim() === '') break;
+      throw new Error(`cannot read the expression at: ${source.slice(index)}`);
+    }
+    tokens.push(match[1]);
+    index = pattern.lastIndex;
+  }
+  return tokens;
 }
-function lock(version: string, rootVersion = version) {
+
+function truthy(value: Value) {
+  return !(value === false || value === null || value === 0 || value === '' || value === undefined);
+}
+
+function looseEqual(left: Value, right: Value) {
+  if (typeof left === 'string' && typeof right === 'string') return left.toLowerCase() === right.toLowerCase();
+  if (typeof left === 'boolean' && typeof right === 'string') return String(left) === right.toLowerCase();
+  if (typeof right === 'boolean' && typeof left === 'string') return String(right) === left.toLowerCase();
+  return left === right;
+}
+
+function evaluate(source: string, context: Context): Value {
+  const tokens = tokenize(source);
+  let position = 0;
+  const peek = () => tokens[position];
+  const take = () => tokens[position++];
+  function or(): Value {
+    let left = and();
+    while (peek() === '||') {
+      take();
+      const right = and();
+      left = truthy(left) ? left : right;
+    }
+    return left;
+  }
+  function and(): Value {
+    let left = equality();
+    while (peek() === '&&') {
+      take();
+      const right = equality();
+      left = truthy(left) ? right : left;
+    }
+    return left;
+  }
+  function equality(): Value {
+    const left = unary();
+    if (peek() === '==' || peek() === '!=') {
+      const operator = take();
+      const right = unary();
+      return operator === '==' ? looseEqual(left, right) : !looseEqual(left, right);
+    }
+    return left;
+  }
+  function unary(): Value {
+    if (peek() === '!') {
+      take();
+      return !truthy(unary());
+    }
+    return primary();
+  }
+  function primary(): Value {
+    const token = take();
+    if (token === '(') {
+      const value = or();
+      if (take() !== ')') throw new Error('missing )');
+      return value;
+    }
+    if (token.startsWith("'")) return token.slice(1, -1).replace(/''/gu, "'");
+    if (/^\d+$/u.test(token)) return Number(token);
+    if (token === 'true' || token === 'false') return token === 'true';
+    if (token === 'null') return null;
+    if (peek() === '(') {
+      take();
+      const args: Value[] = [];
+      while (peek() !== ')') {
+        args.push(or());
+        if (peek() === ',') take();
+      }
+      take();
+      if (token === 'format') return String(args[0]).replace(/\{(\d+)\}/gu, (_, index) => String(args[Number(index) + 1] ?? ''));
+      if (token === 'fromJSON') return JSON.parse(String(args[0]));
+      throw new Error(`unsupported function ${token}`);
+    }
+    let value: unknown = context;
+    for (const part of token.split('.')) value = value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined;
+    return (value ?? null) as Value;
+  }
+  const value = or();
+  if (position !== tokens.length) throw new Error(`unread tokens in ${source}`);
+  return value;
+}
+
+function template(source: string | boolean | undefined, context: Context): Value {
+  if (source === undefined) return true;
+  if (typeof source === 'boolean') return source;
+  const whole = /^\s*\$\{\{([\s\S]*)\}\}\s*$/u.exec(source);
+  if (whole && !whole[1].includes('}}')) return evaluate(whole[1], context);
+  if (!source.includes('${{')) return source;
+  return source.replace(/\$\{\{([\s\S]*?)\}\}/gu, (_, expression) => String(evaluate(expression, context)));
+}
+const condition = (source: string | undefined, context: Context) => truthy(template(source, context));
+
+// ---- Events, as GitHub would deliver them. ----
+const REPO = 'Unson-LLC/brainbase';
+function event(name: 'mainPush' | 'developPush' | 'pullRequest' | 'forkPullRequest' | 'dispatch', extra: { deploy?: boolean; sync?: boolean; runId?: number } = {}): Context {
+  const runId = extra.runId ?? 100;
+  const base = { repository: REPO, run_id: String(runId), run_attempt: '1', sha: 'f'.repeat(40) };
+  if (name === 'mainPush') return { github: { ...base, event_name: 'push', ref: 'refs/heads/main' }, inputs: {} };
+  if (name === 'developPush') return { github: { ...base, event_name: 'push', ref: 'refs/heads/develop' }, inputs: {} };
+  if (name === 'dispatch') {
+    return { github: { ...base, event_name: 'workflow_dispatch', ref: 'refs/heads/develop' }, inputs: { deploy: extra.deploy ?? false, sync_service_jwt: extra.sync ?? false } };
+  }
+  const head = name === 'forkPullRequest' ? 'someone/brainbase' : REPO;
+  return { github: { ...base, event_name: 'pull_request', ref: 'refs/pull/1208/merge', event: { pull_request: { head: { repo: { full_name: head } } } } }, inputs: {} };
+}
+
+/** Which jobs and secret-reading steps a run reaches, given the classify output. */
+function reach(context: Context, pages: string | null, validateResult = 'success') {
+  const withNeeds = { ...context, needs: { classify: { outputs: { pages, reason: 'r' } }, 'validate-and-publish': { result: validateResult, outputs: { sha: 'a'.repeat(40), branch: 'main', digest: 'd' } } } };
+  const ran = Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, condition(job.if, withNeeds)]));
+  const secretSteps: string[] = [];
+  for (const [name, job] of Object.entries(jobs)) {
+    if (!ran[name]) continue;
+    for (const step of job.steps) {
+      const text = JSON.stringify(step);
+      // In the deploy job, steps after the newer-candidate check run only when it says write; assume it does.
+      const stepContext = { ...withNeeds, steps: { newer: { outputs: { write: 'true' } }, pack: { outcome: 'success' } } };
+      if (text.includes('secrets.') && condition(step.if, stepContext)) secretSteps.push(`${name}/${step.name}`);
+    }
+  }
+  const deploy = jobs['deploy-pages'].concurrency!;
+  return {
+    ran,
+    secretSteps,
+    workflowGroup: String(template(workflow.concurrency.group, context)),
+    workflowCancels: truthy(template(workflow.concurrency['cancel-in-progress'], context)),
+    deployGroup: String(template(deploy.group, withNeeds)),
+    deployCancels: truthy(template(deploy['cancel-in-progress'], withNeeds)),
+    deployQueue: deploy.queue
+  };
+}
+
+// GitHub concurrency for one group: cancel-in-progress cancels the running and
+// pending entries; otherwise `queue: max` appends, and without it a new entry
+// replaces the pending one. A queue runs in the order entries arrived.
+type Entry = { id: string; group: string; cancel: boolean; queueMax: boolean };
+function simulate(arrivals: Entry[]) {
+  const state = new Map<string, { running: string | null; pending: string[] }>();
+  const cancelled: string[] = [];
+  for (const entry of arrivals) {
+    const group = state.get(entry.group) ?? { running: null, pending: [] };
+    if (entry.cancel) {
+      if (group.running) cancelled.push(group.running);
+      cancelled.push(...group.pending);
+      group.running = entry.id;
+      group.pending = [];
+    } else if (!group.running) {
+      group.running = entry.id;
+    } else if (entry.queueMax) {
+      group.pending.push(entry.id);
+    } else {
+      cancelled.push(...group.pending);
+      group.pending = [entry.id];
+    }
+    state.set(entry.group, group);
+  }
+  return { cancelled, state };
+}
+
+// ---- Manifests ----
+function pkg(version: string, extra: Record<string, unknown> = {}) {
+  return `${JSON.stringify({ name: '@unson/brainbase-mcp', version, license: 'MIT', description: 'Brainbase', ...extra }, null, 2)}\n`;
+}
+function lock(version: string, rootVersion = version, dependency = '1.0.0') {
   return `${JSON.stringify({
     name: '@unson/brainbase-mcp',
     version,
     lockfileVersion: 3,
     requires: true,
-    packages: { '': { name: '@unson/brainbase-mcp', version: rootVersion, license: 'MIT' }, 'node_modules/a': { version: '1.0.0' } }
+    packages: { '': { name: '@unson/brainbase-mcp', version: rootVersion, license: 'MIT' }, 'node_modules/a': { version: dependency } }
   }, null, 2)}\n`;
 }
-
 const base = {
   'package.json': pkg('0.52.6'),
   'package-lock.json': lock('0.52.6'),
@@ -56,451 +238,408 @@ const base = {
   'src/index.ts': 'export const value = 1;\n'
 };
 const versionBump = { 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.7') };
-const pr1207 = {
-  ...versionBump,
+const manuals1207 = {
   'docs/manual/guide/status.md': fixture('status.after.md'),
   'docs/manual/reference/version-history.md': fixture('version-history.after.md')
 };
+const candidateLine = fixture('status.after.md').replace('## Candidate — v0.52.7（npm公開前）\n', '## Candidate — v0.52.7（npm公開前）\n\n運用の注意を1行足す。\n');
 
 function rangeOf(after: Record<string, string>, before: Record<string, string> = base) {
   const paths = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   return {
-    files: paths
-      .filter((path) => before[path] !== after[path])
-      .map((path) => ({ path, before: before[path] ?? null, after: after[path] ?? null }))
+    files: paths.filter((path) => before[path] !== after[path]).map((path) => ({ path, before: before[path] ?? null, after: after[path] ?? null })),
+    manifests: {
+      before: [before['package.json'] ?? null, before['package-lock.json'] ?? null] as [string | null, string | null],
+      after: [after['package.json'] ?? null, after['package-lock.json'] ?? null] as [string | null, string | null]
+    }
   };
 }
 
-describe('classifyPushRange', () => {
-  it('treats the #1207 diff (version bump plus the candidate and released sections) as release-only', () => {
-    expect(classifyPushRange(rangeOf({ ...base, ...pr1207 })).kind).toBe('release-only');
-  });
+describe('classifyRange: only the three version fields make a push npm-only', () => {
+  const cases: Array<[string, Record<string, string>, string]> = [
+    ['the three version fields only, going up', { ...base, ...versionBump }, 'npm-only'],
+    ['a prerelease going up', { ...base, 'package.json': pkg('0.52.7-rc.1'), 'package-lock.json': lock('0.52.7-rc.1') }, 'npm-only'],
+    ['a prerelease below the current release', { ...base, 'package.json': pkg('0.52.6-rc.1'), 'package-lock.json': lock('0.52.6-rc.1') }, 'stopped'],
+    ['ordinary docs', { ...base, 'docs/manual/guide/architecture.md': '# システム構成\n\n更新\n' }, 'write'],
+    ['#1207 as it is (manuals and version)', { ...base, ...versionBump, ...manuals1207 }, 'write'],
+    ['the manuals first, without the version', { ...base, ...manuals1207 }, 'write'],
+    ['one line inside the Candidate section, with the version', { ...base, ...versionBump, ...manuals1207, 'docs/manual/guide/status.md': candidateLine }, 'write'],
+    ['a dependency only', { ...base, 'package-lock.json': lock('0.52.6', '0.52.6', '1.0.1') }, 'write'],
+    ['a dependency with the version', { ...base, 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.7', '0.52.7', '1.0.1') }, 'write'],
+    ['the description with the version', { ...base, 'package.json': pkg('0.52.7', { description: 'changed' }), 'package-lock.json': lock('0.52.7') }, 'write'],
+    ['another manifest field', { ...base, 'package.json': pkg('0.52.6', { scripts: { x: 'y' } }) }, 'write'],
+    ['mixed with source code', { ...base, ...versionBump, 'src/index.ts': 'export const value = 2;\n' }, 'write'],
+    ['formatting only', { ...base, 'package.json': pkg('0.52.6').replace(/\n {2}/gu, '\n    ') }, 'write'],
+    ['package.json without the lock', { ...base, 'package.json': pkg('0.52.7') }, 'stopped'],
+    ['the lock root left behind', { ...base, 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.7', '0.52.6') }, 'stopped'],
+    ['a version going down', { ...base, 'package.json': pkg('0.52.5'), 'package-lock.json': lock('0.52.5') }, 'stopped'],
+    ['a manifest that is not JSON', { ...base, ...versionBump, 'package-lock.json': '{ broken' }, 'stopped'],
+    ['a manifest that is deleted', { ...base, ...versionBump, 'package-lock.json': undefined as unknown as string }, 'stopped'],
+    ['a version that is not semver', { ...base, 'package.json': pkg('next'), 'package-lock.json': lock('next') }, 'stopped'],
+    ['a docs push on top of disagreeing manifests', { ...base, 'docs/manual/guide/architecture.md': 'x\n' }, 'write']
+  ];
+  for (const [name, after, expected] of cases) {
+    it(`${name} -> ${expected}`, () => {
+      const files = Object.fromEntries(Object.entries(after).filter(([, value]) => value !== undefined));
+      expect(classifyRange(rangeOf(files)).pages).toBe(expected);
+    });
+  }
 
-  it('treats a bare version bump as release-only', () => {
-    expect(classifyPushRange(rangeOf({ ...base, ...versionBump })).kind).toBe('release-only');
-  });
-
-  it('keeps an ordinary docs change as a deploying change', () => {
-    const range = rangeOf({ ...base, 'docs/manual/guide/architecture.md': '# システム構成\n\n更新した本文\n' });
-    expect(classifyPushRange(range)).toMatchObject({ kind: 'other' });
-  });
-
-  it('keeps a release that also changes another docs page as a deploying change', () => {
-    const range = rangeOf({ ...base, ...pr1207, 'docs/manual/guide/architecture.md': '# システム構成\n\n更新\n' });
-    expect(classifyPushRange(range)).toMatchObject({ kind: 'other', reason: expect.stringContaining('architecture.md') });
-  });
-
-  it('keeps a release that also changes source code as a deploying change', () => {
-    const range = rangeOf({ ...base, ...versionBump, 'src/index.ts': 'export const value = 2;\n' });
-    expect(classifyPushRange(range).kind).toBe('other');
-  });
-
-  it('keeps a release that edits status text outside the two release sections as a deploying change', () => {
-    const status = fixture('status.after.md').replace('境界表です。', '境界を示す表です。');
-    const range = rangeOf({ ...base, ...pr1207, 'docs/manual/guide/status.md': status });
-    expect(classifyPushRange(range)).toMatchObject({ kind: 'other', reason: expect.stringContaining('status.md') });
-  });
-
-  it('keeps a release that edits an older released section as a deploying change', () => {
-    const history = fixture('version-history.after.md').replace('肩書を明示する', '肩書を表示する');
-    const range = rangeOf({ ...base, ...pr1207, 'docs/manual/reference/version-history.md': history });
-    expect(classifyPushRange(range).kind).toBe('other');
-  });
-
-  it('keeps a version bump that also changes dependencies as a deploying change', () => {
-    const range = rangeOf({ ...base, ...versionBump, 'package.json': pkg('0.52.7', { dependencies: { a: '1.0.0' } }) });
-    expect(classifyPushRange(range)).toMatchObject({ kind: 'other', reason: expect.stringContaining('more than its version') });
-  });
-
-  it('keeps a package.json change without a version change as a deploying change', () => {
-    const range = rangeOf({ ...base, 'package.json': pkg('0.52.6', { description: 'x' }) });
-    expect(classifyPushRange(range).kind).toBe('other');
-  });
-
-  it('does not deploy a version downgrade', () => {
-    const range = rangeOf({ ...base, 'package.json': pkg('0.52.5'), 'package-lock.json': lock('0.52.5') });
-    expect(classifyPushRange(range)).toMatchObject({ kind: 'indeterminate', reason: expect.stringContaining('not an increase') });
-  });
-
-  it('does not deploy when package.json and the lock disagree', () => {
-    const range = rangeOf({ ...base, 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.8') });
-    expect(classifyPushRange(range).kind).toBe('indeterminate');
-    const split = rangeOf({ ...base, 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.7', '0.52.6') });
-    expect(classifyPushRange(split).kind).toBe('indeterminate');
-  });
-
-  it('does not deploy when a version file is not valid JSON', () => {
-    const range = rangeOf({ ...base, ...versionBump, 'package-lock.json': '{ broken' });
-    expect(classifyPushRange(range).kind).toBe('indeterminate');
-  });
-
-  it('strips only the sections of the two release versions', () => {
-    const text = '# t\n\n## Candidate — v1.0.1（npm公開前）\n\na\n\n## Released — v1.0.0（npm公開済み）\n\nb\n\n## Released — v0.9.0（npm公開済み）\n\nc\n';
-    expect(withoutReleaseSections(text, ['1.0.0', '1.0.1'])).toBe('# t\n\n## Released — v0.9.0（npm公開済み）\n\nc\n');
-    expect(withoutReleaseSections('## 10.0.0 — npm公開済み\n\nx\n', ['0.0.0'])).toBe('## 10.0.0 — npm公開済み\n\nx\n');
+  it('stops when the previous manifests already disagree', () => {
+    const before = { ...base, 'package-lock.json': lock('0.52.6', '0.52.5') };
+    expect(classifyRange(rangeOf({ ...before, 'docs/manual/guide/architecture.md': 'x\n' }, before)).pages).toBe('stopped');
   });
 });
 
-describe('docs workflow deploy decision, legacy step versus this step (no deploy is performed)', () => {
-  let repo: string;
-  let server: Server;
-  let siteUrl = '';
-  let servedSha: string | null = null;
-  const shas: Record<string, string> = {};
+describe('the workflow conditions for each event (evaluated from the workflow file)', () => {
+  it('a normal main push validates and reaches the deploy job in the shared production queue', () => {
+    const run = reach(event('mainPush'), 'write');
+    expect(run.ran).toEqual({ classify: true, 'validate-and-publish': true, 'pages-write-stopped': false, 'deploy-pages': true });
+    expect(run.deployGroup).toBe('brainbase-public-docs-production-pages');
+    expect(run.deployCancels).toBe(false);
+    expect(run.deployQueue).toBe('max');
+    expect(run.workflowGroup).toBe('brainbase-public-docs-run-100');
+    expect(run.workflowCancels).toBe(false);
+  });
 
-  function git(...args: string[]) {
-    return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  it('an npm-only main push validates, never reaches the deploy job, a secret, or the production queue', () => {
+    const run = reach(event('mainPush', { runId: 200 }), 'npm-only');
+    expect(run.ran).toEqual({ classify: true, 'validate-and-publish': true, 'pages-write-stopped': false, 'deploy-pages': false });
+    expect(run.secretSteps).toEqual([]);
+    expect(run.deployGroup).toBe('brainbase-public-docs-no-write-200-1');
+    expect(run.workflowGroup).toBe('brainbase-public-docs-run-200');
+  });
+
+  it('a push whose range cannot be read stops the write in its own job and keeps validation separate', () => {
+    const run = reach(event('mainPush'), 'stopped');
+    expect(run.ran).toEqual({ classify: true, 'validate-and-publish': true, 'pages-write-stopped': true, 'deploy-pages': false });
+    expect(run.secretSteps).toEqual([]);
+    const stop = stepOf('pages-write-stopped', 'Report the stopped write and the manual route').run ?? '';
+    expect(stop).toContain('gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true');
+    expect(stop).toContain('Its result is separate from this stop');
+  });
+
+  it('a failed classify job or failed validation does not reach the deploy job', () => {
+    expect(reach(event('mainPush'), null).ran['deploy-pages']).toBe(false);
+    expect(reach(event('mainPush'), 'write', 'failure').ran['deploy-pages']).toBe(false);
+  });
+
+  it('pull requests and develop pushes validate only and keep cancelling their own older run', () => {
+    for (const [name, group] of [['pullRequest', 'refs/pull/1208/merge'], ['developPush', 'refs/heads/develop']] as const) {
+      const run = reach(event(name), 'none');
+      expect(run.ran['validate-and-publish']).toBe(true);
+      expect(run.ran['deploy-pages']).toBe(false);
+      expect(run.secretSteps).toEqual([]);
+      expect(run.workflowGroup).toBe(`brainbase-public-docs-${group}`);
+      expect(run.workflowCancels).toBe(true);
+    }
+  });
+
+  it('a pull request from a fork runs no job', () => {
+    const run = reach(event('forkPullRequest'), null);
+    expect(Object.values(run.ran).some(Boolean)).toBe(false);
+  });
+
+  it('a manual run without deploy validates only; with deploy it writes main through the same queue', () => {
+    const verify = reach(event('dispatch'), 'none');
+    expect(verify.ran['deploy-pages']).toBe(false);
+    expect(verify.secretSteps).toEqual([]);
+    const deploy = reach(event('dispatch', { deploy: true }), 'write');
+    expect(deploy.ran['deploy-pages']).toBe(true);
+    expect(deploy.deployGroup).toBe('brainbase-public-docs-production-pages');
+    expect(deploy.workflowCancels).toBe(false);
+  });
+
+  it('the Worker secret sync keeps its explicit input and account check, and runs only in a manual run', () => {
+    const sync = reach(event('dispatch', { sync: true }), 'none');
+    expect(sync.secretSteps).toEqual(['validate-and-publish/Validate bounded Worker secret target', 'validate-and-publish/Sync and verify Worker service token']);
+    expect(stepOf('validate-and-publish', 'Validate bounded Worker secret target').run).toContain('test "$CLOUDFLARE_ACCOUNT_ID" = "$EXPECTED_ACCOUNT_ID"');
+    for (const name of ['mainPush', 'developPush', 'pullRequest'] as const) {
+      expect(reach(event(name), 'write').secretSteps.filter((step) => step.includes('Worker'))).toEqual([]);
+    }
+  });
+
+  it('only the deploy job reads the Cloudflare deploy secrets', () => {
+    const run = reach(event('mainPush'), 'write');
+    expect(run.secretSteps).toEqual([
+      'deploy-pages/Require Cloudflare deployment credentials',
+      'deploy-pages/Confirm Cloudflare Pages production branch',
+      'deploy-pages/Deploy verified build to Cloudflare Pages'
+    ]);
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+  });
+
+  it('the deploy job writes only the validated pack of the pinned commit and reads it back', () => {
+    const deploy = jobs['deploy-pages'];
+    expect(deploy.steps.map((step) => step.name)).toEqual([
+      'Check out the validated commit',
+      'Set up Node.js',
+      'Download the validated site',
+      'Check the site comes from this run, attempt and commit',
+      'Stop when main holds a later Pages change',
+      'Require Cloudflare deployment credentials',
+      'Confirm Cloudflare Pages production branch',
+      'Deploy verified build to Cloudflare Pages',
+      'Read back the public site'
+    ]);
+    expect(stepOf('deploy-pages', 'Check out the validated commit').with?.ref).toBe('${{ needs.validate-and-publish.outputs.sha }}');
+    expect(stepOf('deploy-pages', 'Download the validated site').with?.name).toBe('docs-site-${{ github.run_id }}-${{ github.run_attempt }}');
+    expect(stepOf('deploy-pages', 'Check the site comes from this run, attempt and commit').run).toContain('--digest "${{ needs.validate-and-publish.outputs.digest }}"');
+    expect(stepOf('deploy-pages', 'Deploy verified build to Cloudflare Pages').with?.command).toBe(
+      'pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-hash=${{ needs.validate-and-publish.outputs.sha }} --commit-dirty=true'
+    );
+    expect(stepOf('deploy-pages', 'Read back the public site').env?.EXPECTED_BUILD_SHA).toBe('${{ needs.validate-and-publish.outputs.sha }}');
+    for (const name of ['Require Cloudflare deployment credentials', 'Confirm Cloudflare Pages production branch', 'Deploy verified build to Cloudflare Pages', 'Read back the public site']) {
+      expect(stepOf('deploy-pages', name).if).toBe("${{ steps.newer.outputs.write == 'true' }}");
+    }
+    expect(workflowText).not.toMatch(/docs-pages-ledger|Record Pages write intent|--order|published-url/u);
+  });
+
+  it('the validation job pins the commit, builds it, and packs that build only for a possible write', () => {
+    const validate = jobs['validate-and-publish'];
+    expect(validate.steps.filter((step) => step.uses?.startsWith('actions/checkout@'))).toHaveLength(1);
+    expect(stepOf('validate-and-publish', 'Check out repository').with?.ref).toBe(
+      "${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'push' && github.sha || github.ref }}"
+    );
+    expect(stepOf('validate-and-publish', 'Build VitePress site').env).toEqual({
+      CF_PAGES_COMMIT_SHA: '${{ steps.identity.outputs.sha }}',
+      CF_PAGES_BRANCH: '${{ steps.identity.outputs.branch }}'
+    });
+    const pack = stepOf('validate-and-publish', 'Pack the validated site for the deploy job');
+    expect(condition(pack.if, event('mainPush'))).toBe(true);
+    expect(condition(pack.if, event('dispatch', { deploy: true }))).toBe(true);
+    expect(condition(pack.if, event('dispatch'))).toBe(false);
+    expect(condition(pack.if, event('pullRequest'))).toBe(false);
+    expect(condition(pack.if, event('developPush'))).toBe(false);
+  });
+});
+
+describe('timelines: A is a normal docs write, B an npm-only push', () => {
+  function entries(id: string, run: ReturnType<typeof reach>, level: 'workflow' | 'deploy'): Entry[] {
+    if (level === 'workflow') return [{ id, group: run.workflowGroup, cancel: run.workflowCancels, queueMax: false }];
+    // GitHub may evaluate a job's concurrency before its `if`, so B's group is checked even though B's deploy job is skipped.
+    return [{ id, group: run.deployGroup, cancel: run.deployCancels, queueMax: run.deployQueue === 'max' }];
   }
-  function commit(name: string, files: Record<string, string>) {
+
+  it('B arriving while A writes or waits cancels nothing and displaces nothing', () => {
+    const A = reach(event('mainPush', { runId: 1 }), 'write');
+    const A2 = reach(event('mainPush', { runId: 2 }), 'write');
+    const B = reach(event('mainPush', { runId: 3 }), 'npm-only');
+    for (const level of ['workflow', 'deploy'] as const) {
+      const { cancelled, state } = simulate([...entries('A', A, level), ...entries('A2', A2, level), ...entries('B', B, level)]);
+      expect(cancelled, level).toEqual([]);
+      if (level === 'deploy') expect(state.get('brainbase-public-docs-production-pages')).toEqual({ running: 'A', pending: ['A2'] });
+    }
+    expect(B.ran['deploy-pages']).toBe(false);
+    expect(B.secretSteps).toEqual([]);
+  });
+
+  it('the legacy workflow lets B cancel A while A writes (the defect this change removes)', () => {
+    const legacy = (runId: number) => {
+      const context = event('mainPush', { runId });
+      return { id: String(runId), group: String(template(LEGACY_CONCURRENCY.group, context)), cancel: LEGACY_CONCURRENCY['cancel-in-progress'], queueMax: false };
+    };
+    expect(simulate([legacy(1), legacy(3)]).cancelled).toEqual(['1']);
+  });
+
+  it('normal writes queue one after another in arrival order, not push order', () => {
+    const older = reach(event('mainPush', { runId: 10 }), 'write');
+    const newer = reach(event('mainPush', { runId: 11 }), 'write');
+    // The newer push finishes validation first and enters the queue first.
+    const { cancelled, state } = simulate([...entries('newer', newer, 'deploy'), ...entries('older', older, 'deploy')]);
+    expect(cancelled).toEqual([]);
+    expect(state.get('brainbase-public-docs-production-pages')).toEqual({ running: 'newer', pending: ['older'] });
+    // The older build then stops at the later-change check below, so it cannot roll the site back.
+  });
+});
+
+describe('the real step and CLIs against a temporary repository (no deploy)', () => {
+  let repo: string;
+  const shas: Record<string, string> = {};
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  function commit(name: string, files: Record<string, string | null>) {
     for (const [path, content] of Object.entries(files)) {
+      if (content === null) {
+        rmSync(join(repo, path), { force: true });
+        continue;
+      }
       mkdirSync(dirname(join(repo, path)), { recursive: true });
       writeFileSync(join(repo, path), content);
     }
-    git('add', '-A', '--', '.', ':!scripts', ':!.github-output', ':!.summary');
+    git('add', '-A', '--', '.', ':!scripts', ':!.out');
     git('commit', '-q', '--allow-empty', '-m', name);
     shas[name] = git('rev-parse', 'HEAD');
   }
-  function from(name: string) {
-    git('checkout', '-q', '--detach', shas[name]);
-  }
-  // The public site prints `Build <12 hex> · main`, as docs/.vitepress/config.mjs writes it.
-  function serve(name: string | null) {
-    servedSha = name === null ? null : name.startsWith('raw:') ? name.slice(4) : shas[name];
-  }
-  function runStep(run: string, env: Record<string, string>, checkout?: string, keep = false) {
-    if (checkout) git('checkout', '-q', '--detach', checkout);
-    const output = join(repo, '.github-output');
-    if (!keep) {
-      writeFileSync(output, '');
-      writeFileSync(join(repo, '.summary'), '');
-    }
-    return new Promise<{ status: number | null; output: string; stderr: string }>((done) => {
-      const child = spawn('bash', ['-e', '-c', run], {
-        cwd: repo,
-        env: { PATH: process.env.PATH ?? '', HOME: repo, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(repo, '.summary'), MANUAL_DEPLOY: '', BEFORE_SHA: '', PUSHED_SHA: '', PUBLISHED_URL: siteUrl, ...env }
-      });
-      let stderr = '';
-      child.stderr.on('data', (chunk) => { stderr += chunk; });
-      child.on('close', (status) => done({ status, output: readFileSync(output, 'utf8').trim(), stderr }));
+  function bash(run: string, env: Record<string, string>, checkout: string) {
+    git('checkout', '-q', '--detach', checkout);
+    const out = join(repo, '.out');
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, 'output'), '');
+    writeFileSync(join(out, 'summary'), '');
+    const result = spawnSync('bash', ['-e', '-c', run], {
+      cwd: repo,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', HOME: repo, GITHUB_OUTPUT: join(out, 'output'), GITHUB_STEP_SUMMARY: join(out, 'summary'), MANUAL_DEPLOY: '', BEFORE_SHA: '', PUSHED_SHA: '', ...env }
     });
+    const outputs = Object.fromEntries(readFileSync(join(out, 'output'), 'utf8').trim().split('\n').filter(Boolean).map((line) => line.split(/=(.*)/su).slice(0, 2)));
+    return { status: result.status, outputs, stderr: result.stderr };
   }
-  async function bothSteps(env: Record<string, string>, checkout?: string) {
-    const legacy = await runStep(legacyDecideRun, env, checkout);
-    expect(legacy.status, legacy.stderr).toBe(0);
-    return { legacy: legacy.output, current: await currentSteps(env, checkout) };
-  }
-  // Runs this workflow's own steps in order: pin the build identity, decide, and
-  // for a write candidate, check the order against the public site. The result
-  // is should_deploy=true only when the run would go on to write Pages.
-  async function currentSteps(env: Record<string, string>, checkout?: string) {
-    const stepEnv = { EVENT_NAME: env.EVENT_NAME, EVENT_SHA: env.PUSHED_SHA ?? '', EVENT_REF: env.GITHUB_REF, EVENT_REF_NAME: (env.GITHUB_REF ?? '').replace(/^refs\/(heads|pull)\//u, ''), ...env };
-    if (env.EVENT_NAME === 'pull_request') stepEnv.EVENT_REF_NAME = '1207/merge';
-    const pinned = await runStep(identityStep.run ?? '', stepEnv, checkout);
-    if (pinned.status !== 0) return `failed:${pinned.output || 'no output'}`;
-    const buildSha = /sha=([0-9a-f]{40})/u.exec(pinned.output)?.[1] ?? '';
-    const decided = await runStep(decideStep.run ?? '', { ...env, BUILD_SHA: buildSha }, undefined);
-    if (decided.status !== 0) return `failed:${decided.output || 'no output'}`;
-    if (decided.output !== 'should_deploy=true') return decided.output;
-    const ordered = await runStep(orderStep.run ?? '', { BUILD_SHA: buildSha }, undefined, true);
-    if (ordered.status !== 0) return `failed:${decided.output}`;
-    return ordered.output.includes('write=true') ? 'should_deploy=true' : 'should_deploy=false';
-  }
-  const push = (ref: string, before: string, after: string) => ({ EVENT_NAME: 'push', GITHUB_REF: ref, BEFORE_SHA: before, PUSHED_SHA: after });
-  const mainPush = (before: string, after: string) => push('refs/heads/main', shas[before] ?? before, shas[after]);
-  const docsEdit = (text: string) => ({ 'docs/manual/guide/architecture.md': `# システム構成\n\n${text}\n` });
+  const push = (before: string, after: string) => ({ EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/main', BEFORE_SHA: before, PUSHED_SHA: after });
+  const decide = (before: string, after: string, checkout = after) => bash(decideRun, push(before, after), checkout);
+  const legacy = (before: string, after: string) => bash(legacyDecideRun, push(before, after), after).outputs.should_deploy;
+  const newer = (build: string, main: string) => {
+    git('update-ref', 'refs/remotes/origin/main', main);
+    return bash('node scripts/docs-deploy-decision.mjs newer --build "$BUILD_SHA" --main refs/remotes/origin/main', { BUILD_SHA: build }, build);
+  };
 
-  beforeAll(async () => {
-    server = createServer((request, response) => {
-      if (servedSha === null) {
-        response.writeHead(503).end('unavailable');
-        return;
-      }
-      response.writeHead(200, { 'content-type': 'text/html' }).end(`<footer>Build ${servedSha.slice(0, 12)} · main · Released under the MIT License.</footer>`);
-    });
-    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-    siteUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
-
+  beforeAll(() => {
     repo = mkdtempSync(join(tmpdir(), 'docs-deploy-decision-'));
     git('init', '-q', '-b', 'main');
     git('config', 'user.email', 'test@example.invalid');
     git('config', 'user.name', 'docs deploy decision test');
     git('config', 'commit.gpgsign', 'false');
-    mkdirSync(join(repo, 'scripts'), { recursive: true });
-    for (const name of ['docs-deploy-decision.mjs', 'docs-build-identity.mjs', 'docs-pages-ledger.mjs']) {
-      copyFileSync(join(repoRoot, 'scripts', name), join(repo, 'scripts', name));
-    }
+    cpSync(join(repoRoot, 'scripts'), join(repo, 'scripts'), { recursive: true });
     commit('base', base);
-    commit('npmOnly', { ...base, ...versionBump });
-    from('base');
-    commit('pr1207', { ...base, ...pr1207 });
-    from('base');
-    commit('docs', { ...base, ...docsEdit('更新した本文') });
-    from('base');
-    commit('mixed', { ...base, ...pr1207, ...docsEdit('更新') });
-    from('base');
-    commit('unrelated', { ...base, 'src/index.ts': 'export const value = 2;\n' });
-    // Z and A are ordinary docs pushes, B is the npm-only push right after A, C is a later docs push.
-    from('base');
-    commit('Z', { ...base, ...docsEdit('Z') });
-    commit('A', { ...base, ...docsEdit('A') });
-    commit('B', { ...base, ...docsEdit('A'), ...pr1207 });
-    commit('C', { ...base, ...docsEdit('C'), ...pr1207 });
-    // R2 review cases: from A, a manifest-only bump and a bump whose lock disagrees.
-    from('A');
-    commit('manifestOnly', { ...base, ...docsEdit('A'), 'package.json': pkg('0.52.7') });
-    from('A');
-    commit('mismatch', { ...base, ...docsEdit('A'), 'package.json': pkg('0.52.7'), 'package-lock.json': lock('0.52.8') });
-    commit('afterMismatch', { ...base, ...docsEdit('after mismatch'), 'package.json': pkg('0.52.8'), 'package-lock.json': lock('0.52.8') });
-    from('A');
-    commit('manifestOnly1207', { ...base, ...docsEdit('A'), 'package.json': pkg('0.52.7'), 'docs/manual/guide/status.md': fixture('status.after.md'), 'docs/manual/reference/version-history.md': fixture('version-history.after.md') });
-    // P1-1: W3 changes source outside the docs push paths, then an npm-only push follows.
-    from('A');
-    commit('W3', { ...base, ...docsEdit('A'), 'src/index.ts': 'export const value = 3;\n' });
-    commit('npmAfterW3', { ...base, ...docsEdit('A'), 'src/index.ts': 'export const value = 3;\n', ...pr1207 });
-    git('checkout', '-q', '--orphan', 'other');
-    commit('orphan', { ...base, ...pr1207 });
+    commit('A', { 'docs/manual/guide/architecture.md': '# システム構成\n\nA\n' });
+    commit('srcAfterA', { 'src/index.ts': 'export const value = 3;\n' });
+    git('checkout', '-q', '--detach', shas.A);
+    commit('B', versionBump);
+    commit('srcAfterB', { 'src/index.ts': 'export const value = 2;\n' });
+    commit('C', { 'docs/manual/guide/architecture.md': '# システム構成\n\nC\n' });
+    commit('candidate', { ...manuals1207, 'docs/manual/guide/status.md': candidateLine, 'package.json': pkg('0.52.8'), 'package-lock.json': lock('0.52.8') });
+    commit('deps', { 'package-lock.json': lock('0.52.8', '0.52.8', '1.0.1') });
+    commit('description', { 'package.json': pkg('0.52.8', { description: 'changed' }) });
+    commit('mixed', { 'package.json': pkg('0.52.9', { description: 'changed' }), 'package-lock.json': lock('0.52.9', '0.52.9', '1.0.1'), 'src/index.ts': 'export const value = 9;\n' });
+    commit('inconsistent', { 'package.json': pkg('0.53.0') });
+    commit('B2', { 'package.json': pkg('0.53.1', { description: 'changed' }), 'package-lock.json': lock('0.53.1', '0.53.1', '1.0.1') });
+    git('checkout', '-q', '--orphan', 'unrelated');
+    commit('orphan', base);
   });
+  afterAll(() => rmSync(repo, { recursive: true, force: true }));
 
-  afterAll(async () => {
-    await new Promise((done) => server.close(done));
-    rmSync(repo, { recursive: true, force: true });
-  });
-
-  it('runs the legacy step taken verbatim from main at the release PR base', () => {
-    const atBase = spawnSync('git', ['show', `${LEGACY_BASE_SHA}:.github/workflows/docs-cloudflare-pages.yml`], { cwd: repoRoot, encoding: 'utf8' });
-    if (atBase.status === 0) {
-      const legacy = yaml.load(atBase.stdout) as Workflow;
-      const step = legacy.jobs['validate-and-publish'].steps.find((s) => s.name === 'Decide whether to deploy');
-      expect(step?.run).toBe(legacyDecideRun);
-    }
-    expect(legacyDecideRun).toContain('SHOULD_DEPLOY=true');
-    expect(decideStep.run).toContain('node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$BUILD_SHA"');
-    expect(decideStep.run).not.toContain('published-url');
-    expect(orderStep.run).toContain('node scripts/docs-deploy-decision.mjs --order --after "$BUILD_SHA" --published-url "$PUBLISHED_URL"');
-  });
-
-  it('the #1207-equivalent push deployed before and is now held back', async () => {
-    serve('base');
-    expect(await bothSteps(mainPush('base', 'pr1207'), shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: release-only');
-  });
-
-  it('an npm-only push deployed before and is now held back', async () => {
-    serve('base');
-    expect(await bothSteps(mainPush('base', 'npmOnly'), shas.npmOnly)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-  });
-
-  it('an npm-only push never reads the site: an outage or an unknown build does not change it', async () => {
-    for (const site of [null, 'raw:abcdefabcdef0000000000000000000000000000', 'orphan', 'C']) {
-      serve(site);
-      expect(await bothSteps(mainPush('base', 'pr1207'), shas.pr1207), String(site)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-      expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Pages write candidate: false');
+  it('classifies each push with the real Decide step, and shows what the legacy step did', () => {
+    const rows = [
+      ['normal docs', 'base', 'A', 'write'],
+      ['npm-only', 'A', 'B', 'npm-only'],
+      ['a line inside the Candidate section with a version', 'C', 'candidate', 'write'],
+      ['a dependency only', 'candidate', 'deps', 'write'],
+      ['a manifest field other than the version', 'deps', 'description', 'write'],
+      ['mixed', 'description', 'mixed', 'write'],
+      ['manifests that disagree', 'mixed', 'inconsistent', 'stopped']
+    ] as const;
+    for (const [label, before, after, expected] of rows) {
+      const result = decide(shas[before], shas[after]);
+      expect(result.status, `${label}: ${result.stderr}`).toBe(0);
+      expect(result.outputs.pages, label).toBe(expected);
+      // The legacy step deployed every main push, the npm-only one included.
+      expect(legacy(shas[before], shas[after]), label).toBe('true');
     }
   });
 
-  // P1-1 on 92b23cb: the site served an older build, and an earlier source-only push (W3) sat
-  // between it and this npm-only push. Measured from the site, the range held W3 and deployed.
-  it('an npm-only push after a source-only push does not deploy, even when the site is older', async () => {
-    for (const site of ['base', 'Z', 'A', 'W3']) {
-      serve(site);
-      expect(await bothSteps(mainPush('W3', 'npmAfterW3'), shas.npmAfterW3), site).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
+  it('stops the write when the range cannot be read, and prints the manual route', () => {
+    for (const [label, before, after, checkout] of [
+      ['no previous commit', ZERO_SHA, shas.A, shas.A],
+      ['a previous commit outside the history', shas.orphan, shas.A, shas.A],
+      ['a checkout that is not the pushed SHA', shas.A, shas.B, shas.A]
+    ]) {
+      const result = decide(before, after, checkout);
+      expect(result.status, label).toBe(0);
+      expect(result.outputs.pages, label).toBe('stopped');
+      expect(result.stderr, label).toContain('gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true');
     }
   });
 
-  it('ordinary, mixed and unrelated main pushes still deploy when the site serves an ancestor', async () => {
-    serve('base');
-    for (const name of ['docs', 'mixed', 'unrelated']) {
-      expect(await bothSteps(mainPush('base', name), shas[name]), name).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-    }
-    serve('docs');
-    expect(await bothSteps(mainPush('base', 'docs'), shas.docs)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+  it('develop, pull request and manual runs decide without reading the repository', () => {
+    const none = bash(decideRun, { EVENT_NAME: 'push', GITHUB_REF: 'refs/heads/develop' }, shas.A);
+    expect(none.outputs.pages).toBe('none');
+    expect(bash(decideRun, { EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge' }, shas.A).outputs.pages).toBe('none');
+    expect(bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', MANUAL_DEPLOY: 'false' }, shas.A).outputs.pages).toBe('none');
+    expect(bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', MANUAL_DEPLOY: 'true' }, shas.A).outputs.pages).toBe('write');
   });
 
-  // R2 P1-2: a re-run of an older ordinary push checks out that old SHA.
-  it('a re-run of an older ordinary push does not roll back a newer published site', async () => {
-    serve('C');
-    expect(await bothSteps(mainPush('Z', 'A'), shas.A)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: superseded');
+  it('A still writes when only an npm-only push followed it on main', () => {
+    const result = newer(shas.A, shas.B);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.outputs.write).toBe('true');
+    expect(newer(shas.A, shas.A).outputs.write).toBe('true');
   });
 
-  it('an ordinary push fails closed when the site build cannot be read or related', async () => {
-    for (const site of [null, 'raw:abcdefabcdef0000000000000000000000000000', 'orphan', 'docs']) {
-      serve(site);
-      expect((await bothSteps(mainPush('Z', 'A'), shas.A)).current, String(site)).toMatch(/^failed:/u);
-    }
+  it('A still writes when main only gained pushes outside the Pages paths (src only), with or without an npm-only push', () => {
+    const srcOnly = newer(shas.A, shas.srcAfterA);
+    expect(srcOnly.status, srcOnly.stderr).toBe(0);
+    expect(srcOnly.outputs.write).toBe('true');
+    const npmThenSrc = newer(shas.A, shas.srcAfterB);
+    expect(npmThenSrc.status, npmThenSrc.stderr).toBe(0);
+    expect(npmThenSrc.outputs.write).toBe('true');
   });
 
-  // R2 P1-1: the version check runs on both ends before the range shape or the site.
-  it('a version mismatch never deploys, whatever the site serves', async () => {
-    for (const site of ['A', 'base', 'Z', null]) {
-      serve(site);
-      for (const name of ['manifestOnly', 'mismatch', 'manifestOnly1207']) {
-        const result = await bothSteps(mainPush('A', name), shas[name]);
-        expect(result.legacy, `${name} ${site}`).toBe('should_deploy=true');
-        expect(result.current, `${name} ${site}`).toMatch(/^failed:/u);
-        expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: version-mismatch');
-      }
-    }
-  }, 60_000);
-
-  it('a version mismatch at the previous commit also never deploys', async () => {
-    serve('A');
-    const result = await bothSteps(mainPush('mismatch', 'afterMismatch'), shas.afterMismatch);
-    expect(result.current).toMatch(/^failed:/u);
-    expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Classification: version-mismatch');
+  it('an older build that runs after a later Pages change stops visibly, never writes over it, and points to the manual route', () => {
+    // C entered the queue first; A runs last and must not roll the site back,
+    // and must not assume that C's run wrote.
+    const result = newer(shas.A, shas.C);
+    expect(result.status).toBe(3);
+    expect(result.outputs.write).toBe('false');
+    expect(result.stderr).toContain('later Pages change');
+    expect(result.stderr).toContain('gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true');
   });
 
-  // A docs then B npm-only. B never deploys, so A must deploy in its own run. The workflow queues
-  // main runs (queue: max, no cancel), so B neither cancels A nor replaces A while A waits.
-  it('A docs then B npm-only: A deploys in its own run and B does not', async () => {
-    const git2 = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' });
-    const files = git2('diff', '--name-only', shas.A, shas.B).split('\n').filter(Boolean);
-    const range = { files: files.map((path) => ({ path, before: git2('show', `${shas.A}:${path}`), after: git2('show', `${shas.B}:${path}`) })) };
-    expect(classifyPushRange(range).kind).toBe('release-only');
-    serve('Z');
-    expect(await bothSteps(mainPush('Z', 'A'), shas.A)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-    for (const site of ['Z', 'A', 'C']) {
-      serve(site);
-      expect(await bothSteps(mainPush('A', 'B'), shas.B), site).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-    }
+  it('a re-run of an old candidate stops once main holds later docs', () => {
+    expect(newer(shas.base, shas.description).status).toBe(3);
   });
 
-  it('a main push that cannot be compared fails the step and does not deploy', async () => {
-    serve('base');
-    const cases: Array<[Record<string, string>, string]> = [
-      [mainPush(ZERO_SHA, 'pr1207'), shas.pr1207],
-      [mainPush(ZERO_SHA, 'docs'), shas.docs],
-      [mainPush('base', 'pr1207'), shas.docs],
-      [mainPush('base', 'orphan'), shas.orphan]
-    ];
-    for (const [env, checkout] of cases) {
-      const result = await bothSteps(env, checkout);
-      expect(result.legacy, JSON.stringify(env)).toBe('should_deploy=true');
-      expect(result.current, JSON.stringify(env)).toMatch(/^failed:/u);
-    }
-  }, 60_000);
-
-  it('a develop push, a pull request, and a validation-only manual run do not deploy, before or now', async () => {
-    serve(null);
-    git('update-ref', 'refs/remotes/origin/main', shas.pr1207);
-    expect(await bothSteps(push('refs/heads/develop', shas.base, shas.docs), shas.docs)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
-    expect(await bothSteps({ EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1207/merge' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
-    expect(await bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'false' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
+  it('keeps the later-change check on the same paths that start a Pages run', () => {
+    const push = (yaml.load(workflowText) as { on: { push: { paths: string[] } } }).on.push.paths;
+    expect(PAGES_PUSH_PATHS).toEqual(push);
   });
 
-  it('an explicit manual deploy still deploys, also for a release-only commit', async () => {
-    serve('base');
-    git('update-ref', 'refs/remotes/origin/main', shas.pr1207);
-    expect(await bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'true' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
-  });
-
-  it('a manual deploy started from develop or from an old main event builds main as it is at run time', async () => {
-    serve('base');
-    git('update-ref', 'refs/remotes/origin/main', shas.C);
-    // The run started from develop, or is a re-run of an older main event. The checkout is main now (C).
-    const fromDevelop = await currentSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', PUSHED_SHA: shas.docs, MANUAL_DEPLOY: 'true' }, shas.C);
-    expect(fromDevelop).toBe('should_deploy=true');
-    const pinned = await runStep(identityStep.run ?? '', { EVENT_NAME: 'workflow_dispatch', EVENT_SHA: shas.docs, EVENT_REF: 'refs/heads/develop', EVENT_REF_NAME: 'develop' }, shas.C);
-    expect(pinned.output).toBe(`sha=${shas.C}\nbranch=main`);
-    // A checkout that is not main at run time is refused.
-    expect(await currentSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', PUSHED_SHA: shas.A, MANUAL_DEPLOY: 'true' }, shas.A)).toMatch(/^failed:/u);
-    // A later ordinary main push goes on from the main build the manual deploy published.
-    serve('C');
-    expect(await currentSteps(mainPush('B', 'C'), shas.C)).toBe('should_deploy=true');
-    // An older main push re-run after it is not written.
-    expect(await currentSteps(mainPush('Z', 'A'), shas.A)).toBe('should_deploy=false');
+  it('stops before the write when the commits after the build cannot be read exactly', () => {
+    const notOnMain = newer(shas.orphan, shas.A);
+    expect(notOnMain.status).toBe(3);
+    expect(notOnMain.stderr).toContain('-f deploy=true');
+    const inconsistent = newer(shas.mixed, shas.inconsistent);
+    expect(inconsistent.status).toBe(3);
   });
 });
 
-describe('docs workflow shape', () => {
-  const index = (name: string) => steps.findIndex((step) => step.name === name);
-  const decideIndex = index('Decide whether to deploy');
+describe('the site pack between the validation and deploy jobs', () => {
+  let dir: string;
+  const sha = 'a'.repeat(40);
+  const identity = { sha, branch: 'main' };
+  const run = { repository: REPO, runId: '100', runAttempt: '1' };
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'docs-site-pack-'));
+    mkdirSync(join(dir, 'dist/guide'), { recursive: true });
+    writeFileSync(join(dir, 'dist/index.html'), `<footer>Build ${sha.slice(0, 12)} · main · 2026</footer>`);
+    writeFileSync(join(dir, 'dist/guide/status.html'), '<p>status</p>');
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-  it('runs every validation step unconditionally before the deploy decision', () => {
-    const validation = [
-      ['Install dependencies', 'npm ci --ignore-scripts'],
-      ['Validate public-message projections and documentation', 'npm run docs:check'],
-      ['Run publication contract tests', 'npx vitest run tests/public-message-promotion.test.ts tests/repo-hygiene.test.ts'],
-      ['Build VitePress site', 'npm run docs:build'],
-      ['Validate public readback expectations against the VitePress build', 'npm run docs:smoke']
-    ];
-    for (const [name, run] of validation) {
-      const step = steps[index(name)];
-      expect(step?.run, name).toBe(run);
-      expect(step?.if, name).toBeUndefined();
-      expect(index(name)).toBeLessThan(decideIndex);
+  it('accepts only the pack of this run, attempt, repository, commit and digest', () => {
+    const digest = packSite(join(dir, 'dist'), join(dir, 'pack'), identity, run);
+    expect(digest).toBe(packSite(join(dir, 'dist'), join(dir, 'pack-again'), identity, run));
+    const expected = { ...run, ...identity, digest };
+    verifySite(join(dir, 'pack'), join(dir, 'out'), expected);
+    expect(readFileSync(join(dir, 'out/guide/status.html'), 'utf8')).toBe('<p>status</p>');
+    for (const [key, value] of [['runId', '101'], ['runAttempt', '2'], ['repository', 'someone/brainbase'], ['sha', 'b'.repeat(40)], ['branch', 'develop'], ['digest', '0'.repeat(64)]]) {
+      expect(() => verifySite(join(dir, 'pack'), join(dir, `out-${key}`), { ...expected, [key]: value }), key).toThrow();
     }
   });
 
-  it('gates every Cloudflare step after the decision on its output, and every write step on the order check', () => {
-    const orderIndex = index('Skip a build older than the public site');
-    for (const step of steps.slice(decideIndex + 1, orderIndex + 1)) {
-      expect(step.if, step.name).toBe("${{ steps.deployment.outputs.should_deploy == 'true' }}");
-    }
-    for (const step of steps.slice(orderIndex + 1, -1)) {
-      expect(step.if, step.name).toBe("${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}");
-    }
-    expect(steps.slice(decideIndex + 1, -1).map((step) => step.name)).toEqual([
-      'Refuse while an earlier Pages write is unconfirmed',
-      'Require Cloudflare deployment credentials',
-      'Confirm Cloudflare Pages production branch',
-      'Skip a build older than the public site',
-      'Record Pages write intent ${{ steps.identity.outputs.sha }}',
-      'Confirm GitHub stored the write intent',
-      'Deploy verified build to Cloudflare Pages',
-      'Read back the public site'
-    ]);
-    expect(steps.at(-1)?.name).toBe('Summarize failed or cancelled documentation validation');
+  it('unpacks only into an empty directory', () => {
+    const digest = packSite(join(dir, 'dist'), join(dir, 'pack-busy'), identity, run);
+    mkdirSync(join(dir, 'busy'), { recursive: true });
+    writeFileSync(join(dir, 'busy/old.html'), 'left over');
+    expect(() => verifySite(join(dir, 'pack-busy'), join(dir, 'busy'), { ...run, ...identity, digest })).toThrow(/not empty/u);
   });
 
-  it('puts every run that may write production Pages in one queue that never cancels or replaces', () => {
-    const loaded = yaml.load(workflowText) as { concurrency: Record<string, unknown>; permissions: Record<string, string> };
-    expect(loaded.concurrency).toEqual({
-      group: "brainbase-public-docs-${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && 'production-pages' || github.ref }}",
-      'cancel-in-progress': false,
-      queue: 'max'
-    });
-    expect(loaded.permissions).toEqual({ contents: 'read', actions: 'read' });
+  it('rejects a pack whose content changed after it was packed', () => {
+    const digest = packSite(join(dir, 'dist'), join(dir, 'tampered'), identity, run);
+    writeFileSync(join(dir, 'tampered/site.tar'), 'not the site');
+    expect(() => verifySite(join(dir, 'tampered'), join(dir, 'out-tampered'), { ...run, ...identity, digest })).toThrow(/digest/u);
   });
 
-  it('passes the one pinned build identity to the build, the built-site check and the readback', () => {
-    expect(stepNamed('Build VitePress site')).toMatchObject({ env: { CF_PAGES_COMMIT_SHA: '${{ steps.identity.outputs.sha }}', CF_PAGES_BRANCH: '${{ steps.identity.outputs.branch }}' } });
-    expect(stepNamed('Check the built site shows the pinned build identity').run).toContain('--sha "${{ steps.identity.outputs.sha }}" --branch "${{ steps.identity.outputs.branch }}"');
-    expect(stepNamed('Read back the public site')).toMatchObject({ env: { EXPECTED_BUILD_SHA: '${{ steps.identity.outputs.sha }}' } });
-    expect(stepNamed('Confirm GitHub stored the write intent').run).toContain('--sha "${{ steps.identity.outputs.sha }}"');
-    expect(index('Pin the build identity')).toBeLessThan(index('Build VitePress site'));
-    expect(workflowText.match(/actions\/checkout@/gu)).toHaveLength(1);
-  });
-
-  it('checks out the pushed SHA on a push, not the moving branch ref', () => {
-    const checkout = workflowText.match(/^\s+ref: (.*)$/mu)?.[1];
-    expect(checkout).toBe("${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'push' && github.sha || github.ref }}");
-  });
-
-  it('passes the push range from the event and rejects any decision other than true or false', () => {
-    expect(workflowText).toContain('BEFORE_SHA: ${{ github.event.before }}');
-    expect(workflowText).toContain('EVENT_SHA: ${{ github.sha }}');
-    expect(workflowText).toContain('BUILD_SHA: ${{ steps.identity.outputs.sha }}');
-    expect(workflowText).toContain('PUBLISHED_URL: https://brainbase.pages.dev/');
-    expect(decideStep?.run).toContain('set -euo pipefail');
-    expect(decideStep?.run).toMatch(/case "\$SHOULD_DEPLOY" in\n\s+true\|false\) ;;/u);
-  });
-});
-
-describe('built site identity', () => {
-  it('accepts only the pinned SHA and branch in every build marker of the built home page', async () => {
-    const { checkDist } = await import('../scripts/docs-build-identity.mjs');
-    const dist = mkdtempSync(join(tmpdir(), 'docs-dist-'));
-    const sha = 'c045b653214a'.padEnd(40, '0');
-    const write = (html: string) => writeFileSync(join(dist, 'index.html'), html);
-    write('<footer>Build c045b653214a · main · Released under the MIT License.</footer>');
-    expect(() => checkDist(dist, { sha, branch: 'main' })).not.toThrow();
-    write('<footer>Build c045b653214a · develop · Released under the MIT License.</footer>');
-    expect(() => checkDist(dist, { sha, branch: 'main' })).toThrow(/develop/u);
-    write('<footer>Build local · local · Released under the MIT License.</footer>');
-    expect(() => checkDist(dist, { sha, branch: 'main' })).toThrow();
-    write('<p>no marker</p>');
-    expect(() => checkDist(dist, { sha, branch: 'main' })).toThrow(/no build marker/u);
-    rmSync(dist, { recursive: true, force: true });
+  it('refuses to pack a site that shows another build', () => {
+    expect(() => packSite(join(dir, 'dist'), join(dir, 'other'), { sha: 'b'.repeat(40), branch: 'main' }, run)).toThrow(/not b{12}/u);
+    expect(() => checkDist(join(dir, 'dist'), { sha, branch: 'develop' })).toThrow();
   });
 });

@@ -7,8 +7,14 @@
 // - push: the checkout must be the event SHA.
 // - workflow_dispatch: the checkout is main at run time, and must equal origin/main.
 // - pull_request: the checkout is the merge ref the event names.
+//
+// The validation job packs the built site with this identity, and the deploy
+// job checks the pack before it writes: same run, same attempt, same
+// repository, same SHA and branch, the digest the validation job reported, and
+// the build marker inside the site.
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -57,6 +63,44 @@ export function checkDist(dist, identity) {
   }
 }
 
+function digestOf(file) {
+  return createHash('sha256').update(readFileSync(file)).digest('hex');
+}
+
+/** Packs dist into out/site.tar and out/identity.json. Returns the tar digest. */
+export function packSite(dist, out, identity, run) {
+  checkDist(dist, identity);
+  mkdirSync(out, { recursive: true });
+  const tar = join(out, 'site.tar');
+  execFileSync('tar', ['--sort=name', '--mtime=@0', '--owner=0', '--group=0', '--numeric-owner', '-cf', tar, '-C', dist, '.']);
+  const digest = digestOf(tar);
+  writeFileSync(join(out, 'identity.json'), `${JSON.stringify({ ...identity, ...run, digest }, null, 2)}\n`);
+  return digest;
+}
+
+/**
+ * Checks a downloaded pack against what the validation job reported, then
+ * unpacks it into dist. Throws on any difference.
+ */
+export function verifySite(pack, dist, expected) {
+  const identity = JSON.parse(readFileSync(join(pack, 'identity.json'), 'utf8'));
+  for (const key of ['repository', 'runId', 'runAttempt', 'sha', 'branch', 'digest']) {
+    if (String(identity[key] ?? '') !== String(expected[key] ?? '') || !expected[key]) {
+      throw new Error(`the site pack ${key} is ${identity[key] ?? '(none)'}, not ${expected[key] || '(none)'}`);
+    }
+  }
+  const digest = digestOf(join(pack, 'site.tar'));
+  if (digest !== expected.digest) throw new Error(`the site pack digest is ${digest}, not ${expected.digest}`);
+  if (existsSync(dist) && readdirSync(dist).length > 0) throw new Error(`${dist} is not empty; the site is unpacked only into an empty directory`);
+  mkdirSync(dist, { recursive: true });
+  execFileSync('tar', ['-xf', join(pack, 'site.tar'), '-C', dist]);
+  checkDist(dist, { sha: expected.sha, branch: expected.branch });
+}
+
+function runOf(env) {
+  return { repository: env.GITHUB_REPOSITORY ?? '', runId: env.GITHUB_RUN_ID ?? '', runAttempt: env.GITHUB_RUN_ATTEMPT ?? '' };
+}
+
 function arg(argv, name) {
   const index = argv.indexOf(name);
   return index >= 0 ? argv[index + 1] ?? '' : '';
@@ -84,7 +128,20 @@ function main() {
     process.stdout.write('the built site shows the pinned build identity\n');
     return;
   }
-  throw new Error('Usage: docs-build-identity.mjs pin | check-dist --dist DIR --sha SHA --branch BRANCH');
+  if (command === 'pack-site') {
+    const identity = { sha: arg(argv, '--sha'), branch: arg(argv, '--branch') };
+    const digest = packSite(resolve(arg(argv, '--dist')), resolve(arg(argv, '--out')), identity, runOf(process.env));
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\n`);
+    process.stdout.write(`${digest}\n`);
+    return;
+  }
+  if (command === 'verify-site') {
+    const expected = { ...runOf(process.env), sha: arg(argv, '--sha'), branch: arg(argv, '--branch'), digest: arg(argv, '--digest') };
+    verifySite(resolve(arg(argv, '--pack')), resolve(arg(argv, '--dist')), expected);
+    process.stdout.write(`the site pack is from run ${expected.runId} attempt ${expected.runAttempt} at ${expected.sha}\n`);
+    return;
+  }
+  throw new Error('Usage: docs-build-identity.mjs pin | check-dist --dist DIR --sha SHA --branch BRANCH | pack-site --dist DIR --out DIR --sha SHA --branch BRANCH | verify-site --pack DIR --dist DIR --sha SHA --branch BRANCH --digest HEX');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {

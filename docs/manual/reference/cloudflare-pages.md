@@ -32,23 +32,23 @@ pull requestからはdeployしません。
 - 状態ページとMCP referenceが取得できる
 - 配信HTMLにmerge commitの短縮SHAが含まれる
 
-`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、push前後の差分が次に収まり、バージョンが上がっているpushを指します。
+`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、変わったファイルが`package.json`と`package-lock.json`だけで、変わった値が次の3つだけのpushを指します。
 
-- `package.json`と`package-lock.json`のバージョンの値
-- `docs/manual/guide/status.md`と`docs/manual/reference/version-history.md`のうち、新旧2つのバージョンの節
+- `package.json`の`version`
+- `package-lock.json`の`version`
+- `package-lock.json`の`packages[""].version`
 
-判定は次の順に行い、後の規則が前の規則を覆すことはありません。
+3つの値はpushの前後のどちらでも一致し、バージョンは上がっていなければなりません。バージョンの読み方と大小は、npm公開と同じ`scripts/npm-release.mjs`の比較を使います。手引きのリリース節の中の変更、依存、`description`などmanifestのほかの値、混合のpushは、今までどおりdeployの候補になります。
 
-1. push前後の両方のcommitで、`package.json`の`version`、`package-lock.json`の`version`と`packages[""].version`が一致しなければ、判定のstepを失敗させてdeployしません。変更ファイルの一覧ではなく、両端のファイルの中身を照合します。
-2. 前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違うなど、比べられないpushは判定のstepを失敗させてdeployしません。
-3. バージョン上げだけのpushはdeployしません。公開サイトは読まず、push前後の差分だけで決めます。
-4. それ以外のpushと、deployを有効にした手動実行は、配備の候補になります。候補は書き込む直前に公開サイトの`Build <SHA>`を読み、それがこのbuildか、その祖先のときだけ書き込みます。公開サイトがより新しいcommitを表示していれば書き込みません。公開サイトのSHAを読めない、または関係づけられないときは、そのstepを失敗させます。
+判定は、本番Pagesの列に入る前の`classify`ジョブが、push前後の差分だけで行います。公開サイト、runの記録、資格情報は読みません。前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違う、manifestがJSONとして読めない、3つの値が一致しない、バージョンが上がらない、のどれかに当たると、自動のdeployを止めます。止めたことは`Automatic Pages write stopped`ジョブの失敗で示し、検証の結果を示す`validate-and-publish`とは分けます。止めたあとに通常のdocsを公開するときは、確認してから`gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true`で手動実行します。
 
-本番Pagesに書き込みうるrunは、起動したrefにかかわらず1つの順番待ちの列（`concurrency.queue: max`、`cancel-in-progress: false`）に入ります。対象は`main`へのpushと、deployを有効にした手動実行です。後のバージョン上げだけのpushが、まだdeployしていない前のdocs更新のrunを取り消さないためです。
+書き込みは`deploy-pages`ジョブだけが行い、資格情報もこのジョブの書き込みのstepだけが読みます。`main`へのpushとdeployを有効にした手動実行は、このジョブで1つの列（`concurrency.queue: max`、`cancel-in-progress: false`）に入り、1つずつ書き込みます。バージョン上げだけのpushはこのジョブに入らないので、実行中や待機中の前のrunを取り消さず、押し出しもしません。pull requestとdevelopへのpushは、今までどおり同じrefの古いrunを取り消します。
 
-列の順番は信用しません。候補は書き込む前に、このworkflowのrunとjobの記録をGitHub APIで読みます。前の書き込みが、同じrunの同じattemptの公開後の読み戻しで確かめられていなければ書き込みません。記録を読めないとき、一覧が欠けているとき、確かめた書き込みが1つもないときも書き込みません。このとき手動実行も書き込まず、未確定の記録を閉じる手順はまだ決まっていません。管理者がrunを削除すると、その記録は読めないので、この確認では見つけられません。
+列は、入った順に進み、pushの順には進みません。そこで書き込む直前に、そのbuildより後の`main`に、Pagesのrunを起動するpathの変更が3つの値のほかにあるかを確かめます。あれば、そのbuildは書き込まずにstepを失敗させます。後のrunが書き込んだかは確かめないので、必要なら手動実行で公開します。Pagesのrunを起動しないpathだけの変更は、書き込みを止めません。
 
-書き込む前には、候補のSHAを名前に含むstepを記録し、GitHubがそれを保存したことを読み戻してから書き込みます。buildの識別子は、チェックアウトした実際のcommitの40桁のSHAと取得元のブランチで、buildの表示、build後の確認、公開後の読み戻しに同じ値を使います。手動実行は実行時の`main`をbuildします。バージョン上げだけのpushでもドキュメント検証は全件行います。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にします。判定は`scripts/docs-deploy-decision.mjs`と`scripts/docs-pages-ledger.mjs`が行います。
+buildの識別子は、チェックアウトした実際のcommitの40桁のSHAと取得元のブランチです。手動実行は、選んだrefではなく実行時の`main`をbuildします。検証したbuildは、識別子、run、attemptと一緒にまとめて`deploy-pages`ジョブへ渡します。`deploy-pages`ジョブは、同じrun、同じattempt、同じSHA、同じ内容であることを確かめてから書き込み、公開後に同じSHAを読み戻します。`deploy-pages`ジョブだけを再実行すると、新しいattemptのbuildが無いので止まります。書き直すときは、すべてのジョブを再実行するか、手動実行で検証からやり直します。判定は`scripts/docs-deploy-decision.mjs`と`scripts/docs-build-identity.mjs`が行います。
+
+取消やタイムアウトのあとに、Cloudflareが前の書き込みを遅れて反映するかは確かめていません。変更前の定義で動いた古いrunを再実行すると、古い定義のまま書き込むことがあります。ローカルのWranglerによる直接の配備も残ります。これらを閉じる手順は別に決めます。
 
 Cloudflare Pages project `brainbase`のproduction branchは`main`でなければなりません。workflowはdeploy前にCloudflare APIで`production_branch`を読み、`main`でなければdeployせずに止まります。`develop`のままだと`main`からのdeployはpreview（`main.brainbase.pages.dev`）になり、`https://brainbase.pages.dev`は更新されません。
 

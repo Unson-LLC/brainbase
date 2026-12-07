@@ -47,26 +47,75 @@ on:
         required: false
         type: string
 
-# Every run that may write production Pages (a push to main, or a manual run
-# with deploy enabled from any branch) shares one queue, and no run cancels or
-# replaces another (Item #1843). The queue order is not trusted: before writing,
-# a run checks the earlier writes in the run records and the public site's build.
+# Item #1843: the Pages write is decided before a run reaches the production
+# queue. A push to main or a manual run never cancels another run of this
+# workflow; pull requests and develop pushes keep cancelling their older run.
+# Only the deploy-pages job of a write candidate enters the production queue.
 concurrency:
-  group: brainbase-public-docs-${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && 'production-pages' || github.ref }}
-  cancel-in-progress: false
-  queue: max
+  group: brainbase-public-docs-${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && format('run-{0}', github.run_id) || github.ref }}
+  cancel-in-progress: ${{ !((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') }}
 
-# actions: read lets a run read this workflow's own run and job records, which
-# are the only record of earlier Pages writes. It grants no write.
 permissions:
   contents: read
-  actions: read
 
 jobs:
+  classify:
+    name: Decide the Pages write
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    timeout-minutes: 10
+    outputs:
+      pages: ${{ steps.deployment.outputs.pages }}
+      reason: ${{ steps.deployment.outputs.reason }}
+    steps:
+      - name: Check out the pushed commit
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+
+      - name: Decide whether to deploy
+        id: deployment
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          MANUAL_DEPLOY: ${{ inputs.deploy }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PUSHED_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          PAGES=none
+          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            # From the pushed range only: write, npm-only or stopped. No site,
+            # run record or credential is read. The script writes both outputs.
+            PAGES="$(node scripts/docs-deploy-decision.mjs classify --before "$BEFORE_SHA" --after "$PUSHED_SHA")"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MANUAL_DEPLOY" = "true" ]; then
+            PAGES=write
+            printf 'pages=write\nreason=a manual run with deploy enabled builds main\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'pages=none\nreason=this run validates only\n' >> "$GITHUB_OUTPUT"
+          fi
+          case "$PAGES" in
+            write|npm-only|stopped|none) ;;
+            *) echo "::error::Unexpected Pages decision: $PAGES" >&2; exit 1 ;;
+          esac
+
   validate-and-publish:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
     timeout-minutes: 30
+    outputs:
+      sha: ${{ steps.identity.outputs.sha }}
+      branch: ${{ steps.identity.outputs.branch }}
+      digest: ${{ steps.pack.outputs.digest }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -135,39 +184,99 @@ jobs:
           printf '%s' "$BRAINBASE_SERVICE_JWT" | npx --yes wrangler@4.37.1 secret put BRAINBASE_SERVICE_JWT --name brainbase-tenant-runtime
           npx --yes wrangler@4.37.1 secret list --name brainbase-tenant-runtime | jq -e 'any(.[]; .name == "BRAINBASE_SERVICE_JWT")'
 
-      - name: Decide whether to deploy
-        id: deployment
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          GITHUB_REF: ${{ github.ref }}
-          MANUAL_DEPLOY: ${{ inputs.deploy }}
-          BEFORE_SHA: ${{ github.event.before }}
-          BUILD_SHA: ${{ steps.identity.outputs.sha }}
-        run: |
-          set -euo pipefail
-          SHOULD_DEPLOY=false
-          if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            # Decided from the event range only, without the public site or any
-            # credential. A version mismatch at either end, or a push that cannot be
-            # compared, fails this step. An npm-only push never deploys.
-            SHOULD_DEPLOY="$(node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$BUILD_SHA")"
-          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MANUAL_DEPLOY" = "true" ]; then
-            SHOULD_DEPLOY=true
-          fi
-          case "$SHOULD_DEPLOY" in
-            true|false) ;;
-            *) echo "::error::Unexpected deploy decision: $SHOULD_DEPLOY" >&2; exit 1 ;;
-          esac
-          echo "should_deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+      - name: Pack the validated site for the deploy job
+        id: pack
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy) }}
+        run: node scripts/docs-build-identity.mjs pack-site --dist docs/.vitepress/dist --out "$RUNNER_TEMP/docs-site" --sha "${{ steps.identity.outputs.sha }}" --branch "${{ steps.identity.outputs.branch }}"
 
-      - name: Refuse while an earlier Pages write is unconfirmed
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
+      - name: Upload the validated site
+        if: ${{ steps.pack.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docs-site-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/docs-site/site.tar
+            ${{ runner.temp }}/docs-site/identity.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Summarize failed or cancelled documentation validation
+        if: ${{ always() && (failure() || cancelled()) }}
+        run: |
+          {
+            echo '## Documentation CI failure/cancellation summary'
+            echo
+            echo '- Protection: docs contracts, publication contracts, VitePress build, local readback expectations, and required post-deploy public readback.'
+            echo '- Reproduce: `npm ci --ignore-scripts && npm run docs:check && npx vitest run tests/public-message-promotion.test.ts tests/repo-hygiene.test.ts && npm run docs:build && npm run docs:smoke`.'
+            echo '- Expected: validation passes before a deploy; a main push that deploys, or an approved manual deploy from main, also passes `docs:verify-public`. Pages is written by the deploy-pages job; a main push that only raises the three version fields does not reach it.'
+            echo '- Unknown: inspect the failed step; if deployment/readback failed, the public site state requires a fresh readback.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pages-write-stopped:
+    name: Automatic Pages write stopped
+    needs: classify
+    if: ${{ needs.classify.outputs.pages == 'stopped' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Report the stopped write and the manual route
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/docs-pages-ledger.mjs gate
+          REASON: ${{ needs.classify.outputs.reason }}
+        run: |
+          {
+            echo '## Automatic Pages write stopped'
+            echo
+            echo "- Reason: $REASON"
+            echo '- Validation: see the validate-and-publish job. Its result is separate from this stop.'
+            echo '- Manual route for normal docs, after review: `gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true`'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error::Automatic Pages write stopped: $REASON. After review, publish normal docs with: gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true" >&2
+          exit 1
+
+  deploy-pages:
+    name: Deploy verified build to Cloudflare Pages
+    needs: [classify, validate-and-publish]
+    if: ${{ needs.classify.outputs.pages == 'write' && needs.validate-and-publish.result == 'success' }}
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    timeout-minutes: 20
+    # Normal main pushes and manual deploys write one at a time, in the order
+    # they enter this queue (not the push order). A run that is not a write
+    # candidate gets a group of its own, so it can neither cancel nor displace
+    # a queued write.
+    concurrency:
+      group: ${{ needs.classify.outputs.pages == 'write' && 'brainbase-public-docs-production-pages' || format('brainbase-public-docs-no-write-{0}-{1}', github.run_id, github.run_attempt) }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Check out the validated commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.validate-and-publish.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+
+      - name: Download the validated site
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: docs-site-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/docs-site
+
+      - name: Check the site comes from this run, attempt and commit
+        run: node scripts/docs-build-identity.mjs verify-site --pack "$RUNNER_TEMP/docs-site" --dist docs/.vitepress/dist --sha "${{ needs.validate-and-publish.outputs.sha }}" --branch "${{ needs.validate-and-publish.outputs.branch }}" --digest "${{ needs.validate-and-publish.outputs.digest }}"
+
+      - name: Stop when main holds a later Pages change
+        id: newer
+        env:
+          BUILD_SHA: ${{ needs.validate-and-publish.outputs.sha }}
+        run: node scripts/docs-deploy-decision.mjs newer --build "$BUILD_SHA" --main refs/remotes/origin/main
 
       - name: Require Cloudflare deployment credentials
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -182,7 +291,7 @@ jobs:
           }
 
       - name: Confirm Cloudflare Pages production branch
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -205,56 +314,19 @@ jobs:
           fi
           echo "Cloudflare Pages project 'brainbase' production branch: $production_branch"
 
-      - name: Skip a build older than the public site
-        id: order
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
-        env:
-          BUILD_SHA: ${{ steps.identity.outputs.sha }}
-          PUBLISHED_URL: https://brainbase.pages.dev/
-        run: |
-          set -euo pipefail
-          WRITE="$(node scripts/docs-deploy-decision.mjs --order --after "$BUILD_SHA" --published-url "$PUBLISHED_URL")"
-          case "$WRITE" in
-            true|false) ;;
-            *) echo "::error::Unexpected order decision: $WRITE" >&2; exit 1 ;;
-          esac
-          echo "write=$WRITE" >> "$GITHUB_OUTPUT"
-
-      - name: Record Pages write intent ${{ steps.identity.outputs.sha }}
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
-        run: echo "Writing build ${{ steps.identity.outputs.sha }} in run ${{ github.run_id }} attempt ${{ github.run_attempt }}"
-
-      - name: Confirm GitHub stored the write intent
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/docs-pages-ledger.mjs confirm-intent --sha "${{ steps.identity.outputs.sha }}"
-
       - name: Deploy verified build to Cloudflare Pages
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' }}
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          command: pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-dirty=true
+          command: pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-hash=${{ needs.validate-and-publish.outputs.sha }} --commit-dirty=true
 
       - name: Read back the public site
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' }}
         env:
-          EXPECTED_BUILD_SHA: ${{ steps.identity.outputs.sha }}
+          EXPECTED_BUILD_SHA: ${{ needs.validate-and-publish.outputs.sha }}
           BRAINBASE_PUBLIC_URL: https://brainbase.pages.dev
           PUBLIC_READBACK_ATTEMPTS: '18'
           PUBLIC_READBACK_DELAY_MS: '5000'
         run: npm run docs:verify-public
-
-      - name: Summarize failed or cancelled documentation validation
-        if: ${{ always() && (failure() || cancelled()) }}
-        run: |
-          {
-            echo '## Documentation CI failure/cancellation summary'
-            echo
-            echo '- Protection: docs contracts, publication contracts, VitePress build, local readback expectations, and required post-deploy public readback.'
-            echo '- Reproduce: `npm ci --ignore-scripts && npm run docs:check && npx vitest run tests/public-message-promotion.test.ts tests/repo-hygiene.test.ts && npm run docs:build && npm run docs:smoke`.'
-            echo '- Expected: validation passes before a deploy; a main push that deploys, or an approved manual deploy from main, also passes `docs:verify-public`. A main push that only bumps the npm release, or a re-run of a commit older than the published build, skips the deploy.'
-            echo '- Unknown: inspect the failed step; if deployment/readback failed, the public site state requires a fresh readback.'
-          } >> "$GITHUB_STEP_SUMMARY"
