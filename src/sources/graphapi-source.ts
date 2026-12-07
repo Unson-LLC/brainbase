@@ -83,29 +83,56 @@ export interface GraphEdgeRecord {
   payload?: Record<string, unknown>;
 }
 
-/** Same end-date keys the Graph store honours for edges (`valid_to` from update_edge). */
-const EDGE_END_KEYS = ['valid_to', 'valid_until', 'expires_at'] as const;
+/**
+ * Recorded validity keys, read the way the organization Web directory reads
+ * them for "人と会社" (`recordedValidity`), so MCP and Web agree on which
+ * memberships are current. `valid_to` is what update_edge writes.
+ */
+const VALIDITY_START_KEYS = ['valid_from', 'validFrom', 'effective_at', 'started_at'] as const;
+const VALIDITY_END_KEYS = ['valid_to', 'validTo', 'valid_until', 'expires_at', 'ended_at', 'retired_at', 'superseded_at'] as const;
 /** The Graph edge list endpoint returns at most this many rows when no limit is sent. */
 export const GRAPH_EDGE_PAGE_LIMIT = 200;
+/** The snapshot reads each entity type with this page size. */
+export const GRAPH_ENTITY_PAGE_LIMIT = 500;
 const MEMBERSHIP_BATCH_SIZE = 50;
 
-export function isActiveGraphEdge(edge: GraphEdgeRecord, now = Date.now()): boolean {
-  if (!isActiveLifecycle(edge)) return false;
-  for (const key of EDGE_END_KEYS) {
-    const value = edge.payload?.[key];
-    if (value === undefined || value === null || value === '') continue;
+/**
+ * True when no recorded start is in the future and no recorded end has passed.
+ * A date that cannot be read cannot prove the record is current, so it counts
+ * as not current (stricter than the Web, which ignores unreadable dates).
+ */
+export function isWithinRecordedValidity(payload: Record<string, unknown> | undefined, now = Date.now()): boolean {
+  const read = (key: string): number | null | false => {
+    const value = payload?.[key];
+    if (value === undefined || value === null || value === '') return null;
     if (typeof value !== 'string') return false;
-    const end = Date.parse(value);
-    // An end date that cannot be read cannot prove the edge is current.
-    if (Number.isNaN(end) || end <= now) return false;
+    const time = Date.parse(value);
+    return Number.isNaN(time) ? false : time;
+  };
+  for (const key of VALIDITY_START_KEYS) {
+    const start = read(key);
+    if (start === false || (start !== null && start > now)) return false;
+  }
+  for (const key of VALIDITY_END_KEYS) {
+    const end = read(key);
+    if (end === false || (end !== null && end <= now)) return false;
   }
   return true;
 }
 
+export function isActiveGraphEdge(edge: GraphEdgeRecord, now = Date.now()): boolean {
+  return isActiveLifecycle(edge) && isWithinRecordedValidity(edge.payload, now);
+}
+
+const isCurrentEntity = (entity: GraphEntity | undefined, now: number) =>
+  entity !== undefined && isActiveLifecycle(entity) && isWithinRecordedValidity(entity.payload, now);
+
 /**
  * Attach the canonical affiliation to each person, following the Personal Web
- * rule (graph-web `companiesOf`): active `member_of` edges whose both ends are
- * active, to an `org`, de-duplicated and ordered by org name. An edge whose org
+ * rule (graph-web `companiesOf`, organization Web `readPeopleAndCompanies`):
+ * current `member_of` edges whose both ends are current, to an `org`,
+ * de-duplicated and ordered by org name. Current means an active lifecycle and
+ * a recorded validity window that contains `now`. An edge whose org
  * is not in this snapshot is ignored, so the projection never reveals an org
  * the caller could not already read.
  */
@@ -125,12 +152,16 @@ export function applyPersonMembership(
       person.membership = { status: 'unavailable', org_ids: [], org_names: [] };
       continue;
     }
+    if (!isCurrentEntity(person, now)) {
+      person.membership = { status: 'none', org_ids: [], org_names: [] };
+      continue;
+    }
     const orgIds = [...new Set(edges
       .filter(edge => edge.rel_type === 'member_of' && edge.from_id === person.entity_id && isActiveGraphEdge(edge, now))
       .map(edge => edge.to_id)
       .filter(id => {
         const org = byId.get(id);
-        return org?.entity_type === 'org' && isActiveLifecycle(org);
+        return org?.entity_type === 'org' && isCurrentEntity(org, now);
       }))]
       .sort((left, right) => orgName(left).localeCompare(orgName(right), 'ja') || left.localeCompare(right, 'en'));
     person.membership = { status: orgIds.length > 0 ? 'resolved' : 'none', org_ids: orgIds, org_names: orgIds.map(orgName) };
@@ -567,6 +598,7 @@ export class GraphAPISource implements EntitySource {
   private async fetchSnapshot(token: string, signal: AbortSignal): Promise<GraphEntity[]> {
     const baseUrl = `${this.apiUrl}/api/info/graph/entities`;
     const allEntities: GraphEntity[] = [];
+    let orgPageFull = false;
 
     for (const type of getGraphFetchTypes()) {
       const response = await this.fetchWithRetry(
@@ -590,6 +622,7 @@ export class GraphAPISource implements EntitySource {
         };
       });
       allEntities.push(...records);
+      if (type === getStorageType('org') && records.length >= GRAPH_ENTITY_PAGE_LIMIT) orgPageFull = true;
       if (records.length > 0) {
         console.error(`[GraphAPISource]   ${type}: ${records.length}`);
       }
@@ -632,9 +665,16 @@ export class GraphAPISource implements EntitySource {
     const orgIds = merged
       .filter(entity => entity.entity_type === 'org' && isActiveLifecycle(entity))
       .map(entity => entity.entity_id);
-    const edges = orgIds.length === 0
-      ? []
-      : await this.fetchMembershipEdges(personIds, orgIds, token, signal);
+    // A full org page cannot prove the person's complete affiliation: an edge
+    // to an org past the page would be dropped and read as "no membership".
+    // Report the read as unavailable instead, matching the exact person read (#1195).
+    if (orgPageFull) {
+      console.error(`[GraphAPISource] org list reached the ${GRAPH_ENTITY_PAGE_LIMIT}-row page; member_of affiliation marked unavailable`);
+    }
+    let edges: GraphEdgeRecord[] | null = null;
+    if (!orgPageFull) {
+      edges = orgIds.length === 0 ? [] : await this.fetchMembershipEdges(personIds, orgIds, token, signal);
+    }
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
