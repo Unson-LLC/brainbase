@@ -414,38 +414,54 @@ test('collection deduplicates exact shared revisions, preserves conflicting dige
 });
 
 
-test('standalone loading shows one centered stage instead of the floating card', () => {
+test('standalone loading shows one shared skeleton and no floating card', () => {
   const root = new FakeElement('main');
   renderFoundationOverview(root, { status: 'loading' }, { document: doc, scopeId: 'project-alpha' });
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 1);
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 1);
   assert.equal(byClass(root, 'bb-ws-loading-card').length, 0);
-  assert.match(textOf(root), /目的と現状を準備しています/);
+  const [skeleton] = byClass(root, 'bb-ws-skeleton');
+  assert.equal(skeleton.getAttribute('aria-label'), '目的と現状を読み込み中');
+  assert.equal(skeleton.getAttribute('aria-busy'), 'true');
+  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 0);
 });
 
-test('ready and failed standalone renders show no loading stage', () => {
+test('standalone skeleton clears when the read succeeds or fails', () => {
   const root = new FakeElement('main');
+  renderFoundationOverview(root, { status: 'loading' }, { document: doc, scopeId: 'project-alpha' });
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 1);
   renderFoundationOverview(root, { status: 'ready', catalog: normalizeFoundationCatalog(catalog(), 'project-alpha') }, {
     document: doc, scopeId: 'project-alpha',
   });
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 0);
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 0);
   assert.equal(byClass(root, 'bb-ws-loading-card').length, 0);
 
-  const failed = new FakeElement('main');
-  renderFoundationOverview(failed, { status: 'error', error: { message: '目的を確認できません' } }, {
+  renderFoundationOverview(root, { status: 'loading' }, { document: doc, scopeId: 'project-alpha' });
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 1);
+  renderFoundationOverview(root, { status: 'error', error: { message: '目的を確認できません' } }, {
     document: doc, scopeId: 'project-alpha', callbacks: { load() {} },
   });
-  assert.equal(byClass(failed, 'bb-ws-loading-stage').length, 0);
-  assert.equal(byClass(failed, 'bb-ws-loading-card').length, 0);
-  assert.match(textOf(failed), /目的を確認できません/);
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 0);
+  assert.equal(byClass(root, 'bb-ws-loading-card').length, 0);
+  assert.match(textOf(root), /目的を確認できません/);
 });
 
-test('standalone collection with every source loading shows one stage and no floating card', () => {
+test('collection shows one shared skeleton until all sources fail', () => {
   const root = new FakeElement('main');
   const sources = ['Alpha', 'Beta'].map(label => ({ label, scopeId: label, state: { status: 'loading' } }));
   renderFoundationCollectionOverview(root, sources, { document: doc });
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 1);
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 1);
   assert.equal(byClass(root, 'bb-ws-loading-card').length, 0);
-  assert.match(textOf(root), /目的と現状を準備しています/);
+  const [skeleton] = byClass(root, 'bb-ws-skeleton');
+  assert.equal(skeleton.getAttribute('aria-label'), '目的と現状を読み込み中');
+  assert.equal(skeleton.getAttribute('aria-busy'), 'true');
+  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 0);
+
+  for (const source of sources) {
+    source.state = { status: 'error', error: { message: 'catalog unavailable' } };
+  }
+  renderFoundationCollectionOverview(root, sources, { document: doc });
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 0);
+  assert.match(textOf(root), /catalog unavailable/);
 });
 
 test('collection reports one pending state without per-project loading bands or false empty sections', () => {
@@ -453,23 +469,23 @@ test('collection reports one pending state without per-project loading bands or 
   const loading = [];
   const sources = ['Alpha', 'Beta'].map(label => ({ label, scopeId: label, state: { status: 'loading' } }));
   renderFoundationCollectionOverview(root, sources, { document: doc, onLoading: value => loading.push(value) });
-  assert.deepEqual(loading, [false], 'the centered stage replaces the host loading card');
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 1, 'pending catalogs share one centered stage');
+  assert.deepEqual(loading, [false], 'the shared skeleton replaces the host loading card');
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 1, 'pending catalogs share one skeleton');
   assert.equal(byClass(root, 'bb-ws-loading-card').length, 0);
   assert.doesNotMatch(textOf(root), /登録された目的がありません|取得済みの範囲/);
   sources[0].state = { status: 'ready', catalog: catalog({ scopeId: 'Alpha' }) };
   renderFoundationCollectionOverview(root, sources, { document: doc, onLoading: value => loading.push(value) });
   assert.equal(loading.at(-1), true, 'one slow scope keeps the aggregate loading state');
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 0, 'ready content keeps today\'s aggregate loading signal');
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 0, 'partial content clears the skeleton');
   sources[1].state = { status: 'error', error: { message: 'catalog unavailable' } };
   renderFoundationCollectionOverview(root, sources, { document: doc, onLoading: value => loading.push(value) });
   assert.equal(loading.at(-1), false);
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 0);
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 0);
   assert.match(textOf(root), /catalog unavailable/);
   assert.doesNotMatch(textOf(root), /取得済みの範囲|読み込んでいます/);
 });
 
-test('a host that manages the floating loading card never shows it beside the stage', () => {
+test('a host that manages the floating loading card never shows it beside the skeleton', () => {
   // The host pattern: onLoading(true) shows a floating card, onLoading(false) closes it.
   const host = new FakeElement('aside');
   const onLoading = value => {
@@ -480,18 +496,18 @@ test('a host that manages the floating loading card never shows it beside the st
   onLoading(true); // a card left over from an earlier screen
   const standalone = new FakeElement('main');
   renderFoundationOverview(standalone, { status: 'loading' }, { document: doc, scopeId: 'project-alpha', onLoading });
-  assert.equal(byClass(standalone, 'bb-ws-loading-stage').length, 1);
-  assert.equal(byClass(host, 'bb-ws-loading-card').length, 0, 'standalone stage closes the host card');
+  assert.equal(byClass(standalone, 'bb-ws-skeleton').length, 1);
+  assert.equal(byClass(host, 'bb-ws-loading-card').length, 0, 'standalone skeleton closes the host card');
 
   const root = new FakeElement('main');
   const sources = ['Alpha', 'Beta'].map(label => ({ label, scopeId: label, state: { status: 'loading' } }));
   renderFoundationCollectionOverview(root, sources, { document: doc, onLoading });
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 1);
-  assert.equal(byClass(host, 'bb-ws-loading-card').length, 0, 'collection stage closes the host card');
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 1);
+  assert.equal(byClass(host, 'bb-ws-loading-card').length, 0, 'collection skeleton closes the host card');
 
   sources[0].state = { status: 'ready', catalog: catalog({ scopeId: 'Alpha' }) };
   renderFoundationCollectionOverview(root, sources, { document: doc, onLoading });
-  assert.equal(byClass(root, 'bb-ws-loading-stage').length, 0);
+  assert.equal(byClass(root, 'bb-ws-skeleton').length, 0);
   assert.equal(byClass(host, 'bb-ws-loading-card').length, 1, 'partial content keeps the aggregate loading card');
 });
 
