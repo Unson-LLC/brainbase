@@ -1063,7 +1063,7 @@ export function createMeetingMinutesUI({
       }
     }
     if (url) {
-      const line = appendOnce(JSON.stringify([url, provider]), '本文は元の記録にあります。本文を直すときは、元の記録で編集してください。');
+      const line = appendOnce(url, '本文は元の記録にあります。本文を直すときは、元の記録で編集してください。');
       line?.append(makeElement(doc, 'a', {
         className: 'bb-minutes-source-link',
         textContent: `元の記録を開く（${provider}）`,
