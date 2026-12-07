@@ -262,14 +262,44 @@ describe('handleClaudeCodeJudgmentHook', () => {
   });
 
   it('warns that the person must log in, without sending anything', async () => {
-    const { repo, env } = await setup();
+    const { home, repo, env } = await setup();
     const { fetchImpl, sent } = host();
     const output = await handleClaudeCodeJudgmentHook(
       { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
-      { env, fetch: fetchImpl, registrationId: REG, accessToken: async () => { throw new BrainbaseLoginError('login_missing'); } },
+      { env, fetch: fetchImpl, registrationId: REG, credentials: { credentialsPath: join(home, 'credentials.json') } },
     );
-    expect(String(output.systemMessage)).toContain('judgment_hook_login_missing');
+    expect(output.systemMessage).toContain('judgment_hook_login_missing: 組織接続クライアントで起動し直してください');
     expect(sent).toEqual([]);
+  });
+
+  it.each([
+    {
+      reason: 'judgment_hook_timeout: 判断ハーネスの応答が時間内に来ない',
+      accessToken: token,
+      fetchImpl: async () => { throw new DOMException('fixture-secret', 'TimeoutError'); },
+    },
+    {
+      reason: 'judgment_hook_http_503',
+      accessToken: token,
+      fetchImpl: async () => new Response('fixture-secret', { status: 503 }),
+    },
+    {
+      reason: 'judgment_hook_login_unavailable',
+      accessToken: async () => { throw new Error('fixture-secret'); },
+      fetchImpl: host().fetchImpl,
+    },
+    {
+      reason: 'judgment_hook_login_unknown',
+      accessToken: async () => { throw new BrainbaseLoginError('login_unknown', 'fixture-secret'); },
+      fetchImpl: host().fetchImpl,
+    },
+  ])('keeps the existing warning for $reason', async ({ reason, accessToken, fetchImpl }) => {
+    const { repo, env } = await setup();
+    const output = await handleClaudeCodeJudgmentHook(
+      { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
+      { env, fetch: fetchImpl, registrationId: REG, accessToken },
+    );
+    expect(output.systemMessage).toBe(`⚠️ Brainbase判断フック: 判断ハーネスに接続できないため、このターンは判断監査なしで続行します（${reason}）。`);
   });
 
   it('refuses to send the token over plain http to another machine', async () => {
