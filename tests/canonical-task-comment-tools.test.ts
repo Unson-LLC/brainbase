@@ -95,4 +95,50 @@ describe('add_task_comment contract', () => {
       status: 'error', error: { code: 'bot_mcp_route_denied', message: 'Task comment could not be posted (bot_mcp_route_denied)', http_status: 403 },
     });
   });
+
+  it('uses a distinct fallback for a failed post', () => {
+    const body = { message: 'internal store failure' };
+    expect(readListTaskCommentsResponse('ct1.abc', 503, body)).toEqual({
+      status: 'error',
+      error: { code: 'task_comments_unavailable', message: 'Task comments could not be read (task_comments_unavailable)', http_status: 503 },
+    });
+    expect(readAddTaskCommentResponse(503, body)).toEqual({
+      status: 'error',
+      error: { code: 'task_comment_post_unavailable', message: 'Task comment could not be posted (task_comment_post_unavailable)', http_status: 503 },
+    });
+  });
+
+  it.each([
+    [400, 'task_id'],
+    [400, 'body'],
+    [400, 'idempotency_key'],
+    [422, 'reply_to'],
+  ])('returns only the allowed validation field for HTTP %i (%s)', (httpStatus, field) => {
+    const code = 'validation_failed';
+    const details = { field, message: 'internal detail' };
+    const expected = {
+      status: 'error',
+      error: { code, field, message: 'Task comment could not be posted (validation_failed)', http_status: httpStatus },
+    };
+    expect(readAddTaskCommentResponse(httpStatus, { code, details })).toEqual(expected);
+    expect(readAddTaskCommentResponse(httpStatus, { error: { code, details } })).toEqual(expected);
+  });
+
+  it.each([
+    [400, 'storage_key'],
+    [422, ['body']],
+    [403, 'body'],
+    [503, 'idempotency_key'],
+  ])('omits validation details for HTTP %i with field %j', (httpStatus, field) => {
+    const body = { code: 'request_failed', details: { field, message: 'internal detail' } };
+    expect(readAddTaskCommentResponse(httpStatus, body)).toEqual({
+      status: 'error',
+      error: { code: 'request_failed', message: 'Task comment could not be posted (request_failed)', http_status: httpStatus },
+    });
+    expect(readListTaskCommentsResponse('ct1.abc', httpStatus, body)).toEqual({
+      status: 'error',
+      error: { code: 'request_failed', message: 'Task comments could not be read (request_failed)', http_status: httpStatus },
+    });
+  });
+
 });
