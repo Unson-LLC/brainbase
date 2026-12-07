@@ -13,17 +13,55 @@ on:
       - .vibepro/**
       - .github/workflows/docs-cloudflare-pages.yml
       - .github/workflows/public-message-promotion.yml
+  # paths-ignore does not apply to merge groups, so every group runs the suite.
+  merge_group:
+    types: [checks_requested]
+    branches: [develop, main]
 
 concurrency:
-  group: brainbase-pr-test-${{ github.ref }}
-  cancel-in-progress: true
+  # Merge groups key on their own head SHA and are never cancelled by a PR run or
+  # another group; the queue destroys stale groups itself. PR keys are unchanged.
+  group: ${{ github.event_name == 'merge_group' && format('brainbase-merge-group-test-{0}', github.event.merge_group.head_sha) || format('brainbase-pr-test-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 permissions:
   contents: read
 
 jobs:
+  # merge_group has no pull_request object. Before any self-hosted job continues,
+  # this GitHub-hosted job runs the guard from the trusted base commit and checks
+  # the base, the queue ref, and that every queued PR comes from this repository.
+  merge-group-guard:
+    name: Merge group guard (test)
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the guard from the trusted base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/merge-group-guard.mjs
+            scripts/check-pr-brainbase-line.mjs
+          sparse-checkout-cone-mode: false
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Verify the merge group
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/merge-group-guard.mjs
+
   build-and-test:
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: merge-group-guard
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') }}
     runs-on: [self-hosted, Linux, X64, unson-ci-linux]
     timeout-minutes: 20
     services:
@@ -48,11 +86,22 @@ jobs:
           - node_version: 20
             suite: representative
     steps:
+      # A failed or skipped guard must fail this required context, not skip it.
+      - name: Require a verified merge group
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          GUARD_RESULT: ${{ needs.merge-group-guard.result }}
+        run: test "$GUARD_RESULT" = success
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify the merge group checkout
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: test "$(git rev-parse HEAD)" = "$MERGE_GROUP_HEAD_SHA"
 
       - name: Set up Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -109,6 +158,8 @@ jobs:
             echo '- Unknown: inspect the failed step and runner log; this workflow has no release or deployment side effect.'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # Not a required context. Release validation stays on the PR head; the queue
+  # does not rerun it, to keep self-hosted load at one suite per group.
   formal-release-validate-linux:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: [self-hosted, Linux, X64, unson-ci-linux]
