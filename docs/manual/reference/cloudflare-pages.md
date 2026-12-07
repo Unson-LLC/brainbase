@@ -32,6 +32,13 @@ pull requestからはdeployしません。
 - 状態ページとMCP referenceが取得できる
 - 配信HTMLにmerge commitの短縮SHAが含まれる
 
+`main`へのpushのうち、npmのバージョン上げだけのpushではCloudflare Pagesへdeployしません。バージョン上げだけのpushとは、push前後の差分が次の範囲に収まり、バージョンが上がっているpushを指します。
+
+- `package.json`と`package-lock.json`のバージョンの値
+- `docs/manual/guide/status.md`と`docs/manual/reference/version-history.md`のうち、新旧2つのバージョンの節
+
+このpushでもドキュメント検証は全件行います。push前のcommitと比べられないとき、バージョンが下がったとき、`package.json`と`package-lock.json`のバージョンが食い違うときもdeployしません。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にします。判定は`scripts/docs-deploy-decision.mjs`が行います。
+
 Cloudflare Pages project `brainbase`のproduction branchは`main`でなければなりません。workflowはdeploy前にCloudflare APIで`production_branch`を読み、`main`でなければdeployせずに止まります。`develop`のままだと`main`からのdeployはpreview（`main.brainbase.pages.dev`）になり、`https://brainbase.pages.dev`は更新されません。
 
 ## GitHub Secrets
