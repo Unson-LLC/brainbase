@@ -47,17 +47,20 @@ on:
         required: false
         type: string
 
-# Runs of one ref wait in a FIFO queue instead of cancelling or replacing each
-# other (Item #1843). An npm-only main push never deploys, so it must not cancel
-# or replace an earlier docs push that has yet to deploy. Each deploy decision
-# reads the public site inside this queue, after the previous run's readback.
+# Every run that may write production Pages (a push to main, or a manual run
+# with deploy enabled from any branch) shares one queue, and no run cancels or
+# replaces another (Item #1843). The queue order is not trusted: before writing,
+# a run checks the earlier writes in the run records and the public site's build.
 concurrency:
-  group: brainbase-public-docs-${{ github.ref }}
+  group: brainbase-public-docs-${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && 'production-pages' || github.ref }}
   cancel-in-progress: false
   queue: max
 
+# actions: read lets a run read this workflow's own run and job records, which
+# are the only record of earlier Pages writes. It grants no write.
 permissions:
   contents: read
+  actions: read
 
 jobs:
   validate-and-publish:
@@ -77,6 +80,15 @@ jobs:
         with:
           node-version: 22
 
+      - name: Pin the build identity
+        id: identity
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_REF_NAME: ${{ github.ref_name }}
+        run: node scripts/docs-build-identity.mjs pin
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
@@ -87,7 +99,13 @@ jobs:
         run: npx vitest run tests/public-message-promotion.test.ts tests/repo-hygiene.test.ts
 
       - name: Build VitePress site
+        env:
+          CF_PAGES_COMMIT_SHA: ${{ steps.identity.outputs.sha }}
+          CF_PAGES_BRANCH: ${{ steps.identity.outputs.branch }}
         run: npm run docs:build
+
+      - name: Check the built site shows the pinned build identity
+        run: node scripts/docs-build-identity.mjs check-dist --dist docs/.vitepress/dist --sha "${{ steps.identity.outputs.sha }}" --branch "${{ steps.identity.outputs.branch }}"
 
       - name: Validate public readback expectations against the VitePress build
         run: npm run docs:smoke
@@ -124,17 +142,15 @@ jobs:
           GITHUB_REF: ${{ github.ref }}
           MANUAL_DEPLOY: ${{ inputs.deploy }}
           BEFORE_SHA: ${{ github.event.before }}
-          PUSHED_SHA: ${{ github.sha }}
-          PUBLISHED_URL: https://brainbase.pages.dev/
+          BUILD_SHA: ${{ steps.identity.outputs.sha }}
         run: |
           set -euo pipefail
           SHOULD_DEPLOY=false
           if [ "$EVENT_NAME" = "push" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
-            # Decided from the event range only. A version mismatch at either end, or a
-            # push that cannot be compared, fails this step. An npm-only push never
-            # deploys and never reads the site. Any other push deploys unless the
-            # site already serves a newer commit (a re-run of an old push).
-            SHOULD_DEPLOY="$(node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$PUSHED_SHA" --published-url "$PUBLISHED_URL")"
+            # Decided from the event range only, without the public site or any
+            # credential. A version mismatch at either end, or a push that cannot be
+            # compared, fails this step. An npm-only push never deploys.
+            SHOULD_DEPLOY="$(node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$BUILD_SHA")"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MANUAL_DEPLOY" = "true" ]; then
             SHOULD_DEPLOY=true
           fi
@@ -143,6 +159,12 @@ jobs:
             *) echo "::error::Unexpected deploy decision: $SHOULD_DEPLOY" >&2; exit 1 ;;
           esac
           echo "should_deploy=$SHOULD_DEPLOY" >> "$GITHUB_OUTPUT"
+
+      - name: Refuse while an earlier Pages write is unconfirmed
+        if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/docs-pages-ledger.mjs gate
 
       - name: Require Cloudflare deployment credentials
         if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
@@ -183,8 +205,33 @@ jobs:
           fi
           echo "Cloudflare Pages project 'brainbase' production branch: $production_branch"
 
-      - name: Deploy verified build to Cloudflare Pages
+      - name: Skip a build older than the public site
+        id: order
         if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
+        env:
+          BUILD_SHA: ${{ steps.identity.outputs.sha }}
+          PUBLISHED_URL: https://brainbase.pages.dev/
+        run: |
+          set -euo pipefail
+          WRITE="$(node scripts/docs-deploy-decision.mjs --order --after "$BUILD_SHA" --published-url "$PUBLISHED_URL")"
+          case "$WRITE" in
+            true|false) ;;
+            *) echo "::error::Unexpected order decision: $WRITE" >&2; exit 1 ;;
+          esac
+          echo "write=$WRITE" >> "$GITHUB_OUTPUT"
+
+      - name: Record Pages write intent ${{ steps.identity.outputs.sha }}
+        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
+        run: echo "Writing build ${{ steps.identity.outputs.sha }} in run ${{ github.run_id }} attempt ${{ github.run_attempt }}"
+
+      - name: Confirm GitHub stored the write intent
+        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/docs-pages-ledger.mjs confirm-intent --sha "${{ steps.identity.outputs.sha }}"
+
+      - name: Deploy verified build to Cloudflare Pages
+        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -192,9 +239,9 @@ jobs:
           command: pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-dirty=true
 
       - name: Read back the public site
-        if: ${{ steps.deployment.outputs.should_deploy == 'true' }}
+        if: ${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}
         env:
-          EXPECTED_BUILD_SHA: ${{ github.sha }}
+          EXPECTED_BUILD_SHA: ${{ steps.identity.outputs.sha }}
           BRAINBASE_PUBLIC_URL: https://brainbase.pages.dev
           PUBLIC_READBACK_ATTEMPTS: '18'
           PUBLIC_READBACK_DELAY_MS: '5000'

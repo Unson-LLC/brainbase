@@ -20,11 +20,18 @@ const fixture = (name: string) => readFileSync(join(fixtureDir, name), 'utf8');
 const LEGACY_BASE_SHA = 'aeaa02325ac2f0d1d0b80462fe83981f4a8f0011';
 const ZERO_SHA = '0'.repeat(40);
 
-type Workflow = { jobs: Record<string, { steps: Array<{ name?: string; if?: string; run?: string; uses?: string }> }> };
+type Workflow = { jobs: Record<string, { steps: Array<{ name?: string; if?: string; run?: string; uses?: string; env?: Record<string, string> }> }> };
 const workflowText = readFileSync(join(repoRoot, '.github/workflows/docs-cloudflare-pages.yml'), 'utf8');
 const workflow = yaml.load(workflowText) as Workflow;
 const steps = workflow.jobs['validate-and-publish'].steps;
-const decideStep = steps.find((step) => step.name === 'Decide whether to deploy');
+const stepNamed = (name: string) => {
+  const step = steps.find((candidate) => candidate.name === name);
+  if (!step) throw new Error(`no step ${name}`);
+  return step;
+};
+const decideStep = stepNamed('Decide whether to deploy');
+const identityStep = stepNamed('Pin the build identity');
+const orderStep = stepNamed('Skip a build older than the public site');
 const legacyDecideRun = fixture('legacy-decide-step.sh');
 
 function pkg(version: string, extra: Record<string, unknown> = {}) {
@@ -149,7 +156,7 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
       mkdirSync(dirname(join(repo, path)), { recursive: true });
       writeFileSync(join(repo, path), content);
     }
-    git('add', '-A', '--', '.', ':!scripts/docs-deploy-decision.mjs', ':!.github-output', ':!.summary');
+    git('add', '-A', '--', '.', ':!scripts', ':!.github-output', ':!.summary');
     git('commit', '-q', '--allow-empty', '-m', name);
     shas[name] = git('rev-parse', 'HEAD');
   }
@@ -160,11 +167,13 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
   function serve(name: string | null) {
     servedSha = name === null ? null : name.startsWith('raw:') ? name.slice(4) : shas[name];
   }
-  function runStep(run: string, env: Record<string, string>, checkout?: string) {
+  function runStep(run: string, env: Record<string, string>, checkout?: string, keep = false) {
     if (checkout) git('checkout', '-q', '--detach', checkout);
     const output = join(repo, '.github-output');
-    writeFileSync(output, '');
-    writeFileSync(join(repo, '.summary'), '');
+    if (!keep) {
+      writeFileSync(output, '');
+      writeFileSync(join(repo, '.summary'), '');
+    }
     return new Promise<{ status: number | null; output: string; stderr: string }>((done) => {
       const child = spawn('bash', ['-e', '-c', run], {
         cwd: repo,
@@ -178,8 +187,23 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
   async function bothSteps(env: Record<string, string>, checkout?: string) {
     const legacy = await runStep(legacyDecideRun, env, checkout);
     expect(legacy.status, legacy.stderr).toBe(0);
-    const current = await runStep(decideStep?.run ?? '', env, checkout);
-    return { legacy: legacy.output, current: current.status === 0 ? current.output : `failed:${current.output || 'no output'}` };
+    return { legacy: legacy.output, current: await currentSteps(env, checkout) };
+  }
+  // Runs this workflow's own steps in order: pin the build identity, decide, and
+  // for a write candidate, check the order against the public site. The result
+  // is should_deploy=true only when the run would go on to write Pages.
+  async function currentSteps(env: Record<string, string>, checkout?: string) {
+    const stepEnv = { EVENT_NAME: env.EVENT_NAME, EVENT_SHA: env.PUSHED_SHA ?? '', EVENT_REF: env.GITHUB_REF, EVENT_REF_NAME: (env.GITHUB_REF ?? '').replace(/^refs\/(heads|pull)\//u, ''), ...env };
+    if (env.EVENT_NAME === 'pull_request') stepEnv.EVENT_REF_NAME = '1207/merge';
+    const pinned = await runStep(identityStep.run ?? '', stepEnv, checkout);
+    if (pinned.status !== 0) return `failed:${pinned.output || 'no output'}`;
+    const buildSha = /sha=([0-9a-f]{40})/u.exec(pinned.output)?.[1] ?? '';
+    const decided = await runStep(decideStep.run ?? '', { ...env, BUILD_SHA: buildSha }, undefined);
+    if (decided.status !== 0) return `failed:${decided.output || 'no output'}`;
+    if (decided.output !== 'should_deploy=true') return decided.output;
+    const ordered = await runStep(orderStep.run ?? '', { BUILD_SHA: buildSha }, undefined, true);
+    if (ordered.status !== 0) return `failed:${decided.output}`;
+    return ordered.output.includes('write=true') ? 'should_deploy=true' : 'should_deploy=false';
   }
   const push = (ref: string, before: string, after: string) => ({ EVENT_NAME: 'push', GITHUB_REF: ref, BEFORE_SHA: before, PUSHED_SHA: after });
   const mainPush = (before: string, after: string) => push('refs/heads/main', shas[before] ?? before, shas[after]);
@@ -201,9 +225,10 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
     git('config', 'user.email', 'test@example.invalid');
     git('config', 'user.name', 'docs deploy decision test');
     git('config', 'commit.gpgsign', 'false');
-    const script = join(repo, 'scripts/docs-deploy-decision.mjs');
-    mkdirSync(dirname(script), { recursive: true });
-    copyFileSync(join(repoRoot, 'scripts/docs-deploy-decision.mjs'), script);
+    mkdirSync(join(repo, 'scripts'), { recursive: true });
+    for (const name of ['docs-deploy-decision.mjs', 'docs-build-identity.mjs', 'docs-pages-ledger.mjs']) {
+      copyFileSync(join(repoRoot, 'scripts', name), join(repo, 'scripts', name));
+    }
     commit('base', base);
     commit('npmOnly', { ...base, ...versionBump });
     from('base');
@@ -249,7 +274,9 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
       expect(step?.run).toBe(legacyDecideRun);
     }
     expect(legacyDecideRun).toContain('SHOULD_DEPLOY=true');
-    expect(decideStep?.run).toContain('node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$PUSHED_SHA" --published-url "$PUBLISHED_URL"');
+    expect(decideStep.run).toContain('node scripts/docs-deploy-decision.mjs --before "$BEFORE_SHA" --after "$BUILD_SHA"');
+    expect(decideStep.run).not.toContain('published-url');
+    expect(orderStep.run).toContain('node scripts/docs-deploy-decision.mjs --order --after "$BUILD_SHA" --published-url "$PUBLISHED_URL"');
   });
 
   it('the #1207-equivalent push deployed before and is now held back', async () => {
@@ -267,7 +294,7 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
     for (const site of [null, 'raw:abcdefabcdef0000000000000000000000000000', 'orphan', 'C']) {
       serve(site);
       expect(await bothSteps(mainPush('base', 'pr1207'), shas.pr1207), String(site)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=false' });
-      expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Public site build: `(not read)`');
+      expect(readFileSync(join(repo, '.summary'), 'utf8')).toContain('Pages write candidate: false');
     }
   });
 
@@ -355,14 +382,33 @@ describe('docs workflow deploy decision, legacy step versus this step (no deploy
 
   it('a develop push, a pull request, and a validation-only manual run do not deploy, before or now', async () => {
     serve(null);
+    git('update-ref', 'refs/remotes/origin/main', shas.pr1207);
     expect(await bothSteps(push('refs/heads/develop', shas.base, shas.docs), shas.docs)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
     expect(await bothSteps({ EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1207/merge' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
     expect(await bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'false' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=false', current: 'should_deploy=false' });
   });
 
   it('an explicit manual deploy still deploys, also for a release-only commit', async () => {
-    serve(null);
+    serve('base');
+    git('update-ref', 'refs/remotes/origin/main', shas.pr1207);
     expect(await bothSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'true' }, shas.pr1207)).toEqual({ legacy: 'should_deploy=true', current: 'should_deploy=true' });
+  });
+
+  it('a manual deploy started from develop or from an old main event builds main as it is at run time', async () => {
+    serve('base');
+    git('update-ref', 'refs/remotes/origin/main', shas.C);
+    // The run started from develop, or is a re-run of an older main event. The checkout is main now (C).
+    const fromDevelop = await currentSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', PUSHED_SHA: shas.docs, MANUAL_DEPLOY: 'true' }, shas.C);
+    expect(fromDevelop).toBe('should_deploy=true');
+    const pinned = await runStep(identityStep.run ?? '', { EVENT_NAME: 'workflow_dispatch', EVENT_SHA: shas.docs, EVENT_REF: 'refs/heads/develop', EVENT_REF_NAME: 'develop' }, shas.C);
+    expect(pinned.output).toBe(`sha=${shas.C}\nbranch=main`);
+    // A checkout that is not main at run time is refused.
+    expect(await currentSteps({ EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', PUSHED_SHA: shas.A, MANUAL_DEPLOY: 'true' }, shas.A)).toMatch(/^failed:/u);
+    // A later ordinary main push goes on from the main build the manual deploy published.
+    serve('C');
+    expect(await currentSteps(mainPush('B', 'C'), shas.C)).toBe('should_deploy=true');
+    // An older main push re-run after it is not written.
+    expect(await currentSteps(mainPush('Z', 'A'), shas.A)).toBe('should_deploy=false');
   });
 });
 
@@ -386,16 +432,44 @@ describe('docs workflow shape', () => {
     }
   });
 
-  it('gates every Cloudflare step after the decision on its output', () => {
-    for (const step of steps.slice(decideIndex + 1, -1)) {
+  it('gates every Cloudflare step after the decision on its output, and every write step on the order check', () => {
+    const orderIndex = index('Skip a build older than the public site');
+    for (const step of steps.slice(decideIndex + 1, orderIndex + 1)) {
       expect(step.if, step.name).toBe("${{ steps.deployment.outputs.should_deploy == 'true' }}");
     }
+    for (const step of steps.slice(orderIndex + 1, -1)) {
+      expect(step.if, step.name).toBe("${{ steps.deployment.outputs.should_deploy == 'true' && steps.order.outputs.write == 'true' }}");
+    }
+    expect(steps.slice(decideIndex + 1, -1).map((step) => step.name)).toEqual([
+      'Refuse while an earlier Pages write is unconfirmed',
+      'Require Cloudflare deployment credentials',
+      'Confirm Cloudflare Pages production branch',
+      'Skip a build older than the public site',
+      'Record Pages write intent ${{ steps.identity.outputs.sha }}',
+      'Confirm GitHub stored the write intent',
+      'Deploy verified build to Cloudflare Pages',
+      'Read back the public site'
+    ]);
     expect(steps.at(-1)?.name).toBe('Summarize failed or cancelled documentation validation');
   });
 
-  it('queues runs of one ref instead of cancelling or replacing them', () => {
-    const concurrency = (yaml.load(workflowText) as { concurrency: Record<string, unknown> }).concurrency;
-    expect(concurrency).toEqual({ group: 'brainbase-public-docs-${{ github.ref }}', 'cancel-in-progress': false, queue: 'max' });
+  it('puts every run that may write production Pages in one queue that never cancels or replaces', () => {
+    const loaded = yaml.load(workflowText) as { concurrency: Record<string, unknown>; permissions: Record<string, string> };
+    expect(loaded.concurrency).toEqual({
+      group: "brainbase-public-docs-${{ ((github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.deploy)) && 'production-pages' || github.ref }}",
+      'cancel-in-progress': false,
+      queue: 'max'
+    });
+    expect(loaded.permissions).toEqual({ contents: 'read', actions: 'read' });
+  });
+
+  it('passes the one pinned build identity to the build, the built-site check and the readback', () => {
+    expect(stepNamed('Build VitePress site')).toMatchObject({ env: { CF_PAGES_COMMIT_SHA: '${{ steps.identity.outputs.sha }}', CF_PAGES_BRANCH: '${{ steps.identity.outputs.branch }}' } });
+    expect(stepNamed('Check the built site shows the pinned build identity').run).toContain('--sha "${{ steps.identity.outputs.sha }}" --branch "${{ steps.identity.outputs.branch }}"');
+    expect(stepNamed('Read back the public site')).toMatchObject({ env: { EXPECTED_BUILD_SHA: '${{ steps.identity.outputs.sha }}' } });
+    expect(stepNamed('Confirm GitHub stored the write intent').run).toContain('--sha "${{ steps.identity.outputs.sha }}"');
+    expect(index('Pin the build identity')).toBeLessThan(index('Build VitePress site'));
+    expect(workflowText.match(/actions\/checkout@/gu)).toHaveLength(1);
   });
 
   it('checks out the pushed SHA on a push, not the moving branch ref', () => {
@@ -405,9 +479,28 @@ describe('docs workflow shape', () => {
 
   it('passes the push range from the event and rejects any decision other than true or false', () => {
     expect(workflowText).toContain('BEFORE_SHA: ${{ github.event.before }}');
-    expect(workflowText).toContain('PUSHED_SHA: ${{ github.sha }}');
+    expect(workflowText).toContain('EVENT_SHA: ${{ github.sha }}');
+    expect(workflowText).toContain('BUILD_SHA: ${{ steps.identity.outputs.sha }}');
     expect(workflowText).toContain('PUBLISHED_URL: https://brainbase.pages.dev/');
     expect(decideStep?.run).toContain('set -euo pipefail');
     expect(decideStep?.run).toMatch(/case "\$SHOULD_DEPLOY" in\n\s+true\|false\) ;;/u);
+  });
+});
+
+describe('built site identity', () => {
+  it('accepts only the pinned SHA and branch in every build marker of the built home page', async () => {
+    const { checkDist } = await import('../scripts/docs-build-identity.mjs');
+    const dist = mkdtempSync(join(tmpdir(), 'docs-dist-'));
+    const sha = 'c045b653214a'.padEnd(40, '0');
+    const write = (html: string) => writeFileSync(join(dist, 'index.html'), html);
+    write('<footer>Build c045b653214a · main · Released under the MIT License.</footer>');
+    expect(() => checkDist(dist, { sha, branch: 'main' })).not.toThrow();
+    write('<footer>Build c045b653214a · develop · Released under the MIT License.</footer>');
+    expect(() => checkDist(dist, { sha, branch: 'main' })).toThrow(/develop/u);
+    write('<footer>Build local · local · Released under the MIT License.</footer>');
+    expect(() => checkDist(dist, { sha, branch: 'main' })).toThrow();
+    write('<p>no marker</p>');
+    expect(() => checkDist(dist, { sha, branch: 'main' })).toThrow(/no build marker/u);
+    rmSync(dist, { recursive: true, force: true });
   });
 });

@@ -26,9 +26,13 @@
 1. push前後の両方のcommitで、`package.json`の`version`、`package-lock.json`の`version`と`packages[""].version`が一致しなければ、判定のstepを失敗させてdeployしない。変更ファイルの一覧ではなく、両端のファイルの中身を照合する。
 2. 前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違うなど、比べられないpushは判定のstepを失敗させてdeployしない。
 3. バージョン上げだけのpushはdeployしない。公開サイトは読まず、push前後の差分だけで決める。
-4. それ以外のpushは、公開サイトが表示している`Build <SHA>`がこのcommitか、その祖先のときだけdeployする。公開サイトがより新しいcommitを表示していれば、古いpushの再実行とみなしてdeployしない。公開サイトのSHAを読めない、または関係づけられないときは判定のstepを失敗させる。
+4. それ以外のpushと、deployを有効にした手動実行は、配備の候補になる。候補は書き込む直前に公開サイトの`Build <SHA>`を読み、それがこのbuildか、その祖先のときだけ書き込む。公開サイトがより新しいcommitを表示していれば書き込まない。公開サイトのSHAを読めない、または関係づけられないときは、そのstepを失敗させる。
 
-同じrefのrunは取り消しも置き換えもせず、順番待ちの列（`concurrency.queue: max`、`cancel-in-progress: false`）で1つずつ実行する。後のバージョン上げだけのpushが、まだdeployしていない前のdocs更新のrunを取り消さないためである。バージョン上げだけのpushでもドキュメント検証は全件行う。そのバージョンを公開するときや判定のstepが失敗したときは、手動dispatchで`main`をbuildしてdeployを有効にする。判定は`scripts/docs-deploy-decision.mjs`が行う。
+本番Pagesに書き込みうるrunは、起動したrefにかかわらず1つの順番待ちの列（`concurrency.queue: max`、`cancel-in-progress: false`）に入る。対象は`main`へのpushと、deployを有効にした手動実行である。後のバージョン上げだけのpushが、まだdeployしていない前のdocs更新のrunを取り消さないためである。
+
+列の順番は信用しない。候補は書き込む前に、このworkflowのrunとjobの記録をGitHub APIで読む。前の書き込みが、同じrunの同じattemptの公開後の読み戻しで確かめられていなければ書き込まない。記録を読めないとき、一覧が欠けているとき、確かめた書き込みが1つもないときも書き込まない。このとき手動実行も書き込まず、未確定の記録を閉じる手順はまだ決まっていない。管理者がrunを削除すると、その記録は読めないので、この確認では見つけられない。
+
+書き込む前には、候補のSHAを名前に含むstepを記録し、GitHubがそれを保存したことを読み戻してから書き込む。buildの識別子は、チェックアウトした実際のcommitの40桁のSHAと取得元のブランチで、buildの表示、build後の確認、公開後の読み戻しに同じ値を使う。手動実行は実行時の`main`をbuildする。バージョン上げだけのpushでもドキュメント検証は全件行う。そのバージョンを公開するときは、手動dispatchで`main`をbuildしてdeployを有効にする。判定は`scripts/docs-deploy-decision.mjs`と`scripts/docs-pages-ledger.mjs`が行う。
 
 `.vibepro/**`だけのPull Requestは、Story metadataやローカル証跡としてpackage/docs CIの対象外とする。`.vibepro`の設定がCI実行、package、docs、publicationの生成へ作用する変更を追加する場合は、この免除を使わず対象workflowの入力へ追加し、安全側で検証する。
 

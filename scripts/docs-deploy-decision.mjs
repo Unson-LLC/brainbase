@@ -15,18 +15,17 @@
 // 3. An npm-only push never deploys. The push is measured only over its own
 //    event range (before..after). The public site is not read for it, so an
 //    older published build or a site outage cannot turn it into a deploy.
-// 4. An older commit never deploys. Any other push is an ordinary push. It
-//    deploys only when the site serves this commit or an ancestor of it. When
-//    the site serves a newer commit (a re-run of an old push), it does not
-//    deploy. When the site SHA cannot be read or related, the step fails.
-// 5. Otherwise an ordinary push deploys, as before.
+// 4. An older build never writes. Run with --order, only by a run that may
+//    write Pages (an ordinary main push or a manual deploy), right before the
+//    write: it writes only when the site serves this build or an ancestor of
+//    it, skips when the site serves a newer commit, and fails the step when the
+//    site SHA cannot be read or related.
+// 5. Otherwise an ordinary push is a Pages write candidate, as before.
 //
 // Docs from an earlier push are not carried by a later npm-only push. The
-// workflow keeps them alive by queueing main runs instead of cancelling or
-// replacing them (concurrency queue: max, cancel-in-progress: false).
-// This script only reads git and the public site. It never decides pull
-// requests, develop pushes, or workflow_dispatch runs; the workflow keeps those
-// rules in shell.
+// workflow keeps them alive by queueing write candidates instead of cancelling
+// or replacing them, and scripts/docs-pages-ledger.mjs refuses a write while an
+// earlier write is unconfirmed.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -338,44 +337,75 @@ export async function fetchPublishedShortSha(url, { attempts = 3, delayMs = 2000
 
 function parseArgs(argv) {
   const args = {};
-  for (let index = 0; index < argv.length; index += 2) {
+  for (let index = 0; index < argv.length; index += 1) {
     const key = argv[index];
+    if (key === '--order') {
+      args.order = true;
+      continue;
+    }
     if (!['--before', '--after', '--published-url'].includes(key)) throw new Error(`Unknown argument: ${key}`);
     args[key.slice(2)] = argv[index + 1] ?? '';
+    index += 1;
   }
   return args;
 }
 
-async function main() {
-  const { before = '', after = '', 'published-url': publishedUrl = '' } = parseArgs(process.argv.slice(2));
+function summarize(lines) {
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
+}
+
+// --order: run only by a run that may write Pages, just before the write. It reads
+// the public site and keeps an older build from rolling the site back.
+async function mainOrder({ after = '', 'published-url': publishedUrl = '' }) {
   if (!publishedUrl) throw new Error('--published-url is required');
-  const root = process.cwd();
-  // Read the site only for an ordinary push, to keep an older commit from rolling it back.
-  // An npm-only push, a version mismatch, or a push that cannot be compared never reads it.
-  const needsSite = classifyMainPush(root, { before, after }).kind === 'other';
-  const publishedShortSha = needsSite ? await fetchPublishedShortSha(publishedUrl) : null;
-  const decision = decideMainPush(root, { before, after, publishedShortSha });
-  const summary = [
-    '## Public docs deploy decision',
+  const publishedShortSha = await fetchPublishedShortSha(publishedUrl);
+  const guard = checkNotOlderThanPublished(process.cwd(), after, publishedShortSha);
+  summarize([
+    '## Public docs write order',
     '',
-    `- Push range: \`${before || '(none)'}\` -> \`${after || '(none)'}\``,
-    `- Public site build: \`${needsSite ? (publishedShortSha ?? '(unreadable)') : '(not read)'}\``,
-    `- Classification: ${decision.kind}`,
-    `- Reason: ${decision.reason}`,
-    `- Deploy to Cloudflare Pages: ${decision.deploy}`
-  ];
-  if (!decision.deploy && decision.kind !== 'superseded') {
-    summary.push('- Validation still ran in full. To publish the manual from main, run this workflow manually on main with deploy enabled.');
-  }
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary.join('\n')}\n`);
-  if (decision.kind === 'indeterminate' || decision.kind === 'version-mismatch') {
-    console.error(`::error::Docs deploy not run (${decision.kind}): ${decision.reason}`);
+    `- Build: \`${after || '(none)'}\``,
+    `- Public site build: \`${publishedShortSha ?? '(unreadable)'}\``,
+    `- Classification: ${guard.kind}`,
+    `- Reason: ${guard.reason}`,
+    `- Write to Cloudflare Pages: ${guard.deploy}`
+  ]);
+  if (guard.kind === 'indeterminate') {
+    console.error(`::error::Pages write not run: ${guard.reason}`);
     process.stdout.write('false');
     process.exitCode = 3;
     return;
   }
-  console.error(`Docs deploy ${decision.deploy ? 'proceeds' : 'skipped'}: ${decision.reason}`);
-  process.stdout.write(decision.deploy ? 'true' : 'false');
+  console.error(`Pages write ${guard.deploy ? 'proceeds' : 'skipped'}: ${guard.reason}`);
+  process.stdout.write(guard.deploy ? 'true' : 'false');
+}
+
+// Default: classify a main push from its own event range. Never reads the site.
+function mainClassify({ before = '', after = '' }) {
+  const classification = classifyMainPush(process.cwd(), { before, after });
+  const candidate = classification.kind === 'other';
+  summarize([
+    '## Public docs deploy decision',
+    '',
+    `- Push range: \`${before || '(none)'}\` -> \`${after || '(none)'}\``,
+    `- Classification: ${classification.kind}`,
+    `- Reason: ${classification.reason}`,
+    `- Pages write candidate: ${candidate}`,
+    ...(candidate ? [] : ['- Validation still ran in full. To publish the manual from main, run this workflow manually on main with deploy enabled.'])
+  ]);
+  if (classification.kind === 'indeterminate' || classification.kind === 'version-mismatch') {
+    console.error(`::error::Docs deploy not run (${classification.kind}): ${classification.reason}`);
+    process.stdout.write('false');
+    process.exitCode = 3;
+    return;
+  }
+  console.error(`Docs deploy ${candidate ? 'is a candidate' : 'skipped'}: ${classification.reason}`);
+  process.stdout.write(candidate ? 'true' : 'false');
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  if (args.order) await mainOrder(args);
+  else mainClassify(args);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
