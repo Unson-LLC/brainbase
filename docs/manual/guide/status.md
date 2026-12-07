@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.6（npm公開前）
+## Candidate — v0.52.7（npm公開前）
+
+MCP ホストが、認証済みの利用者に用途ごとのツール一覧を提示できる独立プロファイルを `@unson/brainbase-mcp/mcp-runtime` から登録できるようにします。
+
+## Released — v0.52.6（npm公開済み）
 
 Graph MCP の ID 指定による人物取得で、会社一覧が上限に達した場合も、取得済みの人物と記録上の所属を返します。
 
