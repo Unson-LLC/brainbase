@@ -196,8 +196,16 @@ export function newerCandidate(root, { build, main }) {
   } catch {
     return { write: null, reason: `the commits from ${build} to ${tip} cannot be listed` };
   }
-  if (!commits.length || !isAncestor(root, build, `${commits[0]}^1`)) {
-    return { write: null, reason: `the build ${build} is not on the first-parent history of main ${tip}` };
+  // The range is closed only when the first tracked commit's first parent is
+  // exactly the build; otherwise some commits between them are not checked.
+  let firstParent = null;
+  try {
+    firstParent = commits.length ? git(root, ['rev-parse', '--verify', `${commits[0]}^1`]).trim() : null;
+  } catch {
+    firstParent = null;
+  }
+  if (firstParent !== build) {
+    return { write: null, reason: `the build ${build} is not the first parent of the first commit after it on main ${tip}` };
   }
   for (const commit of commits) {
     const parent = git(root, ['rev-parse', `${commit}^1`]).trim();

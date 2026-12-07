@@ -515,6 +515,11 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     git('checkout', '-q', '--detach', shas.A);
     commit('docsChange', { 'docs/manual/guide/architecture.md': '# システム構成\n\nC2\n' });
     commit('docsRevert', { 'docs/manual/guide/architecture.md': '# システム構成\n\nA\n' });
+    git('checkout', '-q', '--detach', shas.A);
+    commit('side', { 'docs/manual/guide/architecture.md': '# システム構成\n\nside\n' });
+    git('checkout', '-q', '--detach', shas.srcAfterA);
+    git('merge', '-q', '--no-ff', '-m', 'merge side', shas.side);
+    shas.mergedSide = git('rev-parse', 'HEAD');
     git('checkout', '-q', '--orphan', 'unrelated');
     commit('orphan', base);
   });
@@ -591,6 +596,13 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     const result = newer(shas.A, shas.docsRevert);
     expect(result.status).toBe(3);
     expect(result.stderr).toContain(shas.docsChange);
+  });
+
+  it('stops when the range from the build cannot be closed on the first-parent history of main', () => {
+    // The build is a commit of a merged side branch: the first tracked commit's first parent is not the build.
+    const result = newer(shas.side, shas.mergedSide);
+    expect(result.status).toBe(3);
+    expect(result.stderr).toContain('is not the first parent');
   });
 
   it('a re-run of an old candidate stops once main holds later docs', () => {
