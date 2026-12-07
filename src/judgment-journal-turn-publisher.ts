@@ -34,20 +34,6 @@ function journalRuntime(turnInput: unknown): Record<string, unknown> | undefined
   return object(runtime) ? runtime : undefined;
 }
 
-function selectReceipt(events: Record<string, unknown>[], bootstrap: unknown, antigravity: boolean): unknown {
-  // Preserve the released Claude Code fallback for events without a TurnContract.
-  // An Antigravity success without a contract cannot establish the final receipt.
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event.success !== true || !Array.isArray(event.satisfies)
-      || !event.satisfies.includes('judgment.resolve_turn')) continue;
-    const metadata = event.safe_metadata;
-    if (object(metadata) && object(metadata.turn_contract)) return metadata.turn_contract;
-    if (antigravity) throw new Error('invalid');
-  }
-  return bootstrap;
-}
-
 function receiptMatchesScope(receipt: unknown, input: JudgmentJournalTurnInput): receipt is Record<string, unknown> {
   return object(receipt) && typeof receipt.resolution_id === 'string' && !!receipt.resolution_id
     && receipt.project_code === input.projectCode
@@ -59,7 +45,8 @@ function receiptMatchesScope(receipt: unknown, input: JudgmentJournalTurnInput):
 function validateAntigravityArtifacts(input: JudgmentJournalTurnInput, sessionRef: string,
   episode: Record<string, unknown>, final: Record<string, unknown>, turnInput: Record<string, unknown> | undefined,
   events: { event_sequence: number; event_fingerprint: string; event: Record<string, unknown> }[],
-  bootstrap: unknown, receipt: Record<string, unknown>): void {
+  receipt: Record<string, unknown>, resolvedSequence: number): void {
+  const bootstrap = episode.initial_route_receipt;
   const context = turnInput?.conversation_context;
   const runtime = journalRuntime(turnInput);
   if (episode.schema_version !== 'brainbase-judgment-episode-v1' || episode.state !== 'open'
@@ -75,11 +62,14 @@ function validateAntigravityArtifacts(input: JudgmentJournalTurnInput, sessionRe
     || bootstrap.request_digest !== computeRequestDigest(turnInput)) throw new Error('invalid');
 
   for (const { event, event_sequence } of events) {
+    // A newer successful resolve was skipped because its contract was missing.
     if (event.schema_version !== 'brainbase-judgment-tool-event-v1'
       || event.event_sequence !== event_sequence
       || (event.session_ref !== undefined && event.session_ref !== sessionRef)
       || (event.turn_id !== undefined && event.turn_id !== input.turnId)
-      || typeof event.success !== 'boolean' || !Array.isArray(event.satisfies)) throw new Error('invalid');
+      || typeof event.success !== 'boolean' || !Array.isArray(event.satisfies)
+      || (event_sequence > resolvedSequence && event.success
+        && event.satisfies.includes('judgment.resolve_turn'))) throw new Error('invalid');
   }
 
   const contextDigest = computeRequestDigest(context);
@@ -151,6 +141,18 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
           tool_use_id: event.tool_use_id, event };
       });
       if (final.event_count !== events.length) throw new Error('invalid');
+      // The Host finalizes against the last successful brainbase_resolve_turn TurnContract,
+      // falling back to the episode's bootstrap route receipt; the history reader binds the same way.
+      const resolved = [...rawEvents].reverse().find(event => event.success === true
+        && Array.isArray(event.satisfies) && event.satisfies.includes('judgment.resolve_turn')
+        && object(event.safe_metadata) && object(event.safe_metadata.turn_contract));
+      const receipt = resolved ? (resolved.safe_metadata as Record<string, unknown>).turn_contract
+        : episode.initial_route_receipt;
+      if (!object(receipt) || typeof receipt.resolution_id !== 'string' || !receipt.resolution_id
+        || receipt.project_code !== input.projectCode
+        || (receipt.turn_id !== undefined && receipt.turn_id !== input.turnId)
+        || ('owner_person_id' in receipt && receipt.owner_person_id !== input.trustedPrincipal.personId)
+        || ('tenant_id' in receipt && receipt.tenant_id !== input.trustedPrincipal.tenantId)) throw new Error('invalid');
       const turnInput = await read(`${prefix}.turn-input.json`, true);
       const hostedStopHost = input.hostedStopHost;
       if (hostedStopHost !== undefined && hostedStopHost !== 'claude-code' && hostedStopHost !== 'antigravity') {
@@ -161,10 +163,10 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
         const runtime = journalRuntime(value);
         return runtime?.host === 'antigravity' || runtime?.entrypoint === 'antigravity';
       })) throw new Error('invalid');
-      const bootstrap = episode.initial_route_receipt;
-      const receipt = selectReceipt(rawEvents, bootstrap, antigravity);
-      if (!receiptMatchesScope(receipt, input)) throw new Error('invalid');
-      if (antigravity) validateAntigravityArtifacts(input, sessionRef, episode, final, turnInput, events, bootstrap, receipt);
+      if (antigravity) {
+        validateAntigravityArtifacts(input, sessionRef, episode, final, turnInput,
+          events, receipt, resolved ? sequence(resolved) : -1);
+      }
       const valueProof = await read(`${prefix}.value-proof.json`, true);
       body = {
         resolution_id: receipt.resolution_id, turn_id: input.turnId, project_code: input.projectCode,
