@@ -175,6 +175,10 @@
       "types": "./dist/judgment-event-outbox.d.ts",
       "import": "./dist/judgment-event-outbox.js"
     },
+    "./judgment-verified-module-loader": {
+      "types": "./dist/judgment-verified-module-loader.d.ts",
+      "import": "./dist/judgment-verified-module-loader.js"
+    },
     "./judgment-value-proof-review": {
       "types": "./dist/judgment-value-proof-review.d.ts",
       "import": "./dist/judgment-value-proof-review.js"

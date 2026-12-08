@@ -29,10 +29,23 @@ export function resolveJudgmentKnowledgeEventOssPaths({
     : pathOptions);
 }
 
+export type JudgmentKnowledgeEventOssConsumerOptions =
+  Pick<JudgmentOutboxDeliveryOptions, 'storage' | 'now' | 'delivery'>
+  & (
+    | Pick<JudgmentOutboxDeliveryOptions, 'paths'>
+    /**
+     * Without `paths`, the state directory is an input: `varDir` (preferred),
+     * `root`, explicit directories, or the same env fallbacks as
+     * `resolveJudgmentKnowledgeEventOssPaths`. Resolution fails at construction
+     * when none is available.
+     */
+    | ({ paths?: undefined } & Parameters<typeof resolveJudgmentKnowledgeEventOssPaths>[0])
+  );
+
 /** Bind storage, paths and a caller-authorized delivery port once for the host. */
-export function createJudgmentKnowledgeEventOssConsumer({
-  paths, storage, now, delivery,
-}: Pick<JudgmentOutboxDeliveryOptions, 'paths' | 'storage' | 'now' | 'delivery'>) {
+export function createJudgmentKnowledgeEventOssConsumer(options: JudgmentKnowledgeEventOssConsumerOptions) {
+  const { paths: explicitPaths, storage, now, delivery, ...pathOptions } = options;
+  const paths = explicitPaths ?? resolveJudgmentKnowledgeEventOssPaths(pathOptions);
   return {
     paths,
     delivery,

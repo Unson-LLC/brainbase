@@ -1059,3 +1059,21 @@ it('projects legacy route scope together with the host-verified organization', (
   expect(() => toKnowledgeEventFromJudgmentEpisode(invalidRoute, { useInitialRouteProjectCode: true }))
     .toThrow('project_code is invalid');
 });
+
+it('resolves the consumer queue from an injected varDir when paths are omitted', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-consumer-vardir-'));
+  roots.push(root);
+  const consumer = createJudgmentKnowledgeEventOssConsumer({ varDir: root, env: {} });
+  expect(consumer.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ varDir: root }));
+  expect(consumer.enqueue(event())).toMatchObject({ status: 'queued' });
+  expect(await readdir(consumer.paths.outboxDir)).toHaveLength(1);
+
+  // Explicit paths keep the existing contract and win over path inputs.
+  const explicit = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+  expect(createJudgmentKnowledgeEventOssConsumer({ paths: explicit }).paths).toBe(explicit);
+});
+
+it('fails loudly at construction when no consumer state directory can be resolved', () => {
+  expect(() => createJudgmentKnowledgeEventOssConsumer({ env: {} }))
+    .toThrow('judgment outbox requires varDir, root, or outboxDir');
+});
