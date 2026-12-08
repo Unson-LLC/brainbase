@@ -76,8 +76,11 @@ export interface GraphPersonMembership {
   /**
    * One entry per current edge behind `org_ids`, in the same org order, with
    * the edge's own body and source reference. Empty unless `resolved`.
+   * `applyPersonMembership` always sets it. Optional so a membership built
+   * with the fields published before it (`status`, `org_ids`, `org_names`)
+   * still type-checks; a missing value reads as no evidence.
    */
-  evidence: MembershipEvidence[];
+  evidence?: MembershipEvidence[];
 }
 
 export interface GraphEdgeRecord {
@@ -1190,7 +1193,7 @@ export class GraphAPISource implements EntitySource {
       org_source: orgNames.length > 0 ? 'member_of' : recordedOrg ? 'payload' : 'none',
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
-      member_of_evidence: membership?.status === 'resolved' ? membership.evidence.map(item => structuredClone(item)) : [],
+      member_of_evidence: membership?.status === 'resolved' ? (membership.evidence ?? []).map(item => structuredClone(item)) : [],
       ...(orgNote ? { org_note: orgNote } : {}),
       org_tags: this.ensureArray(payload.org_tags),
       projects: this.ensureArray(payload.projects),

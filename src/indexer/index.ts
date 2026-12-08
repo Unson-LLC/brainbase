@@ -20,10 +20,17 @@ export interface EntityResolverCandidate {
   confidence: EntityResolverConfidence;
   project_code?: string;
   details?: Record<string, string>;
-  /** The candidate record's own source keys; see `SourceReference`. */
-  source_reference: SourceReference;
-  /** `missing` when the record carries no source reference; nothing is filled in. */
-  source_status: SourceStatus;
+  /**
+   * The candidate record's own source keys; see `SourceReference`.
+   * `resolveEntities` always sets it. Optional so a consumer that builds a
+   * candidate with the fields published before it still type-checks.
+   */
+  source_reference?: SourceReference;
+  /**
+   * `missing` when the record carries no source reference; nothing is filled in.
+   * `resolveEntities` always sets it; optional for the same reason.
+   */
+  source_status?: SourceStatus;
   /** Person only: the current `member_of` edges behind its affiliation, with their basis. */
   member_of_evidence?: MembershipEvidence[];
   why: string;
