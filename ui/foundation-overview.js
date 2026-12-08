@@ -10,6 +10,7 @@
 // A new lazy screen must not reuse the pre-skeleton kit cached by an open tab.
 // The capability query gives this compatible kit its own browser module identity.
 import * as workspaceKit from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { foundationRetirementAction } from './world-model-view.js';
 const {
   workspaceButton,
   workspaceDefinition,
@@ -537,49 +538,6 @@ function waitingElement(doc, waiting) {
 }
 
 /**
- * The host supplies per-record permission, transport, and a reload of canonical data.
- * The second callback argument carries the originating record and catalog scope.
- */
-export function foundationRetirementAction(doc, record, type, callbacks, scopeIds = []) {
-  const definition = record.definition ?? record;
-  const { id, revision } = definition;
-  if (!nonEmpty(id) || typeof revision !== 'string' || !/^[1-9]\d*$/u.test(revision)
-    || [definition.adoptionState, definition.lifecycle, definition.status, record.status, record.payload?.status]
-      .some((value) => typeof value === 'string' && /^(superseded|rejected|retired)/u.test(value))
-    || typeof callbacks.onRetire !== 'function' || typeof callbacks.load !== 'function') return null;
-  const request = { id, type, expected_revision: revision };
-  const context = { record, scopeIds };
-  if (callbacks.canRetire?.(request, context) !== true) return null;
-
-  const control = makeElement(doc, 'div');
-  const feedback = makeElement(doc, 'div');
-  const button = workspaceButton(doc, {
-    text: '退役にする',
-    variant: 'quiet',
-    async onClick() {
-      if (button.disabled || doc.defaultView?.confirm('この記録を退役にしますか？') !== true) return;
-      button.disabled = true;
-      feedback.replaceChildren();
-      try {
-        await callbacks.onRetire(request, context);
-      } catch {
-        feedback.append(workspaceNotice(doc, { label: '退役を確認できません', text: '通信状態を確認して、もう一度お試しください。', tone: 'danger', role: 'alert' }));
-        button.disabled = false;
-        return;
-      }
-      button.hidden = true;
-      try {
-        await callbacks.load();
-      } catch {
-        feedback.append(workspaceNotice(doc, { label: '再読み込み失敗', text: '退役は保存されました。画面を再読み込みしてください。', tone: 'danger', role: 'alert' }));
-      }
-    },
-  });
-  control.append(button, feedback);
-  return control;
-}
-
-/**
  * What the reader can do with this objective, from the host (`callbacks.objectiveAction`): a button that
  * goes where it is corrected, or the reason it cannot be from here.  Without a host action the screen says
  * it only reads; it never shows a control that does nothing.
@@ -689,7 +647,9 @@ function renderObjectives(doc, catalog, viewState, callbacks, recordContexts) {
   section.append(workspaceLedger(doc, { className: 'bb-fov-objective-ledger', ariaLabel: '登録された目的', columns: ['目的', '現状', '待っていること', '確認日'], rows }));
   section.append(makeElement(doc, 'p', { className: 'bb-fov-ledger-hint', text: typeof callbacks?.objectiveAction === 'function'
     ? '行を押すと、目的の詳細と、この目的でできること（直す・現状を記録する）が開きます。'
-    : '行を押すと、目的の詳細が開きます。' }));
+    : typeof callbacks?.onRetire === 'function'
+      ? '行を押すと、目的の詳細が開きます。'
+      : '行を押すと、目的の詳細が開きます。この画面は読むだけです。' }));
   return section;
 }
 

@@ -21,8 +21,6 @@
 
 import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 
-import { foundationRetirementAction } from './foundation-overview.js';
-
 export const WORLD_MODEL_VIEW_CONTRACT_VERSION = 'brainbase.world-model-view.v1';
 
 export const WORLD_MODEL_SECTIONS = Object.freeze(['variables', 'models', 'observations', 'adoptions']);
@@ -221,6 +219,49 @@ function epistemicText(state) {
   return EPISTEMIC_STATE_LABELS[state] ?? null;
 }
 
+/**
+ * The host supplies per-record permission, transport, and a reload of canonical data.
+ * The second callback argument carries the originating record and catalog scope.
+ */
+export function foundationRetirementAction(doc, record, type, callbacks, scopeIds = []) {
+  const definition = record.definition ?? record;
+  const { id, revision } = definition;
+  if (!text(id) || typeof revision !== 'string' || !/^[1-9]\d*$/u.test(revision)
+    || [definition.adoptionState, definition.lifecycle, definition.status, record.status, record.payload?.status]
+      .some((value) => typeof value === 'string' && /^(superseded|rejected|retired)/u.test(value))
+    || typeof callbacks.onRetire !== 'function' || typeof callbacks.load !== 'function') return null;
+  const request = { id, type, expected_revision: revision };
+  const context = { record, scopeIds };
+  if (callbacks.canRetire?.(request, context) !== true) return null;
+
+  const control = makeElement(doc, 'div');
+  const feedback = makeElement(doc, 'div');
+  const button = workspaceButton(doc, {
+    text: '退役にする',
+    variant: 'quiet',
+    async onClick() {
+      if (button.disabled || doc.defaultView?.confirm('この記録を退役にしますか？') !== true) return;
+      button.disabled = true;
+      feedback.replaceChildren();
+      try {
+        await callbacks.onRetire(request, context);
+      } catch {
+        feedback.append(workspaceNotice(doc, { label: '退役を確認できません', text: '通信状態を確認して、もう一度お試しください。', tone: 'danger', role: 'alert' }));
+        button.disabled = false;
+        return;
+      }
+      button.hidden = true;
+      try {
+        await callbacks.load();
+      } catch {
+        feedback.append(workspaceNotice(doc, { label: '再読み込み失敗', text: '退役は保存されました。画面を再読み込みしてください。', tone: 'danger', role: 'alert' }));
+      }
+    },
+  });
+  control.append(button, feedback);
+  return control;
+}
+
 function viewRows(doc, state, statuses, variableNames, callbacks) {
   const rows = [];
   if (statuses.variables.rows) {
@@ -254,15 +295,16 @@ function viewRows(doc, state, statuses, variableNames, callbacks) {
         refs(definition.outputVariableRefs) ? `出力: ${refs(definition.outputVariableRefs)}` : null,
       ]);
       const retirement = foundationRetirementAction(doc, record, 'model', callbacks);
+      const descriptionCell = retirement ? makeElement(doc, 'div') : description;
       if (retirement) {
         const details = makeElement(doc, 'details');
         details.append(makeElement(doc, 'summary', { text: '記録の詳細' }), retirement);
-        description.append(details);
+        descriptionCell.append(description, details);
       }
       rows.push({
         key: `model:${definition.id}`,
         cells: [
-          description,
+          descriptionCell,
           stack(doc, 'モデル', [`検証: ${VALIDATION_LABELS[definition.validationState] ?? '未記録'}`]),
           stack(doc, epistemic ?? '未記録', [], epistemic ? `is-${definition.epistemicState}` : 'is-unresolved'),
           { text: `${definition.id}@${definition.revision}`, className: 'bb-wm-code' },

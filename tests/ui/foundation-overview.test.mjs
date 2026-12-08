@@ -4,12 +4,12 @@ import { test } from 'vitest';
 import {
   FOUNDATION_OVERVIEW_CONTRACT_VERSION,
   createFoundationOverview,
-  foundationRetirementAction,
   renderFoundationCollectionOverview,
   renderFoundationOverview,
   normalizeFoundationCatalog,
 } from '../../ui/foundation-overview.js';
 import { workspaceLoadingCard } from '../../ui/workspace-kit.js';
+import { foundationRetirementAction } from '../../ui/world-model-view.js';
 
 class FakeElement {
   constructor(tagName) {
