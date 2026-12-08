@@ -29,7 +29,7 @@ import {
  * show in full; the record is checked structurally, never for semantic quality.
  *
  * Status is a label, not a gate: draft objectives and unverified models stay
- * usable. Only superseded or inactive records are excluded from the catalog.
+ * usable. Retired and inactive records are excluded. Hosts can exclude drafts.
  */
 export const JUDGMENT_FRAME_CATALOG_VERSION = 'judgment-frame-catalog.v1' as const;
 export const JUDGMENT_FRAME_RECORD_VERSION = 'judgment-frame-record.v1' as const;
@@ -93,7 +93,7 @@ export interface JudgmentFrameCatalog {
 
 export interface JudgmentFrameExclusion {
   readonly id: string;
-  readonly reason: 'inactive' | 'superseded' | 'restates_source_philosophy' | 'missing_text' | 'unsupported_type';
+  readonly reason: 'inactive' | 'superseded' | 'retired' | 'draft' | 'restates_source_philosophy' | 'missing_text' | 'unsupported_type';
 }
 
 export interface JudgmentFrameCatalogBuild {
@@ -356,28 +356,37 @@ function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): st
   return text(foundation.meaning) ?? text(payload.statement) ?? text(payload.title);
 }
 
-function itemStatus(kind: JudgmentFrameKind, payload: Record<string, unknown>): JudgmentFrameStatus {
+function catalogState(kind: JudgmentFrameKind, payload: Record<string, unknown>, lifecycle?: string): 'retired' | 'inactive' | 'active' | 'draft' {
   const foundation = isRecord(payload.foundation) ? payload.foundation : {};
-  if (kind === 'model') {
-    if (foundation.validationState === 'verified') return 'verified';
-    if (foundation.adoptionState === 'approved') return 'adopted_unverified';
-    return 'draft';
-  }
-  const state = text(foundation.adoptionState) ?? text(payload.status);
-  return state === 'active' || state === 'approved' ? 'active' : 'draft';
+  if ([lifecycle, payload.status, foundation.adoptionState, foundation.lifecycle]
+    .some((value) => typeof value === 'string' && /^(superseded|retired|rejected)/u.test(value))) return 'retired';
+  if (lifecycle !== undefined && lifecycle !== 'active') return 'inactive';
+  const adoption = text(foundation.adoptionState);
+  const legacyStatus = text(payload.status);
+  const legacyActive = legacyStatus === 'active' || legacyStatus === 'approved';
+  const legacyAdoptedModel = kind === 'model' && (
+    legacyStatus === 'verified' || legacyStatus === 'adopted_unverified' ||
+    (legacyStatus === undefined && foundation.validationState === 'verified')
+  );
+  return adoption === 'approved' || adoption === 'active' ||
+    (adoption === undefined && (legacyActive || legacyAdoptedModel)) ? 'active' : 'draft';
 }
 
-function isSuperseded(payload: Record<string, unknown>): boolean {
+function itemStatus(kind: JudgmentFrameKind, payload: Record<string, unknown>, state: 'active' | 'draft'): JudgmentFrameStatus {
+  if (kind !== 'model') return state;
   const foundation = isRecord(payload.foundation) ? payload.foundation : {};
-  return [payload.status, foundation.adoptionState, foundation.lifecycle]
-    .some((value) => typeof value === 'string' && /^(superseded|retired|rejected)/.test(value));
+  if (foundation.validationState === 'verified' || (foundation.adoptionState === undefined && payload.status === 'verified')) return 'verified';
+  return state === 'active' ? 'adopted_unverified' : 'draft';
 }
 
 /**
  * Build the compact catalog shown to the model on a judgment-bearing turn.
  * Excluded records are returned with a reason so a shrinking catalog is visible.
  */
-export function buildJudgmentFrameCatalog(records: readonly JudgmentFrameSourceRecord[]): JudgmentFrameCatalogBuild {
+export function buildJudgmentFrameCatalog(
+  records: readonly JudgmentFrameSourceRecord[],
+  { excludeDrafts = process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT === 'true' }: { readonly excludeDrafts?: boolean } = {},
+): JudgmentFrameCatalogBuild {
   const philosophyIds = new Set(records.filter((record) => record.entity_type === 'philosophy').map((record) => record.id));
   const items: JudgmentFrameCatalogItem[] = [];
   const excluded: JudgmentFrameExclusion[] = [];
@@ -388,12 +397,14 @@ export function buildJudgmentFrameCatalog(records: readonly JudgmentFrameSourceR
       continue;
     }
     const payload = isRecord(record.payload) ? record.payload : {};
-    if (record.lifecycle_status !== undefined && record.lifecycle_status !== 'active') {
+    if (kind === 'philosophy' && record.lifecycle_status !== undefined && record.lifecycle_status !== 'active') {
       excluded.push({ id: record.id, reason: 'inactive' });
       continue;
     }
-    if (isSuperseded(payload)) {
-      excluded.push({ id: record.id, reason: 'superseded' });
+    const state = catalogState(kind, payload, record.lifecycle_status);
+    if (state === 'inactive' || state === 'retired' || (state === 'draft' && kind !== 'philosophy' && excludeDrafts)) {
+      const reason = state === 'retired' && kind === 'philosophy' ? 'superseded' : state;
+      excluded.push({ id: record.id, reason });
       continue;
     }
     const decomposition = isRecord(payload.decomposition) ? payload.decomposition : {};
@@ -413,7 +424,7 @@ export function buildJudgmentFrameCatalog(records: readonly JudgmentFrameSourceR
       id: record.id,
       kind,
       revision: text(foundation.revision) ?? String(record.version ?? '1'),
-      status: itemStatus(kind, payload),
+      status: itemStatus(kind, payload, state),
       text: clip(body, MAX_TEXT),
       ...(appliesWhen ? { applies_when: clip(appliesWhen, MAX_APPLIES_WHEN) } : {}),
     });
@@ -852,7 +863,7 @@ const publicFrameSchema = {
 
 export const judgmentFrameTools: Tool[] = [{
   name: 'brainbase_judgment_frame_catalog',
-  description: 'On a judgment-bearing turn, read the catalog of philosophy, objectives, and world models visible to you. Select only what bears on this decision. Status is a label (draft objectives and adopted_unverified models are still usable as hypotheses); it is not a reason to skip them. Then call brainbase_judgment_frame_record with the returned catalog_digest.',
+  description: 'On a judgment-bearing turn, read the catalog of philosophy, objectives, and world models visible to you. Select only what bears on this decision. Retired records are omitted. Draft objectives and models may be omitted by host policy. An adopted_unverified model remains a hypothesis. Then call brainbase_judgment_frame_record with the returned catalog_digest.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {} },
   annotations: { readOnlyHint: true, destructiveHint: false },
 }, {

@@ -219,7 +219,50 @@ function epistemicText(state) {
   return EPISTEMIC_STATE_LABELS[state] ?? null;
 }
 
-function viewRows(doc, state, statuses, variableNames) {
+/**
+ * The host supplies per-record permission, transport, and a reload of canonical data.
+ * The second callback argument carries the originating record and catalog scope.
+ */
+export function foundationRetirementAction(doc, record, type, callbacks, scopeIds = []) {
+  const definition = record.definition ?? record;
+  const { id, revision } = definition;
+  if (!text(id) || typeof revision !== 'string' || !/^[1-9]\d*$/u.test(revision)
+    || [definition.adoptionState, definition.lifecycle, definition.status, record.status, record.payload?.status]
+      .some((value) => typeof value === 'string' && /^(superseded|rejected|retired)/u.test(value))
+    || typeof callbacks.onRetire !== 'function' || typeof callbacks.load !== 'function') return null;
+  const request = { id, type, expected_revision: revision };
+  const context = { record, scopeIds };
+  if (callbacks.canRetire?.(request, context) !== true) return null;
+
+  const control = makeElement(doc, 'div');
+  const feedback = makeElement(doc, 'div');
+  const button = workspaceButton(doc, {
+    text: '退役にする',
+    variant: 'quiet',
+    async onClick() {
+      if (button.disabled || doc.defaultView?.confirm('この記録を退役にしますか？') !== true) return;
+      button.disabled = true;
+      feedback.replaceChildren();
+      try {
+        await callbacks.onRetire(request, context);
+      } catch {
+        feedback.append(workspaceNotice(doc, { label: '退役を確認できません', text: '通信状態を確認して、もう一度お試しください。', tone: 'danger', role: 'alert' }));
+        button.disabled = false;
+        return;
+      }
+      button.hidden = true;
+      try {
+        await callbacks.load();
+      } catch {
+        feedback.append(workspaceNotice(doc, { label: '再読み込み失敗', text: '退役は保存されました。画面を再読み込みしてください。', tone: 'danger', role: 'alert' }));
+      }
+    },
+  });
+  control.append(button, feedback);
+  return control;
+}
+
+function viewRows(doc, state, statuses, variableNames, callbacks) {
   const rows = [];
   if (statuses.variables.rows) {
     for (const record of state.variables.items) {
@@ -245,15 +288,23 @@ function viewRows(doc, state, statuses, variableNames) {
       const definition = record.definition;
       const refs = (value) => (Array.isArray(value) && value.length > 0 ? value.filter(isRevisionRef).map((ref) => refLabel(ref, variableNames)).join('、') : null);
       const epistemic = epistemicText(definition.epistemicState);
+      const description = stack(doc, text(definition.meaning) ?? definition.id, [
+        text(definition.relationship) ? `関係: ${text(definition.relationship)}` : null,
+        text(definition.uncertainty) ? `不確かさ: ${text(definition.uncertainty)}` : null,
+        refs(definition.inputVariableRefs) ? `入力: ${refs(definition.inputVariableRefs)}` : null,
+        refs(definition.outputVariableRefs) ? `出力: ${refs(definition.outputVariableRefs)}` : null,
+      ]);
+      const retirement = foundationRetirementAction(doc, record, 'model', callbacks);
+      const descriptionCell = retirement ? makeElement(doc, 'div') : description;
+      if (retirement) {
+        const details = makeElement(doc, 'details');
+        details.append(makeElement(doc, 'summary', { text: '記録の詳細' }), retirement);
+        descriptionCell.append(description, details);
+      }
       rows.push({
         key: `model:${definition.id}`,
         cells: [
-          stack(doc, text(definition.meaning) ?? definition.id, [
-            text(definition.relationship) ? `関係: ${text(definition.relationship)}` : null,
-            text(definition.uncertainty) ? `不確かさ: ${text(definition.uncertainty)}` : null,
-            refs(definition.inputVariableRefs) ? `入力: ${refs(definition.inputVariableRefs)}` : null,
-            refs(definition.outputVariableRefs) ? `出力: ${refs(definition.outputVariableRefs)}` : null,
-          ]),
+          descriptionCell,
           stack(doc, 'モデル', [`検証: ${VALIDATION_LABELS[definition.validationState] ?? '未記録'}`]),
           stack(doc, epistemic ?? '未記録', [], epistemic ? `is-${definition.epistemicState}` : 'is-unresolved'),
           { text: `${definition.id}@${definition.revision}`, className: 'bb-wm-code' },
@@ -545,7 +596,7 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
     models: sectionStatus(doc, 'モデル', 'models', state.models, callbacks, 'モデルはまだ登録がありません。'),
   };
   for (const status of Object.values(statuses)) if (status.notice) view.append(status.notice);
-  const rows = viewRows(doc, state, statuses, variables.names);
+  const rows = viewRows(doc, state, statuses, variables.names, callbacks);
   if (rows.length > 0) {
     view.append(workspaceLedger(doc, { className: 'bb-wm-view-ledger', ariaLabel: '変数とモデル', columns: ['名前', '種類', '認識の状態', '版'], rows }));
   }
@@ -618,6 +669,8 @@ export function createWorldModelView({
   basePath = '/api/world-model',
   autoLoad = true,
   unavailableNotice,
+  canRetire,
+  onRetire,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
@@ -629,6 +682,9 @@ export function createWorldModelView({
 
   const registration = { state: 'idle', message: null };
   const callbacks = {
+    canRetire,
+    onRetire,
+    load: () => controller.loadSection('models'),
     onRetry: (section) => controller.loadSection(section),
     onRegister: (payload) => controller.register(payload),
   };

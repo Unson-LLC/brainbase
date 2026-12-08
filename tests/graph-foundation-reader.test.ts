@@ -465,3 +465,33 @@ describe('Graph philosophy history reader', () => {
     });
   });
 });
+
+describe('host-authorized RLS foundation visibility', () => {
+  const context = { principal: 'member' };
+  const reference = { id: 'objective-1', type: 'objective', revision: '1' } as const;
+
+  it.each(['organization', 'project'] as const)('allows a %s row only through the opted-in transaction', async (visibility) => {
+    const history = foundationDefinition({ acl: { ownerId: 'alice', visibility, readerIds: [], writerIds: [] } });
+    const current = foundationDefinition({ ...history, revision: '2', adoptionState: 'retired', authorizedUses: ['draft'] });
+    const query: GraphFoundationQuery = async (_text, values) => {
+      const row = values.length === 3 ? foundationRow({ history, current }) : foundationRow({ history: current, current });
+      return { rows: [row] };
+    };
+    const fallback = createGraphFoundationReaders({ context, query }).store;
+    await expect(fallback.read(reference, context)).rejects.toMatchObject({ code: 'authorization_denied' });
+    await expect(fallback.readLatest(reference.type, reference.id, context)).rejects.toMatchObject({ code: 'authorization_denied' });
+    const { store } = createGraphFoundationReaders({ context, query, trustedRlsVisibility: true });
+    await expect(store.read(reference, context)).resolves.toMatchObject({ definition: history, digest: digestFoundationDefinition(history) });
+    await expect(store.readLatest(reference.type, reference.id, context)).resolves.toMatchObject({ definition: current });
+  });
+
+  it('keeps private ACLs, project selection, actor binding and current visibility checks', async () => {
+    const scoped = foundationDefinition({ acl: { ownerId: 'alice', visibility: 'project', readerIds: [], writerIds: [] } });
+    const reader = (row: GraphFoundationHistoryRow, selectedProjectCode = 'project-1') =>
+      createGraphFoundationReaders({ context, query: queryReturning(row), selectedProjectCode, trustedRlsVisibility: true }).store;
+    await expect(reader(foundationRow()).read(reference, context)).rejects.toMatchObject({ code: 'authorization_denied' });
+    await expect(reader(foundationRow({ current: scoped }), 'other-project').read(reference, context)).rejects.toMatchObject({ code: 'scope_violation' });
+    await expect(reader(foundationRow({ current: scoped, currentVisible: false })).read(reference, context)).rejects.toMatchObject({ code: 'authorization_denied' });
+    await expect(reader(foundationRow({ current: scoped })).read(reference, { principal: '' })).rejects.toMatchObject({ code: 'authorization_denied' });
+  });
+});
