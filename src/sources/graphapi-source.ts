@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { extractEvidence, hasSubstantiveValue } from '../retrieval/evidence.js';
+import { membershipEvidence, readSourceReference, sourceStatus } from '../retrieval/source-reference.js';
+import type { MembershipEvidence } from '../retrieval/source-reference.js';
 /**
  * Graph API Source
  * Loads entities from Graph SSOT API
@@ -71,9 +73,18 @@ export interface GraphPersonMembership {
   org_ids: string[];
   /** Display names of `org_ids`, same order. */
   org_names: string[];
+  /**
+   * One entry per current edge behind `org_ids`, in the same org order, with
+   * the edge's own body and source reference. Empty unless `resolved`.
+   */
+  evidence: MembershipEvidence[];
 }
 
 export interface GraphEdgeRecord {
+  /** The Graph edge row id, when the API returns one. */
+  id?: string;
+  project_code?: string;
+  updated_at?: string;
   from_id: string;
   to_id: string;
   rel_type: string;
@@ -149,22 +160,42 @@ export function applyPersonMembership(
   for (const person of entities) {
     if (person.entity_type !== 'person') continue;
     if (edges === null) {
-      person.membership = { status: 'unavailable', org_ids: [], org_names: [] };
+      person.membership = { status: 'unavailable', org_ids: [], org_names: [], evidence: [] };
       continue;
     }
     if (!isCurrentEntity(person, now)) {
-      person.membership = { status: 'none', org_ids: [], org_names: [] };
+      person.membership = { status: 'none', org_ids: [], org_names: [], evidence: [] };
       continue;
     }
-    const orgIds = [...new Set(edges
-      .filter(edge => edge.rel_type === 'member_of' && edge.from_id === person.entity_id && isActiveGraphEdge(edge, now))
-      .map(edge => edge.to_id)
-      .filter(id => {
-        const org = byId.get(id);
-        return org?.entity_type === 'org' && isCurrentEntity(org, now);
-      }))]
+    // Only an edge that itself decides the affiliation is evidence: current,
+    // from this person, to a current org the caller can already read.
+    const currentEdges = edges.filter(edge => {
+      if (edge.rel_type !== 'member_of' || edge.from_id !== person.entity_id || !isActiveGraphEdge(edge, now)) return false;
+      const org = byId.get(edge.to_id);
+      return org?.entity_type === 'org' && isCurrentEntity(org, now);
+    });
+    const orgIds = [...new Set(currentEdges.map(edge => edge.to_id))]
       .sort((left, right) => orgName(left).localeCompare(orgName(right), 'ja') || left.localeCompare(right, 'en'));
-    person.membership = { status: orgIds.length > 0 ? 'resolved' : 'none', org_ids: orgIds, org_names: orgIds.map(orgName) };
+    const orgOrder = new Map(orgIds.map((id, index) => [id, index]));
+    const evidence = currentEdges
+      .map((edge, index) => ({ edge, index }))
+      .sort((left, right) => orgOrder.get(left.edge.to_id)! - orgOrder.get(right.edge.to_id)!
+        || (left.edge.id ?? '').localeCompare(right.edge.id ?? '', 'en')
+        || left.index - right.index)
+      .map(({ edge }) => membershipEvidence({
+        org_id: edge.to_id,
+        org_name: orgName(edge.to_id),
+        edge_id: edge.id,
+        project_code: edge.project_code,
+        updated_at: edge.updated_at,
+        payload: edge.payload,
+      }));
+    person.membership = {
+      status: orgIds.length > 0 ? 'resolved' : 'none',
+      org_ids: orgIds,
+      org_names: orgIds.map(orgName),
+      evidence,
+    };
   }
   return entities;
 }
@@ -422,6 +453,8 @@ function graphMetadata(entity: GraphEntity): GraphEntityMetadata & {
   source?: string;
   source_path?: string;
   legacy_source_path?: string;
+  source_reference: ReturnType<typeof readSourceReference>;
+  source_status: ReturnType<typeof sourceStatus>;
   lifecycle_status?: string;
   lifecycle_state?: string;
   semantic_state?: string;
@@ -433,6 +466,7 @@ function graphMetadata(entity: GraphEntity): GraphEntityMetadata & {
     || (typeof entity.payload.semantic_state === 'string' ? entity.payload.semantic_state : undefined);
   const organizationId = boundedString(entity.organization_id) || boundedString(entity.payload.organization_id);
   const tenantId = boundedString(entity.tenant_id) || boundedString(entity.payload.tenant_id);
+  const sourceReference = readSourceReference(entity.payload);
   return {
     graph_entity_id: entity.entity_id,
     project_code: entity.project_code,
@@ -441,6 +475,8 @@ function graphMetadata(entity: GraphEntity): GraphEntityMetadata & {
     source: entity.payload.source as string | undefined,
     source_path: entity.payload.source_path as string | undefined,
     legacy_source_path: entity.payload.legacy_source_path as string | undefined,
+    source_reference: sourceReference,
+    source_status: sourceStatus(sourceReference),
     lifecycle_status: lifecycleStatus,
     lifecycle_state: lifecycleStatus,
     semantic_state: semanticState,
@@ -787,7 +823,13 @@ export class GraphAPISource implements EntitySource {
         );
       }
       const payload = (raw.payload ?? {}) as Record<string, unknown>;
+      const id = boundedString(raw.id);
+      const projectCode = boundedString(raw.project_code);
+      const updatedAt = boundedString(raw.updated_at);
       return {
+        ...(id ? { id } : {}),
+        ...(projectCode ? { project_code: projectCode } : {}),
+        ...(updatedAt ? { updated_at: updatedAt } : {}),
         from_id: fromId,
         to_id: toId,
         rel_type: relType,
@@ -1148,12 +1190,14 @@ export class GraphAPISource implements EntitySource {
       org_source: orgNames.length > 0 ? 'member_of' : recordedOrg ? 'payload' : 'none',
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
+      member_of_evidence: membership?.status === 'resolved' ? membership.evidence.map(item => structuredClone(item)) : [],
       ...(orgNote ? { org_note: orgNote } : {}),
       org_tags: this.ensureArray(payload.org_tags),
       projects: this.ensureArray(payload.projects),
       aliases: this.ensureArray(payload.aliases),
       status: (payload.status as string) || 'active',
       content: (payload.bio as string) || this.contentFromPayload(payload),
+      retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
       ...graphMetadata(entity),
     };
