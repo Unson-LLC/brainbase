@@ -1,0 +1,308 @@
+import { createHash } from 'node:crypto';
+import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  createJudgmentJournalTurnPublisher,
+  readJudgmentJournalTurnOutboxCoverage,
+  type JudgmentJournalTurnInput,
+} from '../src/judgment-journal-turn-publisher.js';
+import { canonicalJson } from '../src/judgment-resolution-contract.js';
+import { createJudgmentJournalTurnOutbox } from '../src/judgment-journal-turn-outbox.js';
+
+const hash = (s: string) => createHash('sha256').update(s).digest('hex');
+const orgDigest = (value: unknown) => `sha256:${hash(canonicalJson(value))}`;
+const API = 'https://api.example.test';
+const ENDPOINT = `${API}/api/organization/judgment-journal/turns`;
+const roots: string[] = [];
+afterEach(async () => { vi.restoreAllMocks(); await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+
+const principal = { personId: 'per_owner', tenantId: 'tenant' };
+const turn = (turnId: string, extra: Partial<JudgmentJournalTurnInput> = {}): JudgmentJournalTurnInput => ({
+  sessionId: 'session', turnId, projectCode: 'project', trustedToken: `jwt-${turnId}`, trustedPrincipal: principal, ...extra,
+});
+
+async function journal() {
+  const root = await mkdtemp(join(tmpdir(), 'journal-outbox-'));
+  roots.push(root);
+  return root;
+}
+
+async function writeTurn(root: string, turnId: string, note = 'private journal content') {
+  const prefix = join(root, hash('session'), hash(turnId));
+  await mkdir(`${prefix}.events`, { recursive: true });
+  const files = {
+    '.episode.json': { owner_person_id: principal.personId, tenant_id: principal.tenantId,
+      initial_route_receipt: { resolution_id: `resolution-${turnId}`, project_code: 'project', turn_id: turnId } },
+    '.final.json': { event_count: 1, finalized_at: '2026-12-08T00:00:00.000Z', note },
+    '.events/event.json': { event_sequence: 0, event_fingerprint: 'a'.repeat(64), tool_use_id: 'tool-1' },
+  };
+  for (const [suffix, value] of Object.entries(files)) await writeFile(`${prefix}${suffix}`, JSON.stringify(value));
+}
+
+/**
+ * Mirrors the receiving route of brainbase-organization judgment-journal-db
+ * (http.js + store.recordTurn): flag/pool 503 codes, person-only scope,
+ * idempotent saved/already_saved, and 409 for the same id with other content.
+ */
+function receiver(mode: { enabled: boolean; pool: boolean; projects?: string[] }) {
+  const rows = new Map<string, { content: string; events: string }>();
+  const calls: { token: string; body: string }[] = [];
+  const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
+  const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+    expect(url).toBe(ENDPOINT);
+    const token = String((init?.headers as Record<string, string>).Authorization).replace(/^Bearer /u, '');
+    calls.push({ token, body: String(init?.body) });
+    if (!mode.enabled || !mode.pool) {
+      return json(503, { error: { code: mode.enabled ? 'judgment_journal_db_not_connected' : 'judgment_journal_db_not_enabled' } });
+    }
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    if (!(mode.projects ?? ['project']).includes(String(body.project_code))) {
+      return json(403, { error: { code: 'judgment_journal_scope_denied' } });
+    }
+    const content = orgDigest({ episode: body.episode, final: body.final, turn_input: body.turn_input ?? null,
+      value_proof: body.value_proof ?? null, entrypoint: body.entrypoint, turn_ref: body.turn_ref });
+    const events = orgDigest(body.events);
+    const recordId = hash(`organization/${principal.personId}/${String(body.project_code)}/${String(body.turn_ref)}`);
+    const key = recordId;
+    const existing = rows.get(key);
+    if (existing) {
+      if (existing.content !== content || existing.events !== events) return json(409, { error: { code: 'judgment_journal_conflict' } });
+      return json(200, { status: 'already_saved', resolution_id: body.resolution_id, content_digest: content, record_id: recordId });
+    }
+    rows.set(key, { content, events });
+    return json(201, { status: 'saved', resolution_id: body.resolution_id, content_digest: content, record_id: recordId });
+  });
+  return { fetch, rows, calls, mode };
+}
+
+async function files(root: string): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(root, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile()) out.push(join(entry.parentPath, entry.name));
+  }
+  return out;
+}
+
+describe('judgment journal turn outbox', () => {
+  it('does not ACK a DB=0 or pool-less 503 and keeps the diagnosis separate', async () => {
+    for (const [enabled, code] of [[false, 'judgment_journal_db_not_enabled'], [true, 'judgment_journal_db_not_connected']] as const) {
+      const root = await journal();
+      await writeTurn(root, 't1');
+      const server = receiver({ enabled, pool: false });
+      const onError = vi.fn();
+      await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch, onError })(turn('t1'));
+      expect(onError.mock.calls).toEqual([['judgment_journal_http_failed']]);
+      const [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
+      expect(stream).toMatchObject({ source: 'hosted_stop:claude_code', next_position: 1, local_ack_prefix: -1,
+        counts: { pending: 1 }, gaps: [{ position: 0, state: 'pending' }], complete: false,
+        scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT });
+      const entry = JSON.parse(await readFile(join(root, 'turn-publish-outbox', 'streams', stream.stream_key,
+        'positions', '000000000000.json'), 'utf8'));
+      expect(entry).toMatchObject({ state: 'pending', attempts: 1, last_result: `http_503:${code}` });
+      expect(entry.ack).toBeUndefined();
+    }
+  });
+
+  it('resends the frozen body with a later verified request and ACKs only a matching 201', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: false, pool: false });
+    let clock = Date.parse('2026-12-08T00:00:00Z');
+    const options = { apiBaseUrl: API, journalRoot: root, fetch: server.fetch, now: () => clock, onError: () => undefined };
+    await createJudgmentJournalTurnPublisher(options)(turn('t1'));
+    const frozen = server.calls[0].body;
+
+    // Restart with a new publisher instance; the operator enables the DB.
+    server.mode.enabled = true;
+    server.mode.pool = true;
+    await writeTurn(root, 't2');
+    clock += 5 * 60 * 1000;
+    await createJudgmentJournalTurnPublisher(options)(turn('t2'));
+    expect(server.calls.map(call => call.token)).toEqual(['jwt-t1', 'jwt-t2', 'jwt-t2']);
+    expect(server.calls[2].body).toBe(frozen);
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
+    expect(stream).toMatchObject({ next_position: 2, local_ack_prefix: 1, counts: { acked: 2 }, gaps: [] });
+    // Credentials are never persisted and ACKed payloads are released.
+    for (const path of await files(join(root, 'turn-publish-outbox'))) {
+      const text = await readFile(path, 'utf8');
+      expect(text).not.toContain('jwt-');
+      expect(path).not.toMatch(/payload/u);
+    }
+  });
+
+  it('ACKs an already-saved body after a timeout and never ACKs an unverified 2xx', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: true, pool: true });
+    let clock = Date.parse('2026-12-08T00:00:00Z');
+    let mode: 'timeout' | 'empty' | 'mismatch' | 'real' = 'timeout';
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      const response = await server.fetch(url, init);
+      if (mode === 'timeout') throw new DOMException('timeout', 'TimeoutError');
+      if (mode === 'empty') return new Response(null, { status: 201 });
+      if (mode === 'mismatch') return new Response(JSON.stringify({ status: 'already_saved', resolution_id: 'resolution-t1',
+        content_digest: 'sha256:other', record_id: 'f'.repeat(64) }), { status: 200 });
+      return response;
+    });
+    const onError = vi.fn();
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch, onError, now: () => clock });
+    await publish(turn('t1'));
+    mode = 'empty';
+    await publish(turn('t1'));
+    mode = 'real';
+    clock += 60 * 60 * 1000;
+    await publish(turn('t1'));
+    expect(onError.mock.calls).toEqual([['judgment_journal_network_failed'], ['judgment_journal_ack_unverified']]);
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
+    expect(stream).toMatchObject({ next_position: 1, local_ack_prefix: 0, counts: { acked: 1 } });
+    const entry = JSON.parse(await readFile(join(root, 'turn-publish-outbox', 'streams', stream.stream_key,
+      'positions', '000000000000.json'), 'utf8'));
+    expect(entry.ack).toMatchObject({ http_status: 200, status: 'already_saved', resolution_id: 'resolution-t1' });
+
+    const other = await journal();
+    await writeTurn(other, 't1');
+    mode = 'mismatch';
+    const onMismatch = vi.fn();
+    await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: other, fetch, onError: onMismatch })(turn('t1'));
+    expect(onMismatch.mock.calls).toEqual([['judgment_journal_ack_unverified']]);
+    const [mismatch] = await readJudgmentJournalTurnOutboxCoverage(join(other, 'turn-publish-outbox'));
+    expect(mismatch).toMatchObject({ local_ack_prefix: -1, gaps: [{ position: 0, state: 'ack_mismatch' }] });
+  });
+
+  it('quarantines a different-content 409 and a revoked-scope 403 without ACK or retry', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1', 'first content');
+    const server = receiver({ enabled: true, pool: true });
+    // The receiver already holds a different body for the same turn id.
+    const seeded = await journal();
+    await writeTurn(seeded, 't1', 'other content');
+    await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: seeded, fetch: server.fetch })(turn('t1'));
+    const onError = vi.fn();
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch, onError });
+    await publish(turn('t1'));
+    await publish(turn('t1'));
+    expect(onError.mock.calls).toEqual([['judgment_journal_conflict']]);
+    expect(server.calls).toHaveLength(2);
+
+    const revoked = await journal();
+    await writeTurn(revoked, 't3');
+    server.mode.projects = [];
+    const onRevoked = vi.fn();
+    await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: revoked, fetch: server.fetch, onError: onRevoked })(turn('t3'));
+    expect(onRevoked.mock.calls).toEqual([['judgment_journal_http_failed']]);
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(join(revoked, 'turn-publish-outbox'));
+    expect(stream.gaps).toEqual([{ position: 0, state: 'scope_denied' }]);
+  });
+
+  it('keeps another person, tenant, and destination out of a drain', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: false, pool: false });
+    await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch, onError: () => undefined })(turn('t1'));
+    server.mode.enabled = true;
+    server.mode.pool = true;
+    const outbox = createJudgmentJournalTurnOutbox({ root: join(root, 'turn-publish-outbox'), now: () => Date.now() + 3_600_000 });
+    const send = vi.fn(async () => ({ kind: 'retry' as const, result: 'unexpected' }));
+    for (const scope of [{ tenantId: 'tenant', personId: 'per_other', destination: ENDPOINT },
+      { tenantId: 'other', personId: 'per_owner', destination: ENDPOINT },
+      { tenantId: 'tenant', personId: 'per_owner', destination: 'https://elsewhere.test/api/organization/judgment-journal/turns' }]) {
+      expect((await outbox.drain({ ...scope, send })).attempted).toBe(0);
+    }
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('records capacity drops and crash holes as explicit gaps', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    await writeTurn(root, 't2');
+    const server = receiver({ enabled: false, pool: false });
+    const onError = vi.fn();
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch, onError,
+      outboxLimits: { maxPendingEntries: 1 } });
+    await publish(turn('t1'));
+    await publish(turn('t2'));
+    // t2 is dropped; t1 is still inside its backoff window and is not resent.
+    expect(onError.mock.calls).toEqual([['judgment_journal_http_failed'], ['judgment_journal_outbox_full']]);
+    expect(server.calls).toHaveLength(1);
+    let [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
+    expect(stream.gaps).toEqual([{ position: 0, state: 'pending' }, { position: 1, state: 'dropped_capacity' }]);
+
+    // Crash after reserving a position: the entry stays `reserved` without payload or index.
+    const positions = join(root, 'turn-publish-outbox', 'streams', stream.stream_key, 'positions');
+    const entry = JSON.parse(await readFile(join(positions, '000000000000.json'), 'utf8'));
+    await writeFile(join(positions, '000000000002.json'), JSON.stringify({ ...entry, position: 2, state: 'reserved',
+      artifact_id: 'crashed', next_attempt_at: null }));
+    // A deleted position file is reported as missing, never skipped.
+    await writeFile(join(positions, '000000000004.json'), JSON.stringify({ ...entry, position: 4, state: 'acked' }));
+    [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
+    expect(stream).toMatchObject({ next_position: 5, local_ack_prefix: -1 });
+    expect(stream.gaps.map(gap => gap.state)).toEqual(['pending', 'dropped_capacity', 'reserved', 'missing']);
+  });
+
+  it('expires after bounded attempts and never ACKs', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: false, pool: false });
+    let clock = Date.parse('2026-12-08T00:00:00Z');
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch,
+      onError: () => undefined, now: () => clock, outboxLimits: { maxAttempts: 2 } });
+    for (let i = 0; i < 4; i += 1) {
+      await publish(turn('t1'));
+      clock += 24 * 60 * 60 * 1000;
+    }
+    expect(server.calls).toHaveLength(2);
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
+    expect(stream.gaps).toEqual([{ position: 0, state: 'expired' }]);
+  });
+
+  it('keeps the first frozen body when the same turn is re-finalized with other content', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1', 'first');
+    const server = receiver({ enabled: false, pool: false });
+    const onError = vi.fn();
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch, onError });
+    await publish(turn('t1'));
+    await writeTurn(root, 't1', 'second');
+    await publish(turn('t1'));
+    expect(onError.mock.calls).toContainEqual(['judgment_journal_outbox_local_conflict']);
+    expect(new Set(server.calls.map(call => call.body)).size).toBe(1);
+    expect(server.calls[0].body).toContain('first');
+  });
+
+  it('separates Claude Code and Antigravity streams with their own generation', async () => {
+    const outbox = createJudgmentJournalTurnOutbox({ root: join(await journal(), 'outbox') });
+    const scope = { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' };
+    const body = (entrypoint: string) => ({ resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`,
+      entrypoint, episode: {}, final: {}, events: [] });
+    const a = await outbox.enqueue({ source: 'hosted_stop:claude_code', scope, destination: ENDPOINT, body: body('claude_code') });
+    const b = await outbox.enqueue({ source: 'hosted_stop:antigravity', scope, destination: ENDPOINT, body: body('antigravity') });
+    expect(a.streamKey).not.toBe(b.streamKey);
+    const coverage = await outbox.coverage();
+    expect(coverage.map(stream => stream.source).sort()).toEqual(['hosted_stop:antigravity', 'hosted_stop:claude_code']);
+    expect(new Set(coverage.map(stream => stream.generation)).size).toBe(2);
+    // Losing a stream directory starts a new generation instead of reusing positions silently.
+    await rm(join(outbox.root, 'streams', a.streamKey), { recursive: true });
+    await outbox.enqueue({ source: 'hosted_stop:claude_code', scope, destination: ENDPOINT, body: body('claude_code') });
+    const after = (await outbox.coverage()).find(stream => stream.source === 'hosted_stop:claude_code');
+    expect(after?.generation).not.toBe(coverage.find(stream => stream.source === 'hosted_stop:claude_code')?.generation);
+  });
+
+  it('serializes concurrent drains of one entry with a lease', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: true, pool: true });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => { await gate; return server.fetch(url, init); });
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch });
+    const first = publish(turn('t1'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const second = publish(turn('t1'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    release();
+    await Promise.all([first, second]);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});

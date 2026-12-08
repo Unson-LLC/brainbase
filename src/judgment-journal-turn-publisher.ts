@@ -1,7 +1,21 @@
 import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { computeRequestDigest } from './judgment-resolution-contract.js';
+import { canonicalJson, computeRequestDigest } from './judgment-resolution-contract.js';
+import {
+  JUDGMENT_JOURNAL_TURN_OUTBOX_DIRNAME,
+  createJudgmentJournalTurnOutbox,
+  judgmentJournalTurnContentDigest,
+  type JudgmentJournalTurnOutboxLimits,
+  type SendOutcome,
+} from './judgment-journal-turn-outbox.js';
+
+export {
+  readJudgmentJournalTurnOutboxCoverage,
+  type JudgmentJournalTurnStreamCoverage,
+  type JudgmentJournalTurnOutboxEntry,
+  type JudgmentJournalTurnAck,
+} from './judgment-journal-turn-outbox.js';
 
 export type HostedJudgmentStopHost = 'claude-code' | 'antigravity';
 
@@ -22,6 +36,58 @@ export interface JudgmentJournalTurnPublisherOptions {
   fetch?: typeof globalThis.fetch;
   /** Receives only a fixed reason code, never exception details or journal data. */
   onError?: (reason: string) => void;
+  /**
+   * Durable outbox directory. Defaults to `<journalRoot>/turn-publish-outbox`.
+   * The outbox stores frozen request bodies and ACK evidence, never credentials.
+   */
+  outboxRoot?: string;
+  outboxLimits?: Partial<JudgmentJournalTurnOutboxLimits>;
+  now?: () => number;
+}
+
+const SAFE_CODE = /^[a-z0-9_]{1,64}$/u;
+const RECORD_ID = /^[a-f0-9]{64}$/u;
+
+/**
+ * Classify the receiving API response. Only 201 `saved` or 200 `already_saved`
+ * for the same resolution and content digest is an ACK.
+ */
+export async function classifyJudgmentJournalTurnResponse(response: Response, expected: {
+  resolution_id: string; content_digest: string; now?: () => number;
+}): Promise<SendOutcome> {
+  const status = response.status;
+  let parsed: unknown;
+  try { parsed = JSON.parse(await response.text()); } catch { parsed = undefined; }
+  if (status === 200 || status === 201) {
+    if (!object(parsed) || typeof parsed.status !== 'string') return { kind: 'retry', result: 'ack_body_unverified' };
+    const wanted = status === 201 ? 'saved' : 'already_saved';
+    if (parsed.status !== wanted || parsed.resolution_id !== expected.resolution_id
+      || parsed.content_digest !== expected.content_digest
+      || typeof parsed.record_id !== 'string' || !RECORD_ID.test(parsed.record_id)) {
+      return { kind: 'terminal', state: 'ack_mismatch', result: `ack_mismatch_${status}` };
+    }
+    return { kind: 'ack', ack: {
+      http_status: status, status: wanted, resolution_id: expected.resolution_id,
+      content_digest: expected.content_digest, record_id: parsed.record_id,
+      acked_at: new Date((expected.now ?? Date.now)()).toISOString(),
+    } };
+  }
+  const errorCode = object(parsed) && object(parsed.error) && typeof parsed.error.code === 'string'
+    && SAFE_CODE.test(parsed.error.code) ? parsed.error.code : undefined;
+  const result = `http_${status}${errorCode ? `:${errorCode}` : ''}`;
+  if (status === 409) return { kind: 'terminal', state: 'conflict', result };
+  if (status === 403) return { kind: 'terminal', state: 'scope_denied', result };
+  if (status === 400) return { kind: 'terminal', state: 'invalid', result };
+  // 401, 404, 408, 429, 5xx and anything else: never an ACK, retried within bounds.
+  return { kind: 'retry', result };
+}
+
+function reasonFor(outcome: { state: string; result: string | null }): string | undefined {
+  if (outcome.state === 'acked') return undefined;
+  if (outcome.state === 'conflict') return 'judgment_journal_conflict';
+  if (outcome.state === 'ack_mismatch' || outcome.result === 'ack_body_unverified') return 'judgment_journal_ack_unverified';
+  if (outcome.result === 'network_failed') return 'judgment_journal_network_failed';
+  return 'judgment_journal_http_failed';
 }
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -82,7 +148,11 @@ function validateAntigravityArtifacts(input: JudgmentJournalTurnInput, sessionRe
     || final.event_set_digest !== computeRequestDigest(fingerprints)) throw new Error('invalid');
 }
 
-/** HTTP-only, best-effort publication of the host's finished canonical journal. */
+/**
+ * Publication of the host's finished canonical journal. The frozen body is kept
+ * in a durable outbox and resent with later verified requests of the same person
+ * until the receiving API returns a matching ACK.
+ */
 export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnPublisherOptions):
 (input: JudgmentJournalTurnInput) => Promise<void> {
   const report = (reason: string) => {
@@ -180,16 +250,58 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
         ? 'judgment_journal_files_missing' : 'judgment_journal_files_invalid');
       return;
     }
-    try {
-      const response = await (options.fetch ?? globalThis.fetch)(
-        `${options.apiBaseUrl.replace(/\/$/, '')}/api/organization/judgment-journal/turns`, {
+    const endpoint = `${options.apiBaseUrl.replace(/\/$/, '')}/api/organization/judgment-journal/turns`;
+    const token = input.trustedToken;
+    const expected = { resolution_id: String(body.resolution_id), content_digest: judgmentJournalTurnContentDigest(body),
+      now: options.now };
+    const send = async (text: string, target: { resolution_id: string; content_digest: string }): Promise<SendOutcome> => {
+      let response: Response;
+      try {
+        response = await (options.fetch ?? globalThis.fetch)(endpoint, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(1000),
-          headers: { Authorization: `Bearer ${input.trustedToken}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: text,
         });
-      if (response.status !== 200 && response.status !== 201) {
-        report(response.status === 409 ? 'judgment_journal_conflict' : 'judgment_journal_http_failed');
-      }
-    } catch { report('judgment_journal_network_failed'); }
+      } catch { return { kind: 'retry', result: 'network_failed' }; }
+      try {
+        return await classifyJudgmentJournalTurnResponse(response, { ...target, now: options.now });
+      } catch { return { kind: 'retry', result: 'network_failed' }; }
+    };
+
+    const outbox = createJudgmentJournalTurnOutbox({
+      root: options.outboxRoot ?? join(options.journalRoot, JUDGMENT_JOURNAL_TURN_OUTBOX_DIRNAME),
+      limits: options.outboxLimits, now: options.now,
+    });
+    let enqueued: Awaited<ReturnType<typeof outbox.enqueue>>;
+    try {
+      enqueued = await outbox.enqueue({
+        source: `hosted_stop:${String(body.entrypoint)}`,
+        scope: { tenant_id: input.trustedPrincipal.tenantId, person_id: input.trustedPrincipal.personId,
+          project_code: input.projectCode },
+        destination: endpoint, body,
+      });
+    } catch {
+      // Without a durable record the turn cannot be retried; send once and say so.
+      report('judgment_journal_outbox_unavailable');
+      const outcome = await send(canonicalJson(body), expected);
+      const reason = outcome.kind === 'ack' ? undefined
+        : reasonFor(outcome.kind === 'terminal' ? outcome : { state: 'pending', result: outcome.result });
+      if (reason) report(reason);
+      return;
+    }
+    if (enqueued.kind === 'dropped_capacity') report('judgment_journal_outbox_full');
+    if (enqueued.kind === 'local_conflict') report('judgment_journal_outbox_local_conflict');
+    try {
+      const drained = await outbox.drain({
+        tenantId: input.trustedPrincipal.tenantId, personId: input.trustedPrincipal.personId, destination: endpoint,
+        prefer: enqueued.kind === 'queued' || enqueued.kind === 'existing'
+          ? [{ streamKey: enqueued.streamKey, position: enqueued.position }] : [],
+        send: (text, entry) => send(text, entry),
+      });
+      const current = drained.outcomes.find(outcome => outcome.streamKey === enqueued.streamKey
+        && outcome.position === enqueued.position);
+      const reason = current ? reasonFor(current) : undefined;
+      if (reason) report(reason);
+    } catch { report('judgment_journal_outbox_unavailable'); }
   };
 }
