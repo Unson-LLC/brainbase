@@ -1197,7 +1197,7 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
-  it('shows the centered loading stage instead of placeholder rows or a floating card, and hides reload until rows arrive', async () => {
+  it('shows the shared loading stage and skeleton without a floating card or premature counts', async () => {
     const root = new FakeElement('div');
     const rail = new FakeElement('aside');
     let resolve;
@@ -1219,7 +1219,7 @@ describe('judgment history UI', () => {
     expect(collectText(root)).not.toContain('ロード中');
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-card'))).toHaveLength(0);
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-stage'))).toHaveLength(1);
-    expect(findAll(root, (node) => node.className?.includes('bb-ws-skeleton'))).toHaveLength(0);
+    expect(findAll(root, (node) => node.classList.contains('bb-ws-skeleton--table'))).toHaveLength(1);
     expect(findAll(root, (node) => node.attributes.role === 'columnheader')).toHaveLength(0);
     expect(findAll(root, (node) => node.attributes['data-action'] === 'reload')).toHaveLength(0);
     expect(collectText(root)).not.toContain('確認しています…');
@@ -1456,7 +1456,7 @@ describe('judgment history shared drawer and filter lifecycle', () => {
     view.dispose(); expect(page.contains(stack)).toBe(false);
   });
 
-  it('shows loading in the page on retry and leaves one collapsed source warning', async () => {
+  it('shows cached rows during retry and leaves one collapsed source warning', async () => {
     vi.useFakeTimers();
     const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
     const pending = [];
@@ -1469,7 +1469,8 @@ describe('judgment history shared drawer and filter lifecycle', () => {
       pending.shift()({ ok: true, json: async () => normalHome([normalRecord()]) }); await first;
       expect(collectText(root)).not.toContain('準備しています');
       const retry = view.load(); view.render();
-      expect(collectText(root)).toContain('判断の履歴を準備しています');
+      expect(collectText(root)).toContain('判断の履歴を読み込んでいます…');
+      expect(collectText(root)).toContain('既存の項目で進める');
       pending.shift()({ ok: true, json: async () => normalHome([normalRecord()], {
         status: 'partial', coverage: { complete: false, sources: [{ entrypoint: 'mana', status: 'unavailable', reason: 'mana_not_connected' }] },
       }) }); await retry;
@@ -1648,7 +1649,7 @@ describe('judgment basis (story-judgment-history-frame-basis-v1)', () => {
   it('shows the owner the opening of each used memory with a link to マイメモリ (AC-08)', async () => {
     const resolvePersonalMemory = vi.fn(async (refs) => new Map(refs.map((ref) => [ref, { excerpt: '可逆な決定は早く決め、不可逆な決定だけ時間をかける。決める前に、戻せるかどうかと戻すときの費用を確かめる。迷ったら小さく試し、結果を見てから広げる。', href: `#memory?id=${ref}` }])));
     const { view, rail } = await openRecord([...frameReferences, personalReference], { resolvePersonalMemory });
-    expect(resolvePersonalMemory).toHaveBeenCalledWith([personalReference.ref]);
+    expect(resolvePersonalMemory).toHaveBeenCalledWith([personalReference.ref], expect.objectContaining({ signal: expect.any(AbortSignal) }));
     const owner = findAll(rail, (node) => node.tagName === 'SECTION' && node.attributes['aria-label'] === '本人の考え')[0];
     const links = findAll(owner, (node) => node.tagName === 'A');
     expect(links.map((link) => link.attributes.href)).toEqual([`#memory?id=${personalReference.ref}`]);
@@ -1739,6 +1740,182 @@ describe('RQ-015 / UR-015: the small supplementary notes are dropped from the no
     expect(findAll(details, (node) => node.attributes['data-action'] === 'copy-judgment-reference').length).toBeGreaterThan(0);
     expect(collectText(details)).not.toContain('AIへ渡す参照です');
     expect(collectText(details)).not.toContain('コピーしてAIとの会話に貼ります');
+    view.dispose();
+  });
+});
+
+describe('judgment history scoped revalidation', () => {
+  function setup(options = {}) {
+    const document = new DialogDocument();
+    document.defaultView = new EventTarget();
+    const root = document.createElement('main');
+    document.body.append(root);
+    const requests = [];
+    const fetcher = (path, init, hooks) => new Promise(resolve => requests.push({
+      path, init, hooks, resolve: (payload, status = 200) => resolve({ ok: status === 200, status, json: async () => payload }),
+    }));
+    const view = createJudgmentHistoryUI({ root, document, now: OWNER_NOW, autoLoad: false, fetcher, ...options });
+    const list = (id, options) => normalHome([normalRecord({ record_id: id })], options);
+    const recordRow = () => findAll(root, node => node.classList.contains('bb-jh-row'))[0];
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    return { document, root, requests, view, list, recordRow, flush };
+  }
+
+  it('draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
+    const { root, requests, view, list, recordRow, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('recent'));
+    await first;
+    const period = (value) => findAll(root, node => node.attributes['data-period'] === value)[0].listeners.get('click')();
+    period('all');
+    requests.shift().resolve(list('all-periods'));
+    await flush();
+    period('past30days');
+    expect(recordRow().attributes['data-key']).toBe('recent');
+    const old = requests.shift();
+    view.detach();
+    expect(old.init.signal.aborted).toBe(true);
+    expect(root.children).toHaveLength(0);
+    const revisit = view.attach();
+    expect(recordRow().attributes['data-key']).toBe('recent');
+    requests.shift().resolve(null, 503);
+    await revisit;
+    old.resolve(list('superseded'));
+    await flush();
+    expect(recordRow().attributes['data-key']).toBe('recent');
+    expect(view.state.phase).toBe('stale_error');
+    expect(collectText(root)).toContain('前回取得した記録を表示中');
+    view.dispose();
+  });
+
+  it.each(['orgId', 'personId', 'sessionEpoch'])('discards all previous state on a change to %s', async field => {
+    let scope = { orgId: 'first', personId: 'owner', sessionEpoch: 1 };
+    let notify;
+    const unsubscribe = vi.fn();
+    const { root, requests, view, list, recordRow, flush } = setup({
+      getScope: () => scope,
+      subscribeScope: listener => { notify = listener; return unsubscribe; },
+    });
+    const first = view.load();
+    requests.shift().resolve(list('private'));
+    await first;
+    const old = view.load();
+    const oldRequest = requests.shift();
+    scope = { ...scope, [field]: 'next' };
+    notify();
+    expect(oldRequest.init.signal.aborted).toBe(true);
+    expect(collectText(root)).not.toContain('既存の項目で進める');
+    requests.shift().resolve(list('public'));
+    await flush();
+    oldRequest.resolve(list('private'));
+    await old;
+    expect(recordRow().attributes['data-key']).toBe('public');
+    view.dispose();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it.each([401, 403, 'storage'])('purges snapshots on %s and blocks the invalidated epoch', async cause => {
+    const { document, root, requests, view, list } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('private'));
+    await first;
+    const pending = view.load();
+    const request = requests.shift();
+    if (cause === 'storage') document.defaultView.dispatchEvent(Object.assign(new Event('storage'), { key: 'brainbase:session-invalidated' }));
+    request.resolve(null, typeof cause === 'number' ? cause : 200);
+    await pending;
+    expect(request.init.signal.aborted).toBe(true);
+    expect(view.state.home).toBeNull();
+    expect(root.children).toHaveLength(0);
+    view.detach();
+    await view.attach();
+    expect(requests).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('prefetches record and detail-only source reads before selection, and discards reads after closing', async () => {
+    const resolveReferenceLabels = vi.fn(async () => ({ 'new-source': '追加の出典' }));
+    const { document, root, requests, view, recordRow, flush } = setup({ resolveReferenceLabels });
+    const canonical = { digest: 'sha256:canonical', revision: 7, version: 'v2', approved_at: '2026-10-05T09:00:00.000Z' };
+    const record = normalRecord({ record_id: 'candidate' });
+    const detailed = { ...record, ...canonical, judgment: { ...record.judgment,
+      selected_references: [{ ref: 'new-source', kind: 'objective' }],
+    } };
+    const first = view.load();
+    requests.shift().resolve(normalHome([record]));
+    await first;
+    const ledger = findAll(root, node => node.attributes['aria-label'] === '判断履歴')[0];
+    ledger.listeners.get('focusin')({ target: { closest: () => recordRow() } });
+    const prefetch = requests.shift();
+    expect(prefetch.path).toBe('/api/judgment-history/records/candidate');
+    expect(prefetch.init.priority).toBe('low');
+    prefetch.resolve({ record: detailed });
+    await flush();
+    expect(resolveReferenceLabels).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ ref: 'new-source' })]), expect.anything(),
+    );
+    expect(view.state.sourceReads.get('new-source')).toEqual({ status: 'found', label: '追加の出典' });
+    expect(view.state.details.get('candidate').record).toMatchObject(canonical);
+    expect(findAll(document.body, node => node.tagName === 'DIALOG')).toHaveLength(0);
+    recordRow().listeners.get('click')();
+    expect(collectText(document.body)).toContain('追加の出典');
+    const refresh = requests.shift();
+    const dialog = findAll(document.body, node => node.tagName === 'DIALOG')[0];
+    dialog.listeners.get('cancel')({ preventDefault() {} });
+    dialog.listeners.get('animationend')({ target: dialog, animationName: 'bb-ws-drawer-out' });
+    expect(refresh.init.signal.aborted).toBe(true);
+    refresh.resolve({ record: { ...detailed, revision: 8 } });
+    await flush();
+    expect(view.state.selectedKey).toBeNull();
+    expect(view.state.details.get('candidate').record).toMatchObject(canonical);
+    expect(findAll(document.body, node => node.tagName === 'DIALOG' && node.open)).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('discards a pre-write list response and confirms an ambiguous write by canonical readback', async () => {
+    const { document, requests, view, list, flush } = setup();
+    const rowId = 'readback';
+    const first = view.load();
+    requests.shift().resolve(list(rowId));
+    await first;
+    view.openDecision(rowId);
+    requests.shift().resolve({ record: normalRecord({ record_id: rowId }) });
+    await flush();
+    const pendingRead = view.load();
+    const oldRead = requests.shift();
+    const submit = answerFeedback(document.body, 'good', '確認済み');
+    expect(oldRead.init.signal.aborted).toBe(true);
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve(null, 503);
+    await flush();
+    expect(view.state.feedbackDrafts.get(rowId).phase).toBe('reconciling_unknown');
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    oldRead.resolve(list('superseded'));
+    await pendingRead;
+    requests.shift().resolve({ record: normalRecord({
+      record_id: rowId, digest: 'sha256:readback', revision: 9, feedback_events: [event],
+    }) });
+    await submit;
+    expect(view.state.feedbackDrafts.get(rowId).phase).toBe('saved');
+    expect(view.state.aggregate.rows[0].recordId).toBe(rowId);
+    expect(view.state.details.get(rowId).record).toMatchObject({ digest: 'sha256:readback', revision: 9 });
+    view.dispose();
+  });
+
+  it('keeps an open detail when an incomplete response omits the selected record', async () => {
+    const { requests, view, list, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('selected'));
+    await first;
+    view.openDecision('selected');
+    requests.shift().resolve({ record: normalRecord({ record_id: 'selected' }) });
+    await flush();
+    const reload = view.load();
+    requests.shift().resolve({ ...list('another'), isComplete: false });
+    await reload;
+    expect(view.state.aggregate.countComplete).toBe(false);
+    expect(view.state.selectedKey).toBe('selected');
     view.dispose();
   });
 });

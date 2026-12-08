@@ -420,7 +420,7 @@ export function normalizeJudgmentHistoryHome(payload) {
     const invalidRecordCount = records.filter((record) => record.invalidFields.length > 0).length;
     const invalidCount = payload.records.length - records.length + invalidRecordCount;
     const sourceGaps = coverage.sources.filter((source) => ['partial', 'unavailable'].includes(source.status));
-    const status = rawStatus === 'partial' || coverage.complete === false || invalidCount > 0 || sourceGaps.length > 0 ? 'partial' : 'available';
+    const status = rawStatus === 'partial' || payload.isComplete === false || coverage.complete === false || invalidCount > 0 || sourceGaps.length > 0 ? 'partial' : 'available';
     const reason = text(payload.reason ?? coverage.reason)
       || sourceGaps.find((source) => source.reason)?.reason
       || (invalidCount > 0 ? 'record_invalid' : null);
@@ -450,7 +450,7 @@ export function normalizeJudgmentHistoryHome(payload) {
   if (saved === null || rejectedCount === null) return { mode: 'legacy', status: 'invalid', reason: 'coverage_incomplete' };
   const coverageState = text(rawCoverage.status ?? rawCoverage.state).toLowerCase();
   const coverageMismatch = saved !== sectionResult.rawCount || rejectedCount !== (Array.isArray(payload.rejected) ? payload.rejected.length : 0);
-  const status = payload.status === 'partial' || rawCoverage.complete === false || coverageState === 'partial' || coverageState === 'unknown'
+  const status = payload.status === 'partial' || payload.isComplete === false || rawCoverage.complete === false || coverageState === 'partial' || coverageState === 'unknown'
     || rejectedCount > 0 || coverageMismatch || sectionResult.invalidCount > 0
     ? 'partial'
     : 'available';
@@ -1355,7 +1355,7 @@ function appendNormalFeedbackEvents(doc, record) {
 function feedbackStatusText(draft) {
   if (!draft) return '';
   if (draft.phase === 'submitting') return '記録しています…';
-  if (draft.phase === 'readback') return '記録できたか確かめています…';
+  if (['readback', 'reconciling_unknown'].includes(draft.phase)) return '記録できたか確かめています…';
   if (draft.phase === 'saved') return '記録しました。';
   if (draft.phase === 'unavailable') return `記録できませんでした。${draft.status || '記録先に接続できません。'}`;
   if (draft.phase === 'unconfirmed') return `送りましたが、記録できたかを確かめられませんでした。${draft.status || ''}再読み込みして確かめてください。`;
@@ -1377,14 +1377,16 @@ function appendNormalFeedbackComposer(doc, record, {
 } = {}) {
   const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-feedback-composer' });
   if (!detailReady) {
-    const message = detailPhase === 'loading'
-      ? 'この判断の記録を読み込んでいます…'
+    const message = detailPhase === 'stale_error'
+      ? '最新の記録を取得できませんでした。前回取得した記録を表示しています。'
+      : ['loading', 'revalidating'].includes(detailPhase)
+        ? 'この判断の記録を読み込んでいます…'
       : 'この判断の記録を読み込めないため、いまは記録できません。再読み込みしてください。';
     wrap.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: message }));
     return wrap;
   }
   const phase = draft?.phase ?? 'idle';
-  const busy = phase === 'submitting' || phase === 'readback';
+  const busy = ['submitting', 'readback', 'reconciling_unknown'].includes(phase);
   const saved = phase === 'saved';
   const selected = feedbackAnswer(draft?.answer);
   const answers = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-feedback-answers', attrs: { role: 'group', 'aria-label': 'この判断は良かったか' } });
@@ -1643,7 +1645,13 @@ function historyBanner(doc, { label, tone, role, sources, home, note, reload }) 
 
 function statusNotice(doc, phase, error, home, onRetry, { loading = false, slow = false, arrived = null } = {}) {
   const reload = workspaceButton(doc, { text: '再読み込み', variant: 'quiet', onClick: onRetry, attrs: { 'data-action': 'reload' } });
-  if (phase === 'error' || home?.status === 'error' || home?.status === 'invalid') {
+  if (phase === 'stale_error') {
+    return historyBanner(doc, {
+      label: '前回取得した記録を表示中', tone: 'warning', role: 'alert',
+      note: '最新の判断履歴を取得できませんでした。', home, reload,
+    });
+  }
+  if ((phase === 'error' && home?.status !== 'unavailable') || home?.status === 'error' || home?.status === 'invalid') {
     const detail = publicErrorText(error);
     return historyBanner(doc, {
       label: '取得できません',
@@ -1906,7 +1914,14 @@ function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
   }));
 }
 
-/** Create the shared judgment history controller and canonical feedback adapter. */
+/**
+ * Create the shared judgment history controller and canonical feedback adapter.
+ *
+ * An authenticated host supplies getScope and subscribeScope from the same
+ * session owner. The subscription returns an unsubscribe function. For
+ * cross-tab logout, the host can also change the localStorage entry
+ * brainbase:session-invalidated without storing any credentials in it.
+ */
 export function createJudgmentHistoryUI({
   root,
   rail = null,
@@ -1921,10 +1936,15 @@ export function createJudgmentHistoryUI({
   now = new Date(),
   skeletonDelayMs = 300,
   slowDelayMs = 10000,
-  // Optional host port: (references: {ref, kind}[]) => Promise<Map|object of ref -> name>.
+  // Authenticated hosts own this identity and must notify synchronously on changes.
+  // null means signed out. The standalone local host has one immutable owner.
+  getScope = () => ({ personId: 'local-owner', sessionEpoch: 'local' }),
+  subscribeScope = null,
+  // Source ports receive { signal, onUnauthorized } as their second argument.
+  // Optional host port: references [{ ref, kind }] -> Promise<Map|object of ref -> name>.
   // The host resolves names under the viewer's current permission.
   resolveReferenceLabels = null,
-  // Optional owner-only port: (refs: string[]) => Promise<Map|object of ref -> { excerpt, href }>.
+  // Optional owner-only port: refs [string] -> Promise<Map|object of ref -> { excerpt, href }>.
   // A host passes it only to the owner; the 本人の考え block then shows the
   // opening of each used memory with a link to マイメモリ.
   resolvePersonalMemory = null,
@@ -1938,7 +1958,7 @@ export function createJudgmentHistoryUI({
   const legacyBasePath = normalizedBasePath === '/api/judgment-history' ? '/api/value-proofs' : null;
   const readNow = () => (typeof now === 'function' ? now() : now);
   const state = {
-    phase: autoLoad ? 'loading' : 'idle',
+    phase: 'idle',
     error: null,
     home: null,
     aggregate: null,
@@ -1949,6 +1969,7 @@ export function createJudgmentHistoryUI({
     cursor: null,
     limit: 50,
     selectedKey: null,
+    selectedRow: null,
     details: new Map(),
     detailPhase: 'idle',
     detailError: null,
@@ -1966,7 +1987,7 @@ export function createJudgmentHistoryUI({
     checkedAt: null,
     skeletonTimer: null,
     slowTimer: null,
-    labels: new Map(),
+    sourceReads: new Map(),
     personalMemories: new Map(),
   };
 
@@ -1985,11 +2006,11 @@ export function createJudgmentHistoryUI({
   }
   const nativeDrawer = Boolean(doc.body && typeof doc.createElement('dialog').showModal === 'function');
   const previousRailHidden = rail?.hidden;
-  if (nativeDrawer && rail) rail.hidden = true;
+
   const notifications = makeWorkspaceElement(doc, 'div', {
     className: 'bb-ws-error-stack bb-jh-notifications', attrs: { 'aria-label': '判断履歴の通知' },
   });
-  if (notificationRoot) notificationRoot.append(notifications);
+
   let statusCard = null;
   let statusKey = null;
 
@@ -2026,7 +2047,7 @@ export function createJudgmentHistoryUI({
     clearLoadTimers();
     const skeletonDelay = Number.isFinite(skeletonDelayMs) ? Math.max(0, skeletonDelayMs) : 300;
     const slowDelay = Number.isFinite(slowDelayMs) ? Math.max(0, slowDelayMs) : 10000;
-    const stillLoading = () => generation === state.generation && !state.disposed && state.phase === 'loading';
+    const stillLoading = () => active() && generation === state.generation && state.phase === 'loading';
     if (skeletonDelay === 0) state.showSkeleton = true;
     else {
       state.skeletonTimer = setTimeout(() => {
@@ -2051,9 +2072,7 @@ export function createJudgmentHistoryUI({
   function closeSelected() {
     if (!state.selectedKey || state.disposed) return false;
     state.lastFocusedKey = state.selectedKey;
-    state.selectedKey = null;
-    state.detailPhase = 'idle';
-    state.detailError = null;
+    clearSelection();
     if (drawer) drawer.close();
     render();
     return true;
@@ -2063,8 +2082,113 @@ export function createJudgmentHistoryUI({
     if (event?.key === 'Escape' && !drawer) closeSelected();
   }
 
-  root.addEventListener?.('keydown', handleKeyDown);
-  rail?.addEventListener?.('keydown', handleKeyDown);
+  const snapshots = new Map();
+  const detailRequests = new Map();
+  const writes = new Map();
+  let attached = false;
+  let scopeKey;
+  let lifetime = new AbortController();
+  let listRequest;
+  let blockedScope;
+  const storageKey = 'brainbase:session-invalidated';
+  const window = doc.defaultView;
+
+  function readScope() {
+    const scope = getScope();
+    return scope?.personId && scope.sessionEpoch != null
+      ? JSON.stringify([scope.orgId || 'personal', scope.personId, scope.sessionEpoch])
+      : null;
+  }
+
+  function cancelReads() {
+    state.generation++;
+    state.detailGeneration++;
+    listRequest?.abort();
+    for (const read of detailRequests.values()) read.abort.abort();
+    detailRequests.clear();
+    clearLoadTimers();
+  }
+
+  function clearScope() {
+    cancelReads();
+    lifetime.abort();
+    lifetime = new AbortController();
+    snapshots.clear();
+    writes.clear();
+    for (const map of [state.details, state.sourceReads, state.personalMemories, state.feedbackDrafts]) map.clear();
+    Object.assign(state, {
+      phase: 'idle', error: null, home: null, aggregate: null, arrived: null, checkedAt: null,
+      selectedKey: null, selectedRow: null, pendingDecisionId: null, cursor: null, lastFocusedKey: null,
+      detailPhase: 'idle', detailError: null, query: '', project: null, entrypoint: null,
+      period: PERIODS.past30days, activeBasePath: normalizedBasePath,
+    });
+    recordDetailsOpen = false;
+    disposeDrawer();
+    for (const combobox of filterComboboxes) combobox.destroy();
+    filterComboboxes = [];
+    root.replaceChildren();
+    rail?.replaceChildren();
+    updateNotifications(false);
+  }
+
+  function syncScope() {
+    const identity = readScope();
+    const next = identity === blockedScope ? null : identity;
+    if (next === scopeKey) return;
+    clearScope();
+    scopeKey = next;
+  }
+
+  function active(signal = lifetime.signal) {
+    syncScope();
+    return attached && !state.disposed && scopeKey !== null && !signal.aborted;
+  }
+
+  function invalidateAuth() {
+    clearScope();
+    scopeKey = null;
+    // Keep the current identity blocked until the host supplies a new epoch.
+    blockedScope = readScope();
+  }
+
+  function onScopeChange() {
+    const previous = scopeKey;
+    syncScope();
+    if (attached && scopeKey && scopeKey !== previous) void load();
+  }
+
+  function onStorage(event) {
+    if (event.key === storageKey) {
+      // If the host already rotated its epoch, this notification targets the previous scope.
+      if (scopeKey === readScope()) invalidateAuth();
+      else onScopeChange();
+    }
+  }
+
+  function checkedResponse(response, signal) {
+    if ([401, 403].includes(response?.status) && active(signal)) invalidateAuth();
+    return response;
+  }
+
+  function sourceOptions(signal) {
+    return { signal, onUnauthorized: () => {
+      if (active(signal)) invalidateAuth();
+    } };
+  }
+
+  function clearSelection() {
+    const selected = state.selectedRow;
+    if (selected && !writes.has(selected.recordId)) {
+      const path = detailPath(selected);
+      detailRequests.get(path)?.abort.abort();
+      detailRequests.delete(path);
+    }
+    state.detailGeneration++;
+    state.selectedKey = null;
+    state.selectedRow = null;
+    state.detailPhase = 'idle';
+    state.detailError = null;
+  }
 
   function currentPage() {
     const crumbs = Array.isArray(page?.crumbs) ? page.crumbs : ['あなたのBrainbase', '判断の履歴'];
@@ -2150,10 +2274,12 @@ export function createJudgmentHistoryUI({
   }
 
   async function copyReference({ record, event, reason, preview, status } = {}) {
-    if (!record || !preview || !status) return false;
+    if (!active() || !record || !preview || !status) return false;
+    const signal = lifetime.signal;
     const applicabilityReason = reason?.value ?? '';
     preview.textContent = normalReferencePayloadText(record, event, applicabilityReason);
     const eventRef = await feedbackReference(record, event);
+    if (!active(signal)) return false;
     const serialized = normalReferencePayloadText(record, event, applicabilityReason, eventRef);
     preview.textContent = serialized;
     try {
@@ -2171,17 +2297,19 @@ export function createJudgmentHistoryUI({
   // Keep the list's "結果を確かめた判断" count in step with an answer that
   // was read back from the canonical record, without reloading the page.
   function applyFeedbackToHome(recordId, feedbackEvents) {
-    if (state.home?.mode !== 'normal' || !Array.isArray(state.home.records)) return;
+    if (state.home?.mode !== 'normal' || !Array.isArray(state.home.records)) return false;
     const index = state.home.records.findIndex((record) => record.recordId === recordId);
-    if (index < 0) return;
+    if (index < 0) return false;
     const records = [...state.home.records];
     records[index] = { ...records[index], feedbackEvents: Array.isArray(feedbackEvents) ? feedbackEvents : [] };
     state.home = { ...state.home, records };
     state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    return true;
   }
 
   async function submitFeedback(row, controls) {
-    if (!row || row.mode !== 'normal' || !controls || !request || state.disposed) return false;
+    if (!active() || !row || row.mode !== 'normal' || !controls || !request
+        || state.selectedKey !== row.key || state.detailPhase !== 'ready' || writes.size) return false;
     const current = feedbackDraft(row.recordId);
     const answer = feedbackAnswer(current?.answer);
     const written = text(controls.summary?.value ?? current?.summary);
@@ -2203,50 +2331,62 @@ export function createJudgmentHistoryUI({
     // unconfirmed save appends the same event instead of a second one.
     const eventId = current?.eventId || newFeedbackEventId();
     const expected = { recordId: row.recordId, eventId, kind, content };
+    const signal = lifetime.signal;
+    const cacheKey = historyPath(normalizedBasePath);
+    writes.set(row.recordId, signal);
+    cancelReads();
+    snapshots.clear();
+    if (state.phase === 'revalidating') state.phase = 'stale_error';
     updateFeedbackDraft(row.recordId, { eventId, summary: written, phase: 'submitting', status: '' });
     render();
     try {
-      const response = await request(`${state.activeBasePath}/feedback`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(token ? { 'x-brainbase-review-token': token } : {}),
-        },
-        body: JSON.stringify({ record_id: row.recordId, event_id: eventId, kind, content }),
-      });
-      if (!response || response.ok !== true) {
-        const statusCode = response?.status ?? 0;
-        const unavailable = [401, 403, 404, 405, 501, 503].includes(statusCode);
-        updateFeedbackDraft(row.recordId, {
-          phase: unavailable ? 'unavailable' : 'unconfirmed',
-          status: unavailable ? '記録先に接続できません。' : '',
-        });
-        render();
+      let response;
+      try {
+        response = checkedResponse(await request(`${state.activeBasePath}/feedback`, {
+          method: 'POST',
+          signal,
+          headers: {
+            'content-type': 'application/json',
+            ...(token ? { 'x-brainbase-review-token': token } : {}),
+          },
+          body: JSON.stringify({ record_id: row.recordId, event_id: eventId, kind, content }),
+        }), signal);
+      } catch {
+        // The server may have applied the write before the connection failed.
+      }
+      if (!active(signal)) return false;
+      const statusCode = response?.status;
+      const ambiguous = !statusCode || statusCode === 408 || statusCode >= 500;
+      const conflict = statusCode === 409;
+      if (!response?.ok && !ambiguous && !conflict) {
+        updateFeedbackDraft(row.recordId, { phase: 'unavailable', status: '記録先が変更を受け付けませんでした。' });
         return false;
       }
       let responsePayload = null;
-      if (typeof response.json === 'function') {
-        try { responsePayload = await response.json(); } catch { responsePayload = null; }
+      if (response?.ok && typeof response.json === 'function') {
+        try { responsePayload = await response.json(); } catch { /* Reconcile through the record. */ }
       }
-      updateFeedbackDraft(row.recordId, { phase: 'readback', status: '' });
+      if (!active(signal)) return false;
+      updateFeedbackDraft(row.recordId, { phase: ambiguous ? 'reconciling_unknown' : 'readback', status: '' });
       render();
-      const detail = await loadDetail(row);
-      const detailReadback = feedbackReadbackMatches(detail, expected);
-      const responseReadback = responseFeedbackReadback(responsePayload, expected);
-      if (detailReadback || responseReadback) {
-        updateFeedbackDraft(row.recordId, { phase: 'saved', status: '' });
-        if (detailReadback) applyFeedbackToHome(row.recordId, detail.feedbackEvents);
-      } else if (state.detailPhase === 'error') {
-        updateFeedbackDraft(row.recordId, { phase: 'unavailable', status: '記録を読み直せませんでした。' });
-      } else {
-        updateFeedbackDraft(row.recordId, { phase: 'unconfirmed', status: '' });
+      let detail;
+      try { detail = await readDetail(row); } catch { /* A read failure leaves the outcome unconfirmed. */ }
+      if (!active(signal)) return false;
+      const confirmed = feedbackReadbackMatches(detail, expected) || responseFeedbackReadback(responsePayload, expected);
+      updateFeedbackDraft(row.recordId, { phase: confirmed ? 'saved' : conflict && detail ? 'unavailable' : 'unconfirmed', status: '' });
+      if (detail && cacheKey === historyPath(normalizedBasePath) && applyFeedbackToHome(row.recordId, detail.feedbackEvents)) {
+        snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
       }
-      render();
-      return detailReadback || responseReadback;
-    } catch {
-      updateFeedbackDraft(row.recordId, { phase: 'unavailable', status: '記録先に接続できません。' });
-      render();
-      return false;
+      if (state.selectedKey === row.key) state.detailPhase = detail || confirmed ? 'ready' : 'stale_error';
+      return confirmed;
+    } finally {
+      if (writes.get(row.recordId) === signal) writes.delete(row.recordId);
+      if (active(signal)) {
+        const listPending = state.phase === 'loading' || state.phase === 'revalidating';
+        if (listPending) listRequest?.abort();
+        if (listPending) void load();
+        else render();
+      }
     }
   }
 
@@ -2269,12 +2409,12 @@ export function createJudgmentHistoryUI({
     if (Object.prototype.hasOwnProperty.call(changes, 'project')) state.project = changes.project;
     if (Object.prototype.hasOwnProperty.call(changes, 'entrypoint')) state.entrypoint = changes.entrypoint;
     state.cursor = null;
-    state.selectedKey = null;
-    state.details = new Map();
+    clearSelection();
     void load({ append: false });
   }
 
   function requestPersonalMemories(rows) {
+    const signal = lifetime.signal;
     if (typeof resolvePersonalMemory !== 'function') return;
     const pending = [];
     for (const row of rows) {
@@ -2288,7 +2428,7 @@ export function createJudgmentHistoryUI({
     }
     if (!pending.length) return;
     const settle = (resolved) => {
-      if (state.disposed) return;
+      if (!active(signal)) return;
       const lookup = resolved instanceof Map
         ? (ref) => resolved.get(ref)
         : isRecord(resolved) ? (ref) => resolved[ref] : () => null;
@@ -2301,69 +2441,109 @@ export function createJudgmentHistoryUI({
       render();
     };
     Promise.resolve()
-      .then(() => resolvePersonalMemory([...pending]))
+      .then(() => active(signal) && resolvePersonalMemory([...pending], sourceOptions(signal)))
       .then(settle, () => settle(null));
   }
 
   function requestReferenceLabels(rows) {
+    const signal = lifetime.signal;
     const pending = [];
     for (const row of rows) {
       if (row.mode !== 'normal' || !Array.isArray(row.references)) continue;
       for (const reference of row.references) {
         const ref = text(reference?.ref);
         const kind = judgmentReferenceKind(reference);
-        if (!ref || kind === PERSONAL_KNOWLEDGE_KIND || referenceLabel(reference) || state.labels.has(ref)) continue;
-        state.labels.set(ref, { status: typeof resolveReferenceLabels === 'function' ? 'loading' : 'missing' });
+        if (!ref || kind === PERSONAL_KNOWLEDGE_KIND || referenceLabel(reference) || state.sourceReads.has(ref)) continue;
+        state.sourceReads.set(ref, { status: typeof resolveReferenceLabels === 'function' ? 'loading' : 'missing' });
         pending.push({ ref, kind });
       }
     }
     if (!pending.length || typeof resolveReferenceLabels !== 'function') return;
     const settle = (resolved) => {
-      if (state.disposed) return;
+      if (!active(signal)) return;
       const lookup = resolved instanceof Map
         ? (ref) => resolved.get(ref)
         : isRecord(resolved) ? (ref) => resolved[ref] : () => null;
       for (const { ref } of pending) {
         const label = text(lookup(ref));
-        state.labels.set(ref, label ? { status: 'found', label } : { status: 'missing' });
+        state.sourceReads.set(ref, label ? { status: 'found', label } : { status: 'missing' });
       }
       render();
     };
     Promise.resolve()
-      .then(() => resolveReferenceLabels(pending.map((entry) => ({ ...entry }))))
+      .then(() => active(signal) && resolveReferenceLabels(pending, sourceOptions(signal)))
       .then(settle, () => settle(null));
   }
 
-  async function loadDetail(row) {
-    if (!row || row.mode !== 'normal' || !request || state.disposed) return null;
-    const generation = ++state.detailGeneration;
-    state.detailPhase = 'loading';
-    state.detailError = null;
-    render();
-    try {
-      const response = await request(`${state.activeBasePath}/records/${encodeURIComponent(row.recordId)}`, {
+  function prefetchSources(row) {
+    requestReferenceLabels([row]);
+    requestPersonalMemories([row]);
+  }
+
+  function detailPath(row) {
+    return `${state.activeBasePath}/records/${encodeURIComponent(row.recordId)}`;
+  }
+
+  function readDetail(row, { prefetch = false } = {}) {
+    const path = detailPath(row);
+    const existing = detailRequests.get(path);
+    if (existing) return existing.promise;
+    const abort = new AbortController();
+    const { signal } = abort;
+    const promise = (async () => {
+      const response = checkedResponse(await request(path, {
         method: 'GET',
         headers: token ? { 'x-brainbase-review-token': token } : undefined,
-      });
-      if (generation !== state.detailGeneration || state.disposed) return null;
-      if (!response || response.ok !== true) throw new Error(`http_${response?.status ?? 0}`);
+        signal,
+        ...(prefetch ? { priority: 'low' } : {}),
+      }), signal);
+      if (!active(signal)) return null;
+      if (!response?.ok) throw new Error(`http_${response?.status ?? 0}`);
       const payload = await response.json();
-      if (generation !== state.detailGeneration || state.disposed) return null;
-      let rawRecord = isRecord(payload?.record) ? { ...payload.record } : isRecord(payload) && text(payload.record_id) ? payload : null;
+      if (!active(signal)) return null;
+      const rawRecord = isRecord(payload?.record) ? { ...payload.record } : isRecord(payload) && text(payload.record_id) ? { ...payload } : null;
       if (rawRecord && isRecord(payload)) {
         for (const key of ['feedback_events', 'feedback', 'events', 'appended_events', 'event', 'feedback_event']) {
           if (rawRecord[key] === undefined && payload[key] !== undefined) rawRecord[key] = payload[key];
         }
       }
       const detail = normalizeNormalRecord(rawRecord);
-      if (!detail) throw new Error('record_response_invalid');
+      if (detail?.recordId !== row.recordId) throw new Error('record_response_invalid');
+      state.details.delete(row.recordId);
       state.details.set(row.recordId, detail);
+      if (state.details.size > 100) state.details.delete(state.details.keys().next().value);
+      prefetchSources({ mode: 'normal', references: detail.selectedReferences });
+      return detail;
+    })().finally(() => {
+      if (detailRequests.get(path)?.abort === abort) detailRequests.delete(path);
+    });
+    detailRequests.set(path, { abort, promise });
+    return promise;
+  }
+
+  function prefetchDetail(row) {
+    if (!active() || !request || row?.mode !== 'normal' || writes.has(row.recordId)) return;
+    prefetchSources(row);
+    if (!state.details.has(row.recordId) && detailRequests.size < 4) void readDetail(row, { prefetch: true }).catch(() => {});
+  }
+
+  async function loadDetail(row) {
+    if (!active() || !request || row?.mode !== 'normal' || writes.has(row.recordId)) return null;
+    const signal = lifetime.signal;
+    const generation = ++state.detailGeneration;
+    const current = () => active(signal) && generation === state.detailGeneration && state.selectedKey === row.key;
+    state.detailPhase = state.details.has(row.recordId) ? 'revalidating' : 'loading';
+    state.detailError = null;
+    render();
+    try {
+      const detail = await readDetail(row);
+      if (!current() || !detail) return null;
       state.detailPhase = 'ready';
       render();
       return detail;
     } catch (error) {
-      if (generation !== state.detailGeneration || state.disposed) return null;
-      state.detailPhase = 'error';
+      if (!current()) return null;
+      state.detailPhase = state.details.has(row.recordId) ? 'stale_error' : 'error';
       state.detailError = error instanceof Error ? error.message : String(error);
       render();
       return null;
@@ -2371,16 +2551,21 @@ export function createJudgmentHistoryUI({
   }
 
   function render() {
-    if (state.disposed) return;
+    if (!active()) return;
     updateNotifications(state.phase === 'loading');
     if (state.phase === 'loading' && !hasArrivedRows(state.arrived)) {
       // Before any rows arrive, say in the page what is happening. Decide this
       // from the raw arrived payload, not a filtered aggregate: once rows have
       // arrived, a period/query filter that hides them must not bring back the
       // full-screen stage, and we skip a second aggregation per render.
+      for (const combobox of filterComboboxes) combobox.destroy();
+      filterComboboxes = [];
+      disposeDrawer();
+      if (!nativeDrawer) renderRail(doc, rail, null, null);
       const pending = makeWorkspaceElement(doc, 'div', { className: 'bb-jh', attrs: { 'aria-busy': 'true' } });
       if (!notificationRoot) pending.append(notifications);
       pending.append(workspaceLoadingStage(doc, { title: '判断の履歴を準備しています', slow: state.slow }));
+      if (state.showSkeleton) pending.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
       root.replaceChildren(pending);
       return;
     }
@@ -2431,7 +2616,7 @@ export function createJudgmentHistoryUI({
     const filterFields = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-filter-fields' });
     filterFields.append(periodButtons(doc, state.period, (period) => {
       state.period = period;
-      state.selectedKey = null;
+      clearSelection();
       state.cursor = null;
       if (loading || normalMode()) void load({ append: false });
       else {
@@ -2448,13 +2633,14 @@ export function createJudgmentHistoryUI({
     controls.append(createSearch(doc, state.query, (query) => {
       state.query = String(query);
       state.focusSearch = true;
-      state.selectedKey = null;
+      clearSelection();
       const searchable = loading ? sourceHome : state.home;
       if (searchable) state.aggregate = aggregateJudgmentHistory(searchable, { now: readNow(), period: state.period, query: state.query });
       render();
     }));
     controls.append(filterFields);
     const toolbarStatus = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-toolbar-status' });
+    if (state.phase === 'revalidating') toolbarStatus.append(loadingLine(doc));
     if (state.checkedAt) {
       const stamp = formatCheckedAt(state.checkedAt);
       if (stamp) toolbarStatus.append(makeWorkspaceElement(doc, 'span', {
@@ -2491,23 +2677,32 @@ export function createJudgmentHistoryUI({
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
     const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
+      if (!active()) return;
+      if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
       state.selectedKey = key;
-      state.detailPhase = 'idle';
-      state.detailError = null;
-      render();
       const selectedRow = aggregate.rows.find((row) => row.key === key);
+      state.selectedRow = selectedRow;
+      if (selectedRow?.mode !== 'normal') render();
       if (selectedRow?.mode === 'normal') void loadDetail(selectedRow);
-    }, state.labels);
-    wrapper.append(workspaceLedger(doc, {
+    }, state.sourceReads);
+    const ledger = workspaceLedger(doc, {
       className: 'bb-jh-ledger',
       ariaLabel: '判断履歴',
       columns: ['日時', '行った判断', '使った参照', '判断したAI'],
       rows: dataRows,
       empty: emptyText,
-    }));
+    });
+    const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
+    const onCandidate = (event) => {
+      const key = event.target?.closest?.('[data-key]')?.getAttribute('data-key');
+      prefetchDetail(rowsByKey.get(key));
+    };
+    ledger.addEventListener('pointerover', onCandidate);
+    ledger.addEventListener('focusin', onCandidate);
+    wrapper.append(ledger);
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
-    const pagination = loading ? null : paginationControls(doc, aggregate, () => {
+    const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
       if (aggregate.pagination?.nextCursor) {
         state.cursor = aggregate.pagination.nextCursor;
         void load({ cursor: state.cursor, append: true });
@@ -2536,7 +2731,8 @@ export function createJudgmentHistoryUI({
       input?.setSelectionRange?.(start, end);
       state.focusSearch = false;
     }
-    const selected = aggregate.rows.find((row) => row.key === state.selectedKey) ?? null;
+    const selected = aggregate.rows.find((row) => row.key === state.selectedKey) ?? state.selectedRow;
+    state.selectedRow = selected;
     const selectedDetail = selected ? state.details.get(selected.recordId) ?? null : null;
     const railOptions = selected?.mode === 'normal'
       ? {
@@ -2557,7 +2753,7 @@ export function createJudgmentHistoryUI({
         onRecordDetailsToggle: (open) => { recordDetailsOpen = open; },
         onSubmitFeedback: (controls) => void submitFeedback(selected, controls),
         onCopyReference: (payload) => void copyReference(payload),
-        labels: state.labels,
+        labels: state.sourceReads,
         personalMemories: state.personalMemories,
       }
       : {};
@@ -2575,11 +2771,12 @@ export function createJudgmentHistoryUI({
               if (suppressDrawerClose) return;
               drawer = null; drawerContent = null; drawerKey = null;
               if (state.disposed) return;
-              state.selectedKey = null; state.detailPhase = 'idle'; state.detailError = null;
+              clearSelection();
               state.lastFocusedKey = selectedKey; render();
             },
           });
         }
+        if (drawer.classList.contains('is-closing')) return;
         const detailFocus = findFirst(drawerContent, node => node === doc.activeElement);
         const detailLabel = attributeValue(detailFocus, 'aria-label');
         const detailSelection = Number.isInteger(detailFocus?.selectionStart)
@@ -2600,21 +2797,29 @@ export function createJudgmentHistoryUI({
   }
 
   async function load({ cursor = null, append = false } = {}) {
-    if (state.disposed) return null;
+    if (!active()) return null;
+    listRequest?.abort();
+    listRequest = new AbortController();
+    const { signal } = listRequest;
     const generation = ++state.generation;
+    const current = () => active(signal) && generation === state.generation;
+    const cacheKey = historyPath(normalizedBasePath);
+    const cached = snapshots.get(cacheKey);
     state.error = null;
     if (!append) {
-      state.phase = 'loading';
-      state.home = null;
-      state.aggregate = null;
+      state.phase = cached ? 'revalidating' : 'loading';
+      state.home = cached?.home ?? null;
+      state.checkedAt = cached?.checkedAt ?? null;
+      if (cached) state.activeBasePath = cached.activePath;
+      state.aggregate = cached ? aggregateJudgmentHistory(cached.home, { now: readNow(), period: state.period, query: state.query }) : null;
       state.arrived = null;
       state.showSkeleton = false;
       state.slow = false;
-      scheduleLoadTimers(generation);
+      if (!cached) scheduleLoadTimers(generation);
       render();
     }
     if (!request) {
-      if (generation !== state.generation || state.disposed) return null;
+      if (!current()) return null;
       clearLoadTimers();
       state.showSkeleton = false;
       state.phase = 'error';
@@ -2624,29 +2829,35 @@ export function createJudgmentHistoryUI({
     }
     try {
       const report = (payload) => {
-        if (generation !== state.generation || state.disposed || state.phase !== 'loading') return;
+        if (!current() || state.phase !== 'loading') return;
         const normalized = normalizeJudgmentHistoryHome(payload);
         if (!normalized || normalized.status === 'invalid') return;
-        state.arrived = normalized;
+        state.arrived = { ...normalized, status: 'partial', isComplete: false };
         render();
       };
       let activePath = normalizedBasePath;
-      let response = await request(historyPath(normalizedBasePath, cursor), {
+      let response = checkedResponse(await request(historyPath(normalizedBasePath, cursor), {
+        signal,
         method: 'GET',
         headers: token ? { 'x-brainbase-review-token': token } : undefined,
-      }, { report });
-      if (generation !== state.generation || state.disposed) return null;
+      }, { report }), signal);
+      if (!current()) return null;
       if (response?.status === 404 && legacyBasePath && !append && !state.project && !state.entrypoint && !state.cursor) {
         activePath = legacyBasePath;
-        response = await request(`${legacyBasePath}/home`, {
+        response = checkedResponse(await request(`${legacyBasePath}/home`, {
+          signal,
           method: 'GET',
           headers: token ? { 'x-brainbase-review-token': token } : undefined,
-        });
+        }), signal);
       }
+      if (!current()) return null;
       if (!response || response.ok !== true) throw new Error(`http_${response?.status ?? 0}`);
       const payload = await response.json();
-      if (generation !== state.generation || state.disposed) return null;
+      if (!current()) return null;
       const normalized = normalizeJudgmentHistoryHome(payload);
+      if (cached || append) {
+        if (['invalid', 'unavailable', 'error'].includes(normalized.status)) throw new Error(normalized.reason ?? normalized.status);
+      }
       state.activeBasePath = activePath;
       if (append && state.home?.mode === 'normal' && normalized.mode === 'normal') {
         const records = [...state.home.records];
@@ -2670,21 +2881,32 @@ export function createJudgmentHistoryUI({
       state.slow = false;
       state.arrived = null;
       state.checkedAt = readNow();
-      state.phase = 'ready';
+      state.phase = ['available', 'partial'].includes(state.home.status) ? 'ready' : 'error';
+      if (state.phase === 'ready' && !writes.size) {
+        snapshots.delete(cacheKey);
+        snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath });
+        if (snapshots.size > 20) snapshots.delete(snapshots.keys().next().value);
+      }
       state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
       if (state.pendingDecisionId) {
         const pending = state.aggregate.rows.find((row) => row.decisionAttemptId === state.pendingDecisionId || row.recordId === state.pendingDecisionId);
         state.pendingDecisionId = null;
-        if (pending) state.selectedKey = pending.key;
+        if (pending) {
+          state.selectedKey = pending.key;
+          state.selectedRow = pending;
+          if (pending.mode === 'normal') void loadDetail(pending);
+        }
       }
+      if (state.selectedKey && !state.home.pagination?.hasNext && state.home.status === 'available'
+          && state.home.coverage?.complete === true && !state.aggregate.rows.some((row) => row.key === state.selectedKey)) clearSelection();
       render();
       return state.aggregate;
     } catch (error) {
-      if (generation !== state.generation || state.disposed) return null;
+      if (!current()) return null;
       clearLoadTimers();
       state.showSkeleton = false;
       state.slow = false;
-      state.phase = 'error';
+      state.phase = state.home ? 'stale_error' : 'error';
       state.error = error instanceof Error ? error.message : String(error);
       render();
       return null;
@@ -2693,26 +2915,55 @@ export function createJudgmentHistoryUI({
 
   function openDecision(decisionAttemptId) {
     const id = text(decisionAttemptId);
-    if (!id || state.disposed) return false;
+    if (!id || !active()) return false;
     if (!state.aggregate) {
       state.pendingDecisionId = id;
       return true;
     }
     const row = state.aggregate?.rows?.find((candidate) => candidate.decisionAttemptId === id || candidate.recordId === id);
     if (!row) return false;
+    if (state.selectedKey !== row.key) clearSelection();
     state.selectedKey = row.key;
+    state.selectedRow = row;
     state.lastFocusedKey = row.key;
-    render();
     if (row.mode === 'normal') void loadDetail(row);
+    else render();
     return true;
   }
 
-  function dispose() {
-    if (state.disposed) return;
-    state.disposed = true;
-    state.generation += 1;
-    clearLoadTimers();
+  function attach({ reload = true } = {}) {
+    if (attached || state.disposed) return;
+    attached = true;
+    syncScope();
+    if (nativeDrawer && rail) rail.hidden = true;
+    if (notificationRoot) notificationRoot.append(notifications);
+    root.addEventListener?.('keydown', handleKeyDown);
+    rail?.addEventListener?.('keydown', handleKeyDown);
+    if (reload) return load();
+    render();
+  }
+
+  function detach() {
+    if (!attached) return;
+    attached = false;
+    cancelReads();
+    lifetime.abort();
+    lifetime = new AbortController();
+    if (writes.size) {
+      snapshots.clear();
+      state.details.clear();
+    }
+    writes.clear();
+    clearSelection();
+    state.pendingDecisionId = null;
+    state.lastFocusedKey = null;
+    state.feedbackDrafts.clear();
+    state.arrived = null;
+    for (const map of [state.sourceReads, state.personalMemories]) {
+      for (const [key, value] of map) if (value.status === 'loading') map.delete(key);
+    }
     for (const combobox of filterComboboxes) combobox.destroy();
+    filterComboboxes = [];
     notifications.remove?.();
     disposeDrawer();
     root.removeEventListener?.('keydown', handleKeyDown);
@@ -2722,8 +2973,18 @@ export function createJudgmentHistoryUI({
     if (nativeDrawer && rail) rail.hidden = previousRailHidden;
   }
 
-  const controller = { load, render, dispose, openDecision, get state() { return { ...state }; } };
-  if (autoLoad) void load();
-  else render();
+  function dispose() {
+    if (state.disposed) return;
+    unsubscribe?.();
+    window?.removeEventListener('storage', onStorage);
+    detach();
+    clearScope();
+    state.disposed = true;
+  }
+
+  const controller = { load, render, attach, detach, dispose, destroy: dispose, openDecision, get state() { return { ...state }; } };
+  const unsubscribe = subscribeScope?.(onScopeChange);
+  window?.addEventListener('storage', onStorage);
+  attach({ reload: autoLoad });
   return controller;
 }
