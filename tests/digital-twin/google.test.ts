@@ -1,6 +1,9 @@
 import { expect, it } from 'vitest';
 import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { authorization, google, googleExchange, googleToken, seed } from './fixtures.js';
+import { useLoopbackGuard } from './loopback-guard.js';
+
+useLoopbackGuard();
 
 const inbox = 'gmail.googleapis.com/gmail/v1/users/me';
 const userinfo = 'openidconnect.googleapis.com/v1/userinfo';

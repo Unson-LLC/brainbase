@@ -4,6 +4,9 @@ import type { MeetingSourceConnectionRecord } from '../../src/meeting-source-con
 import { listMeetings, readTranscript } from '../../src/meeting-source-reader.js';
 import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { now, seed } from './fixtures.js';
+import { useLoopbackGuard } from './loopback-guard.js';
+
+useLoopbackGuard();
 
 it.each(['tactiq', 'plaud'] as const)('%s native runtime reads data, classifies failures and reconnects', async provider => {
   const twin = await startDigitalTwin({ seed });

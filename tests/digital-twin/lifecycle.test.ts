@@ -5,6 +5,9 @@ import { expect, it, vi } from 'vitest';
 import type { FaultRule } from '../../src/testing/digital-twin/index.js';
 import { multitenantSeed, startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { message, seed, slack } from './fixtures.js';
+import { useLoopbackGuard } from './loopback-guard.js';
+
+useLoopbackGuard();
 
 // Observe the Twin's own http.Server instead of re-binding its port: on shared runners another process may
 // take the ephemeral port between our close and a re-listen, so port probing cannot prove this listener released it.

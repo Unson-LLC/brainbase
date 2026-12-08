@@ -1,6 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { startDigitalTwin, TwinEgressError } from '../../src/testing/digital-twin/index.js';
 import { clientSecret, googleExchange, message, seed, slack } from './fixtures.js';
+import { useLoopbackGuard } from './loopback-guard.js';
+
+useLoopbackGuard();
 
 it('rejects all unregistered origins before any fetch and masks credential-bearing requests', async () => {
   const twin = await startDigitalTwin({ seed });

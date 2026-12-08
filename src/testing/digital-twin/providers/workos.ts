@@ -104,7 +104,7 @@ export function createWorkosProvider(signer: JwtSigner) {
     const iat = Math.floor(state.now / 1000);
     state.workos.access.set(jti, { session: sessionId, expiresAt: state.now + ACCESS_TTL_MS });
     return signer.sign({
-      iss: issuer(origin, session.clientId), sub: session.userId, sid: sessionId,
+      iss: issuer(origin, session.clientId), client_id: session.clientId, sub: session.userId, sid: sessionId,
       ...(session.organizationId ? { org_id: session.organizationId, role } : {}),
       permissions: [...permissions], iat, exp: iat + ACCESS_TTL_MS / 1000, jti,
     });
@@ -299,7 +299,9 @@ export function createWorkosProvider(signer: JwtSigner) {
       if (!seed.clients.some(item => item.id === clientId)) return oauthError('invalid_client', 'Unknown client', 401);
       const secret = field(body, 'client_secret');
       // Client authentication runs before any lookup, so a caller without the key cannot consume a code.
-      if (secret && !seed.api_keys.some(item => item.key === secret && item.client_id === clientId)) {
+      // Only an environment-wide key authenticates a client. Tenant-scoped keys serve the management API alone,
+      // so a key for one tenant can never exchange a code or refresh token issued to another.
+      if (secret && !seed.api_keys.some(item => item.key === secret && item.client_id === clientId && !item.organizations)) {
         return oauthError('invalid_client', 'Client authentication failed', 401);
       }
       if (operation === 'authenticate') return oauthError('unsupported_grant_type', 'Unsupported grant type');
@@ -376,6 +378,8 @@ export function createWorkosProvider(signer: JwtSigner) {
     const visibleOrganization = (id: string) => !key.organizations || key.organizations.includes(id);
     const visibleUser = (id: string) => seed.users.some(user => user.id === id) && (!key.organizations
       || seed.memberships.some(item => item.user_id === id && key.organizations!.includes(item.organization_id)));
+    // A session belongs to the organization it was issued for. A session without one is visible only to an environment key.
+    const visibleSession = (organizationId: string | null) => organizationId ? visibleOrganization(organizationId) : !key.organizations;
     const notFound = (what: string) => json(res, { code: 'entity_not_found', message: `${what} not found` }, 404);
 
     switch (operation) {
@@ -388,7 +392,8 @@ export function createWorkosProvider(signer: JwtSigner) {
       }
       case 'sessions.list': {
         if (!visibleUser(route.id!)) return notFound('User');
-        const data = [...state.workos.sessions].filter(([, session]) => session.userId === route.id).map(([id, session]) => ({
+        const data = [...state.workos.sessions].filter(([, session]) => session.userId === route.id
+          && visibleSession(session.organizationId)).map(([id, session]) => ({
           object: 'session', id, user_id: session.userId, organization_id: session.organizationId, status: session.status,
           auth_method: session.authenticationMethod, created_at: iso(state, session.createdAt),
         }));
@@ -397,7 +402,7 @@ export function createWorkosProvider(signer: JwtSigner) {
       case 'sessions.revoke': {
         const sessionId = field(body, 'session_id');
         const session = state.workos.sessions.get(sessionId);
-        if (!session || !visibleUser(session.userId)) return notFound('Session');
+        if (!session || !visibleUser(session.userId) || !visibleSession(session.organizationId)) return notFound('Session');
         revoke(state, sessionId);
         return json(res, {});
       }

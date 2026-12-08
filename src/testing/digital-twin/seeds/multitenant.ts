@@ -50,7 +50,7 @@ export const WORKOS_TWIN_CLIENT = Object.freeze({
   redirectUris: Object.freeze(['http://127.0.0.1/api/auth/workos/callback', 'http://127.0.0.1/callback']),
   /** Environment-wide key, as a real WorkOS API key behaves. */
   apiKey: 'twin_api_key_environment',
-  /** Keys that only see one tenant, for leak tests. */
+  /** Management API keys that only see one tenant, for leak tests. They cannot authenticate a code or token exchange. */
   tenantApiKeys: Object.freeze(Object.fromEntries(tenantKeys.map(tenant => [tenant, `twin_api_key_${tenant}`])) as Record<TenantKey, string>),
 });
 

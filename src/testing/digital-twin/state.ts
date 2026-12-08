@@ -60,7 +60,10 @@ export interface WorkosMembershipSeed {
   role: string;
   status?: 'active' | 'inactive' | 'pending';
 }
-/** A synthetic API key. Without `organizations` it sees the whole environment, as a WorkOS key does. */
+/**
+ * A synthetic API key. Without `organizations` it sees the whole environment, as a WorkOS key does, and may
+ * authenticate its client. With `organizations` it is limited to the management API for those organizations.
+ */
 export interface WorkosApiKeySeed { key: string; client_id: string; organizations?: string[] }
 export interface WorkosSeed {
   clients: { id: string; redirect_uris: string[] }[];

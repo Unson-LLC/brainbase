@@ -104,7 +104,11 @@ export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
       googleCalendar: `${origin}/google/www/calendar/v3`,
       tactiqMcp: `${origin}/tactiq/mcp`,
       plaudMcp: `${origin}/plaud/mcp`,
-      /** Base URL for a WorkOS client that uses ordinary fetch. With twin.fetch, keep https://api.workos.com instead. */
+      /**
+       * Base URL for a WorkOS client that uses ordinary fetch (path A). With twin.fetch, keep https://api.workos.com
+       * instead (path B), and send the browser-side GET /user_management/authorize through twin.fetch as well.
+       * Mixing workosApi with twin.fetch is refused as an unregistered origin.
+       */
       workosApi: origin,
       workosJwks: (clientId: string) => `${origin}/sso/jwks/${encodeURIComponent(clientId)}`,
     },

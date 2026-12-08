@@ -6,6 +6,9 @@ import { PRINCIPALS, WORKOS_TWIN_CLIENT, multitenantSeed, startDigitalTwin } fro
 import type { DigitalTwin, MeetingProvider } from '../../src/testing/digital-twin/index.js';
 import { digest } from '../../src/testing/digital-twin/state.js';
 import { authorization, clientSecret, google, googleExchange, googleToken, message, now, redirectUri, seed, slack } from './fixtures.js';
+import { useLoopbackGuard } from './loopback-guard.js';
+
+useLoopbackGuard();
 
 type Shape = string | [Shape] | { [key: string]: Shape };
 interface Contract {

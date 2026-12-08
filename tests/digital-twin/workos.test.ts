@@ -4,6 +4,9 @@ import {
   PRINCIPALS, ROLE_PERMISSIONS, TENANTS, TwinEgressError, WORKOS_TWIN_CLIENT, WorkosControlError, multitenantSeed, startDigitalTwin,
 } from '../../src/testing/digital-twin/index.js';
 import type { DigitalTwin, FaultRule } from '../../src/testing/digital-twin/index.js';
+import { useLoopbackGuard } from './loopback-guard.js';
+
+useLoopbackGuard();
 
 const client = WORKOS_TWIN_CLIENT;
 const api = 'https://api.workos.com';
@@ -41,20 +44,22 @@ const startDevice = async (twin: DigitalTwin) =>
 const error = async (response: Response) => [response.status, (await response.json() as { error?: string }).error] as const;
 
 /** Verify an access token the way a client must: alg, kid from JWKS, signature, issuer and expiry on the Twin clock. */
-async function verifyAccessToken(twin: DigitalTwin, token: string, nowMs: number) {
+async function verifyAccessToken(twin: DigitalTwin, token: string, nowMs: number, clientId: string = client.id) {
   const [header64, claims64, signature] = token.split('.');
   const header = JSON.parse(Buffer.from(header64, 'base64url').toString());
   const claims = JSON.parse(Buffer.from(claims64, 'base64url').toString());
   expect(header).toMatchObject({ alg: 'RS256', typ: 'JWT' });
-  const { keys } = await (await fetch(twin.urls.workosJwks(client.id))).json() as { keys: (JsonWebKey & { kid: string })[] };
+  const { keys } = await (await fetch(twin.urls.workosJwks(clientId))).json() as { keys: (JsonWebKey & { kid: string })[] };
   const jwk = keys.find(key => key.kid === header.kid);
   if (!jwk) throw new Error('unknown kid');
   const valid = verify('RSA-SHA256', Buffer.from(`${header64}.${claims64}`), createPublicKey({ key: jwk, format: 'jwk' }),
     Buffer.from(signature, 'base64url'));
   if (!valid) throw new Error('bad signature');
-  if (claims.iss !== twin.control.workos.issuer(client.id)) throw new Error('bad issuer');
+  if (claims.iss !== twin.control.workos.issuer(clientId)) throw new Error('bad issuer');
+  if (claims.client_id !== clientId) throw new Error('bad client_id');
+  if ('aud' in claims) throw new Error('unexpected aud');
   if (Math.floor(nowMs / 1000) >= claims.exp) throw new Error('expired');
-  return claims as { sub: string; sid: string; org_id?: string; role?: string; permissions: string[]; iat: number; exp: number; jti: string };
+  return claims as { client_id: string; sub: string; sid: string; org_id?: string; role?: string; permissions: string[]; iat: number; exp: number; jti: string };
 }
 
 function signIn(twin: DigitalTwin, userId: string, query: Record<string, string> = {}) {
@@ -359,5 +364,71 @@ describe('workos fault rules', () => {
       expect(() => twin.inject({ provider: 'workos', match: 'users.get', respond } as FaultRule)).toThrow();
     }
     expect(twin.state.snapshot().faults).toEqual([]);
+  }));
+});
+
+describe('tenant and client scope', () => {
+  async function withSeed(edit: (seed: ReturnType<typeof multitenantSeed>) => void, run: (twin: DigitalTwin) => Promise<void>) {
+    const seed = multitenantSeed();
+    edit(seed);
+    const twin = await startDigitalTwin({ seed });
+    try {
+      await run(twin);
+    } finally {
+      await twin.close();
+    }
+  }
+
+  it('scopes session lists and revocation by the session organization, not only by the user', () => withSeed(seed => {
+    seed.workos!.memberships.push({ id: 'om_alpha_gm_in_beta', user_id: PRINCIPALS['alpha.gm'].id, organization_id: TENANTS.beta.id, role: 'member' });
+  }, async twin => {
+    const user = PRINCIPALS['alpha.gm'].id;
+    const issue = async (organizationId: string) => {
+      const code = twin.control.workos.authorize({ clientId: client.id, redirectUri: callback, userId: user, organizationId });
+      const body = await (await exchange(twin, code)).json() as { access_token: string; organization_id: string };
+      expect(body.organization_id).toBe(organizationId);
+      return (await verifyAccessToken(twin, body.access_token, twin.state.snapshot().now)).sid;
+    };
+    const alphaSession = await issue(TENANTS.alpha.id);
+    const betaSession = await issue(TENANTS.beta.id);
+    const list = async (key: string) => (await (await get(twin, `/user_management/users/${user}/sessions`, key)).json() as { data: { id: string }[] }).data.map(item => item.id);
+    expect(await list(client.tenantApiKeys.alpha)).toEqual([alphaSession]);
+    expect(await list(client.tenantApiKeys.beta)).toEqual([betaSession]);
+    expect(await list(client.apiKey)).toEqual([alphaSession, betaSession]);
+    const listed = await (await get(twin, `/user_management/users/${user}/sessions`, client.tenantApiKeys.alpha)).text();
+    expect(listed).not.toContain(TENANTS.beta.id);
+    expect((await post(twin, '/user_management/sessions/revoke', { session_id: betaSession }, client.tenantApiKeys.alpha)).status).toBe(404);
+    expect(twin.state.snapshot().workos!.sessions.find(([id]) => id === betaSession)![1].status).toBe('active');
+    expect((await post(twin, '/user_management/sessions/revoke', { session_id: betaSession }, client.tenantApiKeys.beta)).status).toBe(200);
+    expect((await post(twin, '/user_management/sessions/revoke', { session_id: alphaSession }, client.tenantApiKeys.beta)).status).toBe(404);
+  }));
+
+  it('never lets a tenant key authenticate an exchange, so another tenant cannot spend a code or refresh token', () => withTwin(async twin => {
+    const beta = PRINCIPALS['beta.member'];
+    const code = await signInCode(twin, beta.id);
+    for (const key of [client.tenantApiKeys.alpha, client.tenantApiKeys.gamma, client.tenantApiKeys.beta]) {
+      expect(await error(await exchange(twin, code, { client_secret: key }))).toEqual([401, 'invalid_client']);
+    }
+    const session = await (await exchange(twin, code)).json() as { refresh_token: string };
+    expect(await error(await refresh(twin, session.refresh_token, { client_secret: client.tenantApiKeys.alpha }))).toEqual([401, 'invalid_client']);
+    expect(await error(await refresh(twin, session.refresh_token, { client_secret: client.tenantApiKeys.alpha, organization_id: TENANTS.alpha.id }))).toEqual([401, 'invalid_client']);
+    expect((await refresh(twin, session.refresh_token)).status).toBe(200);
+  }));
+
+  it('signs client_id into tokens and a verifier rejects a token issued to another client', () => withSeed(seed => {
+    seed.workos!.clients.push({ id: 'client_twin_other', redirect_uris: [callback] });
+    seed.workos!.api_keys.push({ key: 'twin_api_key_other', client_id: 'client_twin_other' });
+  }, async twin => {
+    const code = twin.control.workos.authorize({ clientId: 'client_twin_other', redirectUri: callback, userId: PRINCIPALS['gamma.gm'].id });
+    expect(await error(await exchange(twin, code))).toEqual([400, 'invalid_grant']);
+    const other = await (await authenticate(twin, {
+      client_id: 'client_twin_other', client_secret: 'twin_api_key_other', grant_type: 'authorization_code', code,
+    })).json() as { access_token: string };
+    const now = twin.state.snapshot().now;
+    await expect(verifyAccessToken(twin, other.access_token, now, 'client_twin_other')).resolves.toMatchObject({ client_id: 'client_twin_other' });
+    await expect(verifyAccessToken(twin, other.access_token, now)).rejects.toThrow(/bad (issuer|client_id)/);
+    const forged = JSON.parse(Buffer.from(other.access_token.split('.')[1], 'base64url').toString());
+    expect(forged.client_id).toBe('client_twin_other');
+    expect(forged).not.toHaveProperty('aud');
   }));
 });
