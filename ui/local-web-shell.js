@@ -98,7 +98,7 @@ function navAreas(screens) {
       const index = section.order.indexOf(screen.id);
       return index === -1 ? section.order.length + members.indexOf(screen) : index;
     };
-    const ordered = [...members].sort((a, b) => rank(a) - rank(b));
+    const ordered = members.toSorted((a, b) => rank(a) - rank(b));
     if (ordered.length === 0) return { section, areas: [] };
     if (section.area) {
       return { section, areas: [{ id: section.id, label: section.area.label, defaultScreen: section.area.defaultScreen, screenIds: ordered.map((screen) => screen.id), icon: section.area.icon, section: section.id }] };
@@ -221,10 +221,20 @@ function makePage(container, context) {
   return page;
 }
 
+// The history controller owns cancellation and authorization failure handling
+// for each source read, including requests nested inside the host adapters.
+function judgmentSourceFetcher(context, { signal, onUnauthorized } = {}) {
+  return async (path, init) => {
+    const response = await context.fetcher(path, { ...init, signal });
+    if ([401, 403].includes(response?.status)) onUnauthorized?.();
+    return response;
+  };
+}
+
 /** Names of judgment references from the local Graph, under the host's current access. */
 function judgmentReferenceLabelReader(context) {
-  const client = createGraphClient({ fetcher: context.fetcher, basePath: '/api/graph', token: context.token });
-  return async (references) => {
+  return async (references, options) => {
+    const client = createGraphClient({ fetcher: judgmentSourceFetcher(context, options), basePath: '/api/graph', token: context.token });
     const labels = new Map();
     await Promise.all(references.map(async ({ ref }) => {
       const result = await client.read(`/entities/${encodeURIComponent(ref)}`);
@@ -242,8 +252,8 @@ function personalMemoryPort(context) {
 
 /** The opening of each used memory, for 判断の履歴's 本人の考え; the local host has one owner. */
 function personalMemoryResolver(context) {
-  const port = personalMemoryPort(context);
-  return async (refs) => {
+  return async (refs, options) => {
+    const port = personalMemoryPort({ ...context, fetcher: judgmentSourceFetcher(context, options) });
     const list = await port.listMemories({});
     if (list.status !== 'ok') throw new Error(list.reason);
     const wanted = new Set(refs);
@@ -569,6 +579,7 @@ export function createLocalWebShell({
   function ensureMounted(screen, entityId = pendingEntityIds.get(screen.id) ?? null) {
     if (mounted.has(screen.id)) {
       const view = mounted.get(screen.id);
+      if (screen.mount === mountToday) void view.attach();
       if (entityId && screen.id === 'graph' && typeof view?.openEntity === 'function') void view.openEntity(entityId);
       // `#graph` without a record is the list: a record still open there closes (the browser's back).
       if (!entityId && screen.id === 'graph' && view?.state?.detail && typeof view.closeEntity === 'function') view.closeEntity();
@@ -607,6 +618,7 @@ export function createLocalWebShell({
           : screen.id === 'projects' ? parsed.projectId ?? null
             // マイメモリ receives its whole route (filters and the opened memory).
             : screen.id === 'memory' ? parsed.memoryRoute ?? null : null);
+      if (active !== screen.id) mounted.get(active)?.detach?.();
       active = screen.id;
       for (const [screenId, slot] of slots) slot.hidden = screenId !== screen.id;
       areaNav.show(screen.id);

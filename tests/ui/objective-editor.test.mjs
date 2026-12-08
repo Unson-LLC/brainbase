@@ -379,13 +379,19 @@ describe('Objective editor common UI contract', () => {
     const port = {
       readObjective: async () => objectiveRecord(),
       checkObjectiveReadiness: async () => ({ ready: true, issues: [] }),
-      listObjectiveConstraintRefs: async () => ({ refs: [{ id: 'constraint-1', type: 'constraint', revision: '1', meaning: '夜は働かない' }], absence_confirmed: true }),
+      listObjectiveConstraintRefs: async () => ({
+        refs: [{ id: 'constraint-1', type: 'constraint', revision: '1', meaning: '夜は働かない', source: {
+          checkedAt: { toJSON: () => '2026-10-01T09:00:00Z' },
+        } }],
+        absence_confirmed: true,
+      }),
     };
 
     const defaultRoot = new FakeElement('div');
     const defaults = createObjectiveEditorController({ root: defaultRoot, port, context: {}, canEdit: true, autoLoad: false });
     await defaults.selectObjective({ id: 'objective-load', type: 'objective', revision: '1' });
     expect(buttons(defaultRoot)).toEqual(expect.arrayContaining(['Story参照', '外す', '参照を追加']));
+    expect(defaults.state.editor.originalConstraintRefs?.[0]?.source).toEqual({ checkedAt: '2026-10-01T09:00:00Z' });
 
     const root = new FakeElement('div');
     const readOnly = createObjectiveEditorController({ root, port, context: {}, canEdit: true, autoLoad: false, constraintsEditable: false, storyLinks: false });
