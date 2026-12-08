@@ -44,7 +44,21 @@ export interface Person extends BaseEntity {
   type: 'person';
   name: string;
   role: string;
+  /** Job title as recorded on the person (Graph `payload.title`); kept separate from `role`. */
+  title?: string;
+  /**
+   * Display affiliation. For Graph sources, active `member_of` org names win;
+   * otherwise the recorded text, see `org_source`.
+   */
   org: string;
+  /** Where `org` came from: canonical `member_of` edges, the recorded text, or nothing. */
+  org_source?: 'member_of' | 'payload' | 'none';
+  /** Org entity ids of the active `member_of` edges, in display order. */
+  org_ids?: string[];
+  /** Whether the `member_of` read ran: resolved / none / unavailable (legacy text only). */
+  membership_status?: 'resolved' | 'none' | 'unavailable';
+  /** The recorded org text when it disagrees with `member_of`; a note, never canonical. */
+  org_note?: string;
   org_tags: string[];
   projects: string[];
   aliases: string[];

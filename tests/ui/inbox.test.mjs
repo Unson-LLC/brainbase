@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countInboxWaiting,
@@ -212,6 +213,23 @@ describe('inboxLaterChoices today', () => {
 });
 
 describe('対応待ち', () => {
+  it('初回読込中は共通スケルトンを出し、取得した行に置き換える', async () => {
+    const document = new FakeDocument();
+    const root = document.createElement('div');
+    const { promise, resolve } = Promise.withResolvers();
+    const view = createInboxUI({ root, document, port: fakePort({ readInbox: () => promise }) });
+
+    const pending = view.load();
+    const skeletons = () => findAll(root, (node) => node.className.split(' ').includes('bb-ws-skeleton--rows'));
+    expect(skeletons()).toHaveLength(1);
+    expect(skeletons()[0].attributes).toMatchObject({ role: 'group', 'aria-busy': 'true', 'aria-label': '受信箱を読み込み中' });
+
+    resolve(okResult());
+    await pending;
+    expect(skeletons()).toHaveLength(0);
+    expect(text(root)).toContain('見積もりを確認する');
+  });
+
   it('タブを2つ出し、することごとの区画を決まった順に並べ、行の無い区画を出さない', async () => {
     const { root } = await mount();
     const tabs = findAll(root, (node) => node.attributes?.role === 'tab').map(collectText);
@@ -283,6 +301,7 @@ describe('対応待ち', () => {
     const { root, view } = await mount({ port: fakePort({ readInbox }) });
     readInbox.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     const pending = view.load();
+    expect(findAll(root, (node) => node.className.split(' ').includes('bb-ws-skeleton'))).toHaveLength(0);
     expect(text(root)).toContain('見積もりを確認する');
     release(okResult({ items: [] }));
     await pending;
@@ -1019,6 +1038,26 @@ describe('行の操作の手触り', () => {
 });
 
 describe('opt-in compact inbox cards', () => {
+  it('keeps card layout dimensions in shared or card-scoped tokens', () => {
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//gu, '');
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)];
+    const scopedTokens = rules.filter(([, , declarations]) => /--inbox-card-[\w-]+\s*:/u.test(declarations));
+    expect(scopedTokens.length).toBeGreaterThan(0);
+    for (const [, selector] of scopedTokens) {
+      expect(selector.trim()).toBe('.bb-inbox.is-cards');
+    }
+
+    const cardRules = rules.filter(([, selector]) => /\.bb-inbox\.is-cards\b|\.bb-inbox-card\b/u.test(selector));
+
+    expect(cardRules.length).toBeGreaterThan(0);
+    for (const [, selector, declarations] of cardRules) {
+      expect(declarations, selector.trim()).not.toMatch(
+        /(?:^|;)\s*(?:(?:margin|padding|gap|min-width|width|min-height|height|border-radius|top|bottom|grid-template-columns)(?:-[\w-]+)?)\s*:[^;]*\dpx\b/u,
+      );
+    }
+  });
+
   it('maps four tabs to existing routes without fabricating notices', async () => {
     const { root, routes } = await mount({ layout: 'cards' });
     const tabs = () => findAll(root, n => n.attributes?.role === 'tab');

@@ -1313,6 +1313,43 @@ describe('editing and withdrawing minutes', () => {
 
   const buttonNamed = (root, label) => findAll(root, (node) => node.tagName === 'BUTTON' && node.textContent === label);
 
+  it.each([false, true])('shows distinct edit notices with reversed document order: %s', async (reverse) => {
+    const detail = detailWith();
+    const source = { provider: 'github', locator: 'https://github.com/example/minutes/1' };
+    const otherSource = { ...source, locator: 'https://github.com/example/minutes/2' };
+    const sources = { 2: source, 5: { ...source, provider: 'GitHub' }, 6: otherSource };
+    const decisions = {
+      'minutes-1': { allowed: false, reason: 'permission_denied' },
+      'minutes-2': { allowed: true },
+      'minutes-3': { allowed: false, reason: 'project_selection_required' },
+      'minutes-4': { allowed: false, reason: 'unrecognized_reason' },
+      'minutes-5': { allowed: true },
+      'minutes-6': { allowed: true },
+    };
+    for (const number of [2, 3, 4, 5, 6]) {
+      detail.minutes.push({
+        ...detail.minutes[0], minutes_id: `minutes-${number}`, current_version_id: `version-${number}`,
+      });
+      detail.versions.push({
+        ...detail.versions[0], minutes_id: `minutes-${number}`, version_id: `version-${number}`,
+        source_ref: sources[number],
+      });
+    }
+    if (reverse) detail.minutes.reverse();
+
+    const { root } = await open(detail, { canEditMinutes: ({ document }) => decisions[document.minutes_id] });
+    const notices = findAll(root, (node) => node.className === 'bb-minutes-edit-guard is-info');
+    expect(notices).toHaveLength(4);
+    const paragraphs = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'P'));
+    for (const message of ['確認はプロジェクトの編集権限', '本文を直すのも', 'プロジェクトを1つ選んでください']) {
+      expect(paragraphs.filter((paragraph) => collectText(paragraph).includes(message))).toHaveLength(1);
+    }
+    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('元の記録で編集'))).toHaveLength(2);
+    const links = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'A'));
+    expect(links.map((link) => link.attributes.href).sort()).toEqual([source.locator, otherSource.locator]);
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(3);
+  });
+
   it('turns the body into an editor and saves the edit as a new version', async () => {
     const { root, calls } = await open(detailWith(), {
       afterPost: (current) => ({

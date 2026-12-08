@@ -2,6 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
+// Only the merge_group guard job runs on the light runners; it checks out the base SHA, never the group.
+const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
+const mergeGroupWorkflows = new Set([
+  '.github/workflows/adr-index.yml',
+  '.github/workflows/pr-brainbase-line.yml',
+  '.github/workflows/test.yml'
+]);
 const workflowPaths = [
   '.github/workflows/adr-index.yml',
   '.github/workflows/pr-brainbase-line.yml',
@@ -22,9 +29,16 @@ describe('public CI self-hosted runner policy', () => {
       const jobs = workflowPaths[index] === '.github/workflows/npm-publish.yml'
         ? workflow.slice(0, workflow.indexOf('  publish:'))
         : workflow;
-      const runsOn = jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? [];
+      const runsOn = (jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? []).map((line) => line.trim());
       expect(runsOn, workflowPaths[index]).not.toHaveLength(0);
-      expect(runsOn.every((line) => line.trim() === selfHostedRunner), workflowPaths[index]).toBe(true);
+      const light = mergeGroupWorkflows.has(workflowPaths[index]) ? 1 : 0;
+      expect(runsOn.filter((line) => line === lightRunner), workflowPaths[index]).toHaveLength(light);
+      expect(runsOn.filter((line) => line === selfHostedRunner), workflowPaths[index]).toHaveLength(runsOn.length - light);
+      if (light) {
+        const guard = jobs.slice(jobs.indexOf('  merge-group-guard:'), jobs.indexOf(lightRunner) + lightRunner.length);
+        expect(guard, workflowPaths[index]).toMatch(/^  merge-group-guard:\n/u);
+        expect(guard, workflowPaths[index]).toContain("if: ${{ github.event_name == 'merge_group' }}");
+      }
       expect(jobs, workflowPaths[index]).not.toMatch(/windows-latest|macos-latest/u);
     }
 
@@ -67,14 +81,16 @@ describe('public CI self-hosted runner policy', () => {
     const testJob = testWorkflow.slice(testWorkflow.indexOf('  build-and-test:'));
     const docsJob = docsWorkflow.slice(docsWorkflow.indexOf('  validate-and-publish:'));
 
-    expect(testJob).toMatch(
-      /if: \$\{\{ github\.event\.pull_request\.head\.repo\.full_name == github\.repository \}\}/u
+    expect(testJob).toContain(
+      "if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') }}"
     );
+    expect(testJob).toContain('test "$GUARD_RESULT" = success');
     expect(docsJob).toMatch(
       /if: \$\{\{ github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository \}\}/u
     );
     const adrWorkflow = await readRepoFile('.github/workflows/adr-index.yml');
-    expect(adrWorkflow).toContain("if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}");
+    expect(adrWorkflow).toContain("if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}");
+    expect(adrWorkflow).toContain('test "$GUARD_RESULT" = success');
     expect(adrWorkflow).not.toMatch(/pull_request_target:|paths:/u);
     expect(testWorkflow).not.toMatch(/pull_request_target:/u);
     expect(docsWorkflow).not.toMatch(/pull_request_target:/u);
@@ -164,7 +180,8 @@ describe('public CI self-hosted runner policy', () => {
   it('AC-006 sets persist-credentials false on every checkout', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     const checkouts = workflows.flatMap((workflow) => checkoutSections(workflow));
-    expect(checkouts).toHaveLength(8);
+    // Eight job checkouts plus one base-SHA guard checkout in each of three merge_group workflows.
+    expect(checkouts).toHaveLength(11);
     for (const section of checkouts) {
       expect(section).toMatch(/persist-credentials: false/u);
     }
