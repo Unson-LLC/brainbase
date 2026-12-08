@@ -34,12 +34,14 @@ const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const PERIODS = Object.freeze({ week: 'week', past30days: 'past30days', all: 'all' });
 const PERIOD_LABELS = Object.freeze({ week: '今週', past30days: '過去30日', all: '全期間' });
 const SECTION_KEYS = Object.freeze(['needs_human', 'blocked', 'continued', 'other']);
-const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'mana', 'company_os', 'unknown']);
+const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'opencode', 'antigravity', 'mana', 'company_os', 'unknown']);
 // Where the judgment was made.  "company_os" is the organization server's own
 // runs, so it is named after what the person sees rather than the module.
 const NORMAL_ENTRYPOINT_LABELS = Object.freeze({
   codex: 'Codex',
   claude_code: 'Claude Code',
+  opencode: 'OpenCode',
+  antigravity: 'Antigravity',
   mana: 'Mana',
   company_os: '組織のBrainbase',
   unknown: '記録元が不明',
