@@ -15,15 +15,21 @@ it.each([
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
     writeFileSync(join(dir, file), readFileSync(new URL(`../../ui/${file}`, import.meta.url)));
+    writeFileSync(join(dir, 'world-model-view.js'), 'export const oldWorldModel = true;');
+    writeFileSync(join(dir, 'fresh-world-model.txt'), readFileSync(new URL('../../ui/world-model-view.js', import.meta.url)));
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
       import { readFileSync, writeFileSync } from 'node:fs';
       import assert from 'node:assert/strict';
       const old = await import('./workspace-kit.js');
       assert.equal(old.oldKit, true);
       writeFileSync('workspace-kit.js', readFileSync('fresh-kit.txt'));
+      const oldWorldModel = await import('./world-model-view.js');
+      assert.equal(oldWorldModel.oldWorldModel, true);
+      writeFileSync('world-model-view.js', readFileSync('fresh-world-model.txt'));
       const screen = await import('./${file}');
       assert.equal(typeof screen.${entry}, 'function');
       assert.equal((await import('./workspace-kit.js')).oldKit, true);
+      assert.equal((await import('./world-model-view.js')).oldWorldModel, true);
       const fresh = await import('./workspace-kit.js?capability=loading-stage-v1');
       assert.equal(typeof fresh.workspaceLoadingStage, 'function');
     `], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
