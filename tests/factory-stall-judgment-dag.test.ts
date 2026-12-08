@@ -56,9 +56,10 @@ function staging(when = at, since = at - 48 * 3600) {
   return raw([
     'pr:Unson-LLC/brainbase-organization#1796', 'item:1725', 'track:growin-3c',
   ].map((id, index) => row(id, STAGING, since, {
-    outcome_metric: index < 2 ? {
+    // The spec includes primary verify observations for #1796 only.
+    outcome_metric: index === 0 ? {
       metric_kind: 'pr_merge_or_verify', ...baselineMetrics,
-      verify_passed_count: index === 0 ? 0 : 2, remaining_files_count: null,
+      verify_passed_count: 0, remaining_files_count: null,
     } : null,
     claimed_activity: index === 0 ? ['共用staging 403/401の原因調査済', '環境復旧待ちを報告済'] : [],
     capabilities: {

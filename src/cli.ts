@@ -127,6 +127,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
       case 'world-model:revalidation-queue':
         return await worldModelRevalidationQueue(parsed, io);
       case 'judgment:dag:attach-outcome':
+        return await judgmentDagEvaluate(parsed, io);
       case 'judgment:dag:eval':
         return await judgmentDagEvaluate(parsed, io);
       case 'judgment:dag:run':
