@@ -231,7 +231,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   /** Immutable ACK evidence. It outranks a non-ACK final outcome, because it proves the receiver saved the turn. */
   const ackPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.ack.json`);
   const keyPath = (key: string, artifactId: string) => join(streamDir(key), 'keys', `${sha256Hex(artifactId)}.json`);
-  const summaryPath = (key: string) => join(streamDir(key), 'summary.json');
+  /** Summaries are versioned by `settled_through`; the highest version wins, so a stale compactor cannot roll one back. */
+  const summaryDir = (key: string) => join(streamDir(key), 'summaries');
+  const summaryPath = (key: string, through: number) => join(summaryDir(key), `${pad(through)}.json`);
   const overflowPath = (key: string) => join(streamDir(key), 'overflow.json');
 
   interface StreamSummary {
@@ -250,7 +252,40 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       throw error;
     }
   }
-  const readSummary = (key: string) => readOptional<StreamSummary>(summaryPath(key), EMPTY_SUMMARY);
+  async function readSummary(key: string): Promise<StreamSummary> {
+    let names: string[];
+    try { names = await readdir(summaryDir(key)); } catch (error) {
+      if (code(error) === 'ENOENT') return EMPTY_SUMMARY;
+      throw error;
+    }
+    const latest = names.map(name => POSITION_FILE.exec(name)?.[1]).filter((v): v is string => !!v).sort().at(-1);
+    if (!latest) return EMPTY_SUMMARY;
+    const summary = await readJson<StreamSummary>(join(summaryDir(key), `${latest}.json`));
+    if (summary.settled_through !== Number(latest)) throw new Error('judgment_journal_outbox_corrupt');
+    return summary;
+  }
+  async function writeSummary(key: string, summary: StreamSummary): Promise<void> {
+    await mkdir(summaryDir(key), { recursive: true, mode: 0o700 });
+    try { await writeExclusive(summaryPath(key, summary.settled_through), JSON.stringify(summary)); } catch (error) {
+      if (code(error) !== 'EEXIST') throw error; // the same version was already written
+    }
+    // Keep only the newest two versions.
+    const versions = (await readdir(summaryDir(key))).map(name => POSITION_FILE.exec(name)?.[1])
+      .filter((v): v is string => !!v).sort();
+    for (const old of versions.slice(0, -2)) await unlink(join(summaryDir(key), `${old}.json`)).catch(() => undefined);
+  }
+  /** Remove a JSON file only if it still satisfies `matches`; anything else found there is put back. */
+  async function removeIf(path: string, matches: (value: Record<string, unknown>) => boolean): Promise<void> {
+    const aside = `${path}.${randomUUID()}.aside`;
+    try { await rename(path, aside); } catch (error) {
+      if (code(error) === 'ENOENT') return;
+      throw error;
+    }
+    let moved: Record<string, unknown>;
+    try { moved = await readJson(aside); } catch { moved = {}; }
+    if (!matches(moved)) await link(aside, path).catch(() => undefined);
+    await unlink(aside).catch(() => undefined);
+  }
 
   /**
    * Token lock file. A stale lock is taken over only by moving aside exactly the
@@ -479,7 +514,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       if (!foldable(entry)) break;
       const state = entry.state;
       summary.counts[state] = (summary.counts[state] ?? 0) + 1;
-      if (state === 'acked' || state === 'duplicate') {
+      // Only an ACK passes the prefix. A duplicate's artifact is covered by its winner's position.
+      if (state === 'acked') {
         if (summary.acked_prefix === position - 1) summary.acked_prefix = position;
       } else {
         summary.gap_count += 1;
@@ -490,11 +526,10 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     }
     if (!folded.length) return;
     // Summary first: an index or file left by a crash below it is recognised as compacted.
-    await replaceAtomic(summaryPath(key), JSON.stringify(summary));
+    await writeSummary(key, summary);
     for (const { position, artifactId } of folded) {
       // Drop the index only when it points at this position; a later position may own the artifact now.
-      const index = await readOptional<{ position?: unknown } | null>(keyPath(key, artifactId), null).catch(() => null);
-      if (index?.position === position) await unlink(keyPath(key, artifactId)).catch(() => undefined);
+      await removeIf(keyPath(key, artifactId), index => index.position === position);
       for (const path of [payloadPath(key, position), donePath(key, position), ackPath(key, position), entryPath(key, position)]) {
         await unlink(path).catch(() => undefined);
       }
@@ -761,8 +796,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           try { state = (await readEntry(key, position)).state; } catch { state = 'missing'; }
         }
         counts[state] = (counts[state] ?? 0) + 1;
-        // A duplicate position carries no artifact of its own and does not break the prefix.
-        if (state === 'acked' || state === 'duplicate') {
+        if (state === 'acked') {
           if (prefixOpen) prefix = position;
         } else {
           prefixOpen = false;
@@ -770,7 +804,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           gaps.push({ position, state });
         }
       }
-      if ((await readSummary(key)).settled_through !== summary.settled_through && round < 3) continue;
+      if ((await readSummary(key)).settled_through !== summary.settled_through && round < 10) continue;
       streams.push({ stream_key: key, generation: meta.generation, source: meta.source, scope: meta.scope,
         destination: meta.destination, next_position: next, local_ack_prefix: prefix, counts, gaps,
         gap_count: gapCount, compacted_through: summary.settled_through,

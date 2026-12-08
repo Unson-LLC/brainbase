@@ -479,7 +479,8 @@ describe('judgment journal turn outbox', () => {
     for (const id of ['t0', 't1']) { await writeTurn(root, id); await publish(turn(id)); }
     const [stream] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
     const dir = join(outboxRoot, 'streams', stream.stream_key);
-    await writeFile(join(dir, 'summary.json'), JSON.stringify({ settled_through: 1, acked_prefix: 1,
+    await mkdir(join(dir, 'summaries'), { recursive: true });
+    await writeFile(join(dir, 'summaries', '000000000001.json'), JSON.stringify({ settled_through: 1, acked_prefix: 1,
       counts: { acked: 2 }, gap_count: 0, gap_sample: [] }));
     await createJudgmentJournalTurnOutbox({ root: outboxRoot }).compact(stream.stream_key);
     expect((await readdir(join(dir, 'positions'))).filter(name => name.endsWith('.json'))).toEqual([]);
@@ -577,5 +578,20 @@ describe('judgment journal turn outbox', () => {
     const [stream] = await outbox.coverage();
     expect(stream).toMatchObject({ local_ack_prefix: -1, gaps: [{ position: 0, state: 'missing' }] });
     expect(stream.counts.acked).toBeUndefined();
+  });
+
+  it('ignores a stale compactor summary older than the newest version', async () => {
+    const root = await journal();
+    const server = receiver({ enabled: true, pool: true });
+    const outboxRoot = join(root, 'turn-publish-outbox');
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch });
+    for (const id of ['t0', 't1']) { await writeTurn(root, id); await publish(turn(id)); }
+    const outbox = createJudgmentJournalTurnOutbox({ root: outboxRoot });
+    const [stream] = await outbox.coverage();
+    await outbox.compact(stream.stream_key);
+    // A compactor that paused after folding only position 0 writes its older summary late.
+    await writeFile(join(outboxRoot, 'streams', stream.stream_key, 'summaries', '000000000000.json'),
+      JSON.stringify({ settled_through: 0, acked_prefix: 0, counts: { acked: 1 }, gap_count: 0, gap_sample: [] }));
+    expect((await outbox.coverage())[0]).toMatchObject({ compacted_through: 1, local_ack_prefix: 1, counts: { acked: 2 } });
   });
 });
