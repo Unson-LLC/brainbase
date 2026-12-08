@@ -20,6 +20,30 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
+const REFERENCE_KEYS = ['source_pointer', 'provenance', 'source_refs'] as const;
+
+/**
+ * A recorded reference value: a non-blank string, a finite number, a boolean,
+ * or an array/object holding at least one of them. `37` and `{ record: 37 }`
+ * count; `null`, `''`, `[]` and `{}` do not. Same rule as the organization
+ * contract (#1859), which keeps these references as JSON values.
+ */
+function isRecordedReference(value: unknown, seen = new Set<object>()): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'boolean') return true;
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some(item => isRecordedReference(item, seen));
+}
+
+/** `present` when the record names a source string or carries a recorded JSON reference. */
+function sourceStatusOf(payload: Record<string, unknown>): 'present' | 'missing' {
+  return text(payload.source) || REFERENCE_KEYS.some(key => isRecordedReference(payload[key]))
+    ? 'present'
+    : 'missing';
+}
+
 function isCurrent(entity: GraphEntity | undefined, now: number): boolean {
   return entity !== undefined && isActiveLifecycle(entity) && isWithinRecordedValidity(entity.payload, now);
 }
@@ -81,7 +105,7 @@ export function applyPersonProjectRoles(
       role_code: fields.role_code,
       ...(fields.authority_scope ? { authority_scope: fields.authority_scope } : {}),
       ...(source ? { source } : {}),
-      source_status: source ? 'present' : 'missing',
+      source_status: sourceStatusOf(entity.payload),
       ...(text(entity.updated_at) ? { updated_at: entity.updated_at } : {}),
       evidence,
       evidence_status: statusOf(evidence),
@@ -119,7 +143,7 @@ export function applyPersonProjectRoles(
           ...(roleCode ? { role_code: roleCode } : {}),
           ...(edge.updated_at ? { updated_at: edge.updated_at } : {}),
           ...(source ? { source } : {}),
-          source_status: source ? 'present' as const : 'missing' as const,
+          source_status: sourceStatusOf(payload),
           evidence,
           evidence_status: statusOf(evidence),
         };

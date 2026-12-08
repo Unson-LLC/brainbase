@@ -29,6 +29,9 @@ const PEOPLE = [
   { entity_id: 'per_multi', entity_type: 'person', payload: { name: 'Multi Member' } },
   { entity_id: 'per_none', entity_type: 'person', payload: { name: 'No Project' } },
   { entity_id: 'per_left', entity_type: 'person', payload: { name: 'Left Member', valid_to: '2020-01-01T00:00:00Z' } },
+  { entity_id: 'per_json_ref', entity_type: 'person', payload: { name: 'Json Reference Member' } },
+  { entity_id: 'per_numeric_ref', entity_type: 'person', payload: { name: 'Numeric Reference Member' } },
+  { entity_id: 'per_empty_ref', entity_type: 'person', payload: { name: 'Empty Reference Member' } },
 ];
 
 const RACI = [
@@ -109,6 +112,39 @@ const EDGES = [
   { id: 'edg_blue_hidden', from_id: 'per_blue', to_id: 'prj_hidden', rel_type: 'member_of', lifecycle_status: 'active', payload: { role_code: 'R', description: 'HIDDEN-PROJECT-NOTE' } },
   { id: 'edg_multi_beta', from_id: 'per_multi', to_id: 'prj_beta', rel_type: 'member_of', lifecycle_status: 'active', payload: {} },
   { id: 'edg_multi_alpha', from_id: 'per_multi', to_id: 'prj_alpha', rel_type: 'member_of', lifecycle_status: 'active', payload: { role_code: 'I' } },
+  // Body and JSON references only, no string `source` (organization writer shape, #1226 P1).
+  {
+    id: 'edg_json_ref_beta',
+    from_id: 'per_json_ref',
+    to_id: 'prj_beta',
+    rel_type: 'member_of',
+    lifecycle_status: 'active',
+    payload: {
+      role_code: 'C',
+      description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
+      source_pointer: { uri: 'https://fixture.invalid/kickoff-b' },
+      provenance: 42,
+      source_refs: ['fixture-source-project-b'],
+    },
+  },
+  // A record number nested in a reference counts as recorded.
+  {
+    id: 'edg_numeric_ref_beta',
+    from_id: 'per_numeric_ref',
+    to_id: 'prj_beta',
+    rel_type: 'member_of',
+    lifecycle_status: 'active',
+    payload: { role_code: 'I', source_pointer: { record: 37 }, source_refs: [37] },
+  },
+  // Blank and empty references are not recorded.
+  {
+    id: 'edg_empty_ref_beta',
+    from_id: 'per_empty_ref',
+    to_id: 'prj_beta',
+    rel_type: 'member_of',
+    lifecycle_status: 'active',
+    payload: { role_code: 'I', source: '  ', source_pointer: {}, provenance: null, source_refs: [], description: '' },
+  },
   { id: 'edg_left_alpha', from_id: 'per_left', to_id: 'prj_alpha', rel_type: 'member_of', lifecycle_status: 'active', payload: { role_code: 'R' } },
 ];
 
@@ -339,6 +375,32 @@ describe('MCP person project roles (Graph source)', () => {
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
     expect(green.project_memberships.map((m: { role_code: string }) => m.role_code)).toEqual(['A']);
     expect(green.raci_roles.map((r: { raci_id: string }) => r.raci_id)).toEqual(['rac_green_a']);
+  });
+
+  it('counts JSON-only and numeric references as a recorded source, and blank ones as missing', async () => {
+    mockGraph();
+    const [json, numeric, empty] = await withClient(async call => [
+      await call('get_entity', { type: 'person', id: 'per_json_ref' }),
+      await call('get_entity', { type: 'person', id: 'per_numeric_ref' }),
+      await call('get_entity', { type: 'person', id: 'per_empty_ref' }),
+    ]);
+    expect(json.project_memberships).toHaveLength(1);
+    expect(json.project_memberships[0]).toMatchObject({
+      project_id: 'prj_beta',
+      edge_id: 'edg_json_ref_beta',
+      role_code: 'C',
+      source_status: 'present',
+      evidence: {
+        description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
+        source_pointer: { uri: 'https://fixture.invalid/kickoff-b' },
+        provenance: 42,
+      },
+      evidence_status: 'present',
+    });
+    expect(json.project_memberships[0]).not.toHaveProperty('source');
+    expect(numeric.project_memberships[0]).toMatchObject({ source_status: 'present', evidence_status: 'missing' });
+    expect(empty.project_memberships[0]).toMatchObject({ source_status: 'missing', evidence_status: 'missing' });
+    expect(empty.project_memberships[0]).not.toHaveProperty('source');
   });
 
   for (const status of [403, 404]) {

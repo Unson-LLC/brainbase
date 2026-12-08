@@ -87,6 +87,7 @@ export interface PersonProjectMembership {
   updated_at?: string;
   /** `payload.source` of the edge, when recorded. */
   source?: string;
+  /** `present` when `source` or a recorded `source_pointer` / `provenance` / `source_refs` exists. */
   source_status: 'present' | 'missing';
   evidence: RetrievalEvidence;
   /** `present` only when the edge carries body evidence; never filled in. */
@@ -102,6 +103,7 @@ export interface PersonRaciRole {
   authority_scope?: string;
   /** `payload.source` of the assignment; absent when not recorded. */
   source?: string;
+  /** `present` when `source` or a recorded `source_pointer` / `provenance` / `source_refs` exists. */
   source_status: 'present' | 'missing';
   updated_at?: string;
   evidence: RetrievalEvidence;
