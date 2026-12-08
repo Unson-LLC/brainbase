@@ -896,7 +896,7 @@
     "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
-    "js-yaml": "^4.1.1",
+    "js-yaml": "^5.5.0",
     "sigma": "3.0.3",
     "zod": "^4.6.7"
   },
