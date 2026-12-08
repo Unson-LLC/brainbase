@@ -1,0 +1,187 @@
+{
+  "id": "factory-stall-recovery",
+  "version": "2026-12-08.1",
+  "nodes": [
+    {
+      "id": "context.normalize_factory_snapshot",
+      "node_type": "observation",
+      "layer": "context",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Normalize bot-items.sqlite, PR checks, and 31095 factory metrics into outcome-only observations while isolating natural-language activity claims.",
+      "depends_on": [],
+      "input_contract": "factory.stall.raw_snapshot.v1",
+      "output_contract": "factory.stall.normalized_observation.v1",
+      "runner_type": "deterministic",
+      "authority": { "level": "Lv.0", "mode": "read_only" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "factory-watchdog-snapshot.v1.json", "schema": "unson-factory-watchdog-snapshot.v1" },
+        { "source": "bot-items.sqlite", "mode": "ro" },
+        { "source": "flow-map-31095", "schema": "pulse-events.v1" }
+      ],
+      "evaluation": { "criteria": ["zero_missing_required_fields_or_fail_closed", "claimed_activity_excluded_from_outcome_delta"] }
+    },
+    {
+      "id": "judgment.detect_repeated_stall",
+      "node_type": "judgment",
+      "layer": "judgment",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Deterministically detect repeated stalls (same blocker_code and output_delta == 0 for >= 2 ticks or >= 7200s) regardless of justified-wait prose.",
+      "depends_on": ["context.normalize_factory_snapshot"],
+      "input_contract": "factory.stall.normalized_observation.v1",
+      "output_contract": "factory.stall.stall_detection.v1",
+      "runner_type": "deterministic",
+      "authority": { "level": "Lv.0", "mode": "pure_judgment" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "research", "reference": "Progress Drift (AACL 2026)" },
+        { "source": "research", "reference": "Stop Going in Circles (Nov 2026)" }
+      ],
+      "evaluation": { "criteria": ["output_delta_zero_for_prose_only", "trip_at_2_ticks_or_7200s"] }
+    },
+    {
+      "id": "decision.select_top_bottleneck",
+      "node_type": "decision",
+      "layer": "judgment",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Select the single highest-impact shared bottleneck (affected_entity_count * max_stalled_duration_sec * priority_weight) on the dependency graph.",
+      "depends_on": ["judgment.detect_repeated_stall"],
+      "input_contract": "factory.stall.stall_detection.v1",
+      "output_contract": "factory.stall.top_bottleneck.v1",
+      "runner_type": "deterministic",
+      "authority": { "level": "Lv.0", "mode": "pure_decision" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "policy", "reference": "outcome-invariant-monitoring.md#toc-single-bottleneck" }
+      ],
+      "evaluation": { "criteria": ["single_top_bottleneck_selected_when_tripped", "deterministic_tie_break"] }
+    },
+    {
+      "id": "resource.authority_and_branch_cut",
+      "node_type": "resource",
+      "layer": "resource",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Classify Lv.0 vs Lv.3 authority boundary, physically remove continue_waiting, and issue a 3-branch contract with mandatory --chat new context sanitation.",
+      "depends_on": ["decision.select_top_bottleneck"],
+      "input_contract": "factory.stall.top_bottleneck.v1",
+      "output_contract": "factory.stall.branch_cut_contract.v1",
+      "runner_type": "deterministic",
+      "authority": { "level": "Lv.0", "lv3_gate": "notify-levels.md#quality-4-gate" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "research", "reference": "CCRM (May 2026) context sanitation" },
+        { "source": "research", "reference": "Stop Going in Circles (Nov 2026) branch cut" }
+      ],
+      "evaluation": { "criteria": ["continue_waiting_absent", "chat_mode_new_enforced", "lv3_boundary_respected"] }
+    },
+    {
+      "id": "execution.autonomous_action",
+      "node_type": "execution",
+      "layer": "execution",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Execute or emit a --chat new dispatch payload for Lv.0 autonomous branches (A_BYPASS_EXECUTION or B_CONSTRAINT_BREAK_PR).",
+      "depends_on": ["resource.authority_and_branch_cut"],
+      "input_contract": "factory.stall.branch_cut_contract.v1",
+      "output_contract": "factory.stall.autonomous_execution.v1",
+      "runner_type": "agent",
+      "authority": { "level": "Lv.0", "reversible_only": true, "chat_mode": "new" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "policy", "reference": "dev-lanes.md#non-blocking-lane" }
+      ],
+      "evaluation": { "criteria": ["no_lv3_action_executed_autonomously", "fresh_chat_required"] }
+    },
+    {
+      "id": "execution.owner_lv3_card",
+      "node_type": "execution",
+      "layer": "execution",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Emit exactly one quality-4-gate compliant Lv.3 owner decision card when C_OWNER_LV3_CARD is selected.",
+      "depends_on": ["resource.authority_and_branch_cut"],
+      "input_contract": "factory.stall.branch_cut_contract.v1",
+      "output_contract": "factory.stall.lv3_card_execution.v1",
+      "runner_type": "human",
+      "authority": { "level": "Lv.3", "owner_approval_required": true },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "policy", "reference": "notify-levels.md#quality-4-gate" }
+      ],
+      "evaluation": { "criteria": ["single_card_per_bottleneck", "primary_evidence_and_recommendation_present"] }
+    },
+    {
+      "id": "execution.outcome_record",
+      "node_type": "outcome",
+      "layer": "execution",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Record verifiable execution outcomes (merged_sha, pr_url, dispatch_ref, lv3_card_id, running_workers_after).",
+      "depends_on": ["execution.autonomous_action", "execution.owner_lv3_card"],
+      "input_contract": "factory.stall.execution_bundle.v1",
+      "output_contract": "factory.stall.outcome_record.v1",
+      "runner_type": "deterministic",
+      "authority": { "level": "Lv.0", "mode": "record_only" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "brainbase", "reference": "src/judgment-dag-artifact-store.ts" }
+      ],
+      "evaluation": { "criteria": ["verifiable_artifact_or_dispatch_ref_present"] }
+    },
+    {
+      "id": "evaluation.outcome_verify",
+      "node_type": "evaluation",
+      "layer": "evaluation",
+      "scope": { "type": "organization", "id": "unson" },
+      "version": "1.0.0",
+      "description": "Compare current primary outcome metrics against the previous persisted JudgmentDAGRunRecord and emit contradicts/triggers escalation when unresolved.",
+      "depends_on": ["execution.outcome_record"],
+      "input_contract": "factory.stall.outcome_record.v1",
+      "output_contract": "factory.stall.evaluation_verdict.v1",
+      "runner_type": "deterministic",
+      "authority": { "level": "Lv.0", "mode": "evaluate_and_trigger" },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        { "source": "brainbase", "reference": "src/judgment-dag-replay-evaluation.ts" }
+      ],
+      "evaluation": { "criteria": ["unresolved_triggers_escalation", "outcome_observations_emitted"] }
+    }
+  ],
+  "edges": [
+    { "from": "context.normalize_factory_snapshot", "to": "judgment.detect_repeated_stall", "relation": "depends_on" },
+    { "from": "judgment.detect_repeated_stall", "to": "decision.select_top_bottleneck", "relation": "depends_on" },
+    { "from": "decision.select_top_bottleneck", "to": "resource.authority_and_branch_cut", "relation": "depends_on" },
+    { "from": "resource.authority_and_branch_cut", "to": "execution.autonomous_action", "relation": "depends_on" },
+    { "from": "resource.authority_and_branch_cut", "to": "execution.owner_lv3_card", "relation": "depends_on" },
+    { "from": "execution.autonomous_action", "to": "execution.outcome_record", "relation": "depends_on" },
+    { "from": "execution.owner_lv3_card", "to": "execution.outcome_record", "relation": "depends_on" },
+    { "from": "execution.outcome_record", "to": "evaluation.outcome_verify", "relation": "depends_on" },
+    { "from": "resource.authority_and_branch_cut", "to": "execution.autonomous_action", "relation": "gates" },
+    { "from": "resource.authority_and_branch_cut", "to": "execution.owner_lv3_card", "relation": "gates" },
+    { "from": "execution.autonomous_action", "to": "execution.outcome_record", "relation": "produces" },
+    { "from": "execution.owner_lv3_card", "to": "execution.outcome_record", "relation": "produces" },
+    { "from": "execution.outcome_record", "to": "evaluation.outcome_verify", "relation": "evaluated_by" },
+    { "from": "evaluation.outcome_verify", "to": "decision.select_top_bottleneck", "relation": "contradicts" },
+    { "from": "evaluation.outcome_verify", "to": "resource.authority_and_branch_cut", "relation": "triggers" }
+  ]
+}

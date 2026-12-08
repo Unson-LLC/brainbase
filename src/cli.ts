@@ -126,6 +126,11 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
         return await ontologyMigrate(parsed, io);
       case 'world-model:revalidation-queue':
         return await worldModelRevalidationQueue(parsed, io);
+      case 'judgment:dag:attach-outcome':
+      case 'judgment:dag:eval':
+        return await judgmentDagEvaluate(parsed, io);
+      case 'judgment:dag:run':
+        return await judgmentDagRun(parsed, io);
       case 'judgment:hook':
         return await judgmentHook(parsed, io);
       case 'judgment:install':
@@ -1958,6 +1963,146 @@ async function onboardApply(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+function judgmentDagOptions(parsed: ParsedArgs, allowed: readonly string[]): boolean {
+  return !parsed.flags.size && !parsed.positionals.length &&
+    [...parsed.values].every(([key, values]) => allowed.includes(key) && values.length === 1);
+}
+
+async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    attachFactoryStallOutcome, evaluateFactoryStallJudgmentDAG, replayFactoryStallEvaluation,
+    reportFactoryStallOutcomes, factoryStallSince, FactoryStallOutcomeConflictError,
+    JudgmentDAGValidationError, JudgmentDAGExecutionError, JudgmentDAGReplayEvaluationError,
+    JudgmentDAGArtifactError,
+  } = await import('./judgment-dag.js');
+  const invalid = (message: string): never => {
+    throw new JudgmentDAGReplayEvaluationError('invalid_request', message);
+  };
+  const readJSON = async (path: string, allowStdin = false): Promise<unknown> => {
+    const source = allowStdin && (path === '-' || path === 'stdin')
+      ? await readStdin(io.stdin)
+      : await readFile(path, 'utf8');
+    try {
+      return JSON.parse(source);
+    } catch {
+      return invalid('input contains invalid JSON');
+    }
+  };
+  try {
+    const root = first(parsed, 'artifact-root');
+    if (parsed.command === 'judgment:dag:attach-outcome') {
+      const id = first(parsed, 'artifact-id');
+      const path = first(parsed, 'outcome-json');
+      const fromRun = first(parsed, 'from-run');
+      if (!judgmentDagOptions(parsed, ['artifact-id', 'artifact-root', 'outcome-json', 'from-run']) ||
+          !root || !id || Boolean(path) === Boolean(fromRun)) {
+        return invalid('expected --artifact-id, --artifact-root and exactly one of --outcome-json or --from-run');
+      }
+      const result = await attachFactoryStallOutcome(root, id, fromRun ? { fromRun } : { metrics: await readJSON(path!, true) });
+      write(io, `${JSON.stringify(result)}\n`);
+      return 0;
+    }
+
+    const single = first(parsed, 'criterion');
+    const suite = first(parsed, 'criterion-suite');
+    const criterionPath = single ?? suite;
+    const since = first(parsed, 'since');
+    const aliasJson = first(parsed, 'node-id-aliases');
+    const eventPath = first(parsed, 'event-set');
+    const candidatePath = first(parsed, 'candidate-dag');
+    const outcomesPath = first(parsed, 'candidate-outcomes');
+    const baselines = first(parsed, 'baseline-artifacts');
+    if (!criterionPath || (single && suite)) return invalid('exactly one of --criterion and --criterion-suite is required');
+    factoryStallSince(since);
+    const allowedCommon = ['criterion', 'criterion-suite', 'since', 'node-id-aliases'];
+    const criterion = await readJSON(criterionPath);
+    if (suite && (criterion === null || typeof criterion !== 'object' || !('criteria' in criterion))) {
+      return invalid('--criterion-suite must contain a criterion suite');
+    }
+    let nodeAliases: unknown;
+    if (aliasJson) {
+      try { nodeAliases = JSON.parse(aliasJson); } catch { return invalid('invalid --node-id-aliases JSON'); }
+    }
+    let eventSet: unknown;
+    if (eventPath && judgmentDagOptions(parsed, [...allowedCommon, 'event-set'])) {
+      eventSet = await readJSON(eventPath);
+    } else if (root && baselines && judgmentDagOptions(parsed,
+        [...allowedCommon, 'artifact-root', 'baseline-artifacts', 'candidate-dag', 'candidate-outcomes'])) {
+      if (!candidatePath) {
+        if (outcomesPath || aliasJson) return invalid('candidate options are unavailable in report mode');
+        const report = await reportFactoryStallOutcomes(root, baselines, criterion, since);
+        write(io, `${JSON.stringify(report)}\n`);
+        return 0;
+      }
+      eventSet = await replayFactoryStallEvaluation(
+        root, baselines, await readJSON(candidatePath), outcomesPath ? await readJSON(outcomesPath) : undefined, since,
+      );
+    } else {
+      return invalid('expected --event-set or --artifact-root with --baseline-artifacts');
+    }
+    const result = evaluateFactoryStallJudgmentDAG(eventSet, criterion, { since, nodeAliases });
+    write(io, `${JSON.stringify(result)}\n`);
+    return result.passed ? 0 : 4;
+  } catch (error) {
+    if (error instanceof FactoryStallOutcomeConflictError) {
+      (io.stderr ?? process.stderr).write(`outcome_conflict: ${error.message}\n`);
+      return 2;
+    }
+    const contract = error instanceof JudgmentDAGValidationError ||
+      error instanceof JudgmentDAGReplayEvaluationError ||
+      (error instanceof JudgmentDAGExecutionError && error.code === 'invalid_request') ||
+      (error instanceof JudgmentDAGArtifactError && ['integrity_mismatch', 'invalid_artifact_id'].includes(error.code));
+    const code = contract && error instanceof JudgmentDAGReplayEvaluationError ? error.code :
+      contract ? 'invalid_request' : 'execution_error';
+    (io.stderr ?? process.stderr).write(`${code}: ${error instanceof Error ? error.message : String(error)}\n`);
+    return contract ? 2 : 3;
+  }
+}
+
+async function judgmentDagRun(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    executeFactoryStallJudgmentDAG, factoryStallCliResult, factoryStallPreviousArtifactId,
+    JudgmentDAGValidationError, JudgmentDAGExecutionError, loadJudgmentDAGRunArtifact,
+    saveJudgmentDAGRunArtifact, requireFactoryStallArtifactRoot,
+  } = await import('./judgment-dag.js');
+  const inputPath = first(parsed, 'input');
+  const root = first(parsed, 'artifact-root');
+  const mode = first(parsed, 'mode') ?? 'plan';
+  const stderr = io.stderr ?? process.stderr;
+  try {
+    if (!judgmentDagOptions(parsed, ['dag', 'input', 'artifact-root', 'previous-artifact-id', 'mode']) ||
+        first(parsed, 'dag') !== 'factory-stall-recovery' || !inputPath || !root || mode !== 'plan') {
+      throw new JudgmentDAGExecutionError('invalid_request', 'expected factory-stall-recovery, --input, --artifact-root and plan mode');
+    }
+    let raw: unknown;
+    try {
+      const source = inputPath === '-' || inputPath === 'stdin'
+        ? await readStdin(io.stdin)
+        : await readInput(inputPath, io);
+      raw = JSON.parse(source);
+    } catch {
+      throw new JudgmentDAGExecutionError('invalid_request', 'could not read input as JSON');
+    }
+    const previousId = factoryStallPreviousArtifactId(raw, first(parsed, 'previous-artifact-id'));
+    await mkdir(root, { mode: 0o700, recursive: true });
+    await requireFactoryStallArtifactRoot(root);
+    const previous = previousId ? { artifact_id: previousId, record: await loadJudgmentDAGRunArtifact({
+      root, artifact_id: previousId,
+    }) } : undefined;
+    const input = previousId ? { ...(raw as object), previous_run_artifact_id: previousId } : raw;
+    const record = await executeFactoryStallJudgmentDAG(input, { previous });
+    const receipt = await saveJudgmentDAGRunArtifact({ root, record });
+    write(io, `${JSON.stringify(factoryStallCliResult({ artifact_id: receipt.artifact_id, record }))}\n`);
+    return 0;
+  } catch (error) {
+    const invalid = error instanceof JudgmentDAGValidationError ||
+      (error instanceof JudgmentDAGExecutionError && error.code === 'invalid_request');
+    const detail = error instanceof JudgmentDAGExecutionError && error.cause instanceof Error ? error.cause : error;
+    stderr.write(`${invalid ? 'invalid_request' : 'execution_error'}: ${detail instanceof Error ? detail.message : String(detail)}\n`);
+    return invalid ? 2 : 3;
+  }
+}
+
 async function readInput(fromPath: string, io: CliIo): Promise<string> {
   if (fromPath === '-') {
     return readStdin();
@@ -1965,9 +2110,9 @@ async function readInput(fromPath: string, io: CliIo): Promise<string> {
   return readFile(fromPath, 'utf8');
 }
 
-async function readStdin(): Promise<string> {
+async function readStdin(stdin = process.stdin as AsyncIterable<string | Uint8Array>): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of process.stdin) {
+  for await (const chunk of stdin) {
     chunks.push(Buffer.from(chunk));
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -2547,6 +2692,9 @@ function usage(): string {
   brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
   brainbase judgment:antigravity-hook [--config path] [--registration id]
+  brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--mode plan]
+  brainbase judgment:dag:attach-outcome --artifact-id <sha256:...> --artifact-root <dir> (--from-run <sha256:...> | --outcome-json <path|stdin>)
+  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--candidate-dag <path> [--candidate-outcomes <path>]])
   brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
   brainbase login:status [--credentials path]
