@@ -3,9 +3,44 @@
 /** Source-projected evidence; interpretation remains with the consumer. */
 export type RetrievalEvidence = Partial<Record<
   'content' | 'statement' | 'decision' | 'rationale' | 'body' | 'markdown'
-  | 'body_summary' | 'summary' | 'description' | 'notes' | 'source_pointer' | 'provenance',
+  | 'body_summary' | 'summary' | 'description' | 'notes' | 'source_pointer' | 'provenance' | 'source_refs',
   unknown
 >>;
+
+/**
+ * Where a Graph record says its facts came from. Only keys the record carries
+ * are set. `source`, `source_path` and `legacy_source_path` are strings;
+ * `source_pointer`, `provenance` and `source_refs` keep the recorded JSON
+ * value as is. Nothing is inferred from other fields.
+ */
+export interface SourceReference {
+  source?: string;
+  source_path?: string;
+  legacy_source_path?: string;
+  source_pointer?: unknown;
+  provenance?: unknown;
+  source_refs?: unknown;
+}
+
+/** `missing` means the record carries no source reference; nothing was filled in. */
+export type SourceStatus = 'present' | 'missing';
+
+/**
+ * The basis of one current `member_of` edge the caller can read. `evidence`
+ * holds the edge's own body and reference fields; `evidence_status` is
+ * `present` only when the edge carries a substantive body.
+ */
+export interface MembershipEvidence {
+  org_id: string;
+  org_name: string;
+  edge_id?: string;
+  project_code?: string;
+  updated_at?: string;
+  source_reference: SourceReference;
+  source_status: SourceStatus;
+  evidence: RetrievalEvidence;
+  evidence_status: 'present' | 'missing';
+}
 
 export interface BaseEntity {
   graph_entity_id?: string;
@@ -17,6 +52,10 @@ export interface BaseEntity {
   source?: string;
   source_path?: string;
   legacy_source_path?: string;
+  /** Graph sources: the record's own source keys, see `SourceReference`. */
+  source_reference?: SourceReference;
+  /** Graph sources: `missing` when the record carries no source reference. */
+  source_status?: SourceStatus;
   lifecycle_status?: string;
   lifecycle_state?: string;
   semantic_state?: string;
@@ -57,6 +96,11 @@ export interface Person extends BaseEntity {
   org_ids?: string[];
   /** Whether the `member_of` read ran: resolved / none / unavailable (legacy text only). */
   membership_status?: 'resolved' | 'none' | 'unavailable';
+  /**
+   * Graph sources: one entry per current `member_of` edge behind `org_ids`,
+   * with the edge's body and source reference. Empty unless `resolved`.
+   */
+  member_of_evidence?: MembershipEvidence[];
   /** The recorded org text when it disagrees with `member_of`; a note, never canonical. */
   org_note?: string;
   org_tags: string[];

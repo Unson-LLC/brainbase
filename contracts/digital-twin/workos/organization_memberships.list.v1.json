@@ -1,0 +1,54 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "organization_memberships.list",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/organization-membership",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "data": [
+          {
+            "object": "enum:organization_membership",
+            "id": "string",
+            "user_id": "string",
+            "organization_id": "string",
+            "organization_name?": "string|null",
+            "role": {
+              "slug": "string"
+            },
+            "status": "enum:active|inactive|pending",
+            "created_at": "string",
+            "updated_at": "string"
+          }
+        ],
+        "list_metadata": {
+          "before": "string|null",
+          "after": "string|null"
+        }
+      }
+    },
+    "422": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    },
+    "429": {
+      "headers": [
+        "retry-after"
+      ],
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "a1b2b16c56895186aa8c8f61575abc691715b1ce955340e018108ecc3d35ed3c"
+}
