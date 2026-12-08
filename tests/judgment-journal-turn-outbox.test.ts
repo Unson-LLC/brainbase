@@ -408,8 +408,10 @@ describe('judgment journal turn outbox', () => {
 
   it('serializes concurrent enqueues so the ledger cap and accounting hold', async () => {
     const root = join(await journal(), 'outbox');
+    // Nine fsynced enqueues queue behind one lock; on a busy shared disk that exceeds the 2 s
+    // production wait, and this case checks serialization, not latency.
     const outboxes = [0, 1, 2].map(() => createJudgmentJournalTurnOutbox({ root,
-      limits: { maxLedgerEntries: 3, maxPendingEntries: 100 } }));
+      limits: { maxLedgerEntries: 3, maxPendingEntries: 100, lockWaitMs: 60_000 } }));
     const scope = { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' };
     await Promise.all(Array.from({ length: 9 }, (_, i) => outboxes[i % 3].enqueue({
       source: 'hosted_stop:claude_code', scope, destination: ENDPOINT,

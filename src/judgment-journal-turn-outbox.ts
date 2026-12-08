@@ -18,6 +18,27 @@ import { canonicalJson, sha256Hex } from './judgment-resolution-contract.js';
  * then the summary; a decision file is removed only after a summary covers its
  * number, so a failed unlink, a late write of the same reservation, or a restart
  * cannot change an outcome once it was reported.
+ *
+ * States of one position (undecided ones live in the entry file, decided ones in the decision):
+ *
+ *   reserved --(payload, index, then entry rewrite)--> pending --(matched 201/200)--> acked
+ *   reserved --(stale, incomplete)--> decided reserved `crash_hole`
+ *   reserved --(payload and index verified by the next Stop of the same stream)--> pending
+ *   pending  --(age or attempt limit, no POST)--> expired
+ *   pending  --(other answers)--> conflict | scope_denied | invalid | ack_mismatch
+ *   any decided --(fold)--> summary outcome --(older than RECENT_OUTCOMES)--> evicted
+ *
+ * Invariants:
+ * - I1 One decision per reservation; the first one written wins and is never replaced.
+ * - I2 A POST is made only by a drain of the stream's own tenant, person and destination.
+ *   Expiring or recovering an entry never sends, so it may run from any stream's turn.
+ * - I3 Capacity counts only entries that can still be sent: an entry past its age or attempt
+ *   limit is decided `expired` under its lease before it is left out, so it cannot count as
+ *   free and still be sent.
+ * - I4 A `reserved` entry becomes `pending` only when its own index names its position and
+ *   digest, and its frozen payload hashes to that digest, in the stream it is read from.
+ *   An incomplete, corrupt or foreign one is never sent and ends as a visible crash hole.
+ * - I5 A summary read returns one complete existing version, never lower than one read before.
  */
 export const JUDGMENT_JOURNAL_TURN_OUTBOX_SCHEMA = 'brainbase-judgment-journal-turn-outbox-v1';
 export const JUDGMENT_JOURNAL_TURN_OUTBOX_DIRNAME = 'turn-publish-outbox';
@@ -93,6 +114,8 @@ export interface JudgmentJournalTurnOutboxLimits {
   maxLedgerEntries: number;
   /** A `reserved` record older than this is treated as a crash hole. */
   reservedStaleMs: number;
+  /** How long an enqueue or compaction waits for the shared enqueue lock before failing loudly. */
+  lockWaitMs: number;
 }
 
 export const DEFAULT_JUDGMENT_JOURNAL_TURN_OUTBOX_LIMITS: JudgmentJournalTurnOutboxLimits = Object.freeze({
@@ -106,6 +129,7 @@ export const DEFAULT_JUDGMENT_JOURNAL_TURN_OUTBOX_LIMITS: JudgmentJournalTurnOut
   maxSendsPerDrain: 4,
   maxLedgerEntries: 4096,
   reservedStaleMs: 10 * 60 * 1000,
+  lockWaitMs: 2000,
 });
 
 export interface JudgmentJournalTurnOutboxOptions {
@@ -114,6 +138,8 @@ export interface JudgmentJournalTurnOutboxOptions {
   now?: () => number;
   /** Test-only pause points between the durable steps; never set in production. */
   testHook?: (point: string, detail: Record<string, unknown>) => Promise<void>;
+  /** Test-only: exact outcomes kept per summary (default 256); never set in production. */
+  recentOutcomes?: number;
 }
 
 /** Exact outcomes kept in a summary for the newest folded positions; older ones remain as counts. */
@@ -251,6 +277,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   const limits: JudgmentJournalTurnOutboxLimits = { ...DEFAULT_JUDGMENT_JOURNAL_TURN_OUTBOX_LIMITS, ...options.limits };
   const now = options.now ?? Date.now;
   const hook = options.testHook ?? (async () => undefined);
+  const recentOutcomes = options.recentOutcomes ?? RECENT_OUTCOMES;
   const streamsDir = join(options.root, 'streams');
   const streamDir = (key: string) => join(streamsDir, key);
   const positionsDir = (key: string) => join(streamDir(key), 'positions');
@@ -292,18 +319,38 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       throw error;
     }
   }
+  /**
+   * The newest summary version. A version is pruned only after two newer ones exist, so when the
+   * listed newest one is gone by the time it is read, the listing is taken again and must show a
+   * higher version. Falling back to an older version would roll the watermark back.
+   */
   async function readSummary(key: string): Promise<StreamSummary> {
-    let names: string[];
-    try { names = await readdir(summaryDir(key)); } catch (error) {
-      if (code(error) === 'ENOENT') return EMPTY_SUMMARY;
-      throw error;
+    let vanished = -1;
+    for (let round = 0; round < 16; round += 1) {
+      let names: string[];
+      try { names = await readdir(summaryDir(key)); } catch (error) {
+        if (code(error) !== 'ENOENT') throw error;
+        if (vanished >= 0) throw new Error('judgment_journal_outbox_corrupt');
+        return EMPTY_SUMMARY;
+      }
+      const latest = names.map(name => POSITION_FILE.exec(name)?.[1]).filter((v): v is string => !!v).sort().at(-1);
+      if (latest === undefined || Number(latest) <= vanished) {
+        if (vanished >= 0) throw new Error('judgment_journal_outbox_corrupt');
+        return EMPTY_SUMMARY;
+      }
+      await hook('summary:listed', { key, version: Number(latest) });
+      let summary: StreamSummary;
+      try { summary = await readJson<StreamSummary>(join(summaryDir(key), `${latest}.json`)); } catch (error) {
+        if (code(error) !== 'ENOENT') throw error;
+        vanished = Number(latest);
+        await hook('summary:vanished', { key, version: vanished });
+        continue;
+      }
+      if (summary.settled_through !== Number(latest) || !Array.isArray(summary.recent)
+        || typeof summary.recent_from !== 'number') throw new Error('judgment_journal_outbox_corrupt');
+      return summary;
     }
-    const latest = names.map(name => POSITION_FILE.exec(name)?.[1]).filter((v): v is string => !!v).sort().at(-1);
-    if (!latest) return EMPTY_SUMMARY;
-    const summary = await readJson<StreamSummary>(join(summaryDir(key), `${latest}.json`));
-    if (summary.settled_through !== Number(latest) || !Array.isArray(summary.recent)
-      || typeof summary.recent_from !== 'number') throw new Error('judgment_journal_outbox_corrupt');
-    return summary;
+    throw new Error('judgment_journal_outbox_contended');
   }
   async function writeSummary(key: string, summary: StreamSummary): Promise<void> {
     await mkdir(summaryDir(key), { recursive: true, mode: 0o700 });
@@ -378,7 +425,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     try { return await operation(); } finally { await moveAsideIf(path, token); }
   }
 
-  async function withLockWait<T>(path: string, operation: () => Promise<T>, waitMs = 2000): Promise<T> {
+  async function withLockWait<T>(path: string, operation: () => Promise<T>, waitMs = limits.lockWaitMs): Promise<T> {
     const started = Date.now();
     for (;;) {
       const result = await withLock(path, async () => ({ value: await operation() }));
@@ -607,6 +654,10 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       } else if (record.entry.state === 'dropped_capacity') {
         // Reserved only to explain a capacity gap; never sent. Finish a decision a crash left unwritten.
         outcome = await finalize(key, record.entry, { state: 'dropped_capacity', last_result: record.entry.last_result });
+      } else if (record.entry.state === 'pending' && dueVerdict(record.entry) === 'expired'
+        && await reclaimExpired(key, position)) {
+        // Past its limits under any stream's turn; decided without a POST, then folded.
+        try { outcome = (await readPosition(key, position)).entry; } catch { break; }
       } else if (staleReserved(record.entry)) {
         // A crash hole: decide it like any other outcome, so a resumed enqueue cannot revive it.
         outcome = await finalize(key, record.entry, { state: 'reserved', last_result: 'crash_hole' });
@@ -630,7 +681,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     await hook('compact:beforeRecheck', { key });
     // Unchanged means no fold covered these numbers while they were read, so none was a late copy.
     if ((await readSummary(key)).settled_through !== base.settled_through) return;
-    const drop = Math.max(0, summary.recent.length - RECENT_OUTCOMES);
+    const drop = Math.max(0, summary.recent.length - recentOutcomes);
     summary.recent = summary.recent.slice(drop);
     summary.recent_from = summary.settled_through + 1 - summary.recent.length;
     await writeSummary(key, summary);
@@ -659,6 +710,80 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     throw new Error('judgment_journal_outbox_contended');
   }
 
+  /** One rule for a pending entry, shared by senders and by capacity reclaim. */
+  function dueVerdict(entry: JudgmentJournalTurnOutboxEntry): 'wait' | 'expired' | 'due' {
+    // A repeated Stop of the same turn does not skip the backoff of an earlier attempt.
+    if (entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) return 'wait';
+    if (now() - Date.parse(entry.created_at) > limits.maxAgeMs || entry.attempts >= limits.maxAttempts) return 'expired';
+    return 'due';
+  }
+
+  /**
+   * Decide an expired pending entry of any stream as `expired`, without sending. The lease keeps
+   * it from racing a sender of the entry; a held lease leaves the entry counted.
+   * Returns true when the position is decided afterwards.
+   */
+  async function reclaimExpired(key: string, position: number): Promise<boolean> {
+    const lease = await acquireLease(key, position);
+    if (!lease) return false;
+    try {
+      let record: PositionRecord;
+      try { record = await readPosition(key, position); } catch { return false; }
+      if (record.decided) return true;
+      if (record.entry.state !== 'pending' || dueVerdict(record.entry) !== 'expired') return false;
+      const won = await finalize(key, record.entry, { state: 'expired', last_result: record.entry.last_result ?? 'expired' });
+      return TERMINAL.has(won.state);
+    } finally {
+      await releaseLease(key, position, lease);
+    }
+  }
+
+  /**
+   * The frozen body of an undecided `reserved` entry whose reservation finished every durable
+   * step but the last entry rewrite: the stream is the entry's own, its index names this position
+   * and digest, and the payload hashes to the digest. Anything else returns undefined and is not sent.
+   */
+  async function verifiedReserved(meta: StreamMeta, entry: JudgmentJournalTurnOutboxEntry): Promise<string | undefined> {
+    if (entry.state !== 'reserved' || entry.generation !== meta.generation || entry.source !== meta.source
+      || entry.destination !== meta.destination || canonicalJson(entry.scope) !== canonicalJson(meta.scope)
+      || typeof entry.artifact_id !== 'string' || typeof entry.payload_digest !== 'string') return undefined;
+    let index: { position?: unknown; payload_digest?: unknown } | null;
+    try {
+      index = await readOptional<{ position?: unknown; payload_digest?: unknown } | null>(
+        keyPath(meta.stream_key, entry.artifact_id), null);
+    } catch { return undefined; }
+    if (!index || index.position !== entry.position || index.payload_digest !== entry.payload_digest) return undefined;
+    let frozen: string;
+    try { frozen = await readFile(payloadPath(meta.stream_key, entry.position), 'utf8'); } catch { return undefined; }
+    return sha256Hex(frozen) === entry.payload_digest ? frozen : undefined;
+  }
+
+  /** Mark a verified reservation pending, or decide it a capacity drop. Caller holds the enqueue lock. */
+  async function promoteReserved(key: string, entry: JudgmentJournalTurnOutboxEntry, frozen: string):
+  Promise<'pending' | 'dropped_capacity'> {
+    const usage = await pendingUsage({ key, position: entry.position });
+    if (usage.entries + 1 > limits.maxPendingEntries
+      || usage.bytes + Buffer.byteLength(frozen, 'utf8') > limits.maxPendingBytes) {
+      await finalize(key, entry, { state: 'dropped_capacity', last_result: 'outbox_capacity' });
+      return 'dropped_capacity';
+    }
+    await saveEntry(key, { ...entry, state: 'pending', next_attempt_at: iso(now()) });
+    return 'pending';
+  }
+
+  /** Recover reservations of this stream that a crash left after indexing. Caller holds the enqueue lock. */
+  async function recoverReservedLocked(meta: StreamMeta): Promise<void> {
+    const key = meta.stream_key;
+    const floor = (await readSummary(key)).settled_through;
+    for (const position of (await positions(key)).filter(value => value > floor)) {
+      let record: PositionRecord;
+      try { record = await readPosition(key, position); } catch { continue; }
+      if (record.decided || record.entry.state !== 'reserved') continue;
+      const frozen = await verifiedReserved(meta, record.entry);
+      if (frozen !== undefined) await promoteReserved(key, record.entry, frozen);
+    }
+  }
+
   async function pendingUsage(exclude?: { key: string; position: number }): Promise<{ entries: number; bytes: number }> {
     let entries = 0;
     let bytes = 0;
@@ -668,6 +793,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         try { entry = await readEntry(key, position); } catch { continue; }
         if (TERMINAL.has(entry.state) || staleReserved(entry)) continue;
         if (exclude && exclude.key === key && exclude.position === position) continue;
+        // Past its limits it can never be sent again: decide it, then it frees its slot.
+        if (entry.state === 'pending' && dueVerdict(entry) === 'expired' && await reclaimExpired(key, position)) continue;
         entries += 1;
         try { bytes += (await stat(payloadPath(key, position))).size; } catch { /* reserved without payload */ }
       }
@@ -696,21 +823,22 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         }
         // Recover a crash between indexing and marking pending.
         if (indexed.state === 'reserved') {
-          let frozen: string | undefined;
-          try { frozen = await readFile(payloadPath(key, indexed.position), 'utf8'); } catch { frozen = undefined; }
-          if (frozen !== undefined && sha256Hex(frozen) === payloadDigest) {
-            const usage = await pendingUsage({ key, position: indexed.position });
-            if (usage.entries + 1 > limits.maxPendingEntries
-              || usage.bytes + Buffer.byteLength(frozen, 'utf8') > limits.maxPendingBytes) {
-              await finalize(key, indexed, { state: 'dropped_capacity', last_result: 'outbox_capacity' });
-              return { kind: 'dropped_capacity', streamKey: key, position: indexed.position };
-            }
-            await saveEntry(key, { ...indexed, state: 'pending', next_attempt_at: iso(now()) });
-            return { kind: 'existing', streamKey: key, position: indexed.position, state: 'pending' };
+          const record = await readPosition(key, indexed.position);
+          const frozen = record.decided ? undefined : await verifiedReserved(meta, record.entry);
+          if (frozen !== undefined) {
+            const state = await promoteReserved(key, record.entry, frozen);
+            return state === 'dropped_capacity'
+              ? { kind: 'dropped_capacity', streamKey: key, position: indexed.position }
+              : { kind: 'existing', streamKey: key, position: indexed.position, state };
           }
         }
+        await recoverReservedLocked(meta);
         return { kind: 'existing', streamKey: key, position: indexed.position, state: indexed.state };
       }
+
+      // 1b. A crash after indexing an earlier turn of this stream left it reserved: recover it by
+      //     its own index and digest before this turn takes a slot, so the older turn goes first.
+      await recoverReservedLocked(meta);
 
       const timestamp = iso(now());
       const base: Omit<JudgmentJournalTurnOutboxEntry, 'position'> = {
@@ -755,6 +883,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           ? { kind: 'local_conflict', streamKey: key, position: winner?.position ?? entry.position }
           : { kind: 'existing', streamKey: key, position: winner?.position ?? entry.position, state: winner?.state ?? 'pending' };
       }
+      await hook('enqueue:beforePending', { key, position: entry.position });
       await saveEntry(key, { ...entry, state: 'pending', next_attempt_at: timestamp });
       return { kind: 'queued', streamKey: key, position: entry.position, state: 'pending' };
     });
@@ -812,11 +941,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       if (entry.scope.tenant_id !== input.tenantId || entry.scope.person_id !== input.personId
         || entry.destination !== input.destination) return undefined;
       if (entry.state !== 'pending') return undefined;
-      // A repeated Stop of the same turn does not skip the backoff of an earlier attempt.
-      if (entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) return undefined;
-      if (now() - Date.parse(entry.created_at) > limits.maxAgeMs || entry.attempts >= limits.maxAttempts) {
-        return await settle({ state: 'expired', last_result: entry.last_result ?? 'expired' }, false);
-      }
+      const verdict = dueVerdict(entry);
+      if (verdict === 'wait') return undefined;
+      if (verdict === 'expired') return await settle({ state: 'expired', last_result: entry.last_result ?? 'expired' }, false);
       let body: string;
       try { body = await readFile(payloadPath(key, position), 'utf8'); } catch (error) {
         if (code(error) !== 'ENOENT') throw error;

@@ -36,6 +36,8 @@ const ackFor = (b: Record<string, unknown>) => ({ kind: 'ack' as const, ack: {
   content_digest: judgmentJournalTurnContentDigest(b), record_id: 'f'.repeat(64), acked_at: '2026-12-08T00:00:00.000Z' } });
 const deferred = <T = void>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 const limits = { leaseMs: 1_000, reservedStaleMs: 5_000, maxAttempts: 1, baseBackoffMs: 0 };
+const RECENT = 8;
+const TURNS = 30;
 type Hook = (point: string, detail: Record<string, unknown>) => Promise<void>;
 
 /** Sender A holds a matched 201 but is paused; its lease lapses and drain B expires position 0. */
@@ -43,7 +45,10 @@ async function pausedMatchedSender(testHook?: Hook) {
   const root = await mkdtemp(join(tmpdir(), 'journal-outbox-decision-'));
   roots.push(root);
   const time = { clock: Date.parse('2026-12-08T00:00:00.000Z') };
-  const open = (hook?: Hook) => createJudgmentJournalTurnOutbox({ root, limits, now: () => time.clock, testHook: hook });
+  // A short exact-outcome window keeps the eviction case to a few dozen fsynced turns, so it
+  // does not depend on how fast a shared CI disk syncs (300 turns took 17 s on an idle ext4 disk).
+  const open = (hook?: Hook) => createJudgmentJournalTurnOutbox({ root, limits, now: () => time.clock, testHook: hook,
+    recentOutcomes: RECENT });
   const outbox = open(testHook);
   const b0 = body('0');
   const queued = await outbox.enqueue({ source: 'hook', scope, destination: DEST, body: b0 });
@@ -155,11 +160,11 @@ describe('one durable decision per position', () => {
   it('a sender far behind the fold gets an explicit eviction, never an ACK, and the ledger stays bounded', async () => {
     const t = await pausedMatchedSender();
     const outbox = t.open();
-    for (let i = 1; i <= 300; i += 1) {
+    for (let i = 1; i <= TURNS; i += 1) {
       const q = await outbox.enqueue({ source: 'hook', scope, destination: DEST, body: body(String(i)) });
       if (q.position === null) throw new Error('unexpected ledger overflow');
       await outbox.drain({ ...DRAIN, prefer: [{ streamKey: q.streamKey, position: q.position }], send: async () => ackFor(body(String(i))) });
-      if (i % 16 === 0) await outbox.compact(q.streamKey);
+      if (i % 4 === 0) await outbox.compact(q.streamKey);
     }
     await outbox.compact(t.queued.streamKey);
     t.matched.resolve();
@@ -167,15 +172,15 @@ describe('one durable decision per position', () => {
     expect(a.acked).toBe(0);
     expect(a.outcomes.map(o => o.state)).toEqual(['evicted']);
     const ledger = await t.ledger();
-    expect(ledger).toMatchObject({ compacted_through: 300, local_ack_prefix: -1, counts: { expired: 1, acked: 300 } });
-    const summary = JSON.parse(await readFile(join(t.root, 'streams', t.queued.streamKey, 'summaries', '000000000300.json'), 'utf8'));
-    expect(summary.recent).toHaveLength(256);
-    expect(summary.recent_from).toBe(45);
+    expect(ledger).toMatchObject({ compacted_through: TURNS, local_ack_prefix: -1, counts: { expired: 1, acked: TURNS } });
+    const summary = JSON.parse(await readFile(join(t.root, 'streams', t.queued.streamKey, 'summaries', `${String(TURNS).padStart(12, '0')}.json`), 'utf8'));
+    expect(summary.recent).toHaveLength(RECENT);
+    expect(summary.recent_from).toBe(TURNS + 1 - RECENT);
     expect(await readdir(join(t.root, 'streams', t.queued.streamKey, 'summaries'))).toHaveLength(2);
     // The late sender's own decision file was swept or is swept by the next fold; nothing else stays.
     await outbox.compact(t.queued.streamKey);
     expect(await readdir(join(t.root, 'streams', t.queued.streamKey, 'positions'))).toEqual([]);
-  }, 60_000);
+  });
 
   it('refuses the unreleased seal layout instead of guessing its outcomes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'journal-outbox-decision-'));
