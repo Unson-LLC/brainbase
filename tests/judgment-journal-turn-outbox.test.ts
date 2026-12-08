@@ -305,4 +305,91 @@ describe('judgment journal turn outbox', () => {
     await Promise.all([first, second]);
     expect(fetch).toHaveBeenCalledOnce();
   });
+
+  it('bounds the ledger: compacts settled prefixes and counts overflow instead of growing', async () => {
+    const root = await journal();
+    const server = receiver({ enabled: false, pool: false });
+    const outboxRoot = join(root, 'turn-publish-outbox');
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch,
+      onError: () => undefined, outboxLimits: { maxPendingEntries: 2, maxLedgerEntries: 6 } });
+    for (let i = 0; i < 20; i += 1) {
+      await writeTurn(root, `t${i}`);
+      await publish(turn(`t${i}`));
+    }
+    const positionsOnDisk = (await files(outboxRoot)).filter(path => /positions\/\d{12}\.json$/u.test(path));
+    expect(positionsOnDisk.length).toBeLessThanOrEqual(6);
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    // 2 pending + dropped markers; once the cap is hit, only the counter moves.
+    expect(stream.counts.pending).toBe(2);
+    expect(stream.next_position + stream.overflow_unpositioned).toBe(20);
+    expect(stream.overflow_unpositioned).toBeGreaterThan(0);
+    expect(stream.local_ack_prefix).toBe(-1);
+    expect(stream.gap_count).toBe(stream.next_position);
+
+    // Enabling the DB acks the pending pair; compaction then frees the ledger and positions stay monotonic.
+    server.mode.enabled = true;
+    server.mode.pool = true;
+    const later = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch,
+      onError: () => undefined, now: () => Date.now() + 3_600_000, outboxLimits: { maxPendingEntries: 2, maxLedgerEntries: 6 } });
+    await writeTurn(root, 'next');
+    await later(turn('next'));
+    // The ledger was still full (pending at the head blocks compaction), so `next` only moved the counter.
+    const [mid] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    expect(mid).toMatchObject({ next_position: stream.next_position, counts: { acked: 2 },
+      overflow_unpositioned: stream.overflow_unpositioned + 1 });
+    await writeTurn(root, 'after');
+    await later(turn('after'));
+    const [after] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    expect(after.counts.acked).toBe(3);
+    expect(after.next_position).toBe(stream.next_position + 1);
+    expect(after.compacted_through).toBe(stream.next_position - 1);
+    expect(after.local_ack_prefix).toBe(1);
+    expect(after.gap_count).toBe(after.next_position - 3);
+  });
+
+  it('compacts an acked prefix without losing the prefix or reusing positions', async () => {
+    const root = await journal();
+    const server = receiver({ enabled: true, pool: true });
+    const outboxRoot = join(root, 'turn-publish-outbox');
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch,
+      outboxLimits: { maxLedgerEntries: 3 } });
+    for (let i = 0; i < 7; i += 1) {
+      await writeTurn(root, `t${i}`);
+      await publish(turn(`t${i}`));
+    }
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    expect(stream).toMatchObject({ next_position: 7, local_ack_prefix: 6, gap_count: 0, overflow_unpositioned: 0 });
+    expect(stream.compacted_through).toBeGreaterThanOrEqual(2);
+    // Re-publishing a compacted turn is resolved by the receiver's idempotency, not by a stale index.
+    await publish(turn('t0'));
+    const [again] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    expect(again).toMatchObject({ next_position: 8, local_ack_prefix: 7 });
+    expect(server.rows.size).toBe(7);
+  });
+
+  it('does not let a drain with an expired lease overwrite a newer ACK', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: true, pool: true });
+    let clock = Date.parse('2026-12-08T00:00:00Z');
+    const outbox = createJudgmentJournalTurnOutbox({ root: join(root, 'turn-publish-outbox'), now: () => clock });
+    const body = JSON.parse(JSON.stringify({ resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`,
+      entrypoint: 'claude_code', episode: {}, final: {}, events: [] }));
+    const queued = await outbox.enqueue({ source: 'hosted_stop:claude_code',
+      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT, body });
+    let releaseSlow!: () => void;
+    const slow = outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT,
+      send: () => new Promise(resolve => { releaseSlow = () => resolve({ kind: 'retry', result: 'network_failed' }); }) });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    clock += 60_000; // lease expired while the slow send is still in flight
+    const fast = await outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT,
+      send: async () => ({ kind: 'ack', ack: { http_status: 201, status: 'saved', resolution_id: 'r',
+        content_digest: 'sha256:x', record_id: 'f'.repeat(64), acked_at: new Date(clock).toISOString() } }) });
+    expect(fast.acked).toBe(1);
+    releaseSlow();
+    await slow;
+    const [stream] = await outbox.coverage();
+    expect(stream).toMatchObject({ local_ack_prefix: queued.position, counts: { acked: 1 } });
+    expect(server.calls).toHaveLength(0);
+  });
 });

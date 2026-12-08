@@ -72,6 +72,14 @@ export interface JudgmentJournalTurnOutboxLimits {
   leaseMs: number;
   /** Maximum POSTs one verified hook request may make, the new turn included. */
   maxSendsPerDrain: number;
+  /**
+   * Maximum position records kept on disk across all streams, markers included.
+   * Settled prefixes are compacted into a per-stream summary first; beyond the
+   * cap a single per-stream overflow counter records what could not be positioned.
+   */
+  maxLedgerEntries: number;
+  /** A `reserved` record older than this is treated as a crash hole. */
+  reservedStaleMs: number;
 }
 
 export const DEFAULT_JUDGMENT_JOURNAL_TURN_OUTBOX_LIMITS: JudgmentJournalTurnOutboxLimits = Object.freeze({
@@ -83,6 +91,8 @@ export const DEFAULT_JUDGMENT_JOURNAL_TURN_OUTBOX_LIMITS: JudgmentJournalTurnOut
   maxBackoffMs: 60 * 60 * 1000,
   leaseMs: 30_000,
   maxSendsPerDrain: 4,
+  maxLedgerEntries: 4096,
+  reservedStaleMs: 10 * 60 * 1000,
 });
 
 export interface JudgmentJournalTurnOutboxOptions {
@@ -101,7 +111,8 @@ export interface EnqueueInput {
 
 export type EnqueueResult =
   | { kind: 'queued' | 'existing'; streamKey: string; position: number; state: JudgmentJournalTurnOutboxState }
-  | { kind: 'dropped_capacity'; streamKey: string; position: number }
+  /** `position` is null when the ledger cap was reached and only the overflow counter moved. */
+  | { kind: 'dropped_capacity'; streamKey: string; position: number | null }
   | { kind: 'local_conflict'; streamKey: string; position: number };
 
 export type SendOutcome =
@@ -136,8 +147,12 @@ export interface JudgmentJournalTurnStreamCoverage {
   /** Highest position p such that every position 0..p is acked; -1 when none. */
   local_ack_prefix: number;
   counts: Partial<Record<JudgmentJournalTurnOutboxState | 'missing', number>>;
-  /** Positions that block the prefix and are not acked, with their state. */
+  /** Positions that block the prefix and are not acked, with their state (compacted ones sampled). */
   gaps: { position: number; state: JudgmentJournalTurnOutboxState | 'missing' }[];
+  gap_count: number;
+  compacted_through: number;
+  /** Turns that reached the stream while the ledger cap was full and got no position. */
+  overflow_unpositioned: number;
   /** Writer-side evidence only; source completion is decided by the receiver. */
   complete: false;
 }
@@ -206,6 +221,42 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   const payloadPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.payload.json`);
   const leasePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.lease`);
   const keyPath = (key: string, artifactId: string) => join(streamDir(key), 'keys', `${sha256Hex(artifactId)}.json`);
+  const summaryPath = (key: string) => join(streamDir(key), 'summary.json');
+  const overflowPath = (key: string) => join(streamDir(key), 'overflow.json');
+
+  interface StreamSummary {
+    settled_through: number;
+    acked_prefix: number;
+    counts: Partial<Record<JudgmentJournalTurnOutboxState | 'missing', number>>;
+    gap_count: number;
+    gap_sample: { position: number; state: JudgmentJournalTurnOutboxState | 'missing' }[];
+  }
+  const EMPTY_SUMMARY: StreamSummary = { settled_through: -1, acked_prefix: -1, counts: {}, gap_count: 0, gap_sample: [] };
+  const GAP_SAMPLE = 64;
+
+  async function readOptional<T>(path: string, fallback: T): Promise<T> {
+    try { return await readJson<T>(path); } catch (error) {
+      if (code(error) === 'ENOENT') return fallback;
+      throw error;
+    }
+  }
+  const readSummary = (key: string) => readOptional<StreamSummary>(summaryPath(key), EMPTY_SUMMARY);
+
+  /** Short exclusive section guarded by a lock file; a stale lock is broken after leaseMs. */
+  async function withLock<T>(path: string, operation: () => Promise<T>): Promise<T | undefined> {
+    const value = JSON.stringify({ expires_at: now() + limits.leaseMs });
+    try { await writeExclusive(path, value); } catch (error) {
+      if (code(error) !== 'EEXIST') throw error;
+      const current = await readOptional<{ expires_at?: unknown }>(path, {}).catch(() => ({} as { expires_at?: unknown }));
+      if (typeof current.expires_at === 'number' && current.expires_at > now()) return undefined;
+      await unlink(path).catch(() => undefined);
+      try { await writeExclusive(path, value); } catch (retry) {
+        if (code(retry) === 'EEXIST') return undefined;
+        throw retry;
+      }
+    }
+    try { return await operation(); } finally { await unlink(path).catch(() => undefined); }
+  }
 
   interface StreamMeta {
     schema_version: string; stream_key: string; generation: string; source: string;
@@ -268,7 +319,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   async function reserve(meta: StreamMeta, base: Omit<JudgmentJournalTurnOutboxEntry, 'position'>): Promise<JudgmentJournalTurnOutboxEntry> {
     for (let attempt = 0; attempt < 64; attempt += 1) {
       const existing = await positions(meta.stream_key);
-      const position = existing.length ? existing[existing.length - 1] + 1 : 0;
+      const floor = (await readSummary(meta.stream_key)).settled_through + 1;
+      const position = Math.max(floor, existing.length ? existing[existing.length - 1] + 1 : 0);
       const entry = { ...base, position };
       try {
         await writeExclusive(entryPath(meta.stream_key, position), JSON.stringify(entry));
@@ -280,6 +332,64 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     throw new Error('judgment_journal_outbox_contended');
   }
 
+  const staleReserved = (entry: JudgmentJournalTurnOutboxEntry) => entry.state === 'reserved'
+    && now() - Date.parse(entry.updated_at) > limits.reservedStaleMs;
+
+  async function ledgerSize(): Promise<number> {
+    let total = 0;
+    for (const key of await streamKeys()) total += (await positions(key)).length;
+    return total;
+  }
+
+  /** Fold the settled prefix (no pending or fresh reserved record) into the summary. */
+  async function compact(key: string): Promise<void> {
+    await withLock(join(streamDir(key), 'compact.lock'), async () => {
+      const summary = structuredClone(await readSummary(key));
+      const present = new Set(await positions(key));
+      const folded: number[] = [];
+      for (let position = summary.settled_through + 1; present.has(position); position += 1) {
+        let entry: JudgmentJournalTurnOutboxEntry;
+        try { entry = await readEntry(key, position); } catch { break; }
+        const settled = TERMINAL.has(entry.state) || staleReserved(entry);
+        if (!settled) break;
+        const state = entry.state;
+        summary.counts[state] = (summary.counts[state] ?? 0) + 1;
+        if (state === 'acked' || state === 'duplicate') {
+          if (summary.acked_prefix === position - 1) summary.acked_prefix = position;
+        } else {
+          summary.gap_count += 1;
+          if (summary.gap_sample.length < GAP_SAMPLE) summary.gap_sample.push({ position, state });
+        }
+        summary.settled_through = position;
+        folded.push(position);
+        if (entry.state !== 'duplicate') {
+          await unlink(keyPath(key, entry.artifact_id)).catch(() => undefined);
+        }
+      }
+      if (!folded.length) return;
+      await replaceAtomic(summaryPath(key), JSON.stringify(summary));
+      for (const position of folded) {
+        await unlink(payloadPath(key, position)).catch(() => undefined);
+        await unlink(entryPath(key, position)).catch(() => undefined);
+      }
+    });
+  }
+
+  async function recordOverflow(key: string): Promise<void> {
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const done = await withLock(join(streamDir(key), 'overflow.lock'), async () => {
+        const current = await readOptional<{ count: number; first_at: string | null; last_at: string | null }>(
+          overflowPath(key), { count: 0, first_at: null, last_at: null });
+        const at = iso(now());
+        await replaceAtomic(overflowPath(key), JSON.stringify({ count: current.count + 1, first_at: current.first_at ?? at, last_at: at }));
+        return true;
+      });
+      if (done) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw new Error('judgment_journal_outbox_contended');
+  }
+
   async function pendingUsage(): Promise<{ entries: number; bytes: number }> {
     let entries = 0;
     let bytes = 0;
@@ -287,7 +397,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       for (const position of await positions(key)) {
         let entry: JudgmentJournalTurnOutboxEntry;
         try { entry = await readEntry(key, position); } catch { continue; }
-        if (TERMINAL.has(entry.state)) continue;
+        if (TERMINAL.has(entry.state) || staleReserved(entry)) continue;
         entries += 1;
         try { bytes += (await stat(payloadPath(key, position))).size; } catch { /* reserved without payload */ }
       }
@@ -323,7 +433,16 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       next_attempt_at: null, last_result: null,
     };
 
-    // 2. Capacity: the position is still consumed so the gap stays explained.
+    // 2. Ledger cap: compact settled prefixes, then count only what could not be positioned.
+    if (await ledgerSize() >= limits.maxLedgerEntries) {
+      for (const stream of await streamKeys()) await compact(stream);
+      if (await ledgerSize() >= limits.maxLedgerEntries) {
+        await recordOverflow(key);
+        return { kind: 'dropped_capacity', streamKey: key, position: null };
+      }
+    }
+
+    // 3. Capacity: the position is still consumed so the gap stays explained.
     const usage = await pendingUsage();
     const bytes = Buffer.byteLength(serialized, 'utf8');
     if (usage.entries + 1 > limits.maxPendingEntries || usage.bytes + bytes > limits.maxPendingBytes) {
@@ -331,7 +450,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       return { kind: 'dropped_capacity', streamKey: key, position: dropped.position };
     }
 
-    // 3. Reserve, freeze payload, mark pending, then index. A crash leaves a visible `reserved` hole.
+    // 4. Reserve, freeze payload, mark pending, then index. A crash leaves a visible `reserved` hole.
     const entry = await reserve(meta, base);
     const temp = `${payloadPath(key, entry.position)}.${randomUUID()}.tmp`;
     await writeExclusive(temp, serialized);
@@ -362,7 +481,13 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       throw error;
     }
     if (typeof index.position !== 'number') throw new Error('judgment_journal_outbox_corrupt');
-    const entry = await readEntry(key, index.position);
+    let entry: JudgmentJournalTurnOutboxEntry;
+    try { entry = await readEntry(key, index.position); } catch (error) {
+      // Compaction removes the record after the index; a leftover index is stale.
+      if (code(error) !== 'ENOENT' || index.position > (await readSummary(key)).settled_through) throw error;
+      await unlink(keyPath(key, artifactId)).catch(() => undefined);
+      return undefined;
+    }
     if (entry.artifact_id !== artifactId || entry.payload_digest !== index.payload_digest) {
       throw new Error('judgment_journal_outbox_corrupt');
     }
@@ -422,6 +547,11 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       }
       const outcome = await input.send(body, entry);
       const attempts = entry.attempts + 1;
+      // A drain whose lease expired mid-send must not overwrite a newer result.
+      const latest = await readEntry(key, position);
+      if (latest.state !== 'pending' || latest.attempts !== entry.attempts) {
+        return { streamKey: key, position, state: latest.state, result: latest.last_result, sent: true };
+      }
       if (outcome.kind === 'ack') {
         await saveEntry(key, { ...entry, attempts, state: 'acked', next_attempt_at: null,
           last_result: outcome.ack.status, ack: outcome.ack });
@@ -476,14 +606,17 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     const streams: JudgmentJournalTurnStreamCoverage[] = [];
     for (const key of await streamKeys()) {
       const meta = await readMeta(key);
+      const summary = await readSummary(key);
+      const overflow = await readOptional<{ count?: number }>(overflowPath(key), {});
       const list = await positions(key);
-      const next = list.length ? list[list.length - 1] + 1 : 0;
+      const next = Math.max(summary.settled_through + 1, list.length ? list[list.length - 1] + 1 : 0);
       const present = new Set(list);
-      const counts: JudgmentJournalTurnStreamCoverage['counts'] = {};
-      const gaps: JudgmentJournalTurnStreamCoverage['gaps'] = [];
-      let prefix = -1;
-      let prefixOpen = true;
-      for (let position = 0; position < next; position += 1) {
+      const counts: JudgmentJournalTurnStreamCoverage['counts'] = { ...summary.counts };
+      const gaps: JudgmentJournalTurnStreamCoverage['gaps'] = [...summary.gap_sample];
+      let gapCount = summary.gap_count;
+      let prefix = summary.acked_prefix;
+      let prefixOpen = summary.acked_prefix === summary.settled_through;
+      for (let position = summary.settled_through + 1; position < next; position += 1) {
         let state: JudgmentJournalTurnOutboxState | 'missing' = 'missing';
         if (present.has(position)) {
           try { state = (await readEntry(key, position)).state; } catch { state = 'missing'; }
@@ -494,16 +627,19 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           if (prefixOpen) prefix = position;
         } else {
           prefixOpen = false;
+          gapCount += 1;
           gaps.push({ position, state });
         }
       }
       streams.push({ stream_key: key, generation: meta.generation, source: meta.source, scope: meta.scope,
-        destination: meta.destination, next_position: next, local_ack_prefix: prefix, counts, gaps, complete: false });
+        destination: meta.destination, next_position: next, local_ack_prefix: prefix, counts, gaps,
+        gap_count: gapCount, compacted_through: summary.settled_through,
+        overflow_unpositioned: typeof overflow.count === 'number' ? overflow.count : 0, complete: false });
     }
     return streams;
   }
 
-  return { enqueue, drain, coverage, limits, root: options.root };
+  return { enqueue, drain, coverage, compact, limits, root: options.root };
 }
 
 export type JudgmentJournalTurnOutbox = ReturnType<typeof createJudgmentJournalTurnOutbox>;
