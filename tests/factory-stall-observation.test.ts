@@ -153,6 +153,42 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     expect(moved.run?.output_delta).toBeNull();
   });
 
+  it('keeps an incomparable tick pending when its run is passed to attach-outcome --from-run', async () => {
+    const source = await runFactoryTick(root, observation(at));
+    const moved = await runFactoryTick(root, observation(at + 121 * MIN, {
+      running: 2, flow: { enabled_runners: ['other-runner'] },
+    }));
+    expect(moved).toMatchObject({ status: 'pending', source_artifact_id: source.artifact_id });
+    const shared = await attachFactoryStallOutcome(root, source.artifact_id!, { fromRun: moved.artifact_id! });
+    expect(shared).toMatchObject({ status: 'pending', attachment_id: null, failed_for_llmops: null });
+    expect(await bindings()).toEqual([]);
+    const back = await runFactoryTick(root, observation(at + 122 * MIN, { running: 2 }));
+    expect(back).toMatchObject({ status: 'attached', recovered: false, source_artifact_id_before: source.artifact_id });
+    expect(runMetric(back.outcome as Parameters<typeof runMetric>[0], 'time_to_unblock_minutes')).toBe(122);
+  });
+
+  it.each([
+    ['current count is old', { age_sec: 181 }, 'current'],
+    ['current count was read far from the tick', { collected_at_epoch: at + 10 * MIN - 400 }, 'current'],
+    ['source count is old', { age_sec: 181 }, 'source'],
+  ] as const)('does not settle through the raw snapshot route when the %s', async (_name, flow, side) => {
+    const source = await runFactoryTick(root, observation(at));
+    let previous = { artifact_id: source.artifact_id!, record: await loadJudgmentDAGRunArtifact({ root, artifact_id: source.artifact_id! }) };
+    if (side === 'source') {
+      const stale = factoryObservationSnapshot(observation(at), null).snapshot;
+      stale.factory_observation.flow_map = { ...stale.factory_observation.flow_map!, ...flow };
+      const saved = await saveJudgmentDAGRunArtifact({ root, record: await executeFactoryStallJudgmentDAG(stale) });
+      previous = { artifact_id: saved.artifact_id, record: await loadJudgmentDAGRunArtifact({ root, artifact_id: saved.artifact_id }) };
+    }
+    const snapshot = factoryObservationSnapshot(observation(at + 10 * MIN, { running: 2 }), previous.artifact_id).snapshot;
+    if (side === 'current') snapshot.factory_observation.flow_map = { ...snapshot.factory_observation.flow_map!, ...flow };
+    const record = await executeFactoryStallJudgmentDAG(snapshot, { previous });
+    const saved = await saveJudgmentDAGRunArtifact({ root, record });
+    const result = await attachFactoryStallOutcome(root, previous.artifact_id, { fromRun: saved.artifact_id });
+    expect(result.status).toBe('pending');
+    expect(await bindings()).toEqual([]);
+  });
+
   it('treats duplicate retries and older observations as no-ops', async () => {
     const source = await runFactoryTick(root, observation(at));
     const before = await referenceFile();
@@ -234,6 +270,16 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     await writeFile(lock, JSON.stringify({ pid: Number(exited.stdout), host: hostname() }), { mode: 0o600 });
     expect(await runFactoryTick(root, observation(at + 30 * MIN))).toMatchObject({ status: 'pending' });
     await expect(lstat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('clears a lock that never got its holder written, and leaves no partial lock behind', async () => {
+    await runFactoryTick(root, observation(at));
+    const { path } = await referenceFile();
+    const lock = path.replace(/\.json$/, '.lock');
+    await writeFile(lock, '', { mode: 0o600 });
+    expect(await runFactoryTick(root, observation(at + 10 * MIN, { running: 2 }))).toMatchObject({ status: 'attached' });
+    await expect(lstat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readdir(join(root, 'outcome-source'))).filter(name => !name.endsWith('.json'))).toEqual([]);
   });
 
   it('keeps scopes apart and does not use a symlinked or widened location', async () => {

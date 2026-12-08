@@ -335,19 +335,23 @@ function processAlive(pid: number): boolean {
   }
 }
 
-/** Remove a lock only when its holder on this host has exited. */
+/**
+ * Remove a lock only when its holder on this host has exited. Locks are
+ * published complete (see `withLock`), so a lock without a readable holder can
+ * never belong to a live tick and is removed too.
+ */
 async function breakDeadLock(directory: string, file: string): Promise<boolean> {
   let before;
-  let holder: unknown;
+  let holder: unknown = null;
   try {
     before = await lstat(file);
     holder = await readPrivateJSON(file);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-    return false;
+    if (!(error instanceof JudgmentDAGExecutionError) || before === undefined) return false;
   }
   const parsed = z.object({ pid: z.number().int().positive(), host: z.string() }).safeParse(holder);
-  if (!parsed.success || parsed.data.host !== hostname() || processAlive(parsed.data.pid)) return false;
+  if (parsed.success && (parsed.data.host !== hostname() || processAlive(parsed.data.pid))) return false;
   const moved = join(directory, `.${randomUUID()}.dead-lock`);
   try {
     await rename(file, moved);
@@ -368,13 +372,22 @@ async function withLock<T>(directory: string, key: string, work: () => Promise<T
   const file = join(directory, `${key}.lock`);
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
+    // Write the holder to a private temporary file first, then publish it with
+    // link(), which fails with EEXIST while another tick holds the lock. A
+    // crash can leave only the temporary file, never an empty lock.
+    const temporary = join(directory, `.${randomUUID()}.lock-tmp`);
     try {
-      const handle = await open(file, 'wx', 0o600);
+      const handle = await open(temporary, 'wx', 0o600);
       try {
         await handle.writeFile(JSON.stringify({ pid: process.pid, host: hostname() }), 'utf8');
         await handle.sync();
       } finally {
         await handle.close();
+      }
+      try {
+        await link(temporary, file);
+      } finally {
+        await unlink(temporary).catch(() => undefined);
       }
       break;
     } catch (error) {
