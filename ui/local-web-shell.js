@@ -98,7 +98,7 @@ function navAreas(screens) {
       const index = section.order.indexOf(screen.id);
       return index === -1 ? section.order.length + members.indexOf(screen) : index;
     };
-    const ordered = [...members].sort((a, b) => rank(a) - rank(b));
+    const ordered = members.toSorted((a, b) => rank(a) - rank(b));
     if (ordered.length === 0) return { section, areas: [] };
     if (section.area) {
       return { section, areas: [{ id: section.id, label: section.area.label, defaultScreen: section.area.defaultScreen, screenIds: ordered.map((screen) => screen.id), icon: section.area.icon, section: section.id }] };

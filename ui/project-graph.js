@@ -147,8 +147,8 @@ export function normalizeProjectGraph(input = {}) {
     });
   });
 
-  const sortedNodes = nodes.slice().sort(compareNodes);
-  const sortedEdges = edges.slice().sort(compareEdges);
+  const sortedNodes = nodes.toSorted(compareNodes);
+  const sortedEdges = edges.toSorted(compareEdges);
   return {
     nodes: sortedNodes,
     edges: sortedEdges,
@@ -256,7 +256,7 @@ export function computeProjectGraphLayout(nodes, edges = EMPTY_ARRAY, { selected
   const list = (Array.isArray(nodes) ? nodes : EMPTY_ARRAY).filter((node) => stringValue(node?.id));
   if (!list.length) return {};
   const byId = new Map(list.map((node) => [node.id, node]));
-  const anchorId = selectedId && byId.has(selectedId) ? selectedId : list.slice().sort(compareNodes)[0].id;
+  const anchorId = selectedId && byId.has(selectedId) ? selectedId : list.toSorted(compareNodes)[0].id;
   const neighborIds = projectGraphNeighborIds(list, edges, anchorId);
   // A null-prototype map keeps a host supplied id such as "__proto__" from
   // changing the layout object itself.
