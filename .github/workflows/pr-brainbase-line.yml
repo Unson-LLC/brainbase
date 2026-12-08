@@ -100,6 +100,9 @@ jobs:
           import { readFileSync } from 'node:fs';
 
           const { pull_request: pr } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          if (['dependabot[bot]', 'github-actions[bot]'].includes(pr.user?.login)) {
+            process.exit(0);
+          }
           const values = (pr.body ?? '').split(/\r?\n/)
             .filter(line => line.startsWith('RQ-ID:'))
             .map(line => line.slice('RQ-ID:'.length).trim());
