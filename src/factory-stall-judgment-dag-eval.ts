@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -290,37 +291,174 @@ function sameBinding(binding: StoredEnvelope, content: StoredEnvelope): boolean 
 }
 
 /**
- * Longest accepted gap between stamping attached_at and publishing the
- * binding. Readers close a window 120 seconds before their query time, so a
- * binding stamped inside a closed window must already be visible. The check
- * below bounds the gap on this host; a process paused between the check and
- * the link, or a host clock step, can still exceed it, and readers detect a
- * backward clock by refusing a window that ends at or before the watermark.
+ * Outcome publication and /correct sealing share one artifact-root lock.
+ * Inside it, a binding is stamped with the host time and must be later than the
+ * sealed upper bound; a sealed window therefore cannot gain a binding later.
+ * Lock order: a caller that holds the factory-tick scope lock may take this
+ * lock, never the reverse.
  */
+const SEAL_DIRECTORY = 'correct-seal';
+const SEAL_LOCK_WAIT_MS = 5000;
 const PUBLISH_MARGIN_SEC = 30;
 const hostEpoch = () => Math.floor(Date.now() / 1000);
 
-async function publishBinding(directory: string, binding: string, content: StoredEnvelope): Promise<void> {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const attached_at = hostEpoch();
-    const tempfile = join(directory, `.${randomUUID()}.binding.tmp`);
-    const handle = await open(tempfile, 'wx', 0o600);
+export class FactoryStallSealError extends Error {
+  constructor(readonly code: 'busy' | 'sealed', message: string) { super(message); }
+}
+
+async function sealDirectory(root: string): Promise<string> {
+  await requireFactoryStallArtifactRoot(root);
+  const directory = join(root, SEAL_DIRECTORY);
+  await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  const details = await lstat(directory);
+  if (!details.isDirectory() || (details.mode & 0o777) !== 0o700) {
+    throw new JudgmentDAGArtifactError('invalid_artifact', 'correct-seal must be a directory with mode 0700');
+  }
+  return directory;
+}
+
+async function readPrivate(file: string): Promise<string> {
+  const details = await lstat(file);
+  if (!details.isFile() || (details.mode & 0o777) !== 0o600) {
+    throw new JudgmentDAGArtifactError('invalid_artifact', `${file} must be a regular file with mode 0600`);
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    return await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** Remove the lock only when its holder on this host has exited. */
+async function breakDeadLock(directory: string, file: string): Promise<boolean> {
+  let before;
+  let holder: unknown;
+  try {
+    before = await lstat(file);
+    holder = JSON.parse(await readPrivate(file));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+  const parsed = z.object({ pid: z.number().int().positive(), host: z.string() }).safeParse(holder);
+  if (!parsed.success || parsed.data.host !== hostname() || processAlive(parsed.data.pid)) return false;
+  const moved = join(directory, `.${randomUUID()}.dead-lock`);
+  try {
+    await rename(file, moved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    throw error;
+  }
+  if ((await lstat(moved)).ino !== before.ino) await link(moved, file).catch(() => undefined);
+  await unlink(moved).catch(() => undefined);
+  return true;
+}
+
+async function withSealLock<T>(root: string, work: (directory: string) => Promise<T>): Promise<T> {
+  const directory = await sealDirectory(root);
+  const file = join(directory, 'lock');
+  const deadline = Date.now() + SEAL_LOCK_WAIT_MS;
+  for (;;) {
     try {
+      const handle = await open(file, 'wx', 0o600);
       try {
-        await handle.writeFile(`${JSON.stringify({ ...content, attached_at })}\n`, 'utf8');
+        await handle.writeFile(JSON.stringify({ pid: process.pid, host: hostname() }), 'utf8');
         await handle.sync();
       } finally {
         await handle.close();
       }
-      const now = hostEpoch();
-      if (now < attached_at || now - attached_at > PUBLISH_MARGIN_SEC) continue;
-      await link(tempfile, binding);
-      return;
-    } finally {
-      await unlink(tempfile).catch(() => undefined);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if (await breakDeadLock(directory, file)) continue;
+      if (Date.now() >= deadline) throw new FactoryStallSealError('busy', 'another publisher or committer holds the artifact-root lock');
+      await new Promise(resolve => setTimeout(resolve, 50));
     }
   }
-  throw new JudgmentDAGArtifactError('storage_io_error', 'host clock moved while publishing the outcome binding');
+  try {
+    return await work(directory);
+  } finally {
+    await unlink(file).catch(() => undefined);
+  }
+}
+
+/** The sealed upper bound is one integer; absent means nothing has been sealed. */
+async function readSealedUntil(directory: string): Promise<number | null> {
+  let text: string;
+  try {
+    text = await readPrivate(join(directory, 'sealed_until'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!/^(0|[1-9][0-9]{0,12})\n$/.test(text)) {
+    throw new JudgmentDAGArtifactError('invalid_artifact', 'sealed_until is not a single epoch-second value');
+  }
+  return Number(text);
+}
+
+async function writeSealedUntil(directory: string, value: number): Promise<void> {
+  const tempfile = join(directory, `.${randomUUID()}.sealed.tmp`);
+  const handle = await open(tempfile, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(`${value}\n`, 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(tempfile, join(directory, 'sealed_until'));
+  } catch (error) {
+    await unlink(tempfile).catch(() => undefined);
+    throw error;
+  }
+  const folder = await open(directory, constants.O_RDONLY);
+  try {
+    await folder.sync();
+  } finally {
+    await folder.close();
+  }
+}
+
+async function publishBinding(root: string, directory: string, binding: string, content: StoredEnvelope): Promise<void> {
+  await withSealLock(root, async seal => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const attached_at = hostEpoch();
+      const sealed = await readSealedUntil(seal);
+      if (sealed !== null && attached_at <= sealed) {
+        // Never move the time forward: a sealed window must not gain a binding.
+        throw new FactoryStallSealError('sealed', `host time ${attached_at} is not after the sealed bound ${sealed}`);
+      }
+      const tempfile = join(directory, `.${randomUUID()}.binding.tmp`);
+      const handle = await open(tempfile, 'wx', 0o600);
+      try {
+        try {
+          await handle.writeFile(`${JSON.stringify({ ...content, attached_at })}\n`, 'utf8');
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        const now = hostEpoch();
+        if (now < attached_at || now - attached_at > PUBLISH_MARGIN_SEC) continue;
+        await link(tempfile, binding);
+        return;
+      } finally {
+        await unlink(tempfile).catch(() => undefined);
+      }
+    }
+    throw new JudgmentDAGArtifactError('storage_io_error', 'host clock moved while publishing the outcome binding');
+  });
 }
 
 export async function attachFactoryStallOutcome(
@@ -375,7 +513,7 @@ export async function attachFactoryStallOutcome(
     }
     try {
       // This single atomic operation chooses the immutable binding for the run.
-      await publishBinding(index, binding, await readEnvelope(content));
+      await publishBinding(root, index, binding, await readEnvelope(content));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try {
@@ -738,6 +876,31 @@ export async function reportFactoryStallAttachedFailures(
     window: { after_exclusive: lower, until_inclusive: until, initial: watermark === null },
     untimed_failure_count, failure_count: failures.length, failures,
   };
+}
+
+const handledIds = z.array(artifactId).refine(ids => new Set(ids).size === ids.length, 'IDs must be unique');
+
+/**
+ * Seal a /correct window. Under the publication lock it queries the window
+ * again, requires every failure to be in the handled IDs, and only then raises
+ * the sealed upper bound to max(previous, until). It never lowers the bound.
+ */
+export async function sealFactoryStallAttachedWindow(
+  root: string, selection: string, inputCriterion: unknown, attachedSince: string, handled: unknown,
+  options: { until?: string; now?: () => number } = {},
+) {
+  const ids = new Set(validated(handledIds, handled, '--seal-handled-artifacts-json must be a JSON array of artifact IDs'));
+  return withSealLock(root, async directory => {
+    const previous = await readSealedUntil(directory);
+    const report = await reportFactoryStallAttachedFailures(root, selection, inputCriterion, attachedSince, {
+      until: options.until, now: (options.now ?? hostEpoch)(),
+    });
+    const unhandled = report.failures.filter(row => !ids.has(row.artifact_id)).map(row => row.artifact_id);
+    if (unhandled.length) contract(`window has failures that were not handled: ${unhandled.join(',')}`);
+    const sealed_until = Math.max(previous ?? 0, report.until);
+    if (previous === null || sealed_until !== previous) await writeSealedUntil(directory, sealed_until);
+    return { ...report, schema_version: 'factory-stall-dag.attached-seal.v1' as const, sealed_until, previous_sealed_until: previous };
+  });
 }
 
 export function evaluateFactoryStallJudgmentDAG(

@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { copyFile, mkdtemp, readFile, readdir, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   attachFactoryStallOutcome, executeFactoryStallJudgmentDAG, FACTORY_STALL_ATTACHED_INITIAL_SEC,
-  FactoryStallOutcomeConflictError, reportFactoryStallAttachedFailures, reportFactoryStallOutcomes,
+  FactoryStallOutcomeConflictError, FactoryStallSealError, reportFactoryStallAttachedFailures, reportFactoryStallOutcomes,
+  sealFactoryStallAttachedWindow,
   saveJudgmentDAGRunArtifact, type JudgmentDAGRunArtifactId,
 } from '../src/judgment-dag.js';
 
@@ -92,9 +94,10 @@ describe('attached_at on outcome bindings', () => {
 
   it('restamps when the clock moves during publication and fails without a binding if it keeps moving', async () => {
     const id = await savedRun(0);
-    const ticks = [NOW - 500, NOW - 400, NOW - 390, NOW - 390];
+    // Lock deadline, stamp, late check, restamp, check.
+    const ticks = [NOW - 500, NOW - 500, NOW - 465, NOW - 400, NOW - 399];
     const spy = vi.spyOn(Date, 'now').mockImplementation(() => (ticks.length > 1 ? ticks.shift()! : ticks[0]) * 1000);
-    expect(await attachFactoryStallOutcome(root, id, { metrics: metrics(true) })).toMatchObject({ attached_at: NOW - 390 });
+    expect(await attachFactoryStallOutcome(root, id, { metrics: metrics(true) })).toMatchObject({ attached_at: NOW - 400 });
     spy.mockRestore();
 
     const other = await savedRun(60);
@@ -234,5 +237,124 @@ describe('judgment:dag:eval --attached-since window', () => {
     expect(JSON.parse(observedWindow.stdout)).not.toHaveProperty('watermark');
     expect((await readdir(join(root, 'outcomes-by-run'))).length).toBe(1);
     await writeFile(join(root, 'unrelated'), '');
+  });
+});
+
+describe('sealing a /correct window under the publication lock', () => {
+  const sealPath = () => join(root, 'correct-seal', 'sealed_until');
+  const seal = (since: string, handled: unknown, until?: string, now = NOW) =>
+    sealFactoryStallAttachedWindow(root, root, suite, since, handled, { until, now: () => now });
+  const sealedValue = async () => readFile(sealPath(), 'utf8').catch(() => null);
+
+  it('seals only when every failure is handled, and later publications must be newer', async () => {
+    const a = await savedRun(0);
+    const b = await savedRun(60);
+    await attachAt(NOW - 600, a);
+    const window = await report('initial');
+    await expect(seal('initial', [], String(window.until))).rejects.toThrow(/not handled/);
+    expect(await sealedValue()).toBeNull();
+    const sealed = await seal('initial', [a], String(window.until));
+    expect(sealed).toMatchObject({ sealed_until: NOW - 120, until: NOW - 120, previous_sealed_until: null });
+    expect(await readFile(sealPath(), 'utf8')).toBe(`${NOW - 120}\n`);
+    expect((await stat(sealPath())).mode & 0o777).toBe(0o600);
+
+    // A clock that reads at or below the bound (rollback, or a writer resuming late) cannot publish.
+    for (const at of [NOW - 120, NOW - 300]) {
+      await expect(attachAt(at, b)).rejects.toMatchObject({ code: 'sealed' });
+      await expect(stat(bindingPath(b))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    expect(await attachAt(NOW - 119, b)).toMatchObject({ status: 'created', attached_at: NOW - 119 });
+    // Re-reading or re-sealing the sealed window does not change it, and the bound never moves down.
+    expect(await report('initial', NOW, String(window.until))).toEqual(window);
+    expect(await seal('initial', [a], String(window.until))).toMatchObject({ sealed_until: NOW - 120 });
+    expect(await seal('initial', [], String(NOW - 4000), NOW)).toMatchObject({ sealed_until: NOW - 120, until: NOW - 4000 });
+    expect(await sealedValue()).toBe(`${NOW - 120}\n`);
+  });
+
+  it('refuses a seal when a binding published after the first read lands in the window', async () => {
+    const a = await savedRun(0);
+    const late = await savedRun(60);
+    await attachAt(NOW - 600, a);
+    const window = await report('initial');
+    // A publisher that held its time while /correct ran: its binding belongs to the window.
+    await attachAt(NOW - 200, late);
+    await expect(seal('initial', [a], String(window.until), NOW + 900)).rejects.toThrow(late.slice(7));
+    expect(await sealedValue()).toBeNull();
+    expect(await seal('initial', [a, late], String(window.until), NOW + 900)).toMatchObject({ sealed_until: window.until });
+  });
+
+  it('keeps the bound on invalid input, rollback and damaged state', async () => {
+    const a = await savedRun(0);
+    await attachAt(NOW - 600, a);
+    await seal('initial', [a], String(NOW - 120));
+    for (const bad of [{}, [a, a], ['sha256:xyz'], 'x']) {
+      await expect(seal(String(NOW - 120), bad, undefined, NOW + 600)).rejects.toThrow(/--seal-handled-artifacts-json/);
+    }
+    await expect(seal(String(NOW - 120), [], undefined, NOW - 60)).rejects.toThrow(/after the watermark/);
+    expect(await sealedValue()).toBe(`${NOW - 120}\n`);
+    // An interrupted replace leaves only a temporary file; the bound is either old or new.
+    await writeFile(join(root, 'correct-seal', '.left.sealed.tmp'), '1\n', { mode: 0o600 });
+    expect(await seal(String(NOW - 120), [], undefined, NOW + 600)).toMatchObject({ sealed_until: NOW + 480 });
+    await writeFile(sealPath(), '12 ', { mode: 0o600 });
+    await expect(seal(String(NOW + 480), [], undefined, NOW + 900)).rejects.toThrow(/single epoch-second/);
+    await unlink(sealPath());
+    await symlink(join(root, 'outside'), sealPath());
+    await expect(attachAt(NOW + 2000, await savedRun(60))).rejects.toThrow(/regular file/);
+  });
+
+  it('serializes publishers and committers and recovers a lock left by an exited process', async () => {
+    const lock = join(root, 'correct-seal', 'lock');
+    const a = await savedRun(0);
+    await attachAt(NOW - 600, a);
+    const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    await writeFile(lock, JSON.stringify({ pid: Number(exited.stdout), host: hostname() }), { mode: 0o600 });
+    expect(await seal('initial', [a], String(NOW - 120))).toMatchObject({ sealed_until: NOW - 120 });
+    await expect(stat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const runs = await Promise.all([savedRun(60), savedRun(120), savedRun(180)]);
+    const results = await Promise.allSettled([
+      ...runs.map(id => attachFactoryStallOutcome(root, id, { metrics: metrics(true) })),
+      sealFactoryStallAttachedWindow(root, root, suite, String(NOW - 120), [a]),
+    ]);
+    const sealResult = results[3];
+    const bindings = await Promise.all(runs.map(async id => JSON.parse(await readFile(bindingPath(id), 'utf8')).attached_at as number));
+    expect(results.slice(0, 3).every(result => result.status === 'fulfilled')).toBe(true);
+    if (sealResult.status === 'fulfilled') {
+      expect(bindings.every(at => at > sealResult.value.sealed_until)).toBe(true);
+    } else {
+      expect(String(sealResult.reason)).toMatch(/not handled/);
+    }
+
+    await writeFile(lock, JSON.stringify({ pid: process.pid, host: hostname() }), { mode: 0o600 });
+    await expect(attachFactoryStallOutcome(root, await savedRun(240), { metrics: metrics(true) }))
+      .rejects.toBeInstanceOf(FactoryStallSealError);
+    await unlink(lock);
+  }, 20000);
+
+  it('leaves ordinary reports outside the lock and the bound, and maps CLI exit codes', async () => {
+    const a = await savedRun(0);
+    await attachAt(Math.floor(Date.now() / 1000) - 600, a);
+    await reportFactoryStallOutcomes(root, root, suite);
+    await reportFactoryStallAttachedFailures(root, root, suite, 'initial');
+    expect((await readdir(join(root, 'correct-seal'))).filter(name => !name.startsWith('.'))).toEqual([]);
+
+    const handled = join(root, '..', `${root.split('/').pop()}-handled.json`);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const run = (ids: unknown, extra: string[] = []) =>
+      writeFile(handled, JSON.stringify(ids)).then(() => spawnSync(process.execPath, [cli, 'judgment:dag:eval',
+        '--artifact-root', root, '--baseline-artifacts', root, '--criterion-suite', suitePath,
+        '--attached-since', 'initial', '--seal-handled-artifacts-json', handled, ...extra], { encoding: 'utf8', timeout: 15000 }));
+    const until = String(nowSec - 120);
+    expect((await run([], ['--attached-until', until])).status).toBe(2);
+    const ok = await run([a], ['--attached-until', until]);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(JSON.parse(ok.stdout)).toMatchObject({ sealed_until: Number(until), until: Number(until) });
+    expect((await run([a], ['--since', '2026-12-01T00:00:00Z'])).status).toBe(2);
+    await writeFile(join(root, 'correct-seal', 'sealed_until'), `${nowSec + 3600}\n`, { mode: 0o600 });
+    const blocked = spawnSync(process.execPath, [cli, 'judgment:dag:attach-outcome', '--artifact-id', await savedRun(60),
+      '--artifact-root', root, '--outcome-json', 'stdin'], { encoding: 'utf8', input: JSON.stringify(metrics(true)), timeout: 15000 });
+    expect(blocked.status).toBe(3);
+    expect(blocked.stderr).toMatch(/^sealed: /);
+    await rm(handled, { force: true });
   });
 });

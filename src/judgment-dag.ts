@@ -162,6 +162,8 @@ export {
   factoryStallSince,
   FactoryStallOutcomeConflictError,
   reportFactoryStallAttachedFailures,
+  sealFactoryStallAttachedWindow,
+  FactoryStallSealError,
   reportFactoryStallOutcomes,
   replayFactoryStallEvaluation,
   requireFactoryStallArtifactRoot
