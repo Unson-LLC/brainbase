@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { copyFile, mkdtemp, readFile, readdir, rm, stat, symlink, unlink, writeFile } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { createRequire } from 'node:module';
@@ -195,6 +196,9 @@ describe('judgment:dag:eval --attached-since window', () => {
     await expect(report(String(NOW - 120))).rejects.toThrow(/until must be after the watermark/);
     await expect(report(String(NOW), NOW - 60)).rejects.toThrow(/until must be after the watermark/);
     await expect(report('initial', NOW - 400)).rejects.toThrow(/newer than the query time/);
+    // A successful binding proves the clock as well: it is not skipped before the check.
+    await attachAt(NOW + 60, await savedRun(60), false);
+    await expect(report('initial', NOW)).rejects.toThrow(/newer than the query time/);
     for (const bad of ['-1', '1.5', 'abc', '', '01']) {
       await expect(report(bad)).rejects.toThrow(/--attached-since/);
     }
@@ -303,13 +307,19 @@ describe('sealing a /correct window under the publication lock', () => {
   });
 
   it('serializes publishers and committers and recovers a lock left by an exited process', async () => {
-    const lock = join(root, 'correct-seal', 'lock');
+    const dir = join(root, 'correct-seal');
     const a = await savedRun(0);
     await attachAt(NOW - 600, a);
     const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
-    await writeFile(lock, JSON.stringify({ pid: Number(exited.stdout), host: hostname() }), { mode: 0o600 });
+    const deadPid = Number(exited.stdout);
+    const holder = (pid: number) => JSON.stringify({ pid, host: hostname(), token: randomUUID() });
+    const newest = async () => Math.max(0, ...(await readdir(dir)).filter(name => /^lock\.\d+$/.test(name)).map(name => Number(name.slice(5))));
+    // A holder that exited inside its generation: the next generation follows it.
+    const dead = await newest() + 1;
+    await writeFile(join(dir, `lock.${dead}`), holder(deadPid), { mode: 0o600 });
     expect(await seal('initial', [a], String(NOW - 120))).toMatchObject({ sealed_until: NOW - 120 });
-    await expect(stat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await newest()).toBe(dead + 1);
+    expect((await readdir(dir)).filter(name => /^(lock|released)\./.test(name)).sort()).toEqual([`lock.${dead + 1}`, `released.${dead + 1}`]);
 
     const runs = await Promise.all([savedRun(60), savedRun(120), savedRun(180)]);
     const results = await Promise.allSettled([
@@ -325,18 +335,137 @@ describe('sealing a /correct window under the publication lock', () => {
       expect(String(sealResult.reason)).toMatch(/not handled/);
     }
 
-    await writeFile(lock, JSON.stringify({ pid: process.pid, host: hostname() }), { mode: 0o600 });
+    // A live holder blocks; a damaged newest record is refused rather than taken over.
+    const live = await newest() + 1;
+    await writeFile(join(dir, `lock.${live}`), holder(process.pid), { mode: 0o600 });
     await expect(attachFactoryStallOutcome(root, await savedRun(240), { metrics: metrics(true) }))
       .rejects.toBeInstanceOf(FactoryStallSealError);
-    await unlink(lock);
+    await writeFile(join(dir, `released.${live}`), '', { mode: 0o600 });
+    await writeFile(join(dir, `lock.${live + 1}`), '', { mode: 0o600 });
+    await expect(attachFactoryStallOutcome(root, await savedRun(300), { metrics: metrics(true) })).rejects.toThrow(/not a lock record/);
+    await unlink(join(dir, `lock.${live + 1}`));
   }, 20000);
+
+  it('never lets two committers hold the lock when both recover the same exited holder', async () => {
+    const a = await savedRun(0);
+    await attachAt(Math.floor(Date.now() / 1000) - 600, a);
+    const dir = join(root, 'correct-seal');
+    // No bound yet, so a lower bound written after a higher one would show.
+    const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    const generations = (await readdir(dir)).filter(name => /^lock\.\d+$/.test(name)).map(name => Number(name.slice(5)));
+    const dead = Math.max(0, ...generations) + 1;
+    await writeFile(join(dir, `lock.${dead}`), JSON.stringify({ pid: Number(exited.stdout), host: hostname(), token: randomUUID() }), { mode: 0o600 });
+    // Each child pauses after deciding the exited holder may be followed and before taking the
+    // next generation; both are released together, so both race for the same name.
+    const preload = (marker: string) => `
+      import fs from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      const link = fs.link;
+      fs.link = async (from, to) => {
+        if (String(to).endsWith('/correct-seal/lock.${dead + 1}')) {
+          await fs.writeFile(${JSON.stringify(marker)}, '');
+          while (!(await fs.stat(${JSON.stringify(join(root, 'go'))}).catch(() => null))) await new Promise(r => setTimeout(r, 10));
+        }
+        return link(from, to);
+      };
+      // If both ever held the lock, the lower bound would be written last: "one" writes only after
+      // "two" has exited, and "two" waits briefly for "one" to reach its write.
+      const rename = fs.rename;
+      const exists = name => fs.stat(${JSON.stringify(root)} + '/' + name).then(() => true, () => false);
+      fs.rename = async (from, to) => {
+        if (String(to).endsWith('/correct-seal/sealed_until')) {
+          if (${JSON.stringify(marker)}.endsWith('/one')) {
+            await fs.writeFile(${JSON.stringify(root)} + '/one-at-write', '');
+            while (!(await exists('two-done'))) await new Promise(r => setTimeout(r, 10));
+          } else {
+            for (let i = 0; i < 300 && !(await exists('one-at-write')); i++) await new Promise(r => setTimeout(r, 10));
+          }
+        }
+        return rename(from, to);
+      };
+      syncBuiltinESMExports();
+    `;
+    const handled = join(root, '..', `${root.split('/').pop()}-race.json`);
+    await writeFile(handled, JSON.stringify([a]));
+    const nowSec = Math.floor(Date.now() / 1000);
+    const start = (name: string, until: number) => new Promise<{ code: number | null; stdout: string; stderr: string }>(done => {
+      const child = spawn(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload(join(root, name))),
+        cli, 'judgment:dag:eval', '--artifact-root', root, '--baseline-artifacts', root, '--criterion-suite', suitePath,
+        '--attached-since', 'initial', '--attached-until', String(until), '--seal-handled-artifacts-json', handled], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', data => { stdout += data; });
+      child.stderr.on('data', data => { stderr += data; });
+      child.on('close', code => done({ code, stdout, stderr }));
+    });
+    const waitFor = async (name: string) => {
+      for (let i = 0; i < 3000; i++) {
+        if (await stat(join(root, name)).catch(() => null)) return;
+        await new Promise(r => setTimeout(r, 10));
+      }
+      throw new Error(`checkpoint ${name} not reached`);
+    };
+    const earlier = start('one', nowSec - 300);
+    const later = start('two', nowSec - 180);
+    await Promise.all([waitFor('one'), waitFor('two')]);
+    await writeFile(join(root, 'go'), '');
+    const second = await later;
+    await writeFile(join(root, 'two-done'), '');
+    const outcomes = [await earlier, second];
+    await rm(handled, { force: true });
+    // On a loaded host the second may give up waiting (busy, exit 3); it must never run alongside.
+    for (const outcome of outcomes) expect([0, 3], outcome.stderr).toContain(outcome.code);
+    for (const outcome of outcomes) if (outcome.code === 3) expect(outcome.stderr).toMatch(/^busy: /);
+    const sealed = outcomes.filter(outcome => outcome.code === 0).map(outcome => JSON.parse(outcome.stdout).until as number);
+    expect(sealed.length).toBeGreaterThan(0);
+    // Serialized: the higher bound stays whichever order they ran in.
+    expect(await readFile(join(dir, 'sealed_until'), 'utf8')).toBe(`${Math.max(...sealed)}\n`);
+  }, 30000);
+
+  it('recovers from a holder killed before or right after publishing its lock record', async () => {
+    const a = await savedRun(0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    await attachAt(nowSec - 600, a);
+    const handled = join(root, '..', `${root.split('/').pop()}-killed.json`);
+    await writeFile(handled, JSON.stringify([a]));
+    const sealArgs = ['judgment:dag:eval', '--artifact-root', root, '--baseline-artifacts', root, '--criterion-suite', suitePath,
+      '--attached-since', 'initial', '--seal-handled-artifacts-json', handled];
+    const killedAt = (hook: 'open' | 'link') => spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(`
+      import fs from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      const open = fs.open;
+      const link = fs.link;
+      fs.open = async (path, flags, ...rest) => {
+        const handle = await open(path, flags, ...rest);
+        if (${hook === 'open'} && flags === 'wx' && String(path).endsWith('.lock.tmp')) process.kill(process.pid, 'SIGKILL');
+        return handle;
+      };
+      fs.link = async (from, to) => {
+        await link(from, to);
+        if (${hook === 'link'} && String(to).includes('/correct-seal/lock.')) process.kill(process.pid, 'SIGKILL');
+      };
+      syncBuiltinESMExports();
+    `), cli, ...sealArgs], { encoding: 'utf8', timeout: 15000 });
+    for (const hook of ['open', 'link'] as const) {
+      const killed = killedAt(hook);
+      expect(killed.signal, `${killed.status} ${killed.stderr} ${killed.error}`).toBe('SIGKILL');
+      const retry = spawnSync(process.execPath, [cli, ...sealArgs], { encoding: 'utf8', timeout: 15000 });
+      expect(retry.status, retry.stderr).toBe(0);
+      const attach = spawnSync(process.execPath, [cli, 'judgment:dag:attach-outcome', '--artifact-id', await savedRun(hook === 'open' ? 60 : 120),
+        '--artifact-root', root, '--outcome-json', 'stdin'], { encoding: 'utf8', input: JSON.stringify(metrics(true)), timeout: 15000 });
+      expect(attach.status, attach.stderr).toBe(0);
+    }
+    // Temporaries left by the killed writers are collected once their process is gone.
+    expect((await readdir(join(root, 'correct-seal'))).filter(name => name.endsWith('.lock.tmp'))).toEqual([]);
+    await rm(handled, { force: true });
+  }, 30000);
 
   it('leaves ordinary reports outside the lock and the bound, and maps CLI exit codes', async () => {
     const a = await savedRun(0);
     await attachAt(Math.floor(Date.now() / 1000) - 600, a);
     await reportFactoryStallOutcomes(root, root, suite);
     await reportFactoryStallAttachedFailures(root, root, suite, 'initial');
-    expect((await readdir(join(root, 'correct-seal'))).filter(name => !name.startsWith('.'))).toEqual([]);
+    expect((await readdir(join(root, 'correct-seal'))).filter(name => !name.startsWith('.') && !/^(lock|released)\.\d+$/.test(name))).toEqual([]);
 
     const handled = join(root, '..', `${root.split('/').pop()}-handled.json`);
     const nowSec = Math.floor(Date.now() / 1000);

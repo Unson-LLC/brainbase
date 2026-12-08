@@ -371,55 +371,123 @@ function processAlive(pid: number): boolean {
   }
 }
 
-/** Remove the lock only when its holder on this host has exited. */
-async function breakDeadLock(directory: string, file: string): Promise<boolean> {
-  let before;
+/**
+ * The lock is a sequence of generations. Holding generation g means having
+ * created `lock.<g>` with link(2), which fails if the name exists, so each
+ * generation has at most one holder. A contender may take g + 1 only when the
+ * newest generation g is released (`released.<g>` exists) or its holder on this
+ * host has exited. Nothing that names a holder is deleted or renamed while it
+ * can matter, so recovering a dead holder never removes a live one, and the
+ * record is written to a private temporary file before link publishes it, so a
+ * holder that dies at any point leaves either no lock or a complete one.
+ */
+const lockHolder = z.strictObject({ pid: z.number().int().positive(), host: z.string(), token: z.string().uuid() });
+const generationName = /^(lock|released)\.([1-9][0-9]{0,15})$/;
+const lockTemporary = /^\.([1-9][0-9]*)\.[0-9a-f-]{36}\.lock\.tmp$/;
+
+type LockState = { newest: number; locks: Set<number>; released: Set<number>; temporaries: string[] };
+
+async function lockState(directory: string): Promise<LockState> {
+  const state: LockState = { newest: 0, locks: new Set(), released: new Set(), temporaries: [] };
+  for (const name of await readdir(directory)) {
+    const match = generationName.exec(name);
+    if (match) {
+      const generation = Number(match[2]);
+      (match[1] === 'lock' ? state.locks : state.released).add(generation);
+      if (match[1] === 'lock') state.newest = Math.max(state.newest, generation);
+    } else if (lockTemporary.test(name)) {
+      state.temporaries.push(name);
+    }
+  }
+  return state;
+}
+
+/** True when generation g may be followed: released, or held by an exited process on this host. */
+async function generationFree(directory: string, state: LockState, generation: number): Promise<boolean> {
+  if (generation === 0 || state.released.has(generation)) return true;
   let holder: unknown;
   try {
-    before = await lstat(file);
-    holder = JSON.parse(await readPrivate(file));
+    holder = JSON.parse(await readPrivate(join(directory, `lock.${generation}`)));
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT';
-  }
-  const parsed = z.object({ pid: z.number().int().positive(), host: z.string() }).safeParse(holder);
-  if (!parsed.success || parsed.data.host !== hostname() || processAlive(parsed.data.pid)) return false;
-  const moved = join(directory, `.${randomUUID()}.dead-lock`);
-  try {
-    await rename(file, moved);
-  } catch (error) {
+    // Collected by a later holder: a newer generation exists, and link or the recheck settles it.
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    if (error instanceof SyntaxError) {
+      throw new JudgmentDAGArtifactError('invalid_artifact', `correct-seal lock.${generation} is not a lock record`);
+    }
     throw error;
   }
-  if ((await lstat(moved)).ino !== before.ino) await link(moved, file).catch(() => undefined);
-  await unlink(moved).catch(() => undefined);
-  return true;
+  const parsed = lockHolder.safeParse(holder);
+  if (!parsed.success) throw new JudgmentDAGArtifactError('invalid_artifact', `correct-seal lock.${generation} is not a lock record`);
+  return parsed.data.host === hostname() && !processAlive(parsed.data.pid);
+}
+
+async function markReleased(directory: string, generation: number): Promise<void> {
+  const handle = await open(join(directory, `released.${generation}`), 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'EEXIST') return null;
+    throw error;
+  });
+  await handle?.close();
+}
+
+/** Drop generations below the newest and temporaries of exited writers; the newest generation always stays. */
+async function collectLockGarbage(directory: string, keep: number): Promise<void> {
+  const state = await lockState(directory);
+  const newest = Math.max(state.newest, keep);
+  for (const generation of [...state.locks, ...state.released]) {
+    if (generation >= newest) continue;
+    await unlink(join(directory, `released.${generation}`)).catch(() => undefined);
+    await unlink(join(directory, `lock.${generation}`)).catch(() => undefined);
+  }
+  for (const name of state.temporaries) {
+    const pid = Number(lockTemporary.exec(name)![1]);
+    if (pid !== process.pid && !processAlive(pid)) await unlink(join(directory, name)).catch(() => undefined);
+  }
+}
+
+async function acquireSealLock(directory: string): Promise<number> {
+  const record = JSON.stringify({ pid: process.pid, host: hostname(), token: randomUUID() });
+  const temporary = join(directory, `.${process.pid}.${randomUUID()}.lock.tmp`);
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
+    await handle.writeFile(record, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    const deadline = Date.now() + SEAL_LOCK_WAIT_MS;
+    for (;;) {
+      const state = await lockState(directory);
+      if (await generationFree(directory, state, state.newest)) {
+        const generation = state.newest + 1;
+        try {
+          await link(temporary, join(directory, `lock.${generation}`));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          continue;
+        }
+        // A contender that read an old newest generation may create a name below the
+        // current newest one (after garbage collection). Such a generation never holds.
+        if ((await lockState(directory)).newest === generation) return generation;
+        await markReleased(directory, generation);
+        continue;
+      }
+      if (Date.now() >= deadline) throw new FactoryStallSealError('busy', 'another publisher or committer holds the artifact-root lock');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
 }
 
 async function withSealLock<T>(root: string, work: (directory: string) => Promise<T>): Promise<T> {
   const directory = await sealDirectory(root);
-  const file = join(directory, 'lock');
-  const deadline = Date.now() + SEAL_LOCK_WAIT_MS;
-  for (;;) {
-    try {
-      const handle = await open(file, 'wx', 0o600);
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, host: hostname() }), 'utf8');
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (await breakDeadLock(directory, file)) continue;
-      if (Date.now() >= deadline) throw new FactoryStallSealError('busy', 'another publisher or committer holds the artifact-root lock');
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-  }
+  const generation = await acquireSealLock(directory);
   try {
     return await work(directory);
   } finally {
-    await unlink(file).catch(() => undefined);
+    await markReleased(directory, generation);
+    await collectLockGarbage(directory, generation).catch(() => undefined);
   }
 }
 
@@ -882,13 +950,16 @@ export async function reportFactoryStallAttachedFailures(
     const saved = await readEnvelope(join(index!, name));
     const id = `sha256:${name.slice(0, -5)}` as const;
     if (saved.run_artifact_id !== id) contract('outcome index name does not match its run');
+    // Every timed binding, failed or not, proves the clock had reached its time.
+    if (saved.attached_at !== undefined && saved.attached_at > now) {
+      contract('an outcome binding is newer than the query time: the host clock moved backward');
+    }
     if (!saved.failed_for_llmops) continue;
     if (saved.attached_at === undefined) {
       untimed_failure_count++;
       if (watermark === null) legacy.push(id);
       continue;
     }
-    if (saved.attached_at > now) contract('an outcome binding is newer than the query time: the host clock moved backward');
     if (saved.attached_at > lower && saved.attached_at <= until) timed.push({ id, attached_at: saved.attached_at });
   }
   timed.sort((a, b) => a.attached_at - b.attached_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
