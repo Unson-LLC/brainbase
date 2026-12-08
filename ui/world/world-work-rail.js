@@ -759,7 +759,7 @@ export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnt
       if (rest.length) {
         const list = el(doc, 'ul', { className: 'bb-world-pulse-list' });
         const order = { in_progress: 0, waiting: 1, pending: 2, completed: 3 };
-        for (const site of [...rest].sort((a, b) => (order[a.work.status] ?? 2) - (order[b.work.status] ?? 2))) {
+        for (const site of rest.toSorted((a, b) => (order[a.work.status] ?? 2) - (order[b.work.status] ?? 2))) {
           const item = el(doc, 'li');
           const button = rowButton('bb-world-pulse-row is-work', () => onSite?.(site.task_id), 'この仕事の根拠を開く');
           const people = site.people?.filter((person) => person.link === 'recorded').map((person) => person.name) ?? [];

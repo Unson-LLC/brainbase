@@ -919,7 +919,7 @@
     "@types/node": "^22.15.29",
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
-    "modern-web-guidance": "1.0.0",
+    "modern-web-guidance": "1.0.3",
     "pg": "^8.23.1",
     "three": "0.187.0",
     "tsx": "^4.19.4",
