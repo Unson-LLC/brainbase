@@ -6,7 +6,6 @@
     },
     "include": [],
     "files": [
-        "src/js-yaml.d.ts",
         "tests/config-parser-typecheck.ts"
     ]
 }

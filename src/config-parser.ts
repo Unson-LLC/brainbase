@@ -4,8 +4,56 @@
 
 import fs from 'fs/promises';
 import path from 'path';
-import yaml from 'js-yaml';
+import {
+    CORE_SCHEMA,
+    YAMLException,
+    binaryTag,
+    defineMappingTag,
+    legacyMapTag,
+    loadAll,
+    mergeTag,
+    omapTag,
+    pairsTag,
+    timestampTag,
+} from 'js-yaml';
 import { logger as defaultLogger } from './server-support.js';
+
+// js-yaml 5の!!setはSetを返し、4が返していた「値がすべてnullのobject」と形が変わる。
+// 4と同じ形で返せるよう、4の写像を再現するlegacyMapTagの処理を使い、値がnullでない要素は4と同じく不正入力にする。
+const legacySetTag = defineMappingTag<Record<string, unknown>>('tag:yaml.org,2002:set', {
+    create: legacyMapTag.create,
+    identify: () => false,
+    addPair: (carrier, key, value) => (
+        value === null ? legacyMapTag.addPair(carrier, key, value) : 'cannot resolve a set item'
+    ),
+    has: legacyMapTag.has,
+    keys: legacyMapTag.keys,
+    get: legacyMapTag.get,
+});
+
+// js-yaml 5の既定スキーマはCORE_SCHEMAで、4の既定スキーマと次の点が違う。
+// - mergeキー`<<`、timestamp、!!binary、!!omap、!!pairs、!!setを解釈しない
+// - 配列などの複合キーを文字列にせず、不正入力にする
+// config.ymlとSlack YAMLを4と同じ値で読めるよう、4の既定スキーマにあったタグと、4の写像を再現するlegacyMapTagを足す。
+const CONFIG_YAML_SCHEMA = CORE_SCHEMA.withTags(
+    legacyMapTag,
+    mergeTag,
+    timestampTag,
+    binaryTag,
+    omapTag,
+    pairsTag,
+    legacySetTag,
+);
+
+// js-yaml 5のloadは、空の入力とコメントだけの入力で例外を投げる。4は空の値を返し、呼び出し側がその値を既定値へ置き換えていた。
+// 4と同じく空の入力から空の値を返せるよう、loadAllで文書を数える。文書が2つ以上ある入力は、4と同じく不正入力として例外を投げる。
+function loadConfigYaml(content: string): unknown {
+    const documents = loadAll(content, { schema: CONFIG_YAML_SCHEMA });
+    if (documents.length > 1) {
+        throw new YAMLException('expected a single document in the stream, but found more');
+    }
+    return documents[0];
+}
 
 export type CatalogMode = 'required' | 'disabled';
 
@@ -286,7 +334,7 @@ export class ConfigParser {
     async _loadYamlFile<T>(filePath: string, defaultValue: T, label?: string): Promise<T> {
         try {
             const content = await fs.readFile(filePath, 'utf-8');
-            const data = yaml.load(content) as T | undefined;
+            const data = loadConfigYaml(content) as T | undefined;
             return data ?? defaultValue;
         } catch (err) {
             const target = label || filePath;
@@ -331,7 +379,7 @@ export class ConfigParser {
         if (!this._configPromise) {
             this._configPromise = fs.readFile(this.configPath, 'utf-8')
                 .then((content) => {
-                    const data = yaml.load(content) as RootConfig | undefined;
+                    const data = loadConfigYaml(content) as RootConfig | undefined;
                     this._configSourceStatus = 'loaded';
                     return data ?? {};
                 })
