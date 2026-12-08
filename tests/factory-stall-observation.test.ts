@@ -1,5 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -270,6 +274,75 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     await writeFile(lock, JSON.stringify({ pid: Number(exited.stdout), host: hostname() }), { mode: 0o600 });
     expect(await runFactoryTick(root, observation(at + 30 * MIN))).toMatchObject({ status: 'pending' });
     await expect(lstat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps a live lock in place while a slower tick reclaims the same exited lock', async () => {
+    await runFactoryTick(root, observation(at));
+    const { path } = await referenceFile();
+    const lock = path.replace(/\.json$/, '.lock');
+    const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    await writeFile(lock, JSON.stringify({ pid: Number(exited.stdout), host: hostname() }), { mode: 0o600 });
+
+    // B judges the exited lock dead and stops before its claim; A reclaims the
+    // same lock and holds its own; then B resumes. C must still see A's lock.
+    const tick = new AsyncLocalStorage<string>();
+    const bAtClaim = Promise.withResolvers<void>();
+    const bMayClaim = Promise.withResolvers<void>();
+    const aHasLock = Promise.withResolvers<void>();
+    const aMayContinue = Promise.withResolvers<void>();
+    const originalLink = fs.link;
+    fs.link = (async (from: Parameters<typeof fs.link>[0], to: Parameters<typeof fs.link>[1]) => {
+      const name = String(to);
+      if (tick.getStore() === 'B' && name.includes('.lock.break-')) {
+        bAtClaim.resolve();
+        await bMayClaim.promise;
+      }
+      await originalLink(from, to);
+      if (tick.getStore() === 'A' && name.endsWith('.lock')) {
+        aHasLock.resolve();
+        await aMayContinue.promise;
+      }
+    }) as typeof fs.link;
+    syncBuiltinESMExports();
+    try {
+      const b = tick.run('B', () => runFactoryTick(root, observation(at + 10 * MIN)));
+      b.catch(() => undefined);
+      await bAtClaim.promise;
+      const a = tick.run('A', () => runFactoryTick(root, observation(at + 20 * MIN)));
+      await aHasLock.promise;
+      bMayClaim.resolve();
+      const holder = JSON.parse(await readFile(lock, 'utf8'));
+      expect(holder).toMatchObject({ pid: process.pid, host: hostname() });
+      await expect(tick.run('C', () => runFactoryTick(root, observation(at + 30 * MIN))))
+        .rejects.toBeInstanceOf(FactoryTickBusyError);
+      expect(JSON.parse(await readFile(lock, 'utf8'))).toEqual(holder);
+      expect((await referenceFile()).body).toMatchObject({ high_water_epoch: at });
+      aMayContinue.resolve();
+      expect(await a).toMatchObject({ status: 'pending' });
+      // B waited behind A's live lock longer than the wait limit.
+      await expect(b).rejects.toBeInstanceOf(FactoryTickBusyError);
+    } finally {
+      fs.link = originalLink;
+      syncBuiltinESMExports();
+      bMayClaim.resolve();
+      aMayContinue.resolve();
+    }
+    await expect(lstat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await readdir(join(root, 'outcome-source'))).filter(name => !name.endsWith('.json'))).toEqual([]);
+  }, 15000);
+
+  it('takes over a reclaim claim left by a breaker that exited', async () => {
+    await runFactoryTick(root, observation(at));
+    const { path } = await referenceFile();
+    const lock = path.replace(/\.json$/, '.lock');
+    const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    const dead = JSON.stringify({ pid: Number(exited.stdout), host: hostname() });
+    await writeFile(lock, dead, { mode: 0o600 });
+    const { dev, ino } = await lstat(lock);
+    const identity = createHash('sha256').update(`${dev}:${ino}\0${dead}`).digest('hex');
+    await writeFile(`${lock}.break-${identity.slice(0, 32)}`, dead, { mode: 0o600 });
+    expect(await runFactoryTick(root, observation(at + 10 * MIN))).toMatchObject({ status: 'pending' });
+    expect((await readdir(join(root, 'outcome-source'))).filter(name => !name.endsWith('.json'))).toEqual([]);
   });
 
   it('clears a lock that never got its holder written, and leaves no partial lock behind', async () => {

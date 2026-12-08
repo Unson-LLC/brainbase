@@ -335,67 +335,109 @@ function processAlive(pid: number): boolean {
   }
 }
 
+type LockState = 'missing' | 'foreign' | { identity: string; holder: unknown };
+
 /**
- * Remove a lock only when its holder on this host has exited. Locks are
- * published complete (see `withLock`), so a lock without a readable holder can
- * never belong to a live tick and is removed too.
+ * Read a lock through one open file. The identity covers the inode and the
+ * exact content, and every lock this module publishes carries a random token,
+ * so a later lock never has the identity of an earlier one.
  */
-async function breakDeadLock(directory: string, file: string): Promise<boolean> {
-  let before;
-  let holder: unknown = null;
+async function readLock(file: string): Promise<LockState> {
+  let handle;
   try {
-    before = await lstat(file);
-    holder = await readPrivateJSON(file);
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
-    if (!(error instanceof JudgmentDAGExecutionError) || before === undefined) return false;
-  }
-  const parsed = z.object({ pid: z.number().int().positive(), host: z.string() }).safeParse(holder);
-  if (parsed.success && (parsed.data.host !== hostname() || processAlive(parsed.data.pid))) return false;
-  const moved = join(directory, `.${randomUUID()}.dead-lock`);
-  try {
-    await rename(file, moved);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return 'missing';
+    if (code === 'ELOOP') return 'foreign';
     throw error;
   }
-  const after = await lstat(moved);
-  if (after.ino !== before.ino) {
-    // A live tick replaced the dead lock between the check and the rename. Put its lock back.
-    await link(moved, file).catch(() => undefined);
+  try {
+    const details = await handle.stat();
+    if (!details.isFile() || (details.mode & 0o777) !== 0o600) return 'foreign';
+    const source = await handle.readFile('utf8');
+    let holder: unknown = null;
+    try { holder = JSON.parse(source); } catch { holder = null; }
+    const identity = createHash('sha256').update(`${details.dev}:${details.ino}\0${source}`).digest('hex');
+    return { identity, holder };
+  } finally {
+    await handle.close();
   }
-  await unlink(moved).catch(() => undefined);
+}
+
+function holderLive(holder: unknown): boolean {
+  const parsed = z.object({ pid: z.number().int().positive(), host: z.string() }).safeParse(holder);
+  return parsed.success && (parsed.data.host !== hostname() || processAlive(parsed.data.pid));
+}
+
+/**
+ * Publish `file` holding this process, complete or not at all: the holder is
+ * written to a private temporary file first and published with link(), which
+ * fails with EEXIST while the path exists. Returns false on EEXIST.
+ */
+async function publishLock(directory: string, file: string): Promise<boolean> {
+  const temporary = join(directory, `.${randomUUID()}.lock-tmp`);
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify({ pid: process.pid, host: hostname(), token: randomUUID() }), 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await link(temporary, file);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
+}
+
+const MAX_CLAIM_DEPTH = 2;
+
+/**
+ * Remove a lock only when its holder on this host has exited. Locks are
+ * published complete (see `publishLock`), so a lock without a readable holder
+ * can never belong to a live tick and is removed too.
+ *
+ * The lock path is never moved aside, so a live lock is never out of place.
+ * A breaker first takes an exclusive claim named after the dead lock's
+ * identity, re-reads the lock under that claim and unlinks it only if it is
+ * still that same dead lock. Only the owner (exited) or the one claim holder
+ * can remove that lock, so nothing can replace it between the re-read and the
+ * unlink. A claim left by a breaker that exited is itself broken the same way.
+ * Returns true when the caller should retry at once.
+ */
+async function breakDeadLock(directory: string, file: string, depth = 0): Promise<boolean> {
+  const seen = await readLock(file);
+  if (seen === 'missing') return true;
+  if (seen === 'foreign' || holderLive(seen.holder)) return false;
+  const claim = `${file}.break-${seen.identity.slice(0, 32)}`;
+  if (!(await publishLock(directory, claim))) {
+    return depth < MAX_CLAIM_DEPTH ? breakDeadLock(directory, claim, depth + 1) : false;
+  }
+  try {
+    const current = await readLock(file);
+    if (typeof current === 'object' && current.identity === seen.identity) {
+      await unlink(file).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
+  } finally {
+    await unlink(claim).catch(() => undefined);
+  }
   return true;
 }
 
 async function withLock<T>(directory: string, key: string, work: () => Promise<T>): Promise<T> {
   const file = join(directory, `${key}.lock`);
   const deadline = Date.now() + LOCK_WAIT_MS;
-  for (;;) {
-    // Write the holder to a private temporary file first, then publish it with
-    // link(), which fails with EEXIST while another tick holds the lock. A
-    // crash can leave only the temporary file, never an empty lock.
-    const temporary = join(directory, `.${randomUUID()}.lock-tmp`);
-    try {
-      const handle = await open(temporary, 'wx', 0o600);
-      try {
-        await handle.writeFile(JSON.stringify({ pid: process.pid, host: hostname() }), 'utf8');
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      try {
-        await link(temporary, file);
-      } finally {
-        await unlink(temporary).catch(() => undefined);
-      }
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      if (await breakDeadLock(directory, file)) continue;
-      if (Date.now() >= deadline) throw new FactoryTickBusyError();
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
+  while (!(await publishLock(directory, file))) {
+    if (await breakDeadLock(directory, file)) continue;
+    if (Date.now() >= deadline) throw new FactoryTickBusyError();
+    await new Promise(resolve => setTimeout(resolve, 50));
   }
   try {
     return await work();
