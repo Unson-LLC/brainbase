@@ -391,9 +391,11 @@ describe('judgment journal turn outbox', () => {
     const queued = await outbox.enqueue({ source: 'hosted_stop:claude_code',
       scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT, body });
     let releaseSlow!: () => void;
+    let slowSending!: () => void;
+    const sending = new Promise<void>(resolve => { slowSending = resolve; });
     const slow = outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT,
-      send: () => new Promise(resolve => { releaseSlow = () => resolve({ kind: 'retry', result: 'network_failed' }); }) });
-    await new Promise(resolve => setTimeout(resolve, 20));
+      send: () => new Promise(resolve => { releaseSlow = () => resolve({ kind: 'retry', result: 'network_failed' }); slowSending(); }) });
+    await sending; // the slow drain holds the lease and is mid-send
     clock += 60_000; // lease expired while the slow send is still in flight
     const fast = await outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT,
       send: async () => ({ kind: 'ack', ack: { http_status: 201, status: 'saved', resolution_id: 'r',
@@ -451,8 +453,10 @@ describe('judgment journal turn outbox', () => {
         episode: {}, final: {}, events: [] } });
     const drainInput = { tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT };
     // The process "dies" during the POST: the send never settles.
-    void outbox.drain({ ...drainInput, send: () => new Promise<never>(() => undefined) });
-    await new Promise(resolve => setTimeout(resolve, 20));
+    let posting!: () => void;
+    const posted = new Promise<void>(resolve => { posting = resolve; });
+    void outbox.drain({ ...drainInput, send: () => { posting(); return new Promise<never>(() => undefined); } });
+    await posted;
     clock += 24 * 60 * 60 * 1000;
     const send = vi.fn(async () => ({ kind: 'retry' as const, result: 'unexpected' }));
     const result = await outbox.drain({ ...drainInput, send });
@@ -498,12 +502,15 @@ describe('judgment journal turn outbox', () => {
       scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT, body });
     const drainInput = { tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT };
     let deliver!: () => void;
+    let sending!: () => void;
+    const inFlight = new Promise<void>(resolve => { sending = resolve; });
     const slow = outbox.drain({ ...drainInput, send: () => new Promise(resolve => {
+      sending();
       deliver = () => resolve({ kind: 'ack', ack: { http_status: 201, status: 'saved', resolution_id: 'r',
         content_digest: judgmentJournalTurnContentDigest(body), record_id: 'f'.repeat(64),
         acked_at: new Date(clock).toISOString() } });
     }) });
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await inFlight;
     clock += 24 * 60 * 60 * 1000;
     const expiring = await outbox.drain({ ...drainInput, send: vi.fn() });
     expect(expiring.outcomes).toEqual([expect.objectContaining({ state: 'expired' })]);

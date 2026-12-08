@@ -61,6 +61,8 @@ export interface JudgmentJournalTurnOutboxEntry {
   ack?: JudgmentJournalTurnAck;
   /** When the final outcome was recorded. */
   final_at?: string;
+  /** Random per reservation, so a seal can tell its position from a later record at the same number. */
+  reservation_id?: string;
 }
 
 export interface JudgmentJournalTurnOutboxLimits {
@@ -226,10 +228,17 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   const entryPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.json`);
   const payloadPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.payload.json`);
   const leasePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.lease`);
-  /** Immutable final outcome. The first writer wins, so a stale drain can never undo an ACK. */
+  /** Non-ACK outcome evidence; the first writer wins. It is not the decision; the seal is. */
   const donePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.done.json`);
-  /** Immutable ACK evidence. It outranks a non-ACK final outcome, because it proves the receiver saved the turn. */
+  /** ACK evidence: a matched 201/200 the sender received. It is not the decision; the seal is. */
   const ackPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.ack.json`);
+  /**
+   * The one decision point of a position: created exclusively, never replaced, and the only
+   * outcome coverage and compaction trust. An ACK counts only once it holds the seal, and the
+   * compactor folds an outcome only after sealing it, so an ACK can never be shown and then
+   * folded away. Correctness does not depend on a lease or a grace period expiring.
+   */
+  const sealPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.seal.json`);
   const keyPath = (key: string, artifactId: string) => join(streamDir(key), 'keys', `${sha256Hex(artifactId)}.json`);
   /** Summaries are versioned by `settled_through`; the highest version wins, so a stale compactor cannot roll one back. */
   const summaryDir = (key: string) => join(streamDir(key), 'summaries');
@@ -404,41 +413,103 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     /** Binds the outcome to the frozen body it was recorded for. */
     payload_digest: string;
   }
-  /** The entry with its immutable final outcome applied, when one exists. */
-  async function readEntry(key: string, position: number): Promise<JudgmentJournalTurnOutboxEntry> {
-    const entry = await readJson<JudgmentJournalTurnOutboxEntry>(entryPath(key, position));
-    const ack = await readOptional<DoneRecord | null>(ackPath(key, position), null);
-    const done = ack ?? await readOptional<DoneRecord | null>(donePath(key, position), null);
-    if (!done) return entry;
-    // An outcome recorded for another body at this position must never be applied to this one.
-    if (!TERMINAL.has(done.state) || done.payload_digest !== entry.payload_digest
-      || (done.state === 'acked' && (done.ack?.resolution_id !== entry.resolution_id
-        || done.ack?.content_digest !== entry.content_digest))) {
-      throw new Error('judgment_journal_outbox_corrupt');
-    }
-    return { ...entry, state: done.state, last_result: done.last_result, next_attempt_at: null, final_at: done.at,
-      ...(done.ack ? { ack: done.ack } : {}) };
+  interface PositionRecord {
+    /** The entry with its sealed outcome applied, or else its unsealed non-ACK outcome; never an unsealed ACK. */
+    entry: JudgmentJournalTurnOutboxEntry;
+    sealed: boolean;
+    /** ACK evidence that does not hold the seal (yet). */
+    unsealedAck: DoneRecord | null;
   }
-  /** Record the final outcome once; returns the outcome that actually won. */
-  async function finalize(key: string, entry: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'payload_digest'>,
+  async function readPosition(key: string, position: number): Promise<PositionRecord> {
+    const entry = await readJson<JudgmentJournalTurnOutboxEntry>(entryPath(key, position));
+    // An outcome recorded for another body at this position must never be applied to this one.
+    const check = (record: DoneRecord | null, want?: 'acked' | 'not_acked' | 'seal') => {
+      // Only a seal may close a crash hole that never left `reserved`.
+      if (record && (!(TERMINAL.has(record.state) || (want === 'seal' && record.state === 'reserved'))
+        || record.payload_digest !== entry.payload_digest
+        || (want === 'acked' && record.state !== 'acked') || (want === 'not_acked' && record.state === 'acked')
+        || (record.state === 'acked' && (record.ack?.resolution_id !== entry.resolution_id
+          || record.ack?.content_digest !== entry.content_digest)))) {
+        throw new Error('judgment_journal_outbox_corrupt');
+      }
+      return record;
+    };
+    const apply = (record: DoneRecord): JudgmentJournalTurnOutboxEntry => ({ ...entry, state: record.state,
+      last_result: record.last_result, next_attempt_at: null, final_at: record.at, ...(record.ack ? { ack: record.ack } : {}) });
+    const sealed = check(await readOptional<DoneRecord | null>(sealPath(key, position), null), 'seal');
+    if (sealed) return { entry: apply(sealed), sealed: true, unsealedAck: null };
+    const ack = check(await readOptional<DoneRecord | null>(ackPath(key, position), null), 'acked');
+    const done = check(await readOptional<DoneRecord | null>(donePath(key, position), null), 'not_acked');
+    return { entry: done ? apply(done) : entry, sealed: false, unsealedAck: ack };
+  }
+  /** The entry as it may be reported: `acked` only once the ACK holds the seal. */
+  const readEntry = async (key: string, position: number) => (await readPosition(key, position)).entry;
+
+  const sameReservation = (a: JudgmentJournalTurnOutboxEntry, b: Pick<JudgmentJournalTurnOutboxEntry, 'reservation_id' | 'created_at' | 'payload_digest'>) =>
+    a.reservation_id === b.reservation_id && a.created_at === b.created_at && a.payload_digest === b.payload_digest;
+  /**
+   * Take the position's seal for `record`; returns the record that holds it, which may be another
+   * one, or `undefined` when the position was folded without this seal. A fold deletes the entry
+   * before the seal, so a seal created after another fold's seal was deleted always finds the
+   * entry gone. Such a stray seal is removed and never reported.
+   */
+  async function takeSeal(key: string, bound: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'reservation_id' | 'created_at' | 'payload_digest'>,
+    record: DoneRecord): Promise<DoneRecord | undefined> {
+    const path = sealPath(key, bound.position);
+    let won = true;
+    try {
+      await writeExclusive(path, JSON.stringify(record));
+    } catch (error) {
+      if (code(error) !== 'EEXIST') throw error;
+      won = false;
+    }
+    const current = await readOptional<JudgmentJournalTurnOutboxEntry | null>(entryPath(key, bound.position), null);
+    if (!current || !sameReservation(current, bound)) {
+      if (won) await removeIf(path, value => value.at === record.at && value.state === record.state);
+      return undefined;
+    }
+    if (won) return record;
+    const winner = await readJson<DoneRecord>(path);
+    if (winner.payload_digest !== record.payload_digest) throw new Error('judgment_journal_outbox_corrupt');
+    return winner;
+  }
+  /** What a sender reports when the position was folded without its ACK. */
+  const FOLDED_WITHOUT_ACK = (payloadDigest: string): DoneRecord =>
+    ({ state: 'expired', last_result: 'compacted_before_ack', at: iso(now()), payload_digest: payloadDigest });
+
+  /**
+   * Record an outcome. An ACK is written as evidence and then takes the seal; the sender
+   * reports `acked` only if it got the seal. A non-ACK outcome is evidence only: the compactor
+   * seals it when it folds, and still prefers ACK evidence found at that moment.
+   */
+  async function finalize(key: string,
+    entry: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'payload_digest' | 'reservation_id' | 'created_at'>,
     record: Omit<DoneRecord, 'at' | 'payload_digest'>): Promise<DoneRecord> {
     const position = entry.position;
     const done: DoneRecord = { ...record, at: iso(now()), payload_digest: entry.payload_digest };
     const path = record.state === 'acked' ? ackPath(key, position) : donePath(key, position);
+    let evidence = done;
     try {
       await writeExclusive(path, JSON.stringify(done));
     } catch (error) {
       if (code(error) !== 'EEXIST') throw error;
-      const existing = await readJson<DoneRecord>(path);
-      if (existing.payload_digest !== entry.payload_digest) throw new Error('judgment_journal_outbox_corrupt');
-      return existing;
+      evidence = await readJson<DoneRecord>(path);
+      if (evidence.payload_digest !== entry.payload_digest) throw new Error('judgment_journal_outbox_corrupt');
     }
-    if (record.state !== 'acked') {
-      const ack = await readOptional<DoneRecord | null>(ackPath(key, position), null);
-      if (ack) return ack;
+    let outcome: DoneRecord | undefined = evidence;
+    if (record.state === 'acked') {
+      outcome = await takeSeal(key, entry, evidence);
+    } else {
+      const sealed = await readOptional<DoneRecord | null>(sealPath(key, position), null);
+      const ack = sealed ? null : await readOptional<DoneRecord | null>(ackPath(key, position), null);
+      // Help an ACK found here to its seal; never report an ACK that does not hold it.
+      if (sealed) outcome = sealed;
+      else if (ack) outcome = await takeSeal(key, entry, ack);
     }
+    if (!outcome) return FOLDED_WITHOUT_ACK(entry.payload_digest);
+    if (outcome.payload_digest !== entry.payload_digest) throw new Error('judgment_journal_outbox_corrupt');
     await unlink(payloadPath(key, position)).catch(() => undefined);
-    return done;
+    return outcome;
   }
   const saveEntry = (key: string, entry: JudgmentJournalTurnOutboxEntry) =>
     replaceAtomic(entryPath(key, entry.position), JSON.stringify({ ...entry, updated_at: iso(now()) }));
@@ -449,7 +520,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       const existing = await positions(meta.stream_key);
       const floor = (await readSummary(meta.stream_key)).settled_through + 1;
       const position = Math.max(floor, existing.length ? existing[existing.length - 1] + 1 : 0);
-      const entry = { ...base, position };
+      const entry = { ...base, position, reservation_id: randomUUID() };
       try {
         await writeExclusive(entryPath(meta.stream_key, position), JSON.stringify(entry));
       } catch (error) {
@@ -497,9 +568,16 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   async function compactLocked(key: string): Promise<void> {
     const summary = structuredClone(await readSummary(key));
     const all = await positions(key);
+    // Outcome files without an entry: a compaction interrupted after deleting the entry, or a stray seal.
+    for (const name of await readdir(join(streamDir(key), 'positions')).catch(() => [] as string[])) {
+      const folded = /^(\d{12})\.(?:seal|ack|done)\.json$/u.exec(name);
+      if (folded && Number(folded[1]) <= summary.settled_through) {
+        await unlink(join(streamDir(key), 'positions', name)).catch(() => undefined);
+      }
+    }
     // Files left by a compaction interrupted after its summary write.
     for (const stale of all.filter(position => position <= summary.settled_through)) {
-      for (const path of [payloadPath(key, stale), donePath(key, stale), ackPath(key, stale), entryPath(key, stale)]) {
+      for (const path of [entryPath(key, stale), payloadPath(key, stale), donePath(key, stale), ackPath(key, stale), sealPath(key, stale)]) {
         await unlink(path).catch(() => undefined);
       }
     }
@@ -509,10 +587,25 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     const present = new Set(all);
     const folded: { position: number; artifactId: string }[] = [];
     for (let position = summary.settled_through + 1; present.has(position); position += 1) {
-      let entry: JudgmentJournalTurnOutboxEntry;
-      try { entry = await readEntry(key, position); } catch { break; }
-      if (!foldable(entry)) break;
-      const state = entry.state;
+      let record: PositionRecord;
+      try { record = await readPosition(key, position); } catch { break; }
+      const { entry } = record;
+      // Fold only what holds the seal. ACK evidence is preferred; any other outcome is sealed only
+      // once foldable. Whatever wins the seal is what is folded, so an ACK that wins is never lost
+      // and one that loses was never reported.
+      let sealed: DoneRecord;
+      if (record.sealed) {
+        sealed = { state: entry.state, last_result: entry.last_result, at: entry.final_at!, payload_digest: entry.payload_digest };
+      } else if (record.unsealedAck || foldable(entry)) {
+        // A compactor whose lock lapsed may find the position folded by another one; stop there.
+        const won = await takeSeal(key, entry, record.unsealedAck ?? { state: entry.state, last_result: entry.last_result,
+          at: entry.final_at ?? iso(now()), payload_digest: entry.payload_digest });
+        if (!won) break;
+        sealed = won;
+      } else {
+        break;
+      }
+      const state = sealed.state;
       summary.counts[state] = (summary.counts[state] ?? 0) + 1;
       // Only an ACK passes the prefix. A duplicate's artifact is covered by its winner's position.
       if (state === 'acked') {
@@ -530,7 +623,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     for (const { position, artifactId } of folded) {
       // Drop the index only when it points at this position; a later position may own the artifact now.
       await removeIf(keyPath(key, artifactId), index => index.position === position);
-      for (const path of [payloadPath(key, position), donePath(key, position), ackPath(key, position), entryPath(key, position)]) {
+      // The entry goes first: a seal taken after this fold's seal is gone must find no entry.
+      for (const path of [entryPath(key, position), payloadPath(key, position), donePath(key, position), ackPath(key, position),
+        sealPath(key, position)]) {
         await unlink(path).catch(() => undefined);
       }
     }
@@ -689,23 +784,26 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     if (position <= (await readSummary(key)).settled_through) return undefined;
     const lease = await acquireLease(key, position);
     if (!lease) return undefined;
-    let bound: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'payload_digest'> | undefined;
+    let bound: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'payload_digest' | 'reservation_id' | 'created_at'> | undefined;
     const settle = async (record: Omit<DoneRecord, 'at' | 'payload_digest'>, sent: boolean) => {
       const won = await finalize(key, bound!, record);
       return { streamKey: key, position, state: won.state, result: won.last_result, sent };
     };
     try {
-      let entry: JudgmentJournalTurnOutboxEntry;
-      try { entry = await readEntry(key, position); } catch (error) {
+      let record: PositionRecord;
+      try { record = await readPosition(key, position); } catch (error) {
         if (code(error) === 'ENOENT') return undefined; // compacted under a stale drain
         throw error;
       }
-      if (entry.state !== 'pending') return undefined;
+      const { entry } = record;
       bound = entry;
-      // A repeated Stop of the same turn does not skip the backoff of an earlier attempt.
-      if (entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) return undefined;
       if (entry.scope.tenant_id !== input.tenantId || entry.scope.person_id !== input.personId
         || entry.destination !== input.destination) return undefined;
+      // ACK evidence left by a sender that stopped before its seal: finish that seal, never resend.
+      if (record.unsealedAck) return settle({ state: 'acked', last_result: record.unsealedAck.last_result, ack: record.unsealedAck.ack }, false);
+      if (entry.state !== 'pending') return undefined;
+      // A repeated Stop of the same turn does not skip the backoff of an earlier attempt.
+      if (entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) return undefined;
       if (now() - Date.parse(entry.created_at) > limits.maxAgeMs || entry.attempts >= limits.maxAttempts) {
         return settle({ state: 'expired', last_result: entry.last_result ?? 'expired' }, false);
       }
@@ -764,8 +862,10 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       const floor = (await readSummary(key)).settled_through;
       for (const position of (await positions(key)).filter(value => value > floor)) {
         if (result.attempted >= limits.maxSendsPerDrain || deadlinePassed()) break;
-        let entry: JudgmentJournalTurnOutboxEntry;
-        try { entry = await readEntry(key, position); } catch { continue; }
+        let record: PositionRecord;
+        try { record = await readPosition(key, position); } catch { continue; }
+        const { entry } = record;
+        if (record.unsealedAck) { await run(key, position); continue; }
         if (entry.state !== 'pending') continue;
         if (entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) continue;
         await run(key, position);
