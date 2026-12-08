@@ -4,7 +4,11 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 /** Lets a test hold the compactor right before it publishes a summary version. */
-const gate = vi.hoisted(() => ({ hold: undefined as undefined | { reached: () => void; release: Promise<void> } }));
+const gate = vi.hoisted(() => ({
+  hold: undefined as undefined | { reached: () => void; release: Promise<void> },
+  /** Runs around each unlink: `before` may never return to simulate a stopped process, `after` may hold the caller. */
+  unlink: undefined as undefined | { before?: (path: string) => Promise<void> | void; after?: (path: string) => Promise<void> | void },
+}));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -18,13 +22,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.link(from, to);
     },
+    unlink: async (path: string) => {
+      await gate.unlink?.before?.(String(path));
+      const result = await actual.unlink(path);
+      await gate.unlink?.after?.(String(path));
+      return result;
+    },
   };
 });
 
 const { createJudgmentJournalTurnOutbox, judgmentJournalTurnContentDigest } = await import('../src/judgment-journal-turn-outbox.js');
 
 const roots: string[] = [];
-afterEach(async () => { gate.hold = undefined; await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { gate.hold = undefined; gate.unlink = undefined; await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
 const scope = { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' };
 const DEST = 'https://api.example.test/api/organization/judgment-journal/turns';
@@ -128,6 +138,41 @@ describe('ACK publication vs. fold of an expired position', () => {
     expect(a.outcomes).toEqual([expect.objectContaining({ position: 0, state: 'expired', result: 'compacted_before_ack' })]);
     const left = await readdir(join(root, 'streams', stream.stream_key, 'positions'));
     expect(left.filter(name => name.startsWith('000000000000.'))).toEqual([]);
+    expect(await prefix(reopen())).toBe(-1);
+  });
+
+  it('recovering an interrupted fold keeps the seal while the entry is there, so a late sender gets no phantom ACK', async () => {
+    const { time, outbox, matched, drainA, reopen, prefix } = await pausedMatchedSender();
+    // C1 seals `expired`, publishes its summary, then stops for good before deleting the entry.
+    const stopped = deferred();
+    gate.unlink = { before: (path) => {
+      if (!/000000000000\.json$/u.test(path)) return undefined;
+      gate.unlink = undefined;
+      stopped.resolve();
+      return new Promise<void>(() => undefined);
+    } };
+    void outbox.enqueue({ source: 'hook', scope, destination: DEST, body: body('1') });
+    await stopped.promise;
+    const [interrupted] = await outbox.coverage();
+    expect(interrupted).toMatchObject({ compacted_through: 0, local_ack_prefix: -1 });
+    // C2 recovers. A resumes right after C2 removed the seal at position 0.
+    const resumed = deferred();
+    gate.unlink = { after: async (path) => {
+      if (/000000000000\.seal\.json$/u.test(path)) {
+        gate.unlink = undefined;
+        matched.resolve();
+        await drainA;
+        resumed.resolve();
+      }
+    } };
+    time.clock += limits.leaseMs + 1; // C1's enqueue lock lapses; C2 takes it over
+    await outbox.compact(interrupted.stream_key);
+    await resumed.promise;
+    const a = await drainA;
+    // What the sender reports must agree with the durable ledger, now and after a restart.
+    expect(a.acked).toBe(0);
+    expect(a.outcomes.map(o => o.state)).toEqual(['expired']);
+    expect(await prefix()).toBe(-1);
     expect(await prefix(reopen())).toBe(-1);
   });
 });

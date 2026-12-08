@@ -568,23 +568,29 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     }
   }
 
+  /**
+   * The only way files of a folded position are removed, by a fold and by the recovery of an
+   * interrupted one alike. The entry always goes first and the seal last: while the entry is there
+   * its seal stays, so a seal taken at this number afterwards always finds the entry gone.
+   */
+  async function deleteFolded(key: string, position: number): Promise<void> {
+    for (const path of [entryPath(key, position), payloadPath(key, position), donePath(key, position),
+      ackPath(key, position), sealPath(key, position)]) {
+      await unlink(path).catch(() => undefined);
+    }
+  }
+
   /** Fold the settled prefix into the summary. Callers hold the enqueue lock. */
   async function compactLocked(key: string): Promise<void> {
     const summary = structuredClone(await readSummary(key));
     const all = await positions(key);
-    // Outcome files without an entry: a compaction interrupted after deleting the entry, or a stray seal.
+    // Recover a compaction interrupted after its summary write, and stray outcome files at folded numbers.
+    const leftovers = new Set(all.filter(position => position <= summary.settled_through));
     for (const name of await readdir(join(streamDir(key), 'positions')).catch(() => [] as string[])) {
       const folded = /^(\d{12})\.(?:seal|ack|done)\.json$/u.exec(name);
-      if (folded && Number(folded[1]) <= summary.settled_through) {
-        await unlink(join(streamDir(key), 'positions', name)).catch(() => undefined);
-      }
+      if (folded && Number(folded[1]) <= summary.settled_through) leftovers.add(Number(folded[1]));
     }
-    // Files left by a compaction interrupted after its summary write.
-    for (const stale of all.filter(position => position <= summary.settled_through)) {
-      for (const path of [entryPath(key, stale), payloadPath(key, stale), donePath(key, stale), ackPath(key, stale), sealPath(key, stale)]) {
-        await unlink(path).catch(() => undefined);
-      }
-    }
+    for (const position of [...leftovers].sort((a, b) => a - b)) await deleteFolded(key, position);
     for (const directory of [join(streamDir(key), 'positions'), join(streamDir(key), 'keys'), streamDir(key), options.root]) {
       await reclaimTemps(directory);
     }
@@ -627,11 +633,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     for (const { position, artifactId } of folded) {
       // Drop the index only when it points at this position; a later position may own the artifact now.
       await removeIf(keyPath(key, artifactId), index => index.position === position);
-      // The entry goes first: a seal taken after this fold's seal is gone must find no entry.
-      for (const path of [entryPath(key, position), payloadPath(key, position), donePath(key, position), ackPath(key, position),
-        sealPath(key, position)]) {
-        await unlink(path).catch(() => undefined);
-      }
+      await deleteFolded(key, position);
     }
   }
 
