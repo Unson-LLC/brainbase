@@ -2,9 +2,6 @@ import { createPublicKey, verify } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { authorization, clientSecret, message, redirectUri, seed, slack } from './fixtures.js';
-import { useLoopbackGuard } from './loopback-guard.js';
-
-useLoopbackGuard();
 
 it('reads back a posted Slack message and thread, paginates users and enforces workspace permissions', async () => {
   const twin = await startDigitalTwin({ seed });

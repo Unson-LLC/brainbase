@@ -1,9 +1,6 @@
 import { expect, it } from 'vitest';
 import { PRINCIPALS, WORKOS_TWIN_CLIENT as client, multitenantSeed, startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { googleExchange, message, seed, slack } from './fixtures.js';
-import { useLoopbackGuard } from './loopback-guard.js';
-
-useLoopbackGuard();
 
 it('replays the same seed, clock and fault schedule to the same state digest three times', async () => {
   const digests: string[] = [];

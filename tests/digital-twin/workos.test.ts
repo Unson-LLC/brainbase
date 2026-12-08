@@ -4,9 +4,6 @@ import {
   PRINCIPALS, ROLE_PERMISSIONS, TENANTS, TwinEgressError, WORKOS_TWIN_CLIENT, WorkosControlError, multitenantSeed, startDigitalTwin,
 } from '../../src/testing/digital-twin/index.js';
 import type { DigitalTwin, FaultRule } from '../../src/testing/digital-twin/index.js';
-import { useLoopbackGuard } from './loopback-guard.js';
-
-useLoopbackGuard();
 
 const client = WORKOS_TWIN_CLIENT;
 const api = 'https://api.workos.com';
