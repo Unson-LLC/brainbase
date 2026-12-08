@@ -846,8 +846,11 @@ describe('REPORT_ONLY node calibration', () => {
     minEvents?: 3 | 5;
     until?: string;
     wrongPin?: boolean;
+    outsideWindow?: boolean;
   } = {}) {
-    const events = await Promise.all((await goldenRuns()).map(async ({ actual }, index) => {
+    const fixtures = await goldenRuns();
+    if (options.outsideWindow) fixtures.push({ actual: await run(staging(at + 3600)) });
+    const events = await Promise.all(fixtures.map(async ({ actual }, index) => {
       const baseline = await alternate(actual, { legacy: true });
       const candidate = await alternate(actual, options.disappearCut ? { cut: oldCut } : {});
       const before = telemetry(values(45));
@@ -860,7 +863,7 @@ describe('REPORT_ONLY node calibration', () => {
         after.push({ scope: 'node', node_id: optional, metric_id: TIME, value: 20 });
       }
       return {
-        event_id: GOLDEN[index] ?? case3b,
+        event_id: GOLDEN[index] ?? (index === 3 ? case3b : 'fixture_outside_window'),
         baseline: { ...baseline, outcome: attachment(baseline, before) },
         candidate: { ...candidate, outcome: attachment(candidate, after) },
       };
@@ -933,6 +936,12 @@ describe('REPORT_ONLY node calibration', () => {
     expect((await report({ until: timestamp(at - 1) })).node_calibration).toMatchObject({
       regression_count: null, reason: 'INSUFFICIENT_EVENTS', scope: { event_ids: [] },
     });
+  });
+
+  it('rejects an otherwise sufficient subset of the event set shared with CI', async () => {
+    await expect(report({ outsideWindow: true })).rejects.toThrow(
+      'trusted calibration event set must already match the comparison window',
+    );
   });
 
   it('rejects a candidate-supplied event set that disagrees with the trusted pin', async () => {

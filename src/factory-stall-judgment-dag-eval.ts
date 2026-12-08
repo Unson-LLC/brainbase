@@ -720,6 +720,9 @@ function reportNodeCalibration(since: string | undefined, comparison?: FactorySt
   if ([...standardSuite.mandatory_golden_event_ids, pin.case_3b_event_id].some(id => !scope.event_ids.includes(id))) {
     return unavailable('MISSING_GOLDEN_EVENTS', scope);
   }
+  if (selected.length !== verified.events.length) {
+    contract('trusted calibration event set must already match the comparison window');
+  }
 
   const events = selected.map(event => ({
     ...event, baseline: normalizeEventRun(event.baseline), candidate: normalizeEventRun(event.candidate),
