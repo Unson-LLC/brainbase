@@ -695,8 +695,13 @@ export class GraphAPISource implements EntitySource {
     applyPersonMembership(merged, edges);
     // Project roles are read the same way, in a separate request, so a refused
     // or incomplete project read never changes the org affiliation above.
+    // Only current projects: a project whose recorded validity has not begun or
+    // has ended (valid_to in the past) never counts, so its edges are not asked for.
+    const now = Date.now();
     const projectIds = merged
-      .filter(entity => entity.entity_type === 'project' && isActiveLifecycle(entity))
+      .filter(entity => entity.entity_type === 'project'
+        && isActiveLifecycle(entity)
+        && isWithinRecordedValidity(entity.payload, now))
       .map(entity => entity.entity_id);
     if (projectPageFull) {
       console.error(`[GraphAPISource] project list reached the ${GRAPH_ENTITY_PAGE_LIMIT}-row page; project member_of marked unavailable`);
@@ -708,7 +713,7 @@ export class GraphAPISource implements EntitySource {
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
-    return applyPersonProjectRoles(merged, projectEdges);
+    return applyPersonProjectRoles(merged, projectEdges, now);
   }
 
   /**

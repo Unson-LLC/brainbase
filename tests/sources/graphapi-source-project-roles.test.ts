@@ -330,7 +330,8 @@ describe('MCP person project roles (Graph source)', () => {
       .map(call => new URL(String(call[0])))
       .filter(url => url.pathname === '/api/info/graph/edges' && url.searchParams.get('to_ids')!.startsWith('prj_'))
       .map(url => url.searchParams.get('to_ids')!.split(',').sort());
-    expect(projectTargets).toEqual([['prj_alpha', 'prj_beta', 'prj_closed']]);
+    // The expired prj_closed (valid_to 2020) is not asked for.
+    expect(projectTargets).toEqual([['prj_alpha', 'prj_beta']]);
   });
 
   it('never shows an invisible project, an ended membership, an ended project or a retired assignment', async () => {
@@ -342,6 +343,24 @@ describe('MCP person project roles (Graph source)', () => {
     const text = JSON.stringify([blue, green]);
     for (const leaked of ['prj_hidden', 'HIDDEN-PROJECT-NOTE', 'edg_blue_hidden', 'edg_green_alpha_old', 'prj_closed', 'edg_blue_closed', 'rac_blue_retired', '旧い助言']) {
       expect(text).not.toContain(leaked);
+    }
+  });
+
+  it('asks only for current projects: neither an ended nor a not-yet-started project is in the edge read', async () => {
+    const future = { entity_id: 'prj_future', entity_type: 'project', project_code: 'future', payload: { code: 'future', name: 'Future', valid_from: '2099-01-01T00:00:00Z' } };
+    PROJECTS.push(future as typeof PROJECTS[number]);
+    try {
+      const fetcher = mockGraph();
+      const blue = await withClient(call => call('get_entity', { type: 'person', id: 'per_blue' }));
+      const projectTargets = fetcher.mock.calls
+        .map(call => new URL(String(call[0])))
+        .filter(url => url.pathname === '/api/info/graph/edges' && url.searchParams.get('to_ids')!.startsWith('prj_'))
+        .map(url => url.searchParams.get('to_ids')!.split(',').sort());
+      expect(projectTargets).toEqual([['prj_alpha', 'prj_beta']]);
+      expect(JSON.stringify(blue)).not.toContain('prj_future');
+      expect(JSON.stringify(blue)).not.toContain('prj_closed');
+    } finally {
+      PROJECTS.splice(PROJECTS.indexOf(future as typeof PROJECTS[number]), 1);
     }
   });
 
