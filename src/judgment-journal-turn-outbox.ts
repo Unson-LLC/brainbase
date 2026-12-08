@@ -22,13 +22,18 @@ import { canonicalJson, sha256Hex } from './judgment-resolution-contract.js';
  * States of one position (undecided ones live in the entry file, decided ones in the decision):
  *
  *   reserved --(payload, index, then entry rewrite)--> pending --(matched 201/200)--> acked
- *   reserved --(stale, index or payload missing, corrupt or foreign)--> decided reserved `crash_hole`
- *   reserved --(payload and index verified by the next Stop of the same stream, or by a fold
- *               any stream's Stop runs, within capacity)--> pending
- *   reserved --(payload and index verified, capacity full)--> dropped_capacity
+ *   reserved --(payload and index verified, at a recovery point)--> pending | dropped_capacity (cap full)
+ *   reserved --(not verified and stale, at a recovery point)--> decided reserved `crash_hole`
+ *   reserved --(not verified, fresh)--> reserved (a writer may still finish it)
  *   pending  --(age or attempt limit, no POST)--> expired
  *   pending  --(other answers)--> conflict | scope_denied | invalid | ack_mismatch
  *   any decided --(fold)--> summary outcome --(older than RECENT_OUTCOMES)--> evicted
+ *
+ * Recovery points, all under the enqueue lock and all through `settleReservedLocked`:
+ * - every Stop: each stream of the Stop's tenant, person and destination (any project, any source),
+ *   whether or not the ledger has room, so a saved turn never waits for its own project or a full ledger;
+ * - every fold (ledger cap or `compact`): only the stale reservations at the head of the prefix.
+ * Neither sends. Only a drain of the stream's own tenant, person and destination POSTs.
  *
  * Invariants:
  * - I1 One decision per reservation; the first one written wins and is never replaced.
@@ -43,6 +48,9 @@ import { canonicalJson, sha256Hex } from './judgment-resolution-contract.js';
  * - I6 A fold never decides a verified reservation as a crash hole: whichever stream's turn runs
  *   it, the same check of I4 comes first, so a saved turn within its limits stays sendable by
  *   its own stream (or is a visible capacity drop), and the fold itself never sends.
+ * - I7 Recovery does not depend on the ledger cap or on the original project coming back: the next
+ *   Stop of the same tenant, person and destination makes a verified reservation pending, and the
+ *   drain of that Stop may send it before its age limit.
  * - I5 A summary read returns one complete existing version, never lower than one read before.
  */
 export const JUDGMENT_JOURNAL_TURN_OUTBOX_SCHEMA = 'brainbase-judgment-journal-turn-outbox-v1';
@@ -664,20 +672,12 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         // Past its limits under any stream's turn; decided without a POST, then folded.
         try { outcome = (await readPosition(key, position)).entry; } catch { break; }
       } else if (staleReserved(record.entry)) {
-        // Any stream's turn may run this fold, e.g. at the ledger cap. A reservation whose own index
-        // and payload verify is recovered, not lost: it becomes pending under the same capacity rule
-        // as a new turn, and only a drain of its own tenant, person and destination sends it.
+        // Any stream's turn may run this fold, e.g. at the ledger cap. It takes the one decision of
+        // `settleReservedLocked`, the same one a Stop of the stream's owner takes, and never sends.
         let meta: StreamMeta;
         try { meta = await readMeta(key); } catch { break; } // cannot verify: neither send nor fold
-        const frozen = await verifiedReserved(meta, record.entry);
-        if (frozen === undefined) {
-          // A crash hole: decide it like any other outcome, so a resumed enqueue cannot revive it.
-          outcome = await finalize(key, record.entry, { state: 'reserved', last_result: 'crash_hole' });
-        } else if (await promoteReserved(key, record.entry, frozen) === 'pending') {
-          break; // undecided again; the prefix stops here
-        } else {
-          try { outcome = (await readPosition(key, position)).entry; } catch { break; }
-        }
+        if (await settleReservedLocked(meta, record.entry) !== 'decided') break; // pending again or still open
+        try { outcome = (await readPosition(key, position)).entry; } catch { break; }
       } else {
         break;
       }
@@ -788,17 +788,50 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     return 'pending';
   }
 
-  /** Recover reservations of this stream that a crash left after indexing. Caller holds the enqueue lock. */
-  async function recoverReservedLocked(meta: StreamMeta): Promise<void> {
-    const key = meta.stream_key;
-    const floor = (await readSummary(key)).settled_through;
-    for (const position of (await positions(key)).filter(value => value > floor)) {
-      let record: PositionRecord;
-      try { record = await readPosition(key, position); } catch { continue; }
-      if (record.decided || record.entry.state !== 'reserved') continue;
-      const frozen = await verifiedReserved(meta, record.entry);
-      if (frozen !== undefined) await promoteReserved(key, record.entry, frozen);
+  /**
+   * The one decision point of an undecided `reserved` entry. The fold at the ledger cap and the
+   * Stop of the entry's owner both call it, so the two paths cannot decide one reservation differently.
+   * - Index and payload verify (I4): it becomes pending, or a capacity drop, and is never sent here.
+   * - They do not verify and the reservation is stale: decided `reserved` / `crash_hole`.
+   * - They do not verify yet and it is fresh: left open; a writer may still be finishing it.
+   * Caller holds the enqueue lock.
+   */
+  async function settleReservedLocked(meta: StreamMeta, entry: JudgmentJournalTurnOutboxEntry):
+  Promise<'pending' | 'decided' | 'open'> {
+    const frozen = await verifiedReserved(meta, entry);
+    if (frozen !== undefined) return await promoteReserved(meta.stream_key, entry, frozen) === 'pending' ? 'pending' : 'decided';
+    if (!staleReserved(entry)) return 'open';
+    // A crash hole: decide it like any other outcome, so a resumed enqueue cannot revive it.
+    await finalize(meta.stream_key, entry, { state: 'reserved', last_result: 'crash_hole' });
+    return 'decided';
+  }
+
+  /**
+   * Recovery at a Stop, independent of the ledger cap: every stream that a drain of the same tenant,
+   * person and destination may send (any project or source) has its undecided reservations settled,
+   * oldest stream key first. It never sends; I2 still holds because only that drain POSTs them.
+   * Returns the positions this call decided as a capacity drop. Caller holds the enqueue lock.
+   */
+  async function recoverAuthorizedLocked(owner: { tenantId: string; personId: string; destination: string }):
+  Promise<Set<string>> {
+    const dropped = new Set<string>();
+    for (const key of await streamKeys()) {
+      let meta: StreamMeta;
+      try { meta = await readMeta(key); } catch { continue; } // cannot verify: left for a visible fold
+      if (meta.scope.tenant_id !== owner.tenantId || meta.scope.person_id !== owner.personId
+        || meta.destination !== owner.destination) continue;
+      const floor = (await readSummary(key)).settled_through;
+      for (const position of (await positions(key)).filter(value => value > floor)) {
+        let record: PositionRecord;
+        try { record = await readPosition(key, position); } catch { continue; }
+        if (record.decided || record.entry.state !== 'reserved') continue;
+        await hook('recover:beforeSettle', { key, position });
+        if (await settleReservedLocked(meta, record.entry) !== 'decided') continue;
+        const after = await readEntry(key, position).catch(() => undefined);
+        if (after?.state === 'dropped_capacity') dropped.add(`${key}:${position}`);
+      }
     }
+    return dropped;
   }
 
   async function pendingUsage(exclude?: { key: string; position: number }): Promise<{ entries: number; bytes: number }> {
@@ -832,30 +865,21 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     const serialized = canonicalJson(body);
     // One reservation at a time across processes, so the caps cannot be overrun.
     return withLockWait(enqueueLockPath(), async (): Promise<EnqueueResult> => {
-      // 1. Same artifact already indexed: identical frozen body is idempotent, a different one is never replaced.
+      // 1. Recover first, so an older saved turn takes its slot before this one: every reservation a
+      //    crash left after indexing, in any stream this owner's drain may send, not only this stream.
+      const dropped = await recoverAuthorizedLocked({ tenantId: meta.scope.tenant_id, personId: meta.scope.person_id,
+        destination: meta.destination });
+
+      // 2. Same artifact already indexed: identical frozen body is idempotent, a different one is never replaced.
       const indexed = await readIndexed(key, artifactId);
       if (indexed) {
         if (indexed.payload_digest !== payloadDigest) {
           return { kind: 'local_conflict', streamKey: key, position: indexed.position };
         }
-        // Recover a crash between indexing and marking pending.
-        if (indexed.state === 'reserved') {
-          const record = await readPosition(key, indexed.position);
-          const frozen = record.decided ? undefined : await verifiedReserved(meta, record.entry);
-          if (frozen !== undefined) {
-            const state = await promoteReserved(key, record.entry, frozen);
-            return state === 'dropped_capacity'
-              ? { kind: 'dropped_capacity', streamKey: key, position: indexed.position }
-              : { kind: 'existing', streamKey: key, position: indexed.position, state };
-          }
-        }
-        await recoverReservedLocked(meta);
-        return { kind: 'existing', streamKey: key, position: indexed.position, state: indexed.state };
+        return dropped.has(`${key}:${indexed.position}`)
+          ? { kind: 'dropped_capacity', streamKey: key, position: indexed.position }
+          : { kind: 'existing', streamKey: key, position: indexed.position, state: indexed.state };
       }
-
-      // 1b. A crash after indexing an earlier turn of this stream left it reserved: recover it by
-      //     its own index and digest before this turn takes a slot, so the older turn goes first.
-      await recoverReservedLocked(meta);
 
       const timestamp = iso(now());
       const base: Omit<JudgmentJournalTurnOutboxEntry, 'position'> = {
@@ -866,7 +890,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         next_attempt_at: null, last_result: null,
       };
 
-      // 2. Ledger cap: compact settled prefixes, then count only what could not be positioned.
+      // 3. Ledger cap: compact settled prefixes, then count only what could not be positioned.
       if (await ledgerSize() >= limits.maxLedgerEntries) {
         for (const stream of await streamKeys()) await compactLocked(stream);
         if (await ledgerSize() >= limits.maxLedgerEntries) {
@@ -875,7 +899,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         }
       }
 
-      // 3. Capacity: the position is still consumed so the gap stays explained.
+      // 4. Capacity: the position is still consumed so the gap stays explained.
       const usage = await pendingUsage();
       const bytes = Buffer.byteLength(serialized, 'utf8');
       if (usage.entries + 1 > limits.maxPendingEntries || usage.bytes + bytes > limits.maxPendingBytes) {
@@ -884,8 +908,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         return { kind: 'dropped_capacity', streamKey: key, position: dropped.position };
       }
 
-      // 4. Reserve, freeze payload, index, then mark pending. Only pending entries are ever sent.
-      //    A crash leaves a visible `reserved` hole; one after indexing is recovered by the next Stop.
+      // 5. Reserve, freeze payload, index, then mark pending. Only pending entries are ever sent.
+      //    A crash leaves a visible `reserved` hole; one after indexing is recovered by the next Stop
+      //    of the same tenant, person and destination, whatever its project.
       const entry = await reserve(meta, base);
       await writeExclusive(payloadPath(key, entry.position), serialized);
       try {
