@@ -35,6 +35,12 @@ const PEOPLE = [
   // Same name, no recorded source: must stay a separate candidate marked missing.
   { entity_id: 'per_same_name', entity_type: 'person', payload: { name: 'Synthetic Person', source: null } },
   { entity_id: 'per_no_basis', entity_type: 'person', payload: { name: 'Bare Member' } },
+  // Numeric record references (organization contract #1859 keeps JSON values as is).
+  {
+    entity_id: 'per_numbered',
+    entity_type: 'person',
+    payload: { name: 'Numbered Member', source_pointer: { record: 37 }, provenance: 37, source_refs: [37] },
+  },
 ];
 
 const RACI = [
@@ -82,6 +88,14 @@ const EDGES = [
   },
   // A current edge with no body and no reference (what most writers store today).
   { id: 'edge_bare', from_id: 'per_no_basis', to_id: 'org_other', rel_type: 'member_of', lifecycle_status: 'active', payload: {} },
+  {
+    id: 'edge_numbered',
+    from_id: 'per_numbered',
+    to_id: 'org_company',
+    rel_type: 'member_of',
+    lifecycle_status: 'active',
+    payload: { description: 'roster', source_pointer: { record: 37 }, provenance: 37, source_refs: [37] },
+  },
 ];
 
 const tokenProvider = () => ({
@@ -184,6 +198,26 @@ describe('MCP source reference and member_of basis (Graph source)', () => {
     }]);
   });
 
+  it('keeps numeric record references on the person and the edge, matching the edge evidence', async () => {
+    mockGraph();
+    const [person, resolved] = await withClient(async call => [
+      await call('get_entity', { type: 'person', id: 'per_numbered' }),
+      await call('resolve_entity', { query: 'Numbered Member', types: ['person'] }),
+    ]);
+    const numbered = { source_pointer: { record: 37 }, provenance: 37, source_refs: [37] };
+    expect(person).toMatchObject({ source_reference: numbered, source_status: 'present' });
+    expect(resolved.candidates[0]).toMatchObject({ entity_id: 'per_numbered', source_reference: numbered, source_status: 'present' });
+    expect(person.member_of_evidence).toEqual([{
+      org_id: 'org_company',
+      org_name: 'Synthetic Company',
+      edge_id: 'edge_numbered',
+      source_reference: numbered,
+      source_status: 'present',
+      evidence: { description: 'roster', ...numbered },
+      evidence_status: 'present',
+    }]);
+  });
+
   for (const status of [403, 404]) {
     it(`returns no member_of basis when the edge read returns ${status}`, async () => {
       mockGraph(status);
@@ -198,7 +232,8 @@ describe('MCP source reference and member_of basis (Graph source)', () => {
   it('resolve_entity keeps two people with one name apart, each with its own reference, in id order', async () => {
     mockGraph();
     const result = await withClient(call => call('resolve_entity', { query: 'Synthetic Person', types: ['person'] }));
-    const people = result.candidates.filter((candidate: { type: string }) => candidate.type === 'person');
+    const people = result.candidates.filter((candidate: { type: string; name: string }) =>
+      candidate.type === 'person' && candidate.name === 'Synthetic Person');
     expect(people.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual(['per_same_name', 'per_synthetic_evidence']);
     expect(people[0].score).toBe(people[1].score);
     expect(people[0]).toMatchObject({ source_status: 'missing', source_reference: {} });

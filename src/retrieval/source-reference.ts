@@ -1,4 +1,4 @@
-import { bodyEvidenceFields, extractEvidence, hasSubstantiveValue } from './evidence.js';
+import { bodyEvidenceFields, extractEvidence } from './evidence.js';
 import type { MembershipEvidence, SourceReference, SourceStatus } from '../entity-indexer.js';
 
 export type { MembershipEvidence, SourceReference, SourceStatus } from '../entity-indexer.js';
@@ -6,7 +6,21 @@ export type { MembershipEvidence, SourceReference, SourceStatus } from '../entit
 const STRING_REFERENCE_KEYS = ['source', 'source_path', 'legacy_source_path'] as const;
 const VALUE_REFERENCE_KEYS = ['source_pointer', 'provenance', 'source_refs'] as const;
 
-/** Read the source reference a record carries, keeping only substantive values. */
+/**
+ * A recorded reference value: a non-blank string, a finite number, a boolean,
+ * or an array/object holding at least one of them. A record number such as
+ * `37` or `{ record: 37 }` counts; `null`, `''`, `[]` and `{}` do not.
+ */
+function isRecordedReference(value: unknown, seen = new Set<object>()): boolean {
+  if (typeof value === 'string') return value.trim().length > 0;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value === 'boolean') return true;
+  if (!value || typeof value !== 'object' || seen.has(value)) return false;
+  seen.add(value);
+  return Object.values(value).some(item => isRecordedReference(item, seen));
+}
+
+/** Read the source reference a record carries, keeping recorded JSON values as they are. */
 export function readSourceReference(record: Record<string, unknown> | undefined): SourceReference {
   const reference: SourceReference = {};
   if (!record) return reference;
@@ -16,7 +30,7 @@ export function readSourceReference(record: Record<string, unknown> | undefined)
   }
   for (const key of VALUE_REFERENCE_KEYS) {
     const value = record[key];
-    if (Object.hasOwn(record, key) && hasSubstantiveValue(value)) reference[key] = value;
+    if (Object.hasOwn(record, key) && isRecordedReference(value)) reference[key] = value;
   }
   return reference;
 }
