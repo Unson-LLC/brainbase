@@ -6,6 +6,7 @@
 
 - BB-131: Graph API版の`get_entity`・`list_entities`で、人の所属を有効な`member_of`から出す。人の`payload.org`が`member_of`と食い違うときは`member_of`の会社名を`org`に出し、記録の文字は`org_note`に残す。`member_of`が無いときと、Graph APIが辺の読み取りを403・404で断ったときは、今までどおり`payload.org`を`org`に出す。どちらから出したかは`org_source`と`membership_status`で示す。手元で見えない会社への`member_of`は使わない。変換で落ちていた肩書を`title`に出し、`role`はそのまま残す。
 - Growin 3-C: Graph API版の人の所属を、組織版Webの「人と会社」と同じ有効性で決める。`member_of`の辺と、人・会社それぞれについて、開始日（`valid_from`・`validFrom`・`effective_at`・`started_at`）がまだ来ていないもの、終了日（`valid_to`・`validTo`・`valid_until`・`expires_at`・`ended_at`・`retired_at`・`superseded_at`）を過ぎたものは所属に数えない。読めない日付は今と同じく有効とみなさない。会社一覧が500件の上限に達したときは、所属を`none`ではなく`unavailable`として`payload.org`を残す。`search`は公開の型名を保存上の型名に直して送る（`raci`→`raci_assignment`）。関係計画の`target_type`も同じ。頼んでいない型の行が返ったときは結果を使わずエラーにする。
+- Growin 3-C: Graph API版の`get_entity`と`resolve_entity`で、記録ごとの出典を`source_reference`に、出典の有無を`source_status`（`present`・`missing`）に出す。出典として読むのは`payload`の`source`・`source_path`・`legacy_source_path`・`source_pointer`・`provenance`・`source_refs`だけで、無いときは`missing`とし、他の欄から補わない。人は、所属を決めた現役の`member_of`辺ごとに、辺のID・本文・出典を`member_of_evidence`に出す。期限切れの辺、見えない会社への辺、辺の読み取りを403・404で断られたときの根拠は出さない。同じ名前で同じ点数の候補はIDの順に並べる。`search`の根拠にも`source_refs`を加える。
 - `@unson/brainbase-mcp/run-receipt-scheduler` を追加する。グループごとに最新の受領を優先し、送達件数・時間・再試行を制御する。キューと通信は利用側が用意する。公開版と利用側への取り込みは今後確認する。
 
 ## 0.50.1 candidate — npm公開前

@@ -201,7 +201,9 @@ const runTime = z.object({
 }).refine(value => Date.parse(value.observed_at) / 1000 === value.observed_at_epoch, 'inconsistent observation time');
 
 const factoryObservationOf = z.object({ factory_observation: z.object({ factory_id: z.string() }) });
-const stallObservations = z.object({
+const runEntities = z.object({ entities: z.array(z.object({ entity_id: z.string() })) });
+const runTop = z.object({ top_bottleneck: z.object({ affected_entity_ids: z.array(z.string()) }).nullable() });
+const runObservations = z.object({
   observations: z.array(z.object({ entity_id: z.string(), output_delta: z.number().nullable() })),
 });
 
@@ -219,9 +221,29 @@ function incomparableFactoryObservation(
     return parsed.success ? [parsed.data.factory_observation.factory_id] : [];
   });
   if (factories.length === 0) return false;
-  const stall = stallObservations.safeParse(current.record.nodes.find(node => node.node_id === STALL)?.output);
+  const stall = runObservations.safeParse(current.record.nodes.find(node => node.node_id === STALL)?.output);
   if (!stall.success) return true;
   return factories.some(id => (stall.data.observations.find(row => row.entity_id === id)?.output_delta ?? null) === null);
+}
+
+/**
+ * Deltas the current run measured for the original run's targets against the
+ * original run itself. A run measured without that baseline (a first tick) and
+ * an entity that was not observed in the original run are not comparable, so
+ * their first-observation zero cannot stand for a measured outcome.
+ */
+function comparableTargetDeltas(
+  previous: JudgmentDAGRunArtifactReference, current: JudgmentDAGRunArtifactReference, baseline: string | null,
+): number[] {
+  if (baseline !== previous.artifact_id) return [];
+  const observed = new Set(validated(runEntities, previous.record.input, 'previous run entities').entities
+    .map(row => row.entity_id));
+  const top = validated(runTop, previous.record.nodes.find(node => node.node_id === TOP)?.output,
+    'previous top bottleneck').top_bottleneck;
+  const targets = top ? new Set(top.affected_entity_ids.filter(id => observed.has(id))) : observed;
+  return validated(runObservations, current.record.nodes.find(node => node.node_id === STALL)?.output,
+    'current stall observations').observations
+    .flatMap(row => targets.has(row.entity_id) && row.output_delta !== null ? [row.output_delta] : []);
 }
 
 function deriveOutcome(previous: JudgmentDAGRunArtifactReference, current: JudgmentDAGRunArtifactReference) {
@@ -236,7 +258,11 @@ function deriveOutcome(previous: JudgmentDAGRunArtifactReference, current: Judgm
   if (incomparableFactoryObservation(previous, current)) return undefined;
   const planned = factoryStallCliResult(previous);
   const measured = factoryStallCliResult(current);
-  const resolved = measured.evaluation.verdict === 'resolved' && (measured.output_delta ?? 0) > 0;
+  // Elapsed time alone never settles an outcome. Only before/after primary
+  // measurements of the original targets can resolve it or record a failure.
+  const deltas = comparableTargetDeltas(previous, current, after.previous_run_artifact_id ?? null);
+  if (deltas.length === 0) return undefined;
+  const resolved = measured.evaluation.verdict === 'resolved' && deltas.some(value => value > 0);
   if (!resolved && elapsed <= SLA) return undefined;
   const cut = previous.record.nodes.find(node => node.node_id === CUT)?.output;
   const candidates = z.object({ allowed_branches: z.array(z.string()) }).safeParse(cut);
