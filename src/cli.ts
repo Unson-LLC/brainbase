@@ -1,133 +1,20 @@
 #!/usr/bin/env node
-import { createPortableGraph, portableGraphDigest } from './portable-graph.js';
-import { createOrganizationGraphConfig, createOrganizationGraphClient } from './organization-graph.js';
-import {
-  listLocalMemories,
-  memoryListJson,
-  registerSelectedMemories,
-  registrationPreviewJson,
-  renderMemoryList,
-  renderRegistrationPreview,
-  renderRegistrationResult,
-  selectLocalMemories
-} from './personal-memory-handover.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync } from 'node:fs';
 import { access, chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initializePersonalOs, loadPersonalOs, migrateCanonicalGraph, mutatePersonalOs } from './ssot.js';
-import { diagnoseGraph, type GraphDiagnosis } from './graph-diagnosis.js';
-import { resolveDataDir } from './paths.js';
-import { auditPersonalOsDirectory } from './ontology-ssot.js';
-import { portableOntology, resolveOntologyVersion } from './ontology.js';
-import { onboardingStatus } from './tools.js';
-import { buildCandidateDrafts, buildValueDemo, parseOnboardingFormat, renderAgentProtocol, renderCandidateDrafts, renderConnectorRecommendations, renderLocalOnboardingPlan, renderSourceDiagnosis, renderValueDemo } from './onboarding.js';
-import {
-  buildExtractedCandidateSet,
-  extractCandidates,
-  loadApplyCandidates,
-  normalizeSource,
-  parseProvider,
-  planApply,
-  renderSourceJsonl,
-  sourcePathFor,
-  type ApplyResult,
-  type ExtractedCandidateSet,
-  type SourceRecord
-} from './import-extract.js';
-import {
-  buildClaudeScheduledTasks,
-  buildRoutines,
-  parseRoutineKinds,
-  parseRoutineTarget,
-  renderCodexAutomations,
-  type RoutineDefinition
-} from './routines.js';
-import {
-  assertPublicSafeSkillBundle,
-  buildSkillBundle,
-  parseSkillIds,
-  parseSkillTarget,
-  renderSkillsMarkdown,
-  type SkillBundle
-} from './skills.js';
-import {
-  buildProjectRegistrationPlan,
-  parseProjectSource,
-  parseProjectStakeholder,
-  renderProjectRegistrationMarkdown,
-  type ProjectRegistrationPlan
-} from './projects.js';
-import { renderGuidedFirstRun, type GuidedTarget } from './guided-onboarding.js';
-import {
-  blockedJudgmentOutput,
-  processJudgmentHook,
-  resolveSupportedReasoningGateMode,
-  type JudgmentAutonomyMode,
-  type JudgmentHookPayload,
-  type SupportedReasoningGateHostConfig,
-  type SupportedReasoningGateMode
-} from './judgment-host.js';
-import {
-  resolveAutonomyConfig,
-  resolveJudgmentJournalRoot
-} from './judgment-runtime-config.js';
-import { applyCanonicalWrites, buildCanonicalEdge } from './canonical-edge-builder.js';
-import { createWorldExtension, readWorldVocabulary } from './world-extension.js';
-import {
-  buildRevalidationQueue,
-  DEFAULT_REVALIDATION_QUEUE_TOP_K,
-  parseCatalogModelsPayload,
-  renderRevalidationQueueText,
-} from './world-model-revalidation-queue.js';
-import { createLocalWebHost, LOCAL_WEB_DEFAULT_PORT } from './local-web-host.js';
-import {
-  assertCredentialsFilePath,
-  BrainbaseLoginError,
-  CREDENTIALS_SCHEMA_VERSION,
-  defaultCredentialsPath,
-  loginWithDeviceCode,
-  normalizeMcpResourceUrl,
-  normalizeMcpScope,
-  normalizeMcpTenant,
-  normalizeServerUrl,
-  readCredentials,
-  removeCredentials,
-  withCredentialsLock,
-} from './brainbase-login.js';
-import {
-  CLAUDE_CODE_HOOK_CONFIG_SCHEMA,
-  canonicalFilePath,
-  claudeCodeHookCommand,
-  claudeCodeJudgmentHookGroups,
-  defaultClaudeCodeHookConfigPath,
-  handleClaudeCodeJudgmentHook,
-  hasInstalledClaudeCodeHooks,
-  isClaudeCodeHookConfigText,
-  parseClaudeCodeHookConfig,
-  normalizeRepositoryEntry,
-  registerClaudeCodeJudgmentHooks,
-  type ClaudeCodeHookConfig
-} from './claude-code-judgment-hook.js';
-import {
-  ANTIGRAVITY_HOOK_CONFIG_SCHEMA,
-  ANTIGRAVITY_HOOK_KEY,
-  antigravityFailOpenOutput,
-  antigravityHookCommand,
-  antigravityJudgmentHookEntry,
-  defaultAntigravityHookConfigPath,
-  defaultAntigravityHooksJsonPath,
-  handleAntigravityJudgmentHook,
-  hasInstalledAntigravityHooks,
-  isAntigravityHookConfigText,
-  normalizeAntigravityHookBaseUrl,
-  parseAntigravityHookConfig,
-  registerAntigravityJudgmentHooks,
-  resolveAntigravityHookEndpoint,
-  type AntigravityHookConfig
-} from './antigravity-judgment-hook.js';
+import type { GraphDiagnosis } from './graph-diagnosis.js';
+import type { ApplyResult, ExtractedCandidateSet, SourceRecord } from './import-extract.js';
+import type { RoutineDefinition } from './routines.js';
+import type { SkillBundle } from './skills.js';
+import type { ProjectRegistrationPlan } from './projects.js';
+import type { GuidedTarget } from './guided-onboarding.js';
+import type { JudgmentAutonomyMode, JudgmentHookPayload } from './judgment-host.js';
+import type { SupportedReasoningGateHostConfig, SupportedReasoningGateMode } from './judgment-reasoning-gate-prompt.js';
+import type { ClaudeCodeHookConfig } from './claude-code-judgment-hook.js';
+import type { AntigravityHookConfig } from './antigravity-judgment-hook.js';
 import type { CanonicalEntity, DecisionRecord, PersonalKgEntry, PersonalOs, RelationshipRecord } from './types.js';
 
 interface CliIo {
@@ -158,6 +45,13 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
     }
     switch (parsed.command) {
       case 'graph:upgrade': {
+        const {
+          createOrganizationGraphConfig,
+          createOrganizationGraphClient,
+        } = await import('./organization-graph.js');
+        const { createPortableGraph, portableGraphDigest } = await import('./portable-graph.js');
+        const { loadPersonalOs } = await import('./ssot.js');
+        const { resolveDataDir } = await import('./paths.js');
         const config = createOrganizationGraphConfig();
         if (!config) throw new Error('graph:upgrade requires all BRAINBASE_ORGANIZATION_* settings');
         const bundle = createPortableGraph(await loadPersonalOs(resolveDataDir(first(parsed, 'dir'))));
@@ -170,6 +64,10 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
         return 0;
       }
       case 'graph:bundles': {
+        const {
+          createOrganizationGraphConfig,
+          createOrganizationGraphClient,
+        } = await import('./organization-graph.js');
         const config = createOrganizationGraphConfig();
         if (!config) throw new Error('graph:bundles requires all BRAINBASE_ORGANIZATION_* settings');
         const format = first(parsed, 'format') ?? 'text';
@@ -217,9 +115,11 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
         return await onboardRoutines(parsed, io);
       case 'onboard:skills':
         return await onboardSkills(parsed, io);
-      case 'ontology:show':
+      case 'ontology:show': {
+        const { portableOntology } = await import('./ontology.js');
         write(io, `${JSON.stringify(portableOntology, null, 2)}\n`);
         return 0;
+      }
       case 'ontology:audit':
         return await ontologyAudit(parsed, io);
       case 'ontology:migrate':
@@ -259,10 +159,11 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
   }
 }
 
-function judgmentAutonomyOptions(parsed: ParsedArgs): {
+async function judgmentAutonomyOptions(parsed: ParsedArgs): Promise<{
   autonomyMode?: JudgmentAutonomyMode;
   autonomyCanaryProjects?: string[];
-} {
+}> {
+  const { resolveAutonomyConfig } = await import('./judgment-runtime-config.js');
   const rawMode = first(parsed, 'autonomy-mode');
   const project = first(parsed, 'autonomy-project')?.trim();
   if (rawMode !== undefined) {
@@ -280,7 +181,8 @@ function judgmentAutonomyOptions(parsed: ParsedArgs): {
   };
 }
 
-function judgmentReasoningGateOptions(parsed: ParsedArgs): SupportedReasoningGateHostConfig {
+async function judgmentReasoningGateOptions(parsed: ParsedArgs): Promise<SupportedReasoningGateHostConfig> {
+  const { resolveSupportedReasoningGateMode } = await import('./judgment-reasoning-gate-prompt.js');
   const rawMode = first(parsed, 'reasoning-gate-mode')?.trim();
   const rawProjects = parsed.values.get('reasoning-gate-projects')
     ?? parsed.values.get('reasoning-gate-project');
@@ -297,13 +199,14 @@ function judgmentReasoningGateOptions(parsed: ParsedArgs): SupportedReasoningGat
 }
 
 async function judgmentHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { processJudgmentHook, blockedJudgmentOutput } = await import('./judgment-host.js');
   let payload: JudgmentHookPayload = {};
   try {
     const input = await readHookStdin(io.stdin ?? process.stdin);
     payload = JSON.parse(input || '{}') as JudgmentHookPayload;
     const hookOptions = {
-      ...judgmentAutonomyOptions(parsed),
-      ...judgmentReasoningGateOptions(parsed)
+      ...await judgmentAutonomyOptions(parsed),
+      ...await judgmentReasoningGateOptions(parsed)
     };
     write(io, `${JSON.stringify(await processJudgmentHook(payload, hookOptions))}\n`);
   } catch (error) {
@@ -324,8 +227,8 @@ async function judgmentInstall(parsed: ParsedArgs, io: CliIo): Promise<number> {
   if (target === 'antigravity') return await judgmentInstallAntigravity(parsed, io);
   if (target !== 'codex') throw new Error('judgment:install requires --target codex|claude-code|antigravity');
   const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
-  const autonomy = judgmentAutonomyOptions(parsed);
-  const reasoningGate = judgmentReasoningGateOptions(parsed);
+  const autonomy = await judgmentAutonomyOptions(parsed);
+  const reasoningGate = await judgmentReasoningGateOptions(parsed);
   const hookArguments = [
     process.execPath,
     cliPath,
@@ -377,6 +280,7 @@ async function judgmentClaudeCodeHook(parsed: ParsedArgs, io: CliIo): Promise<nu
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('judgment_hook_payload_invalid');
     const configPath = first(parsed, 'config');
     const registrationId = first(parsed, 'registration');
+    const { handleClaudeCodeJudgmentHook } = await import('./claude-code-judgment-hook.js');
     output = await handleClaudeCodeJudgmentHook(payload as Record<string, unknown>, {
       ...(configPath ? { configPath } : {}),
       ...(registrationId ? { registrationId } : {}),
@@ -391,6 +295,7 @@ async function judgmentClaudeCodeHook(parsed: ParsedArgs, io: CliIo): Promise<nu
 }
 
 async function judgmentAntigravityHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { handleAntigravityJudgmentHook, antigravityFailOpenOutput } = await import('./antigravity-judgment-hook.js');
   // Fail-open: whatever happens, Antigravity gets a valid hook answer and exit 0.
   let eventName: unknown;
   let output: Record<string, unknown>;
@@ -473,6 +378,14 @@ function settingsPathAsOpened(path: string): string {
 }
 
 async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    defaultClaudeCodeHookConfigPath,
+    canonicalFilePath,
+    normalizeRepositoryEntry,
+    CLAUDE_CODE_HOOK_CONFIG_SCHEMA,
+    claudeCodeHookCommand,
+  } = await import('./claude-code-judgment-hook.js');
+  const { defaultCredentialsPath, readCredentials, normalizeServerUrl } = await import('./brainbase-login.js');
   assertClaudeCodeInstallOptions(parsed);
   // `--opt=value` or a bare `--opt` would otherwise fall back to the default
   // settings or config, and --remove would edit a file the user did not name.
@@ -581,6 +494,7 @@ async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise
 const INSTALL_LOCK = { suffix: '.brainbase-install.lock', recover: false } as const;
 
 async function withInstallLocks<T>(files: string[], task: () => Promise<T>): Promise<T> {
+  const { withCredentialsLock, BrainbaseLoginError } = await import('./brainbase-login.js');
   const keys = [...new Set(files)].sort();
   const hold = async (index: number): Promise<T> => {
     if (index === keys.length) return await task();
@@ -608,6 +522,7 @@ async function installSettingsTarget(path: string): Promise<string> {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
+  const { canonicalFilePath } = await import('./claude-code-judgment-hook.js');
   const seen = new Set<string>();
   let target = path;
   while (!seen.has(target)) {
@@ -689,7 +604,10 @@ class SettingsChangedError extends Error {}
  * add hooks to it, and the registration that owns it would later replace it
  * whole and drop them.
  */
-function brainbaseFileUse(value: Record<string, unknown>): string | null {
+async function brainbaseFileUse(value: Record<string, unknown>): Promise<string | null> {
+  const { CLAUDE_CODE_HOOK_CONFIG_SCHEMA } = await import('./claude-code-judgment-hook.js');
+  const { ANTIGRAVITY_HOOK_CONFIG_SCHEMA } = await import('./antigravity-judgment-hook.js');
+  const { CREDENTIALS_SCHEMA_VERSION } = await import('./brainbase-login.js');
   const schema = value.schema_version;
   if (schema === CLAUDE_CODE_HOOK_CONFIG_SCHEMA || schema === ANTIGRAVITY_HOOK_CONFIG_SCHEMA) return '判断フックの設定';
   if (schema === CREDENTIALS_SCHEMA_VERSION) return 'brainbase login の保存ファイル';
@@ -709,6 +627,15 @@ interface ClaudeCodeRegistrationPlan {
 }
 
 async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io: CliIo): Promise<number> {
+  const {
+    isClaudeCodeHookConfigText,
+    parseClaudeCodeHookConfig,
+    canonicalFilePath,
+    hasInstalledClaudeCodeHooks,
+    registerClaudeCodeJudgmentHooks,
+    claudeCodeJudgmentHookGroups,
+  } = await import('./claude-code-judgment-hook.js');
+  const { readCredentials, defaultCredentialsPath } = await import('./brainbase-login.js');
   const { settingsPath, settingsReal, configPath, configReal, config, command, remove, dryRun } = plan;
   let settings: Record<string, unknown> = {};
   // The text as read, so the write can tell whether someone saved since.
@@ -720,7 +647,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     }
     settings = parsedSettings as Record<string, unknown>;
   }
-  const otherUse = brainbaseFileUse(settings);
+  const otherUse = await brainbaseFileUse(settings);
   if (otherUse) {
     throw new Error(`judgment:install --settings ${settingsPath} は${otherUse}で、Claude Code の設定ではありません。何も変えずに止めました。Claude Code の settings.json を指定してください。`);
   }
@@ -847,6 +774,16 @@ interface AntigravityRegistrationPlan {
 }
 
 async function judgmentInstallAntigravity(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    defaultAntigravityHooksJsonPath,
+    defaultAntigravityHookConfigPath,
+    ANTIGRAVITY_HOOK_CONFIG_SCHEMA,
+    normalizeAntigravityHookBaseUrl,
+    resolveAntigravityHookEndpoint,
+    antigravityHookCommand,
+  } = await import('./antigravity-judgment-hook.js');
+  const { canonicalFilePath, normalizeRepositoryEntry } = await import('./claude-code-judgment-hook.js');
+  const { defaultCredentialsPath, readCredentials, normalizeServerUrl } = await import('./brainbase-login.js');
   assertAntigravityInstallOptions(parsed);
   const settingsPath = resolve(explicitValue(parsed, 'settings', '--settings <hooks.json>')
     ?? defaultAntigravityHooksJsonPath());
@@ -935,6 +872,17 @@ async function judgmentInstallAntigravity(parsed: ParsedArgs, io: CliIo): Promis
 }
 
 async function applyAntigravityRegistration(plan: AntigravityRegistrationPlan, io: CliIo): Promise<number> {
+  const {
+    isAntigravityHookConfigText,
+    parseAntigravityHookConfig,
+    hasInstalledAntigravityHooks,
+    registerAntigravityJudgmentHooks,
+    ANTIGRAVITY_HOOK_KEY,
+    antigravityJudgmentHookEntry,
+    resolveAntigravityHookEndpoint,
+  } = await import('./antigravity-judgment-hook.js');
+  const { canonicalFilePath } = await import('./claude-code-judgment-hook.js');
+  const { readCredentials, defaultCredentialsPath } = await import('./brainbase-login.js');
   const { settingsPath, settingsReal, configPath, configReal, config, command, remove, dryRun } = plan;
   let hooksJson: Record<string, unknown> = {};
   const settingsText = await readRegularFile(settingsPath, '--settings');
@@ -945,7 +893,7 @@ async function applyAntigravityRegistration(plan: AntigravityRegistrationPlan, i
     }
     hooksJson = parsedSettings as Record<string, unknown>;
   }
-  const otherUse = brainbaseFileUse(hooksJson);
+  const otherUse = await brainbaseFileUse(hooksJson);
   if (otherUse) {
     throw new Error(`judgment:install --settings ${settingsPath} は${otherUse}で、Antigravity の hooks.json ではありません。何も変えずに止めました。Antigravity の hooks.json を指定してください。`);
   }
@@ -1093,13 +1041,21 @@ function assertOnlyLoginOptions(
   }
 }
 
-function credentialsPathOf(parsed: ParsedArgs): string {
+async function credentialsPathOf(parsed: ParsedArgs): Promise<string> {
+  const { defaultCredentialsPath, assertCredentialsFilePath } = await import('./brainbase-login.js');
   const path = explicitValue(parsed, 'credentials', '--credentials <path>') ?? defaultCredentialsPath();
   assertCredentialsFilePath(path);
   return path;
 }
 
 async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    normalizeMcpTenant,
+    normalizeMcpScope,
+    normalizeMcpResourceUrl,
+    readCredentials,
+    loginWithDeviceCode,
+  } = await import('./brainbase-login.js');
   assertOnlyLoginOptions(
     parsed,
     'login',
@@ -1118,7 +1074,7 @@ async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
     if (scope !== undefined) normalizeMcpScope(scope);
     if (resource !== undefined) normalizeMcpResourceUrl(resource);
   }
-  const credentialsPath = credentialsPathOf(parsed);
+  const credentialsPath = await credentialsPathOf(parsed);
   const serverUrl = explicitValue(parsed, 'server', '--server <url>') ?? (await readCredentials(credentialsPath).catch(() => null))?.server_url;
   if (!serverUrl) throw new Error('login requires --server <url> (your Brainbase API URL)');
   const credentials = await loginWithDeviceCode({
@@ -1159,8 +1115,9 @@ async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function loginStatus(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { readCredentials } = await import('./brainbase-login.js');
   assertOnlyLoginOptions(parsed, 'login:status', ['credentials']);
-  const credentialsPath = credentialsPathOf(parsed);
+  const credentialsPath = await credentialsPathOf(parsed);
   const credentials = await readCredentials(credentialsPath);
   if (!credentials) {
     write(io, 'ログインしていません。brainbase login --server <url> を実行してください。\n');
@@ -1185,8 +1142,9 @@ async function loginStatus(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function logout(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { removeCredentials, BrainbaseLoginError } = await import('./brainbase-login.js');
   assertOnlyLoginOptions(parsed, 'logout', ['credentials']);
-  const credentialsPath = credentialsPathOf(parsed);
+  const credentialsPath = await credentialsPathOf(parsed);
   let removed;
   try {
     removed = await removeCredentials(credentialsPath);
@@ -1351,6 +1309,7 @@ function textOrJsonFormat(parsed: ParsedArgs, command: string): 'text' | 'json' 
 }
 
 async function memoryList(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { listLocalMemories, memoryListJson, renderMemoryList } = await import('./personal-memory-handover.js');
   const format = textOrJsonFormat(parsed, 'memory:list');
   const memories = await listLocalMemories(first(parsed, 'dir'));
   write(io, format === 'json' ? `${JSON.stringify(memoryListJson(memories), null, 2)}\n` : renderMemoryList(memories));
@@ -1358,6 +1317,15 @@ async function memoryList(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function memoryRegister(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    selectLocalMemories,
+    listLocalMemories,
+    registrationPreviewJson,
+    renderRegistrationPreview,
+    registerSelectedMemories,
+    renderRegistrationResult,
+  } = await import('./personal-memory-handover.js');
+  const { createOrganizationGraphConfig } = await import('./organization-graph.js');
   const format = textOrJsonFormat(parsed, 'memory:register');
   const ids = parsed.values.get('id') ?? [];
   if (ids.length === 0) throw new Error('memory:register requires at least one --id <id> (see brainbase memory:list)');
@@ -1375,6 +1343,8 @@ async function memoryRegister(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardInit(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs } = await import('./ssot.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
   write(io, `Initialized Brainbase Personal OS at ${dataDir}\n`);
@@ -1382,6 +1352,9 @@ async function onboardInit(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardSeed(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs, mutatePersonalOs } = await import('./ssot.js');
+  const { buildCanonicalEdge, applyCanonicalWrites } = await import('./canonical-edge-builder.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   const name = first(parsed, 'name');
   const encodedRelationships = parsed.values.get('relationship') ?? [];
@@ -1584,6 +1557,7 @@ function seedRetryCommand(parsed: ParsedArgs, dataDir: string, invalidRelationsh
 }
 
 async function onboardInstall(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
   const target = first(parsed, 'target');
   if (!isInstallTarget(target)) {
     throw new Error('onboard:install requires --target codex|claude|codecode');
@@ -1605,12 +1579,19 @@ async function onboardInstall(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardAgent(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat, renderAgentProtocol } = await import('./onboarding.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   write(io, renderAgentProtocol(format));
   return 0;
 }
 
 async function onboardStart(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs, loadPersonalOs } = await import('./ssot.js');
+  const { onboardingStatus } = await import('./tools.js');
+  const { parseProjectStakeholder, parseProjectSource } = await import('./projects.js');
+  const { renderGuidedFirstRun } = await import('./guided-onboarding.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const target = parseGuidedTarget(first(parsed, 'target'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
@@ -1661,6 +1642,9 @@ async function onboardStart(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardDemo(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat, buildValueDemo, renderValueDemo } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs, loadPersonalOs } = await import('./ssot.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
@@ -1671,6 +1655,7 @@ async function onboardDemo(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardRecommend(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat, renderConnectorRecommendations } = await import('./onboarding.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   write(io, renderConnectorRecommendations({
     email: first(parsed, 'email'),
@@ -1682,6 +1667,9 @@ async function onboardRecommend(parsed: ParsedArgs, io: CliIo): Promise<number> 
 }
 
 async function onboardDiagnoseSources(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat, renderSourceDiagnosis } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs } = await import('./ssot.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
@@ -1701,6 +1689,7 @@ async function onboardDiagnoseSources(parsed: ParsedArgs, io: CliIo): Promise<nu
 }
 
 async function onboardPlan(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat, renderLocalOnboardingPlan } = await import('./onboarding.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   write(io, renderLocalOnboardingPlan({
     profile: first(parsed, 'profile'),
@@ -1718,6 +1707,9 @@ async function onboardPlan(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardCandidates(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat, buildCandidateDrafts, renderCandidateDrafts } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs } = await import('./ssot.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
@@ -1747,6 +1739,15 @@ async function onboardCandidates(parsed: ParsedArgs, io: CliIo): Promise<number>
 }
 
 async function onboardProjects(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs } = await import('./ssot.js');
+  const {
+    buildProjectRegistrationPlan,
+    parseProjectStakeholder,
+    parseProjectSource,
+    renderProjectRegistrationMarkdown,
+  } = await import('./projects.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
@@ -1781,6 +1782,8 @@ async function onboardProjects(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function applyProjectRegistrationPlan(dataDir: string, plan: ProjectRegistrationPlan): Promise<void> {
+  const { mutatePersonalOs } = await import('./ssot.js');
+  const { applyCanonicalWrites } = await import('./canonical-edge-builder.js');
   await mutatePersonalOs(dataDir, (os) => {
     const graph = applyCanonicalWrites(os.graph, {
       entities: plan.writes.canonicalEntities,
@@ -1808,6 +1811,10 @@ async function applyProjectRegistrationPlan(dataDir: string, plan: ProjectRegist
 }
 
 async function onboardImport(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const { parseProvider, normalizeSource, sourcePathFor, renderSourceJsonl } = await import('./import-extract.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs } = await import('./ssot.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const provider = parseProvider(first(parsed, 'source'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
@@ -1840,6 +1847,10 @@ async function onboardImport(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardExtract(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs } = await import('./ssot.js');
+  const { extractCandidates, buildExtractedCandidateSet } = await import('./import-extract.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
@@ -1871,6 +1882,11 @@ async function onboardExtract(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function onboardApply(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const { resolveDataDir } = await import('./paths.js');
+  const { initializePersonalOs, mutatePersonalOs, loadPersonalOs } = await import('./ssot.js');
+  const { loadApplyCandidates, planApply } = await import('./import-extract.js');
+  const { applyCanonicalWrites } = await import('./canonical-edge-builder.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   await initializePersonalOs(dataDir);
@@ -2031,6 +2047,14 @@ function numberOption(value: string | undefined): number | undefined {
 }
 
 async function onboardRoutines(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const {
+    parseRoutineTarget,
+    parseRoutineKinds,
+    buildRoutines,
+    renderCodexAutomations,
+    buildClaudeScheduledTasks,
+  } = await import('./routines.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const target = parseRoutineTarget(first(parsed, 'target'));
   const kinds = parseRoutineKinds(first(parsed, 'routines'));
@@ -2094,6 +2118,14 @@ function pad(value: number): string {
 }
 
 async function onboardSkills(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { parseOnboardingFormat } = await import('./onboarding.js');
+  const {
+    parseSkillTarget,
+    parseSkillIds,
+    buildSkillBundle,
+    assertPublicSafeSkillBundle,
+    renderSkillsMarkdown,
+  } = await import('./skills.js');
   const format = parseOnboardingFormat(first(parsed, 'format'));
   const target = parseSkillTarget(first(parsed, 'target'));
   const ids = parseSkillIds(first(parsed, 'skills'));
@@ -2182,6 +2214,10 @@ async function writeConfigSnippet(outputPath: string, payload: string): Promise<
 }
 
 async function doctor(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
+  const { diagnoseGraph } = await import('./graph-diagnosis.js');
+  const { onboardingStatus } = await import('./tools.js');
+  const { loadPersonalOs } = await import('./ssot.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   const graphDiagnosis = await diagnoseGraph(dataDir);
   let status: Record<string, unknown>;
@@ -2227,6 +2263,10 @@ function graphDiagnosisExitCode(status: GraphDiagnosis['status']): number {
 }
 
 async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
+  const { resolveJudgmentJournalRoot } = await import('./judgment-runtime-config.js');
+  const { LOCAL_WEB_DEFAULT_PORT, createLocalWebHost } = await import('./local-web-host.js');
+  const { readWorldVocabulary, createWorldExtension } = await import('./world-extension.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   const explicitJournal = first(parsed, 'journal');
   const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
@@ -2377,6 +2417,9 @@ function writeError(io: CliIo, text: string): void {
 }
 
 async function ontologyAudit(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
+  const { resolveOntologyVersion } = await import('./ontology.js');
+  const { auditPersonalOsDirectory } = await import('./ontology-ssot.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   const requestedVersion = first(parsed, 'ontology-version');
   const ontologyVersion = requestedVersion === undefined
@@ -2391,6 +2434,8 @@ async function ontologyAudit(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function ontologyMigrate(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const { resolveDataDir } = await import('./paths.js');
+  const { migrateCanonicalGraph } = await import('./ssot.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
   const result = await migrateCanonicalGraph(dataDir, {
     write: parsed.flags.has('write'),
@@ -2401,6 +2446,12 @@ async function ontologyMigrate(parsed: ParsedArgs, io: CliIo): Promise<number> {
 }
 
 async function worldModelRevalidationQueue(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    DEFAULT_REVALIDATION_QUEUE_TOP_K,
+    parseCatalogModelsPayload,
+    buildRevalidationQueue,
+    renderRevalidationQueueText,
+  } = await import('./world-model-revalidation-queue.js');
   if (parsed.flags.has('catalog')) {
     throw new Error('world-model:revalidation-queue requires --catalog <json>');
   }
