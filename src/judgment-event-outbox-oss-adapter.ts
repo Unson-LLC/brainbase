@@ -10,18 +10,24 @@ import {
 
 export { createJudgmentKnowledgeEventOssDeliveryPort } from './judgment-event-outbox-http.js';
 export function resolveJudgmentKnowledgeEventOssPaths({
-  env = process.env, varDir = env.BRAINBASE_VAR_DIR, repoDir, root = repoDir,
+  env = process.env, varDir: callerVarDir, repoDir, root: callerRoot,
   outboxDir, deliveryReceiptDir, deadLetterDir, lockPath,
 }: ResolveJudgmentOutboxPathsOptions & { env?: NodeJS.ProcessEnv; repoDir?: string } = {}) {
-  const journalDir = env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
+  // A caller-supplied state directory (`varDir` or `root`) is authoritative:
+  // env directory overrides only apply when the caller named no state input.
+  // `repoDir` remains a default that env may override.
+  const callerStateDir = Boolean(callerVarDir || callerRoot);
+  const envDir = (value: string | undefined) => (callerStateDir ? undefined : value || undefined);
+  const journalDir = envDir(env.BRAINBASE_JUDGMENT_JOURNAL_DIR);
   const pathOptions = {
-    root,
+    root: callerRoot || repoDir,
     deadLetterDir,
     lockPath,
-    varDir: varDir || (journalDir ? dirname(resolve(journalDir)) : undefined),
-    outboxDir: outboxDir || env.BRAINBASE_KNOWLEDGE_EVENT_OUTBOX_DIR || undefined,
-    deliveryReceiptDir: deliveryReceiptDir || env.BRAINBASE_KNOWLEDGE_EVENT_DELIVERY_RECEIPT_DIR
-      || env.BRAINBASE_KNOWLEDGE_EVENT_DELIVERY_RECEIPTS_DIR || undefined,
+    varDir: callerVarDir || envDir(env.BRAINBASE_VAR_DIR)
+      || (journalDir ? dirname(resolve(journalDir)) : undefined),
+    outboxDir: outboxDir || envDir(env.BRAINBASE_KNOWLEDGE_EVENT_OUTBOX_DIR),
+    deliveryReceiptDir: deliveryReceiptDir || envDir(env.BRAINBASE_KNOWLEDGE_EVENT_DELIVERY_RECEIPT_DIR)
+      || envDir(env.BRAINBASE_KNOWLEDGE_EVENT_DELIVERY_RECEIPTS_DIR),
   };
   // Existing custom outboxes store their receipts beside the queue's state tree.
   return resolveJudgmentKnowledgeEventOutboxPaths(pathOptions.outboxDir
@@ -36,8 +42,9 @@ export type JudgmentKnowledgeEventOssConsumerOptions =
     /**
      * Without `paths`, the state directory is an input: `varDir` (preferred),
      * `root`, explicit directories, or the same env fallbacks as
-     * `resolveJudgmentKnowledgeEventOssPaths`. Resolution fails at construction
-     * when none is available.
+     * `resolveJudgmentKnowledgeEventOssPaths`. An explicit `varDir`/`root`
+     * always wins over env directory fallbacks. Resolution fails at
+     * construction when none is available.
      */
     | ({ paths?: undefined } & Parameters<typeof resolveJudgmentKnowledgeEventOssPaths>[0])
   );

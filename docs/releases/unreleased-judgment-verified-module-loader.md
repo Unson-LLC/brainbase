@@ -19,3 +19,13 @@ Error codes keep the `judgment_event_oss_*` names already used by consumer
 adapters so they can switch to this loader without changing their failure
 contract. The loader never reads environment variables, runs install hooks, or
 downloads anything; selecting a tarball and digest stays with the consumer.
+
+## Path precedence fix
+
+`resolveJudgmentKnowledgeEventOssPaths` (and the consumer when `paths` is
+omitted) now treats a caller-supplied `varDir` or `root` as authoritative:
+`BRAINBASE_VAR_DIR`, `BRAINBASE_JUDGMENT_JOURNAL_DIR`, and
+`BRAINBASE_KNOWLEDGE_EVENT_{OUTBOX,DELIVERY_RECEIPT,DELIVERY_RECEIPTS}_DIR`
+apply only when neither is given. Explicit `outboxDir` / `deliveryReceiptDir`
+still win, and `repoDir`-only or env-only callers resolve exactly as before.
+Previously an explicit `root` could be redirected by those env variables.
