@@ -21,6 +21,8 @@
 
 import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 
+import { foundationRetirementAction } from './foundation-overview.js';
+
 export const WORLD_MODEL_VIEW_CONTRACT_VERSION = 'brainbase.world-model-view.v1';
 
 export const WORLD_MODEL_SECTIONS = Object.freeze(['variables', 'models', 'observations', 'adoptions']);
@@ -219,7 +221,7 @@ function epistemicText(state) {
   return EPISTEMIC_STATE_LABELS[state] ?? null;
 }
 
-function viewRows(doc, state, statuses, variableNames) {
+function viewRows(doc, state, statuses, variableNames, callbacks) {
   const rows = [];
   if (statuses.variables.rows) {
     for (const record of state.variables.items) {
@@ -245,15 +247,22 @@ function viewRows(doc, state, statuses, variableNames) {
       const definition = record.definition;
       const refs = (value) => (Array.isArray(value) && value.length > 0 ? value.filter(isRevisionRef).map((ref) => refLabel(ref, variableNames)).join('、') : null);
       const epistemic = epistemicText(definition.epistemicState);
+      const description = stack(doc, text(definition.meaning) ?? definition.id, [
+        text(definition.relationship) ? `関係: ${text(definition.relationship)}` : null,
+        text(definition.uncertainty) ? `不確かさ: ${text(definition.uncertainty)}` : null,
+        refs(definition.inputVariableRefs) ? `入力: ${refs(definition.inputVariableRefs)}` : null,
+        refs(definition.outputVariableRefs) ? `出力: ${refs(definition.outputVariableRefs)}` : null,
+      ]);
+      const retirement = foundationRetirementAction(doc, record, 'model', callbacks);
+      if (retirement) {
+        const details = makeElement(doc, 'details');
+        details.append(makeElement(doc, 'summary', { text: '記録の詳細' }), retirement);
+        description.append(details);
+      }
       rows.push({
         key: `model:${definition.id}`,
         cells: [
-          stack(doc, text(definition.meaning) ?? definition.id, [
-            text(definition.relationship) ? `関係: ${text(definition.relationship)}` : null,
-            text(definition.uncertainty) ? `不確かさ: ${text(definition.uncertainty)}` : null,
-            refs(definition.inputVariableRefs) ? `入力: ${refs(definition.inputVariableRefs)}` : null,
-            refs(definition.outputVariableRefs) ? `出力: ${refs(definition.outputVariableRefs)}` : null,
-          ]),
+          description,
           stack(doc, 'モデル', [`検証: ${VALIDATION_LABELS[definition.validationState] ?? '未記録'}`]),
           stack(doc, epistemic ?? '未記録', [], epistemic ? `is-${definition.epistemicState}` : 'is-unresolved'),
           { text: `${definition.id}@${definition.revision}`, className: 'bb-wm-code' },
@@ -545,7 +554,7 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
     models: sectionStatus(doc, 'モデル', 'models', state.models, callbacks, 'モデルはまだ登録がありません。'),
   };
   for (const status of Object.values(statuses)) if (status.notice) view.append(status.notice);
-  const rows = viewRows(doc, state, statuses, variables.names);
+  const rows = viewRows(doc, state, statuses, variables.names, callbacks);
   if (rows.length > 0) {
     view.append(workspaceLedger(doc, { className: 'bb-wm-view-ledger', ariaLabel: '変数とモデル', columns: ['名前', '種類', '認識の状態', '版'], rows }));
   }
@@ -618,6 +627,8 @@ export function createWorldModelView({
   basePath = '/api/world-model',
   autoLoad = true,
   unavailableNotice,
+  canRetire,
+  onRetire,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
@@ -629,6 +640,9 @@ export function createWorldModelView({
 
   const registration = { state: 'idle', message: null };
   const callbacks = {
+    canRetire,
+    onRetire,
+    load: () => controller.loadSection('models'),
     onRetry: (section) => controller.loadSection(section),
     onRegister: (payload) => controller.register(payload),
   };

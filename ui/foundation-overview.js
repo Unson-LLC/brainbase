@@ -537,6 +537,49 @@ function waitingElement(doc, waiting) {
 }
 
 /**
+ * The host supplies per-record permission, transport, and a reload of canonical data.
+ * The second callback argument carries the originating record and catalog scope.
+ */
+export function foundationRetirementAction(doc, record, type, callbacks, scopeIds = []) {
+  const definition = record.definition ?? record;
+  const { id, revision } = definition;
+  if (!nonEmpty(id) || typeof revision !== 'string' || !/^[1-9]\d*$/u.test(revision)
+    || [definition.adoptionState, definition.lifecycle, definition.status, record.status, record.payload?.status]
+      .some((value) => typeof value === 'string' && /^(superseded|rejected|retired)/u.test(value))
+    || typeof callbacks.onRetire !== 'function' || typeof callbacks.load !== 'function') return null;
+  const request = { id, type, expected_revision: revision };
+  const context = { record, scopeIds };
+  if (callbacks.canRetire?.(request, context) !== true) return null;
+
+  const control = makeElement(doc, 'div');
+  const feedback = makeElement(doc, 'div');
+  const button = workspaceButton(doc, {
+    text: '退役にする',
+    variant: 'quiet',
+    async onClick() {
+      if (button.disabled || doc.defaultView?.confirm('この記録を退役にしますか？') !== true) return;
+      button.disabled = true;
+      feedback.replaceChildren();
+      try {
+        await callbacks.onRetire(request, context);
+      } catch {
+        feedback.append(workspaceNotice(doc, { label: '退役を確認できません', text: '通信状態を確認して、もう一度お試しください。', tone: 'danger', role: 'alert' }));
+        button.disabled = false;
+        return;
+      }
+      button.hidden = true;
+      try {
+        await callbacks.load();
+      } catch {
+        feedback.append(workspaceNotice(doc, { label: '再読み込み失敗', text: '退役は保存されました。画面を再読み込みしてください。', tone: 'danger', role: 'alert' }));
+      }
+    },
+  });
+  control.append(button, feedback);
+  return control;
+}
+
+/**
  * What the reader can do with this objective, from the host (`callbacks.objectiveAction`): a button that
  * goes where it is corrected, or the reason it cannot be from here.  Without a host action the screen says
  * it only reads; it never shows a control that does nothing.
@@ -562,7 +605,10 @@ function objectiveActionElement(doc, record, recordContexts, callbacks, dialog) 
       onClick: () => { dialog()?.close(); action.onSelect(); },
     }));
     part.append(makeElement(doc, 'p', { className: 'bb-fov-action-note', text: action.description ?? '目指す状態・評価基準・現状を直し、新しい版として保存します。保存すると、この一覧の「待っていること」が変わります。' }));
-  } else {
+  }
+  const retirement = foundationRetirementAction(doc, record, 'objective', callbacks, context?.scopeIds);
+  if (retirement) part.append(retirement);
+  if (!retirement && typeof action?.onSelect !== 'function') {
     part.append(makeElement(doc, 'p', {
       className: 'bb-fov-action-note is-unavailable',
       text: nonEmpty(action?.unavailable) ?? 'この画面は読むだけです。ここからは記録を変えられません。',
@@ -643,7 +689,7 @@ function renderObjectives(doc, catalog, viewState, callbacks, recordContexts) {
   section.append(workspaceLedger(doc, { className: 'bb-fov-objective-ledger', ariaLabel: '登録された目的', columns: ['目的', '現状', '待っていること', '確認日'], rows }));
   section.append(makeElement(doc, 'p', { className: 'bb-fov-ledger-hint', text: typeof callbacks?.objectiveAction === 'function'
     ? '行を押すと、目的の詳細と、この目的でできること（直す・現状を記録する）が開きます。'
-    : '行を押すと、目的の詳細が開きます。この画面は読むだけです。' }));
+    : '行を押すと、目的の詳細が開きます。' }));
   return section;
 }
 
@@ -764,7 +810,7 @@ function renderReferenceList(doc, refs, variableMap, label) {
   return list;
 }
 
-function modelCard(doc, record, variableMap) {
+function modelCard(doc, record, variableMap, retirement) {
   const definition = recordDefinition(record);
   const card = makeElement(doc, 'article', { className: 'bb-fov-model-card' });
   // The stored scope is ids and a registration time, not the reader's "where it applies"; the
@@ -783,7 +829,7 @@ function modelCard(doc, record, variableMap) {
     ['入力変数', renderReferenceList(doc, definition.inputVariableRefs, variableMap, '入力変数')],
     ['出力変数', renderReferenceList(doc, definition.outputVariableRefs, variableMap, '出力変数')],
   ]));
-  card.append(recordDetailsElement(doc, [
+  const details = recordDetailsElement(doc, [
     ['状態の内訳', statusText(definition)],
     ['記録ID', definition.id],
     ['版', definition.revision],
@@ -792,7 +838,9 @@ function modelCard(doc, record, variableMap) {
     ['登録上の開始日時', formatValidity(firstValue(registered, 'validFrom', 'valid_from'), firstValue(registered, 'validUntil', 'valid_until'))],
     ['入力変数の参照', referenceLabels(definition.inputVariableRefs)],
     ['出力変数の参照', referenceLabels(definition.outputVariableRefs)],
-  ]));
+  ]);
+  if (retirement) details.append(retirement);
+  card.append(details);
   return card;
 }
 
@@ -835,7 +883,9 @@ function renderModels(doc, catalog, viewState, callbacks, recordContexts) {
     const variableMap = new Map(catalog.variables.map((record) => [foundationKey(recordDefinition(record)), record]));
     const cards = makeElement(doc, 'div', { className: 'bb-fov-model-grid' });
     for (const record of pageItems) {
-      const card = modelCard(doc, record, recordContexts?.get(record)?.variableMap ?? variableMap);
+      const context = recordContexts?.get(record);
+      const retirement = foundationRetirementAction(doc, record, 'model', callbacks, context?.scopeIds);
+      const card = modelCard(doc, record, context?.variableMap ?? variableMap, retirement);
       appendRecordSource(doc, card, record, recordContexts);
       cards.append(card);
     }
@@ -1020,8 +1070,8 @@ export function renderFoundationCollectionOverview(root, sources, {
   return root;
 }
 
-/** Mount the read-only overview and ignore responses from a destroyed generation. */
-export function createFoundationOverview({ root, port, scopeId, document: explicitDocument, autoLoad = true, showHeader = true } = {}) {
+/** Mount the overview and ignore responses from a destroyed generation. */
+export function createFoundationOverview({ root, port, scopeId, document: explicitDocument, autoLoad = true, showHeader = true, canRetire, onRetire } = {}) {
   if (!root) throw new TypeError('root is required');
   if (!port || typeof port.readCatalog !== 'function') throw new TypeError('port.readCatalog is required');
   const doc = getDocument(explicitDocument);
@@ -1039,7 +1089,7 @@ export function createFoundationOverview({ root, port, scopeId, document: explic
         document: doc,
         scopeId: selectedScope,
         viewState,
-        callbacks: { load: () => controller.load(), render: () => controller.render() },
+        callbacks: { canRetire, onRetire, load: () => controller.load(), render: () => controller.render() },
         showHeader,
       });
       return controller;
