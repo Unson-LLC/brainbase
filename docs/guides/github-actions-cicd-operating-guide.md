@@ -77,6 +77,23 @@ if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.re
 
 `pull_request`のworkflow定義は、対象PRの内容が使われる。forkが`if`を消したworkflowを送った場合、GitHubが外部コラボレーターのworkflow承認を維持していることが残りの境界になる。承認後も、このリポジトリの既定workflowはfork headをself-hostedで実行しない。
 
+### マージキューのグループ
+
+`test.yml`、`vibepro-producer-contract.yml`、`adr-index.yml`、`pr-brainbase-line.yml`は、`develop`あての`merge_group`（`checks_requested`）でも動く。マージキューはまだ有効にしていない。`merge_group`には`pull_request`のオブジェクトが無いので、headリポジトリの一致では止められない。そこで各workflowの`merge-group-guard` jobが、ほかのjobより先にグループを確かめる。
+
+```yaml
+runs-on: [self-hosted, Linux, X64, unson-ci-light]
+```
+
+ガードは組織のDefaultグループにある軽量ランナー（`unson-ci-light`）で動く。このグループはすでにこのリポジトリに開いている。ガードは`merge_group.base_sha`から`scripts/merge-group-guard.mjs`と`scripts/check-pr-brainbase-line.mjs`だけを取り出し、グループのheadを取り出さない。`scripts/merge-group-guard.mjs`は次のどれかを確かめられなければ失敗する。
+
+- baseが`develop`で、headのrefがキューのrefであること
+- GraphQLのマージキューに、グループのhead commitを持つエントリがあること
+- そのエントリと、その前のエントリがすべてこのリポジトリのheadであること
+- `pr-brainbase-line.yml`では、全エントリの本文にBrainbaseの行があること
+
+必須のjobは、グループでは最初のstepで`needs.merge-group-guard.result`が`success`であることを確かめ、そうでなければ失敗する。skipにすると必須のチェックが成功扱いになるので、skipにしない。グループのworkflow定義もグループの内容から使われるので、ガードは補助の防御である。キューへ載せられるのが書き込み権限を持つ人だけであることと、runner-mergeがfork headをマージしないことが、残りの境界になる。
+
 ## 必要なSecrets
 
 - `CLOUDFLARE_ACCOUNT_ID`: 対象CloudflareアカウントID

@@ -4,39 +4,92 @@ on:
   pull_request:
     branches: [develop, main]
     types: [opened, edited, synchronize, reopened]
+  merge_group:
+    types: [checks_requested]
+    # Only develop is in scope for the merge queue.
+    branches: [develop]
 
 permissions:
   contents: read
 
 jobs:
+  # merge_group has no pull_request object. Before any job touches the group's
+  # code, this job runs the guard from the trusted base commit only, on the
+  # existing light runners (unson-ci-light, Default group, already open to this
+  # repository). It checks the base, the queue ref, and that every queued PR
+  # comes from this repository. It never checks out merge_group.head_sha.
+  merge-group-guard:
+    name: Merge group guard (Brainbase line)
+    if: ${{ github.event_name == 'merge_group' }}
+    runs-on: [self-hosted, Linux, X64, unson-ci-light]
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the guard from the trusted base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.merge_group.base_sha }}
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/merge-group-guard.mjs
+            scripts/check-pr-brainbase-line.mjs
+          sparse-checkout-cone-mode: false
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Verify the merge group
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/merge-group-guard.mjs --check-brainbase-line
+
   check-pr-brainbase-line:
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: merge-group-guard
+    if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') }}
     runs-on: [self-hosted, Linux, X64, unson-ci-linux]
     timeout-minutes: 5
     steps:
+      # A failed or skipped guard must fail this required context, not skip it.
+      - name: Require a verified merge group
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          GUARD_RESULT: ${{ needs.merge-group-guard.result }}
+        run: test "$GUARD_RESULT" = success
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify the merge group checkout
+        if: ${{ github.event_name == 'merge_group' }}
+        env:
+          MERGE_GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: test "$(git rev-parse HEAD)" = "$MERGE_GROUP_HEAD_SHA"
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
+      # In a merge group the guard already checked this line on every queued PR.
       - name: Check Brainbase task line
+        if: ${{ github.event_name == 'pull_request' }}
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: node scripts/check-pr-brainbase-line.mjs
       - name: Install the pinned CSS ratchet parsers
-        if: github.event.pull_request.base.ref == 'develop'
+        if: ${{ github.event.pull_request.base.ref == 'develop' || github.event.merge_group.base_ref == 'refs/heads/develop' }}
         run: npm ci --prefix scripts/css-ratchet --ignore-scripts --no-audit --no-fund
       - name: Check the PR CSS diff
-        if: github.event.pull_request.base.ref == 'develop'
+        if: ${{ github.event.pull_request.base.ref == 'develop' || github.event.merge_group.base_ref == 'refs/heads/develop' }}
         env:
-          CSS_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          CSS_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CSS_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          CSS_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: node scripts/css-ratchet/check.mjs --repo . --scope oss --base "$CSS_BASE_SHA" --head "$CSS_HEAD_SHA"
+      - name: Test the merge group guard
+        run: node --test scripts/merge-group-guard.node-test.mjs
       - name: Test the CSS ratchet
-        if: github.event.pull_request.base.ref == 'develop'
+        if: ${{ github.event.pull_request.base.ref == 'develop' || github.event.merge_group.base_ref == 'refs/heads/develop' }}
         run: node --test tests/ui/css-ratchet.node.mjs
