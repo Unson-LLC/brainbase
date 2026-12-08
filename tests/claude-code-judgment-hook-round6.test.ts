@@ -89,7 +89,7 @@ describe('the hook only sends the login it was installed for', () => {
     const after = host();
     const output = await handleClaudeCodeJudgmentHook({ ...submit(repo), session_id: 's2', prompt_id: 'p2' }, { ...options, fetch: after.fetchImpl });
     expect(after.sent).toHaveLength(0);
-    expect(String(output.systemMessage)).toContain('judgment_hook_login_origin_mismatch');
+    expect(output.systemMessage).toContain('judgment_hook_login_origin_mismatch: 組織接続クライアントで起動し直してください');
   });
 
   it('takes the login server from the saved login when --server is left out, and refuses without either', async () => {

@@ -116,7 +116,7 @@ describe('OSS共通UIの公開契約', () => {
     }
   });
 
-  it('新しい部品とホストの外枠は共通の見た目の定義だけで色・文字・余白を決める', async () => {
+  it('新しい部品とホストの外枠は共通トークンと受信箱カード内の寸法定義を使う', async () => {
     const tokens = await readFile(new URL('../ui/brainbase-tokens.css', import.meta.url), 'utf8');
     // Standard navy/mint surfaces and Noto Sans JP; semantic status colors stay stable.
     for (const [name, value] of Object.entries({
@@ -142,8 +142,14 @@ describe('OSS共通UIの公開契約', () => {
     for (const file of ['inbox.css', 'graph-view-shared.css', 'graph-projects-view.css', 'meeting-minutes.css', 'project-workspace.css', 'graph-registry-view.css', 'graph-ontology-view.css']) {
       const css = await readFile(new URL(`../ui/${file}`, import.meta.url), 'utf8');
       const used = [...css.matchAll(/var\((--[a-z0-9-]+)\)/g)].map((match) => match[1]);
-      // The Graph screens read only tokens that brainbase-tokens.css defines.
-      expect(used.filter((name) => !defined.has(name)), file).toEqual([]);
+      const cardDeclarations = file === 'inbox.css'
+        ? css.match(/^\.bb-inbox\.is-cards\s*\{([^{}]*)\}/m)?.[1] ?? ''
+        : '';
+      const cardDimensions = new Set(
+        [...cardDeclarations.matchAll(/^\s*(--inbox-card-[a-z0-9-]+):\s*-?\d+(?:\.\d+)?px;/gm)]
+          .map((match) => match[1]),
+      );
+      expect(used.filter((name) => !defined.has(name) && !cardDimensions.has(name)), file).toEqual([]);
     }
   });
 

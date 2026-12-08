@@ -132,7 +132,7 @@ export function layoutWorld(businesses) {
     const index = kinds.indexOf(kind ?? null);
     return index === -1 ? kinds.length : index;
   };
-  const ordered = [...businesses].sort((a, b) => order(a.kind) - order(b.kind));
+  const ordered = businesses.toSorted((a, b) => order(a.kind) - order(b.kind));
   const kindCount = new Set(ordered.map((business) => business.kind)).size;
   const gap = 0.35;
   const slot = (Math.PI * 2 - gap * kindCount) / Math.max(ordered.length, 1);
@@ -1392,7 +1392,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
       const h = agentCluster.offsetHeight;
       const x = Math.round((width - w) / 2);
       let y = Math.max(6, height - h - 12);
-      for (const overlay of [...placed].sort((a, b) => b.y - a.y)) {
+      for (const overlay of placed.toSorted((a, b) => b.y - a.y)) {
         if (x < overlay.x + overlay.w && x + w > overlay.x && y < overlay.y + overlay.h && y + h > overlay.y) {
           y = Math.max(6, overlay.y - h - 8);
         }
@@ -2237,7 +2237,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
 
   function judgmentList(entries, describe) {
     const ul = el(doc, 'ul', { className: 'bb-world-rail-list' });
-    const sorted = [...entries].sort((a, b) => String(b.item?.proof?.recorded_at ?? '').localeCompare(String(a.item?.proof?.recorded_at ?? '')));
+    const sorted = entries.toSorted((a, b) => String(b.item?.proof?.recorded_at ?? '').localeCompare(String(a.item?.proof?.recorded_at ?? '')));
     for (const entry of sorted.slice(0, 15)) {
       const li = el(doc, 'li');
       li.append(el(doc, 'span', { text: judgmentText(entry.item, entry.decision_attempt_id) }));
