@@ -506,7 +506,11 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       if (sealed) outcome = sealed;
       else if (ack) outcome = await takeSeal(key, entry, ack);
     }
-    if (!outcome) return FOLDED_WITHOUT_ACK(entry.payload_digest);
+    if (!outcome) {
+      // The position was folded without this ACK; evidence this sender wrote there is stray.
+      if (path === ackPath(key, position) && evidence === done) await removeIf(path, value => value.at === done.at);
+      return FOLDED_WITHOUT_ACK(entry.payload_digest);
+    }
     if (outcome.payload_digest !== entry.payload_digest) throw new Error('judgment_journal_outbox_corrupt');
     await unlink(payloadPath(key, position)).catch(() => undefined);
     return outcome;

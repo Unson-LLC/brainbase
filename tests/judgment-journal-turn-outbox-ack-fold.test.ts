@@ -126,7 +126,6 @@ describe('ACK publication vs. fold of an expired position', () => {
     const a = await drainA;
     expect(a.acked).toBe(0);
     expect(a.outcomes).toEqual([expect.objectContaining({ position: 0, state: 'expired', result: 'compacted_before_ack' })]);
-    await outbox.compact(stream.stream_key);
     const left = await readdir(join(root, 'streams', stream.stream_key, 'positions'));
     expect(left.filter(name => name.startsWith('000000000000.'))).toEqual([]);
     expect(await prefix(reopen())).toBe(-1);

@@ -20,6 +20,8 @@ const ISOLATED_TEST_PATTERNS = [
   // These vi.mock() node:fs/promises to step in while judgment:install writes.
   'tests/claude-code-judgment-hook-round13.test.ts',
   'tests/claude-code-judgment-hook-round14.test.ts',
+  // vi.mock()s node:fs/promises to hold the outbox compactor before it publishes a summary.
+  'tests/judgment-journal-turn-outbox-ack-fold.test.ts',
 ];
 
 // Tests that change the working directory need their own process: worker threads
