@@ -1,0 +1,84 @@
+name: Judgment candidate promotion gate
+
+# Runs only when a pull request changes the official factory-stall DAG.
+# The gate code, the compiled eval, the criterion suite, and the baselines all
+# come from the base commit. The pull request contributes one Git blob, the
+# candidate DAG, as data. This job writes no labels and has no write token.
+on:
+  pull_request:
+    branches:
+      - develop
+    paths:
+      - contracts/judgment-dag/factory-stall-recovery.v1.json
+
+concurrency:
+  group: judgment-candidate-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  candidate-gate:
+    name: Judgment candidate promotion gate
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: [self-hosted, Linux, X64, unson-ci-linux]
+    timeout-minutes: 20
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Check out the trusted base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the pinned pull request head as data
+        run: |
+          git fetch --no-tags origin "$HEAD_SHA"
+          test "$(git rev-parse --verify "$HEAD_SHA^{commit}")" = "$HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$BASE_SHA"
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: 22
+      - name: Decide whether the base commit's eval must run
+        id: plan
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          plan="$(node scripts/judgment-candidate-gate.mjs plan --base "$BASE_SHA" --head "$HEAD_SHA")"
+          echo "$plan"
+          echo "needs_eval=$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).needs_eval))' "$plan")" >> "$GITHUB_OUTPUT"
+      - name: Build the base commit's eval
+        if: ${{ steps.plan.outputs.needs_eval == 'true' }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
+          npm run build
+      - name: Decide promotion
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels) }}
+          NEEDS_EVAL: ${{ steps.plan.outputs.needs_eval }}
+        run: |
+          set +e
+          if [ "$NEEDS_EVAL" = true ]; then
+            node scripts/judgment-candidate-gate.mjs decide --base "$BASE_SHA" --head "$HEAD_SHA" --cli dist/cli.js > "$RUNNER_TEMP/decision.json"
+          else
+            node scripts/judgment-candidate-gate.mjs decide --base "$BASE_SHA" --head "$HEAD_SHA" > "$RUNNER_TEMP/decision.json"
+          fi
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/decision.json"
+          {
+            echo '### Judgment candidate promotion gate'
+            echo
+            echo '```json'
+            cat "$RUNNER_TEMP/decision.json"
+            echo '```'
+            echo '- Labels: this job writes none. `required_labels` must be applied by a trusted writer.'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
