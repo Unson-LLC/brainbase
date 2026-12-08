@@ -139,3 +139,27 @@ export type {
   JudgmentDAGVersionResolver,
   JudgmentDAGVersionResolverRequest
 } from './judgment-dag-composition.js';
+
+export {
+  FACTORY_STALL_RECOVERY_DAG,
+  buildFactoryStallJudgmentDAG,
+  createFactoryStallJudgmentDAGRunners,
+  executeFactoryStallJudgmentDAG,
+  factoryStallBranchCutSchema,
+  factoryStallCliResult,
+  factoryStallLv3CardSchema,
+  factoryStallPreviousArtifactId,
+  type FactoryStallBranchCut,
+  type FactoryStallSnapshot
+} from './factory-stall-judgment-dag.js';
+
+export {
+  attachFactoryStallOutcome,
+  evaluateFactoryStallJudgmentDAG,
+  factoryStallCandidateReplayId,
+  factoryStallSince,
+  FactoryStallOutcomeConflictError,
+  reportFactoryStallOutcomes,
+  replayFactoryStallEvaluation,
+  requireFactoryStallArtifactRoot
+} from './factory-stall-judgment-dag-eval.js';
