@@ -35,6 +35,7 @@ import {
   type EntityTypeRegistration,
 } from '../indexer/ontology.js';
 import { isActiveLifecycle } from '../entity-indexer.js';
+import { objectiveBodyText } from '../judgment-frame.js';
 import type { DecisionReviewPromise, GraphDecision, GraphEntityMetadata } from '../indexer/types.js';
 
 export interface GraphEntity {
@@ -49,6 +50,123 @@ export interface GraphEntity {
   lifecycle_state?: string;
   semantic_state?: string;
   version?: number;
+  /**
+   * Person only: the canonical affiliation read from active `member_of` edges
+   * (person -> org) in the same snapshot. Set by the snapshot loader, never by
+   * the Graph payload.
+   */
+  membership?: GraphPersonMembership;
+}
+
+/**
+ * How a person's affiliation was decided for the MCP projection.
+ * - `resolved`: one or more active `member_of` edges to active orgs that this
+ *   snapshot can see. `org_ids` lists them in name order.
+ * - `none`: the edge read succeeded and found no such edge.
+ * - `unavailable`: the Graph API refused or does not offer the edge read
+ *   (403/404); the legacy `payload.org` text is kept for existing callers.
+ */
+export interface GraphPersonMembership {
+  status: 'resolved' | 'none' | 'unavailable';
+  org_ids: string[];
+  /** Display names of `org_ids`, same order. */
+  org_names: string[];
+}
+
+export interface GraphEdgeRecord {
+  from_id: string;
+  to_id: string;
+  rel_type: string;
+  lifecycle_status?: string;
+  lifecycle_state?: string;
+  semantic_state?: string;
+  payload?: Record<string, unknown>;
+}
+
+/**
+ * Recorded validity keys, read the way the organization Web directory reads
+ * them for "人と会社" (`recordedValidity`), so MCP and Web agree on which
+ * memberships are current. `valid_to` is what update_edge writes.
+ */
+const VALIDITY_START_KEYS = ['valid_from', 'validFrom', 'effective_at', 'started_at'] as const;
+const VALIDITY_END_KEYS = ['valid_to', 'validTo', 'valid_until', 'expires_at', 'ended_at', 'retired_at', 'superseded_at'] as const;
+/** The Graph edge list endpoint returns at most this many rows when no limit is sent. */
+export const GRAPH_EDGE_PAGE_LIMIT = 200;
+/** The snapshot reads each entity type with this page size. */
+export const GRAPH_ENTITY_PAGE_LIMIT = 500;
+const MEMBERSHIP_BATCH_SIZE = 50;
+
+/**
+ * True when no recorded start is in the future and no recorded end has passed.
+ * A date that cannot be read cannot prove the record is current, so it counts
+ * as not current (stricter than the Web, which ignores unreadable dates).
+ */
+export function isWithinRecordedValidity(payload: Record<string, unknown> | undefined, now = Date.now()): boolean {
+  const read = (key: string): number | null | false => {
+    const value = payload?.[key];
+    if (value === undefined || value === null || value === '') return null;
+    if (typeof value !== 'string') return false;
+    const time = Date.parse(value);
+    return Number.isNaN(time) ? false : time;
+  };
+  for (const key of VALIDITY_START_KEYS) {
+    const start = read(key);
+    if (start === false || (start !== null && start > now)) return false;
+  }
+  for (const key of VALIDITY_END_KEYS) {
+    const end = read(key);
+    if (end === false || (end !== null && end <= now)) return false;
+  }
+  return true;
+}
+
+export function isActiveGraphEdge(edge: GraphEdgeRecord, now = Date.now()): boolean {
+  return isActiveLifecycle(edge) && isWithinRecordedValidity(edge.payload, now);
+}
+
+const isCurrentEntity = (entity: GraphEntity | undefined, now: number) =>
+  entity !== undefined && isActiveLifecycle(entity) && isWithinRecordedValidity(entity.payload, now);
+
+/**
+ * Attach the canonical affiliation to each person, following the Personal Web
+ * rule (graph-web `companiesOf`, organization Web `readPeopleAndCompanies`):
+ * current `member_of` edges whose both ends are current, to an `org`,
+ * de-duplicated and ordered by org name. Current means an active lifecycle and
+ * a recorded validity window that contains `now`. An edge whose org
+ * is not in this snapshot is ignored, so the projection never reveals an org
+ * the caller could not already read.
+ */
+export function applyPersonMembership(
+  entities: GraphEntity[],
+  edges: GraphEdgeRecord[] | null,
+  now = Date.now(),
+): GraphEntity[] {
+  const byId = new Map(entities.map(entity => [entity.entity_id, entity]));
+  const orgName = (id: string) => {
+    const payload = byId.get(id)?.payload ?? {};
+    return (typeof payload.name === 'string' && payload.name) || id;
+  };
+  for (const person of entities) {
+    if (person.entity_type !== 'person') continue;
+    if (edges === null) {
+      person.membership = { status: 'unavailable', org_ids: [], org_names: [] };
+      continue;
+    }
+    if (!isCurrentEntity(person, now)) {
+      person.membership = { status: 'none', org_ids: [], org_names: [] };
+      continue;
+    }
+    const orgIds = [...new Set(edges
+      .filter(edge => edge.rel_type === 'member_of' && edge.from_id === person.entity_id && isActiveGraphEdge(edge, now))
+      .map(edge => edge.to_id)
+      .filter(id => {
+        const org = byId.get(id);
+        return org?.entity_type === 'org' && isCurrentEntity(org, now);
+      }))]
+      .sort((left, right) => orgName(left).localeCompare(orgName(right), 'ja') || left.localeCompare(right, 'en'));
+    person.membership = { status: orgIds.length > 0 ? 'resolved' : 'none', org_ids: orgIds, org_names: orgIds.map(orgName) };
+  }
+  return entities;
 }
 
 export const GRAPH_ALIAS_TYPES = ['org_alias', 'person_alias'] as const;
@@ -480,6 +598,7 @@ export class GraphAPISource implements EntitySource {
   private async fetchSnapshot(token: string, signal: AbortSignal): Promise<GraphEntity[]> {
     const baseUrl = `${this.apiUrl}/api/info/graph/entities`;
     const allEntities: GraphEntity[] = [];
+    let orgPageFull = false;
 
     for (const type of getGraphFetchTypes()) {
       const response = await this.fetchWithRetry(
@@ -503,6 +622,7 @@ export class GraphAPISource implements EntitySource {
         };
       });
       allEntities.push(...records);
+      if (type === getStorageType('org') && records.length >= GRAPH_ENTITY_PAGE_LIMIT) orgPageFull = true;
       if (records.length > 0) {
         console.error(`[GraphAPISource]   ${type}: ${records.length}`);
       }
@@ -534,7 +654,149 @@ export class GraphAPISource implements EntitySource {
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
-    return mergeGraphAliasPointers(allEntities, aliasEntities);
+    const merged = mergeGraphAliasPointers(allEntities, aliasEntities);
+    const personIds = merged
+      .filter(entity => entity.entity_type === 'person' && isActiveLifecycle(entity))
+      .map(entity => entity.entity_id);
+    if (personIds.length === 0) return merged;
+    // Only edges to orgs the caller can already read can change the projection,
+    // so ask for those alone. Edges to projects and other targets never count
+    // against the endpoint's page limit.
+    const orgIds = merged
+      .filter(entity => entity.entity_type === 'org' && isActiveLifecycle(entity))
+      .map(entity => entity.entity_id);
+    // A full org page cannot prove the person's complete affiliation: an edge
+    // to an org past the page would be dropped and read as "no membership".
+    // Report the read as unavailable instead, matching the exact person read (#1195).
+    if (orgPageFull) {
+      console.error(`[GraphAPISource] org list reached the ${GRAPH_ENTITY_PAGE_LIMIT}-row page; member_of affiliation marked unavailable`);
+    }
+    let edges: GraphEdgeRecord[] | null = null;
+    if (!orgPageFull) {
+      edges = orgIds.length === 0 ? [] : await this.fetchMembershipEdges(personIds, orgIds, token, signal);
+    }
+    if (signal.aborted) {
+      throw this.requestDeadlineError(signal, signal.reason);
+    }
+    return applyPersonMembership(merged, edges);
+  }
+
+  /**
+   * Read `member_of` edges from the people in this snapshot to the orgs in it.
+   * The server applies the caller's project, clearance and role to edges and
+   * both endpoints, so nothing outside the caller's view is returned. 403/404
+   * keep the legacy projection (`null`); any other failure fails the snapshot,
+   * as entity reads do. A batch that fills the endpoint's page is split (the
+   * larger side first) until it no longer does, so a silently truncated page is
+   * never treated as complete.
+   */
+  private async fetchMembershipEdges(
+    personIds: string[],
+    orgIds: string[],
+    token: string,
+    signal: AbortSignal,
+  ): Promise<GraphEdgeRecord[] | null> {
+    const edges: GraphEdgeRecord[] = [];
+    const chunk = (ids: string[]) => {
+      const chunks: string[][] = [];
+      for (let index = 0; index < ids.length; index += MEMBERSHIP_BATCH_SIZE) {
+        chunks.push(ids.slice(index, index + MEMBERSHIP_BATCH_SIZE));
+      }
+      return chunks;
+    };
+    const queue: Array<{ people: string[]; orgs: string[] }> = [];
+    for (const people of chunk(personIds)) {
+      for (const orgs of chunk(orgIds)) queue.push({ people, orgs });
+    }
+    while (queue.length > 0) {
+      const batch = queue.shift()!;
+      const params = new URLSearchParams({
+        type: 'member_of',
+        from_ids: batch.people.join(','),
+        to_ids: batch.orgs.join(','),
+      });
+      const response = await this.fetchWithRetry(
+        `${this.apiUrl}/api/info/graph/edges?${params.toString()}`,
+        token,
+        signal,
+        false,
+      );
+      if (response.status === 403 || response.status === 404) {
+        console.error(`[GraphAPISource] member_of edges unavailable (${response.status}); keeping person.org as recorded text`);
+        return null;
+      }
+      if (!response.ok) {
+        throw this.unavailableForResponse('member_of', response);
+      }
+      const records = this.edgesFromResponse(await response.json() as unknown);
+      if (records.length >= GRAPH_EDGE_PAGE_LIMIT) {
+        if (batch.people.length === 1 && batch.orgs.length === 1) {
+          throw new GraphSourceUnavailableError(
+            `Graph API snapshot incomplete: member_of for one person and one org reached the ${GRAPH_EDGE_PAGE_LIMIT}-row page limit`,
+            { entityType: 'member_of' },
+          );
+        }
+        const splitPeople = batch.people.length >= batch.orgs.length;
+        const side = splitPeople ? batch.people : batch.orgs;
+        const half = Math.ceil(side.length / 2);
+        const [first, second] = [side.slice(0, half), side.slice(half)];
+        queue.unshift(
+          splitPeople ? { people: first, orgs: batch.orgs } : { people: batch.people, orgs: first },
+          splitPeople ? { people: second, orgs: batch.orgs } : { people: batch.people, orgs: second },
+        );
+        continue;
+      }
+      const requestedPeople = new Set(batch.people);
+      const requestedOrgs = new Set(batch.orgs);
+      edges.push(...records.filter(edge => requestedPeople.has(edge.from_id) && requestedOrgs.has(edge.to_id)));
+    }
+    return edges;
+  }
+
+  private edgesFromResponse(data: unknown): GraphEdgeRecord[] {
+    const records = data && typeof data === 'object' && !Array.isArray(data)
+      ? (data as Record<string, unknown>).records ?? (data as Record<string, unknown>).edges
+      : undefined;
+    if (!Array.isArray(records)) {
+      throw new GraphSourceUnavailableError(
+        'Graph API snapshot incomplete: member_of response did not include a records array',
+        { entityType: 'member_of' },
+      );
+    }
+    return records.map((record, index) => {
+      const raw = record && typeof record === 'object' && !Array.isArray(record)
+        ? record as Record<string, unknown>
+        : undefined;
+      const fromId = boundedString(raw?.from_id);
+      const toId = boundedString(raw?.to_id);
+      const relType = boundedString(raw?.rel_type);
+      if (!raw || !fromId || !toId || !relType) {
+        throw new GraphSourceUnavailableError(
+          `Graph API snapshot incomplete: member_of response included an invalid record at index ${index}`,
+          { entityType: 'member_of' },
+        );
+      }
+      // A missing payload means no end date; any other non-object payload
+      // (including an explicit null) is a malformed row whose end date cannot
+      // be read, so the snapshot fails.
+      if (raw.payload !== undefined
+        && (raw.payload === null || typeof raw.payload !== 'object' || Array.isArray(raw.payload))) {
+        throw new GraphSourceUnavailableError(
+          `Graph API snapshot incomplete: member_of response included an invalid payload at index ${index}`,
+          { entityType: 'member_of' },
+        );
+      }
+      const payload = (raw.payload ?? {}) as Record<string, unknown>;
+      return {
+        from_id: fromId,
+        to_id: toId,
+        rel_type: relType,
+        lifecycle_status: typeof raw.lifecycle_status === 'string' ? raw.lifecycle_status : undefined,
+        lifecycle_state: typeof raw.lifecycle_state === 'string' ? raw.lifecycle_state : undefined,
+        semantic_state: typeof raw.semantic_state === 'string' ? raw.semantic_state : undefined,
+        payload,
+      };
+    });
   }
 
   private async fetchWithRetry(
@@ -859,13 +1121,34 @@ export class GraphAPISource implements EntitySource {
 
   private convertToPerson(entity: GraphEntity): Person {
     const payload = entity.payload;
+    const recordedOrg = (payload.org as string) || '';
+    // The stored org is free text from older writers and is not type-checked
+    // upstream, so only a string can be compared with the canonical names.
+    const recordedOrgText = typeof payload.org === 'string' ? payload.org.trim() : '';
+    const title = boundedString(payload.title);
+    const membership = entity.membership;
+    const orgNames = membership?.status === 'resolved'
+      ? membership.org_ids.map((id, index) => membership.org_names[index] || id)
+      : [];
+    // Canonical member_of wins over the recorded text. The text stays only as a
+    // note when it says something else, so callers can see the conflict.
+    const org = orgNames.length > 0 ? orgNames.join('、') : recordedOrg;
+    const orgNote = orgNames.length > 0 && recordedOrgText
+      && !orgNames.includes(recordedOrgText) && !membership!.org_ids.includes(recordedOrgText)
+      ? payload.org as string
+      : undefined;
     return {
       id: entity.entity_id,
       filePath: `[Graph API: ${entity.entity_id}]`,
       type: 'person',
       name: (payload.name as string) || '',
       role: (payload.role as string) || '',
-      org: (payload.org as string) || '',
+      ...(title ? { title } : {}),
+      org,
+      org_source: orgNames.length > 0 ? 'member_of' : recordedOrg ? 'payload' : 'none',
+      org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
+      membership_status: membership?.status ?? 'unavailable',
+      ...(orgNote ? { org_note: orgNote } : {}),
       org_tags: this.ensureArray(payload.org_tags),
       projects: this.ensureArray(payload.projects),
       aliases: this.ensureArray(payload.aliases),
@@ -1114,18 +1397,22 @@ export class GraphAPISource implements EntitySource {
       title,
       status: typeof payload.status === 'string' ? payload.status : undefined,
       payload,
-      content: this.contentFromPayload(payload),
+      content: this.contentFromPayload(payload, entity.entity_type),
       retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
       ...graphMetadata(entity),
     };
   }
 
-  private contentFromPayload(payload: Record<string, unknown>): string {
+  private contentFromPayload(payload: Record<string, unknown>, entityType?: string): string {
     for (const field of ['content', 'markdown', 'body_summary', 'summary', 'description', 'notes', 'statement', 'decision', 'body', 'rationale']) {
       const value = payload[field];
       if (hasSubstantiveValue(value)) return typeof value === 'string' ? value : JSON.stringify(value);
     }
+    // An objective keeps its body under payload.foundation. Read it with the
+    // judgment frame's rule, after every flat field, so direct content and a
+    // legacy statement keep their place and no other foundation value is read.
+    if (entityType === 'objective') return objectiveBodyText(payload) ?? '';
     return '';
   }
 

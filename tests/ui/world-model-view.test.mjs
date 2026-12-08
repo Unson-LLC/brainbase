@@ -144,6 +144,30 @@ async function mount(routes, options = {}) {
 }
 
 describe('World Model view', () => {
+  it('初回読込のスケルトンをセクションごとに置き換え、再読込時は従来の通知を出す', async () => {
+    const root = new FakeElement('div');
+    const { promise, resolve } = Promise.withResolvers();
+    const view = createWorldModelView({ root, document: new FakeDocument(), fetcher: () => promise, autoLoad: false });
+    const skeletons = () => byClass(root, 'bb-ws-skeleton--rows');
+
+    const pending = view.loadSection('variables');
+    expect(skeletons().map((node) => node.attributes['aria-label'])).toEqual([
+      '変数を読み込み中', 'モデルを読み込み中', '観測を読み込み中', '採用を読み込み中',
+    ]);
+    expect(skeletons()[0].attributes).toMatchObject({ role: 'group', 'aria-busy': 'true' });
+
+    resolve(jsonResponse(200, variablesPayload));
+    await pending;
+    expect(skeletons()).toHaveLength(3);
+    expect(collectText(root)).toContain('中断されない作業時間');
+
+    const refresh = view.loadSection('variables');
+    expect(skeletons()).toHaveLength(3);
+    expect(collectText(root)).toContain('変数読み込んでいます。');
+    await refresh;
+    expect(collectText(root)).toContain('中断されない作業時間');
+  });
+
   it('offers a real first-user registration entry and reads the saved records back', async () => {
     let variables = { state: 'empty', records: [], absence_confirmed: true, unreadable: { count: 0, codes: [] } };
     let observations = { state: 'empty', observations: [], absence_confirmed: true, unreadable: { count: 0, codes: [] } };

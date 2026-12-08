@@ -333,6 +333,17 @@ export function judgmentFrameRecordDigest(value: JudgmentFrameRecord): `sha256:$
   return `sha256:${createHash('sha256').update(canonicalJson(publicFrameRecord(value)), 'utf8').digest('hex')}`;
 }
 
+/**
+ * Read an objective's body text: desiredState, then meaning, then the legacy
+ * flat statement. This is the single reading rule for objective bodies; the
+ * judgment frame, its read tool, and the Graph projection all use it.
+ * Only these string fields are read, so no other foundation value can leak.
+ */
+export function objectiveBodyText(payload: Record<string, unknown>): string | undefined {
+  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  return text(foundation.desiredState) ?? text(foundation.meaning) ?? text(payload.statement);
+}
+
 function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): string | undefined {
   const foundation = isRecord(payload.foundation) ? payload.foundation : {};
   if (kind === 'philosophy') {
@@ -341,7 +352,7 @@ function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): st
     if (!statement) return undefined;
     return name && name !== statement ? `${name}：${statement}` : statement;
   }
-  if (kind === 'objective') return text(foundation.desiredState) ?? text(foundation.meaning) ?? text(payload.statement);
+  if (kind === 'objective') return objectiveBodyText(payload);
   return text(foundation.meaning) ?? text(payload.statement) ?? text(payload.title);
 }
 

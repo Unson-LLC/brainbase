@@ -1,4 +1,3 @@
-import { workspaceTabStrip } from './workspace-kit.js';
 /*
  * 受信箱 (story-inbox-stage1-v1, docs/specs/inbox-stage1.md).
  *
@@ -21,7 +20,9 @@ import {
   workspaceErrorCard,
   workspaceNotice,
   workspacePageHeader,
-} from './workspace-kit.js';
+  workspaceSkeleton,
+  workspaceTabStrip,
+} from './workspace-kit.js?capability=workspace-skeleton-v1';
 
 export const INBOX_UI_CONTRACT_VERSION = 'brainbase.inbox-ui.v1';
 
@@ -1157,7 +1158,10 @@ export function createInboxUI({
         attrs: decideUnknown ? { role: 'status' } : {},
       }));
     }
-    if (state.phase === 'loading') view.append(el(doc, 'div', { className: 'bb-inbox-loading', text: '読み込んでいます', attrs: { role: 'status' } }));
+    if (state.phase === 'loading') {
+      view.append(el(doc, 'div', { className: 'bb-ws-visually-hidden', text: '読み込んでいます', attrs: { role: 'status' } }));
+      if (!shown) view.append(workspaceSkeleton(doc, { variant: 'rows', ariaLabel: '受信箱を読み込み中' }));
+    }
     const undoBand = renderUndoBand();
     if (undoBand) view.append(undoBand);
     if (state.notice) view.append(workspaceNotice(doc, { label: 'できませんでした', text: state.notice, tone: 'warning', role: 'alert' }));

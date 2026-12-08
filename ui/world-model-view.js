@@ -19,7 +19,7 @@
  * with its own copy instead of four.
  */
 
-import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle } from './workspace-kit.js';
+import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 
 export const WORLD_MODEL_VIEW_CONTRACT_VERSION = 'brainbase.world-model-view.v1';
 
@@ -180,7 +180,10 @@ function noticeBody(doc, message, action) {
 function sectionStatus(doc, label, section, sectionState, callbacks, emptyText) {
   const { state } = sectionState;
   if (state === 'loading' || state === 'idle') {
-    return { notice: workspaceNotice(doc, { label, text: '読み込んでいます。' }), rows: false };
+    const notice = sectionState.reloading
+      ? workspaceNotice(doc, { label, text: '読み込んでいます。' })
+      : workspaceSkeleton(doc, { variant: 'rows', count: 2, ariaLabel: `${label}を読み込み中` });
+    return { notice, rows: false };
   }
   if (state === 'approval_unverifiable') {
     return {
@@ -637,7 +640,9 @@ export function createWorldModelView({
       return controller;
     },
     async loadSection(section) {
-      state[section] = { state: 'loading', items: null };
+      const previous = state[section];
+      const reloading = previous?.reloading === true || Array.isArray(previous?.items);
+      state[section] = { state: 'loading', items: null, ...(reloading ? { reloading } : {}) };
       controller.render();
       if (!request) {
         state[section] = { state: 'error', items: null, reason: '取得先が設定されていません' };

@@ -16,6 +16,9 @@ export const LIST_TASK_COMMENTS_MAX_LIMIT = 200;
 const TASK_ID_MAX_LENGTH = 200;
 const MAX_COMMENT_BODY_LENGTH = 20000;
 const BODY_CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u;
+const ADD_TASK_COMMENT_FIELDS = ['task_id', 'body', 'reply_to', 'idempotency_key'] as const;
+type AddTaskCommentField = typeof ADD_TASK_COMMENT_FIELDS[number];
+
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 export const listTaskCommentsTool: Tool = {
@@ -74,7 +77,7 @@ export type TaskCommentPage = {
   truncated: boolean;
 };
 
-export type TaskCommentToolError = { code: string; message: string; http_status?: number };
+export type TaskCommentToolError = { code: string; message: string; http_status?: number; field?: AddTaskCommentField };
 
 export type ListTaskCommentsResult =
   | { status: 'ok'; page: TaskCommentPage }
@@ -104,7 +107,7 @@ export function addTaskCommentRequest(args: unknown): {
 } {
   const input = record(args);
   if (!input) throw new TaskCommentArgumentError('arguments must be an object');
-  const unsupported = Object.keys(input).filter(key => !['task_id', 'body', 'reply_to', 'idempotency_key'].includes(key));
+  const unsupported = Object.keys(input).filter(key => !ADD_TASK_COMMENT_FIELDS.some(field => field === key));
   if (unsupported.length) throw new TaskCommentArgumentError(`unsupported argument: ${unsupported.join(', ')}`);
   const taskId = requiredIdentifier(input.task_id, 'task_id');
   if (taskId === '.' || taskId === '..') throw new TaskCommentArgumentError('task_id is invalid');
@@ -163,10 +166,10 @@ function comment(value: unknown): TaskComment | null {
   };
 }
 
-function responseErrorCode(payload: Record<string, unknown> | null): string {
+function responseErrorCode(payload: Record<string, unknown> | null, fallback: string): string {
   const nested = record(payload?.error);
   return typeof payload?.code === 'string' ? payload.code
-    : typeof nested?.code === 'string' ? nested.code : 'task_comments_unavailable';
+    : typeof nested?.code === 'string' ? nested.code : fallback;
 }
 
 /**
@@ -176,7 +179,7 @@ function responseErrorCode(payload: Record<string, unknown> | null): string {
 export function readListTaskCommentsResponse(taskId: string, httpStatus: number, body: unknown): ListTaskCommentsResult {
   const payload = record(body);
   if (httpStatus < 200 || httpStatus >= 300) {
-    const code = responseErrorCode(payload);
+    const code = responseErrorCode(payload, 'task_comments_unavailable');
     return { status: 'error', error: { code, message: `Task comments could not be read (${code})`, http_status: httpStatus } };
   }
   const comments = Array.isArray(payload?.comments) ? payload.comments.map(comment) : null;
@@ -203,8 +206,15 @@ export type AddTaskCommentResult =
 export function readAddTaskCommentResponse(httpStatus: number, body: unknown): AddTaskCommentResult {
   const payload = record(body);
   if (httpStatus < 200 || httpStatus >= 300) {
-    const code = responseErrorCode(payload);
-    return { status: 'error', error: { code, message: `Task comment could not be posted (${code})`, http_status: httpStatus } };
+    const code = responseErrorCode(payload, 'task_comment_post_unavailable');
+    const error: TaskCommentToolError = { code, message: `Task comment could not be posted (${code})`, http_status: httpStatus };
+    if (httpStatus === 400 || httpStatus === 422) {
+      const nested = record(payload?.error);
+      const reportedField = record(payload?.details)?.field ?? record(nested?.details)?.field ?? payload?.field ?? nested?.field;
+      const field = ADD_TASK_COMMENT_FIELDS.find(name => name === reportedField);
+      if (field) error.field = field;
+    }
+    return { status: 'error', error };
   }
   const saved = comment(payload?.comment);
   const notification = record(payload?.notification);

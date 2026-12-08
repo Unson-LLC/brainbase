@@ -33,7 +33,16 @@ function validate(args: Record<string, unknown>) {
       throw new RetrievalError('graph_retrieval_input_invalid', 'invalid bounded relation plan');
     }
   }
-  return { query: args.query, types: types as string[], plan: plan as RetrievalPlan | undefined };
+  // The Graph store filters on storage type names (`raci` is stored as
+  // `raci_assignment`), so translate public names before forwarding. The
+  // relation plan's target_type is compared with stored node types the same way.
+  const storageTypes = [...new Set((types as string[]).map(getStorageType))];
+  const storagePlan = plan === undefined ? undefined : {
+    ...(plan as unknown as RetrievalPlan),
+    steps: (plan as unknown as RetrievalPlan).steps.map(step => (
+      step.target_type === undefined ? step : { ...step, target_type: getStorageType(step.target_type) })),
+  };
+  return { query: args.query, types: types as string[], storageTypes, plan: storagePlan };
 }
 function node(row: unknown): GraphNode {
   if (!isRecord(row) || !text(row.id ?? row.entity_id) || !text(row.entity_type) || !isRecord(row.payload)) throw new RetrievalError('graph_retrieval_response_invalid', 'Malformed Graph entity');
@@ -161,9 +170,15 @@ export async function handleGraphRetrievalToolCall(name: string, args: Record<st
       addNodes(await readRows('entities', {...project, ids: ids.join(','), limit: '500'}));
       if (ids.some(id => !nodes.has(id))) reasons.add('missing_or_inaccessible_endpoint');
     };
+    const requestedTypes = new Set(input.storageTypes);
     const addSearchRecords = (response: GraphSearchResponse) => {
       for (const record of response.records) {
         const n = record.node;
+        // The request asked for these types only. A row of another type means
+        // the upstream did not apply the filter, so its result is not trusted.
+        if (!requestedTypes.has(n.entity_type)) {
+          throw new RetrievalError('graph_retrieval_response_invalid', 'Graph search returned a record outside the requested types');
+        }
         if (n.project_code && !scope.includes(n.project_code)) {
           reasons.add('inaccessible_node');
           continue;
@@ -179,7 +194,7 @@ export async function handleGraphRetrievalToolCall(name: string, args: Record<st
     if (!input.plan) {
       remoteSearch = await searchGraph(deps, auth, {
         query: input.query,
-        types: input.types,
+        types: input.storageTypes,
         ...(typeof args.project === 'string' ? {project: args.project} : {}),
         ...(args.top_k !== undefined ? {top_k: args.top_k} : {}),
       });
@@ -222,7 +237,7 @@ export async function handleGraphRetrievalToolCall(name: string, args: Record<st
         remoteSearch = await searchGraph(deps, auth, {
           query: input.query,
           ids: eligibleIds,
-          types: input.types,
+          types: input.storageTypes,
           top_k: eligibleIds.length,
           ...(typeof args.project === 'string' ? {project: args.project} : {}),
         });
