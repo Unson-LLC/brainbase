@@ -22,8 +22,10 @@ import { canonicalJson, sha256Hex } from './judgment-resolution-contract.js';
  * States of one position (undecided ones live in the entry file, decided ones in the decision):
  *
  *   reserved --(payload, index, then entry rewrite)--> pending --(matched 201/200)--> acked
- *   reserved --(stale, incomplete)--> decided reserved `crash_hole`
- *   reserved --(payload and index verified by the next Stop of the same stream)--> pending
+ *   reserved --(stale, index or payload missing, corrupt or foreign)--> decided reserved `crash_hole`
+ *   reserved --(payload and index verified by the next Stop of the same stream, or by a fold
+ *               any stream's Stop runs, within capacity)--> pending
+ *   reserved --(payload and index verified, capacity full)--> dropped_capacity
  *   pending  --(age or attempt limit, no POST)--> expired
  *   pending  --(other answers)--> conflict | scope_denied | invalid | ack_mismatch
  *   any decided --(fold)--> summary outcome --(older than RECENT_OUTCOMES)--> evicted
@@ -38,6 +40,9 @@ import { canonicalJson, sha256Hex } from './judgment-resolution-contract.js';
  * - I4 A `reserved` entry becomes `pending` only when its own index names its position and
  *   digest, and its frozen payload hashes to that digest, in the stream it is read from.
  *   An incomplete, corrupt or foreign one is never sent and ends as a visible crash hole.
+ * - I6 A fold never decides a verified reservation as a crash hole: whichever stream's turn runs
+ *   it, the same check of I4 comes first, so a saved turn within its limits stays sendable by
+ *   its own stream (or is a visible capacity drop), and the fold itself never sends.
  * - I5 A summary read returns one complete existing version, never lower than one read before.
  */
 export const JUDGMENT_JOURNAL_TURN_OUTBOX_SCHEMA = 'brainbase-judgment-journal-turn-outbox-v1';
@@ -659,8 +664,20 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         // Past its limits under any stream's turn; decided without a POST, then folded.
         try { outcome = (await readPosition(key, position)).entry; } catch { break; }
       } else if (staleReserved(record.entry)) {
-        // A crash hole: decide it like any other outcome, so a resumed enqueue cannot revive it.
-        outcome = await finalize(key, record.entry, { state: 'reserved', last_result: 'crash_hole' });
+        // Any stream's turn may run this fold, e.g. at the ledger cap. A reservation whose own index
+        // and payload verify is recovered, not lost: it becomes pending under the same capacity rule
+        // as a new turn, and only a drain of its own tenant, person and destination sends it.
+        let meta: StreamMeta;
+        try { meta = await readMeta(key); } catch { break; } // cannot verify: neither send nor fold
+        const frozen = await verifiedReserved(meta, record.entry);
+        if (frozen === undefined) {
+          // A crash hole: decide it like any other outcome, so a resumed enqueue cannot revive it.
+          outcome = await finalize(key, record.entry, { state: 'reserved', last_result: 'crash_hole' });
+        } else if (await promoteReserved(key, record.entry, frozen) === 'pending') {
+          break; // undecided again; the prefix stops here
+        } else {
+          try { outcome = (await readPosition(key, position)).entry; } catch { break; }
+        }
       } else {
         break;
       }

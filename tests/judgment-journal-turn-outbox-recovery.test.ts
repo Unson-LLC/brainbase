@@ -1,6 +1,8 @@
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createJudgmentJournalTurnOutbox,
@@ -217,6 +219,108 @@ describe('a reservation interrupted after its payload and index is recovered by 
       await t.outbox.compact(paths.key);
       const [stream] = await t.outbox.coverage();
       expect(stream.gaps).toEqual([{ position: 0, state: 'reserved' }]);
+    });
+  }
+});
+
+describe('#1220 R2 review case: another project\'s Stop folds at the shared ledger cap', () => {
+  // https://github.com/Unson-LLC/brainbase/pull/1220#issuecomment-7529306867 : ledger cap 1, project A's
+  // turn is killed after its payload and index were saved, and 10 minutes later project P2's Stop
+  // finds the ledger full. Old: the fold decided A's saved turn a crash hole and deleted it unsent.
+  const DEST_SCOPE = (project: string) => ({ tenant_id: 'tenant', person_id: 'A', project_code: project });
+  async function killedThenOtherProject(limits: Partial<JudgmentJournalTurnOutboxLimits>,
+    damage?: (dir: string, enq: (project: string, id: string) => Promise<unknown>, time: { clock: number }) => Promise<void>) {
+    const t = await setup({ maxLedgerEntries: 1, ...limits });
+    const enq = (project: string, id: string, o = t.outbox) =>
+      o.enqueue({ source: 'hosted_stop:claude_code', scope: DEST_SCOPE(project), destination: DEST, body: body(id) });
+    const killed = t.open(async point => { if (point === 'enqueue:beforePending') throw new Error('process_killed'); });
+    await expect(enq('A', 't1', killed)).rejects.toThrow('process_killed');
+    const [stream] = await t.outbox.coverage();
+    const dir = join(t.root, 'streams', stream.stream_key);
+    expect(await readdir(join(dir, 'keys'))).toHaveLength(1);
+    expect((await readdir(join(dir, 'positions'))).sort()).toEqual(['000000000000.json', '000000000000.payload.json']);
+    if (damage) await damage(dir, enq, t.time);
+    t.time.clock += t.outbox.limits.reservedStaleMs + 1; // past the stale window, far inside the age limit
+    const other = await enq('P2', 'p1');
+    return { t, enq, key: stream.stream_key, dir, other };
+  }
+  it('the review\'s recovery.mjs: a SIGKILLed writer\'s saved turn is sent by A\'s drain, not folded away', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'journal-outbox-killed-'));
+    roots.push(root);
+    let time = Date.parse('2026-12-08T00:00:00.000Z');
+    const destination = 'https://example.test';
+    const outbox = createJudgmentJournalTurnOutbox({ root, now: () => time, limits: { maxLedgerEntries: 1 } });
+    const child = spawnSync(process.execPath, ['--import', 'tsx',
+      fileURLToPath(new URL('./fixtures/journal-turn-outbox-killed-writer.mjs', import.meta.url)), root, String(time), destination],
+    { encoding: 'utf8' });
+    expect(child.signal, child.stderr).toBe('SIGKILL');
+    const [before] = await outbox.coverage();
+    const streamDir = join(root, 'streams', before.stream_key);
+    expect(await readdir(join(streamDir, 'positions'))).toContain('000000000000.payload.json');
+    expect(await readdir(join(streamDir, 'keys'))).toHaveLength(1);
+    time += 600_001; // the default stale-reservation window elapsed; the 7-day age limit has not
+    const next = await outbox.enqueue({ source: 'hosted_stop:claude_code', destination,
+      scope: { tenant_id: 'tenant', person_id: 'A', project_code: 'P2' },
+      body: { turn_ref: 't2', resolution_id: 't2', episode: {}, final: {}, entrypoint: 'claude_code' } });
+    // Old: t2 was queued and t1 decided a crash hole, its payload and index deleted unsent.
+    expect(next).toMatchObject({ kind: 'dropped_capacity', position: null });
+    const sent: string[] = [];
+    await outbox.drain({ tenantId: 'tenant', personId: 'A', destination, send: async payload => {
+      const b = JSON.parse(payload) as Record<string, unknown>;
+      sent.push(String(b.turn_ref));
+      return { kind: 'ack', ack: { http_status: 201, status: 'saved', resolution_id: String(b.resolution_id),
+        content_digest: judgmentJournalTurnContentDigest(b), record_id: 'a'.repeat(64), acked_at: new Date(time).toISOString() } };
+    } });
+    expect(sent).toEqual(['t1']);
+    const streams = await outbox.coverage();
+    expect(streams.find(x => x.scope.project_code === 'P1')).toMatchObject({ local_ack_prefix: 0, counts: { acked: 1 }, gap_count: 0 });
+    expect(streams.find(x => x.scope.project_code === 'P2')).toMatchObject({ overflow_unpositioned: 1 });
+  }, 60_000); // a child process start can be slow on a loaded host
+
+  const coverageOf = async (t: Awaited<ReturnType<typeof setup>>, key: string) =>
+    (await t.outbox.coverage()).find(s => s.stream_key === key)!;
+
+  it('keeps A\'s saved turn and sends it once, only with a drain of A\'s own person', async () => {
+    const { t, key, dir, other } = await killedThenOtherProject({});
+    // The ledger still holds A's turn, so P2's turn is the visible overflow, not A's.
+    expect(other).toMatchObject({ kind: 'dropped_capacity', position: null });
+    expect(await coverageOf(t, key)).toMatchObject({ compacted_through: -1, counts: { pending: 1 }, gap_count: 1 });
+    expect(await readdir(join(dir, 'keys'))).toHaveLength(1);
+    // The fold sent nothing; a drain of another person never sends A's turn.
+    expect(t.posts).toEqual([]);
+    expect((await t.drain('B', t.ack('B'))).attempted).toBe(0);
+    expect((await t.drain('A', t.ack('A'))).acked).toBe(1);
+    expect(t.posts).toEqual([{ person: 'A', turn: 'turn-t1' }]);
+    expect((await t.drain('A', t.ack('A'))).attempted).toBe(0);
+    await t.outbox.compact(key);
+    expect(await coverageOf(t, key)).toMatchObject({ compacted_through: 0, local_ack_prefix: 0, counts: { acked: 1 }, gap_count: 0 });
+  });
+
+  it('decides the recovered turn a visible capacity drop when the pending cap is full, without a POST', async () => {
+    const { t, key, other } = await killedThenOtherProject({ maxLedgerEntries: 2, maxPendingEntries: 1 },
+      // After the stale window project Q's turn takes the only pending slot (a stale reservation is not counted).
+      async (_dir, enq, time) => { time.clock += 600_001; expect((await enq('Q', 'q1')).kind).toBe('queued'); });
+    expect(other).toMatchObject({ kind: 'dropped_capacity' });
+    expect(await coverageOf(t, key)).toMatchObject({ compacted_through: 0, counts: { dropped_capacity: 1 } });
+    await t.drain('A', t.ack('A'));
+    expect(t.posts.map(p => p.turn)).toEqual(['turn-q1']);
+  });
+
+  const damaged: [string, (dir: string) => Promise<void>][] = [
+    ['a missing payload', async dir => { await rm(join(dir, 'positions', '000000000000.payload.json')); }],
+    ['an index that names another digest', async dir => {
+      const [name] = await readdir(join(dir, 'keys'));
+      const index = JSON.parse(await readFile(join(dir, 'keys', name), 'utf8'));
+      await writeFile(join(dir, 'keys', name), JSON.stringify({ ...index, payload_digest: '0'.repeat(64) }));
+    }],
+  ];
+  for (const [name, damage] of damaged) {
+    it(`still folds ${name} as a crash hole and sends nothing`, async () => {
+      const { t, key, other } = await killedThenOtherProject({}, damage);
+      expect(other).toMatchObject({ kind: 'queued', position: 0 });
+      expect(await coverageOf(t, key)).toMatchObject({ compacted_through: 0, gaps: [{ position: 0, state: 'reserved' }] });
+      await t.drain('A', t.ack('A'));
+      expect(t.posts.map(p => p.turn)).toEqual(['turn-p1']);
     });
   }
 });
