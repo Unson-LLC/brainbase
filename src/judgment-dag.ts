@@ -157,8 +157,11 @@ export {
   attachFactoryStallOutcome,
   evaluateFactoryStallJudgmentDAG,
   factoryStallCandidateReplayId,
+  FACTORY_STALL_ATTACHED_INITIAL_SEC,
+  FACTORY_STALL_ATTACHED_SETTLE_SEC,
   factoryStallSince,
   FactoryStallOutcomeConflictError,
+  reportFactoryStallAttachedFailures,
   reportFactoryStallOutcomes,
   replayFactoryStallEvaluation,
   requireFactoryStallArtifactRoot

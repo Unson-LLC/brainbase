@@ -89,6 +89,9 @@ const envelopeSchema = z.strictObject({
   failed_for_llmops: z.boolean(),
   warn_for_reflect: z.boolean(),
   attachment: storedAttachment,
+  // Host epoch seconds when the binding was published. Bindings written before
+  // this field existed have no time and are reported as legacy.
+  attached_at: z.number().int().nonnegative().max(8.64e12).optional(),
 });
 
 function contract(message: string): never {
@@ -280,6 +283,46 @@ function checkedOutcome(run: JudgmentDAGRunArtifactReference, value: Omit<z.infe
   return rebuilt;
 }
 
+/** The binding repeats its content file, plus the time it was published. */
+function sameBinding(binding: StoredEnvelope, content: StoredEnvelope): boolean {
+  const { attached_at: _published, ...bound } = binding;
+  return content.attached_at === undefined && isDeepStrictEqual(bound, content);
+}
+
+/**
+ * Longest accepted gap between stamping attached_at and publishing the
+ * binding. Readers close a window 120 seconds before their query time, so a
+ * binding stamped inside a closed window must already be visible. The check
+ * below bounds the gap on this host; a process paused between the check and
+ * the link, or a host clock step, can still exceed it, and readers detect a
+ * backward clock by refusing a window that ends at or before the watermark.
+ */
+const PUBLISH_MARGIN_SEC = 30;
+const hostEpoch = () => Math.floor(Date.now() / 1000);
+
+async function publishBinding(directory: string, binding: string, content: StoredEnvelope): Promise<void> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const attached_at = hostEpoch();
+    const tempfile = join(directory, `.${randomUUID()}.binding.tmp`);
+    const handle = await open(tempfile, 'wx', 0o600);
+    try {
+      try {
+        await handle.writeFile(`${JSON.stringify({ ...content, attached_at })}\n`, 'utf8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      const now = hostEpoch();
+      if (now < attached_at || now - attached_at > PUBLISH_MARGIN_SEC) continue;
+      await link(tempfile, binding);
+      return;
+    } finally {
+      await unlink(tempfile).catch(() => undefined);
+    }
+  }
+  throw new JudgmentDAGArtifactError('storage_io_error', 'host clock moved while publishing the outcome binding');
+}
+
 export async function attachFactoryStallOutcome(
   root: string, id: string, input: { metrics: unknown } | { fromRun: string },
 ) {
@@ -304,7 +347,7 @@ export async function attachFactoryStallOutcome(
     checkedOutcome(run, previous.attachment);
     if (previous.attachment_id !== result.attachment_id) throw new FactoryStallOutcomeConflictError();
     const original = await readEnvelope(content);
-    if (!isDeepStrictEqual(previous, original)) contract('outcome index does not match content');
+    if (!sameBinding(previous, original)) contract('outcome index does not match content');
     return { ...previous, status: 'existing' as const };
   };
   try {
@@ -332,7 +375,7 @@ export async function attachFactoryStallOutcome(
     }
     try {
       // This single atomic operation chooses the immutable binding for the run.
-      await link(content, binding);
+      await publishBinding(index, binding, await readEnvelope(content));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try {
@@ -384,7 +427,7 @@ async function readBaselines(root: string, selection: string, since?: string): P
     const outcome = checkedOutcome(run, saved.attachment);
     const content = await outcomesDirectory(root, 'outcomes', false);
     const original = await readEnvelope(join(content, `${saved.attachment_id.slice(7)}.json`));
-    if (!isDeepStrictEqual(saved, original)) contract('outcome index does not match content');
+    if (!sameBinding(saved, original)) contract('outcome index does not match content');
     baselines.push({ ...run, outcome });
   }
   return baselines;
@@ -621,6 +664,72 @@ export async function reportFactoryStallOutcomes(root: string, selection: string
     regressed_nodes: [], block_reasons: [], comparison: null, comparisons: [],
     authority_boundary_diff: promotionBoundary([]),
     ...summarize(await readBaselines(root, selection, since)),
+  };
+}
+
+export const FACTORY_STALL_ATTACHED_SETTLE_SEC = 120;
+export const FACTORY_STALL_ATTACHED_INITIAL_SEC = 7 * 24 * 3600;
+const attachedSinceSchema = z.union([z.literal('initial'), z.string().regex(/^(0|[1-9][0-9]{0,12})$/)]);
+
+/**
+ * REPORT_ONLY failures for /correct, windowed by the time Brainbase published
+ * each outcome binding: (watermark, until] with until = query time - 120 s,
+ * ordered by (attached_at, artifact_id). The caller advances its watermark to
+ * next_watermark only after its own run finishes. Bindings without a time are
+ * counted; the initial window also lists them with legacy_untimed.
+ */
+export async function reportFactoryStallAttachedFailures(
+  root: string, selection: string, inputCriterion: unknown, attachedSince: string, now = Math.floor(Date.now() / 1000),
+) {
+  criteria(inputCriterion);
+  const since = validated(attachedSinceSchema, attachedSince, '--attached-since must be epoch seconds or initial');
+  const watermark = since === 'initial' ? null : Number(since);
+  if (!Number.isSafeInteger(now) || now < 0) contract('query time is invalid');
+  const until = now - FACTORY_STALL_ATTACHED_SETTLE_SEC;
+  if (watermark !== null && until <= watermark) {
+    contract('attached window is empty or the host clock moved backward: until must be after the watermark');
+  }
+  await requireFactoryStallArtifactRoot(root);
+  if (selection.startsWith('sha256:') || selection.includes(',') ||
+      ![resolve(root), resolve(join(root, 'outcomes-by-run'))].includes(resolve(selection))) {
+    contract('--attached-since requires --baseline-artifacts to be the artifact root or its outcomes-by-run directory');
+  }
+  const index = await outcomesDirectory(root, 'outcomes-by-run', false).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const names = index === null ? [] : (await readdir(index)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).sort();
+  const lower = watermark ?? until - FACTORY_STALL_ATTACHED_INITIAL_SEC;
+  const timed: Array<{ id: JudgmentDAGRunArtifactId; attached_at: number }> = [];
+  const legacy: JudgmentDAGRunArtifactId[] = [];
+  let untimed_failure_count = 0;
+  for (const name of names) {
+    const saved = await readEnvelope(join(index!, name));
+    const id = `sha256:${name.slice(0, -5)}` as const;
+    if (saved.run_artifact_id !== id) contract('outcome index name does not match its run');
+    if (!saved.failed_for_llmops) continue;
+    if (saved.attached_at === undefined) {
+      untimed_failure_count++;
+      if (watermark === null) legacy.push(id);
+      continue;
+    }
+    if (saved.attached_at > now) contract('an outcome binding is newer than the query time: the host clock moved backward');
+    if (saved.attached_at > lower && saved.attached_at <= until) timed.push({ id, attached_at: saved.attached_at });
+  }
+  timed.sort((a, b) => a.attached_at - b.attached_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const ordered = [...timed.map(row => row.id), ...legacy];
+  const runs = ordered.length ? await readBaselines(root, ordered.join(',')) : [];
+  const times = new Map(timed.map(row => [row.id, row.attached_at]));
+  const failures = summarize(runs).failures.map(row => times.has(row.artifact_id)
+    ? { ...row, attached_at: times.get(row.artifact_id)!, legacy_untimed: false }
+    : { ...row, attached_at: null, legacy_untimed: true });
+  if (failures.length !== ordered.length) contract('stored failure flags differ from their outcomes');
+  return {
+    schema_version: 'factory-stall-dag.attached-failures.v1' as const,
+    passed: true, gate_verdict: 'REPORT_ONLY' as const,
+    watermark, until, next_watermark: until,
+    window: { after_exclusive: lower, until_inclusive: until, initial: watermark === null },
+    untimed_failure_count, failure_count: failures.length, failures,
   };
 }
 
