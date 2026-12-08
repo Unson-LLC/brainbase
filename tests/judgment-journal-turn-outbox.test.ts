@@ -9,7 +9,7 @@ import {
   type JudgmentJournalTurnInput,
 } from '../src/judgment-journal-turn-publisher.js';
 import { canonicalJson } from '../src/judgment-resolution-contract.js';
-import { createJudgmentJournalTurnOutbox } from '../src/judgment-journal-turn-outbox.js';
+import { createJudgmentJournalTurnOutbox, judgmentJournalTurnContentDigest } from '../src/judgment-journal-turn-outbox.js';
 
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 const orgDigest = (value: unknown) => `sha256:${hash(canonicalJson(value))}`;
@@ -397,7 +397,8 @@ describe('judgment journal turn outbox', () => {
     clock += 60_000; // lease expired while the slow send is still in flight
     const fast = await outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT,
       send: async () => ({ kind: 'ack', ack: { http_status: 201, status: 'saved', resolution_id: 'r',
-        content_digest: 'sha256:x', record_id: 'f'.repeat(64), acked_at: new Date(clock).toISOString() } }) });
+        content_digest: judgmentJournalTurnContentDigest(body), record_id: 'f'.repeat(64),
+        acked_at: new Date(clock).toISOString() } }) });
     expect(fast.acked).toBe(1);
     releaseSlow();
     await slow;
@@ -490,15 +491,16 @@ describe('judgment journal turn outbox', () => {
     let clock = Date.parse('2026-12-08T00:00:00Z');
     const outbox = createJudgmentJournalTurnOutbox({ root: join(await journal(), 'outbox'), now: () => clock,
       limits: { maxAttempts: 1 } });
+    const body = { resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`, entrypoint: 'claude_code',
+      episode: {}, final: {}, events: [] };
     await outbox.enqueue({ source: 'hosted_stop:claude_code',
-      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT,
-      body: { resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`, entrypoint: 'claude_code',
-        episode: {}, final: {}, events: [] } });
+      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT, body });
     const drainInput = { tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT };
     let deliver!: () => void;
     const slow = outbox.drain({ ...drainInput, send: () => new Promise(resolve => {
       deliver = () => resolve({ kind: 'ack', ack: { http_status: 201, status: 'saved', resolution_id: 'r',
-        content_digest: 'sha256:x', record_id: 'f'.repeat(64), acked_at: new Date(clock).toISOString() } });
+        content_digest: judgmentJournalTurnContentDigest(body), record_id: 'f'.repeat(64),
+        acked_at: new Date(clock).toISOString() } });
     }) });
     await new Promise(resolve => setTimeout(resolve, 20));
     clock += 24 * 60 * 60 * 1000;
@@ -543,5 +545,37 @@ describe('judgment journal turn outbox', () => {
     const [stream] = await outbox.coverage();
     expect(stream).toMatchObject({ compacted_through: 0, next_position: 2, gaps: [{ position: 0, state: 'reserved' },
       { position: 1, state: 'pending' }] });
+  });
+
+  it('folds a non-ACK outcome only after any in-flight send must have ended', async () => {
+    let clock = Date.parse('2026-12-08T00:00:00Z');
+    const outbox = createJudgmentJournalTurnOutbox({ root: join(await journal(), 'outbox'), now: () => clock,
+      limits: { maxAttempts: 0 } });
+    const queued = await outbox.enqueue({ source: 'hosted_stop:claude_code',
+      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT,
+      body: { resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`, entrypoint: 'claude_code',
+        episode: {}, final: {}, events: [] } });
+    await outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT, send: vi.fn() });
+    await outbox.compact(queued.streamKey);
+    expect((await outbox.coverage())[0]).toMatchObject({ compacted_through: -1, gaps: [{ position: 0, state: 'expired' }] });
+    clock += 60 * 60 * 1000;
+    await outbox.compact(queued.streamKey);
+    expect((await outbox.coverage())[0]).toMatchObject({ compacted_through: 0, gap_count: 1, local_ack_prefix: -1 });
+  });
+
+  it('never applies an ACK marker recorded for another body at the same position', async () => {
+    const root = join(await journal(), 'outbox');
+    const outbox = createJudgmentJournalTurnOutbox({ root });
+    const queued = await outbox.enqueue({ source: 'hosted_stop:claude_code',
+      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT,
+      body: { resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`, entrypoint: 'claude_code',
+        episode: {}, final: {}, events: [] } });
+    await writeFile(join(root, 'streams', queued.streamKey, 'positions', '000000000000.ack.json'), JSON.stringify({
+      state: 'acked', last_result: 'saved', at: new Date().toISOString(), payload_digest: 'f'.repeat(64),
+      ack: { http_status: 201, status: 'saved', resolution_id: 'other', content_digest: 'sha256:other',
+        record_id: 'f'.repeat(64), acked_at: new Date().toISOString() } }));
+    const [stream] = await outbox.coverage();
+    expect(stream).toMatchObject({ local_ack_prefix: -1, gaps: [{ position: 0, state: 'missing' }] });
+    expect(stream.counts.acked).toBeUndefined();
   });
 });

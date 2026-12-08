@@ -59,6 +59,8 @@ export interface JudgmentJournalTurnOutboxEntry {
   last_result: string | null;
   duplicate_of?: number;
   ack?: JudgmentJournalTurnAck;
+  /** When the final outcome was recorded. */
+  final_at?: string;
 }
 
 export interface JudgmentJournalTurnOutboxLimits {
@@ -362,26 +364,39 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     }
   }
 
-  interface DoneRecord { state: JudgmentJournalTurnOutboxState; last_result: string | null; ack?: JudgmentJournalTurnAck; at: string }
+  interface DoneRecord {
+    state: JudgmentJournalTurnOutboxState; last_result: string | null; ack?: JudgmentJournalTurnAck; at: string;
+    /** Binds the outcome to the frozen body it was recorded for. */
+    payload_digest: string;
+  }
   /** The entry with its immutable final outcome applied, when one exists. */
   async function readEntry(key: string, position: number): Promise<JudgmentJournalTurnOutboxEntry> {
     const entry = await readJson<JudgmentJournalTurnOutboxEntry>(entryPath(key, position));
     const ack = await readOptional<DoneRecord | null>(ackPath(key, position), null);
     const done = ack ?? await readOptional<DoneRecord | null>(donePath(key, position), null);
     if (!done) return entry;
-    if (!TERMINAL.has(done.state)) throw new Error('judgment_journal_outbox_corrupt');
-    return { ...entry, state: done.state, last_result: done.last_result, next_attempt_at: null,
+    // An outcome recorded for another body at this position must never be applied to this one.
+    if (!TERMINAL.has(done.state) || done.payload_digest !== entry.payload_digest
+      || (done.state === 'acked' && (done.ack?.resolution_id !== entry.resolution_id
+        || done.ack?.content_digest !== entry.content_digest))) {
+      throw new Error('judgment_journal_outbox_corrupt');
+    }
+    return { ...entry, state: done.state, last_result: done.last_result, next_attempt_at: null, final_at: done.at,
       ...(done.ack ? { ack: done.ack } : {}) };
   }
   /** Record the final outcome once; returns the outcome that actually won. */
-  async function finalize(key: string, position: number, record: Omit<DoneRecord, 'at'>): Promise<DoneRecord> {
-    const done: DoneRecord = { ...record, at: iso(now()) };
+  async function finalize(key: string, entry: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'payload_digest'>,
+    record: Omit<DoneRecord, 'at' | 'payload_digest'>): Promise<DoneRecord> {
+    const position = entry.position;
+    const done: DoneRecord = { ...record, at: iso(now()), payload_digest: entry.payload_digest };
     const path = record.state === 'acked' ? ackPath(key, position) : donePath(key, position);
     try {
       await writeExclusive(path, JSON.stringify(done));
     } catch (error) {
       if (code(error) !== 'EEXIST') throw error;
-      return readJson<DoneRecord>(path);
+      const existing = await readJson<DoneRecord>(path);
+      if (existing.payload_digest !== entry.payload_digest) throw new Error('judgment_journal_outbox_corrupt');
+      return existing;
     }
     if (record.state !== 'acked') {
       const ack = await readOptional<DoneRecord | null>(ackPath(key, position), null);
@@ -402,10 +417,16 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       const entry = { ...base, position };
       try {
         await writeExclusive(entryPath(meta.stream_key, position), JSON.stringify(entry));
-        return entry;
       } catch (error) {
         if (code(error) !== 'EEXIST') throw error;
+        continue;
       }
+      // A paused writer must not reuse a number that was compacted meanwhile.
+      if (position <= (await readSummary(meta.stream_key)).settled_through) {
+        await unlink(entryPath(meta.stream_key, position)).catch(() => undefined);
+        continue;
+      }
+      return entry;
     }
     throw new Error('judgment_journal_outbox_contended');
   }
@@ -419,55 +440,68 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     return total;
   }
 
-  /** Fold the settled prefix (no pending or fresh reserved record) into the summary. */
-  async function compact(key: string): Promise<void> {
-    await withLock(join(streamDir(key), 'compact.lock'), async () => {
-      const summary = structuredClone(await readSummary(key));
-      const all = await positions(key);
-      // Files left by a compaction interrupted after its summary write.
-      for (const stale of all.filter(position => position <= summary.settled_through)) {
-        for (const path of [payloadPath(key, stale), donePath(key, stale), ackPath(key, stale), entryPath(key, stale)]) {
-          await unlink(path).catch(() => undefined);
-        }
-      }
-      // Temp files of an exclusive write interrupted before its link.
-      for (const name of await readdir(join(streamDir(key), 'positions')).catch(() => [] as string[])) {
-        if (!name.endsWith('.tmp') && !name.endsWith('.aside')) continue;
-        const path = join(streamDir(key), 'positions', name);
-        try {
-          if (now() - (await stat(path)).mtimeMs > limits.reservedStaleMs) await unlink(path);
-        } catch { /* already gone */ }
-      }
-      const present = new Set(all);
-      const folded: number[] = [];
-      for (let position = summary.settled_through + 1; present.has(position); position += 1) {
-        let entry: JudgmentJournalTurnOutboxEntry;
-        try { entry = await readEntry(key, position); } catch { break; }
-        const settled = TERMINAL.has(entry.state) || staleReserved(entry);
-        if (!settled) break;
-        const state = entry.state;
-        summary.counts[state] = (summary.counts[state] ?? 0) + 1;
-        if (state === 'acked' || state === 'duplicate') {
-          if (summary.acked_prefix === position - 1) summary.acked_prefix = position;
-        } else {
-          summary.gap_count += 1;
-          if (summary.gap_sample.length < GAP_SAMPLE) summary.gap_sample.push({ position, state });
-        }
-        summary.settled_through = position;
-        folded.push(position);
-        // Drop the index only when it points at this position; a later position may own the artifact now.
-        const index = await readOptional<{ position?: unknown } | null>(keyPath(key, entry.artifact_id), null).catch(() => null);
-        if (index?.position === position) await unlink(keyPath(key, entry.artifact_id)).catch(() => undefined);
-      }
-      if (!folded.length) return;
-      await replaceAtomic(summaryPath(key), JSON.stringify(summary));
-      for (const position of folded) {
-        for (const path of [payloadPath(key, position), donePath(key, position), ackPath(key, position), entryPath(key, position)]) {
-          await unlink(path).catch(() => undefined);
-        }
-      }
-    });
+  const enqueueLockPath = () => join(options.root, 'enqueue.lock');
+  /** Outcomes no position ever sent for, so no late ACK can arrive for them. */
+  const UNSENT = new Set<JudgmentJournalTurnOutboxState>(['dropped_capacity', 'duplicate', 'local_conflict']);
+  /** A non-ACK outcome folds only after any send still in flight for it must have ended. */
+  const foldable = (entry: JudgmentJournalTurnOutboxEntry) => entry.state === 'acked' || UNSENT.has(entry.state)
+    || staleReserved(entry)
+    || (TERMINAL.has(entry.state) && !!entry.final_at && now() - Date.parse(entry.final_at) > limits.reservedStaleMs);
+
+  async function reclaimTemps(directory: string): Promise<void> {
+    for (const name of await readdir(directory).catch(() => [] as string[])) {
+      if (!name.endsWith('.tmp') && !name.endsWith('.aside')) continue;
+      const path = join(directory, name);
+      try {
+        if (now() - (await stat(path)).mtimeMs > limits.reservedStaleMs) await unlink(path);
+      } catch { /* already gone */ }
+    }
   }
+
+  /** Fold the settled prefix into the summary. Callers hold the enqueue lock. */
+  async function compactLocked(key: string): Promise<void> {
+    const summary = structuredClone(await readSummary(key));
+    const all = await positions(key);
+    // Files left by a compaction interrupted after its summary write.
+    for (const stale of all.filter(position => position <= summary.settled_through)) {
+      for (const path of [payloadPath(key, stale), donePath(key, stale), ackPath(key, stale), entryPath(key, stale)]) {
+        await unlink(path).catch(() => undefined);
+      }
+    }
+    for (const directory of [join(streamDir(key), 'positions'), join(streamDir(key), 'keys'), streamDir(key), options.root]) {
+      await reclaimTemps(directory);
+    }
+    const present = new Set(all);
+    const folded: { position: number; artifactId: string }[] = [];
+    for (let position = summary.settled_through + 1; present.has(position); position += 1) {
+      let entry: JudgmentJournalTurnOutboxEntry;
+      try { entry = await readEntry(key, position); } catch { break; }
+      if (!foldable(entry)) break;
+      const state = entry.state;
+      summary.counts[state] = (summary.counts[state] ?? 0) + 1;
+      if (state === 'acked' || state === 'duplicate') {
+        if (summary.acked_prefix === position - 1) summary.acked_prefix = position;
+      } else {
+        summary.gap_count += 1;
+        if (summary.gap_sample.length < GAP_SAMPLE) summary.gap_sample.push({ position, state });
+      }
+      summary.settled_through = position;
+      folded.push({ position, artifactId: entry.artifact_id });
+    }
+    if (!folded.length) return;
+    // Summary first: an index or file left by a crash below it is recognised as compacted.
+    await replaceAtomic(summaryPath(key), JSON.stringify(summary));
+    for (const { position, artifactId } of folded) {
+      // Drop the index only when it points at this position; a later position may own the artifact now.
+      const index = await readOptional<{ position?: unknown } | null>(keyPath(key, artifactId), null).catch(() => null);
+      if (index?.position === position) await unlink(keyPath(key, artifactId)).catch(() => undefined);
+      for (const path of [payloadPath(key, position), donePath(key, position), ackPath(key, position), entryPath(key, position)]) {
+        await unlink(path).catch(() => undefined);
+      }
+    }
+  }
+
+  const compact = (key: string) => withLockWait(enqueueLockPath(), () => compactLocked(key));
 
   async function recordOverflow(key: string): Promise<void> {
     for (let attempt = 0; attempt < 32; attempt += 1) {
@@ -484,7 +518,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     throw new Error('judgment_journal_outbox_contended');
   }
 
-  async function pendingUsage(): Promise<{ entries: number; bytes: number }> {
+  async function pendingUsage(exclude?: { key: string; position: number }): Promise<{ entries: number; bytes: number }> {
     let entries = 0;
     let bytes = 0;
     for (const key of await streamKeys()) {
@@ -492,6 +526,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         let entry: JudgmentJournalTurnOutboxEntry;
         try { entry = await readEntry(key, position); } catch { continue; }
         if (TERMINAL.has(entry.state) || staleReserved(entry)) continue;
+        if (exclude && exclude.key === key && exclude.position === position) continue;
         entries += 1;
         try { bytes += (await stat(payloadPath(key, position))).size; } catch { /* reserved without payload */ }
       }
@@ -511,7 +546,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     const payloadDigest = judgmentJournalTurnPayloadDigest(body);
     const serialized = canonicalJson(body);
     // One reservation at a time across processes, so the caps cannot be overrun.
-    return withLockWait(join(options.root, 'enqueue.lock'), async (): Promise<EnqueueResult> => {
+    return withLockWait(enqueueLockPath(), async (): Promise<EnqueueResult> => {
       // 1. Same artifact already indexed: identical frozen body is idempotent, a different one is never replaced.
       const indexed = await readIndexed(key, artifactId);
       if (indexed) {
@@ -523,10 +558,10 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           let frozen: string | undefined;
           try { frozen = await readFile(payloadPath(key, indexed.position), 'utf8'); } catch { frozen = undefined; }
           if (frozen !== undefined && sha256Hex(frozen) === payloadDigest) {
-            const usage = await pendingUsage();
+            const usage = await pendingUsage({ key, position: indexed.position });
             if (usage.entries + 1 > limits.maxPendingEntries
               || usage.bytes + Buffer.byteLength(frozen, 'utf8') > limits.maxPendingBytes) {
-              await finalize(key, indexed.position, { state: 'dropped_capacity', last_result: 'outbox_capacity' });
+              await finalize(key, indexed, { state: 'dropped_capacity', last_result: 'outbox_capacity' });
               return { kind: 'dropped_capacity', streamKey: key, position: indexed.position };
             }
             await saveEntry(key, { ...indexed, state: 'pending', next_attempt_at: iso(now()) });
@@ -547,7 +582,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
 
       // 2. Ledger cap: compact settled prefixes, then count only what could not be positioned.
       if (await ledgerSize() >= limits.maxLedgerEntries) {
-        for (const stream of await streamKeys()) await compact(stream);
+        for (const stream of await streamKeys()) await compactLocked(stream);
         if (await ledgerSize() >= limits.maxLedgerEntries) {
           await recordOverflow(key);
           return { kind: 'dropped_capacity', streamKey: key, position: null };
@@ -571,10 +606,11 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       } catch (error) {
         if (code(error) !== 'EEXIST') throw error;
         const winner = await readIndexed(key, artifactId);
-        const conflict = !!winner && winner.payload_digest !== payloadDigest;
-        await finalize(key, entry.position, { state: conflict ? 'local_conflict' : 'duplicate', last_result: 'concurrent_enqueue' });
+        // Without a readable winner the frozen bodies cannot be compared; keep a visible gap.
+        const conflict = !winner || winner.payload_digest !== payloadDigest;
+        await finalize(key, entry, { state: conflict ? 'local_conflict' : 'duplicate', last_result: 'concurrent_enqueue' });
         return conflict
-          ? { kind: 'local_conflict', streamKey: key, position: winner!.position }
+          ? { kind: 'local_conflict', streamKey: key, position: winner?.position ?? entry.position }
           : { kind: 'existing', streamKey: key, position: winner?.position ?? entry.position, state: winner?.state ?? 'pending' };
       }
       await saveEntry(key, { ...entry, state: 'pending', next_attempt_at: timestamp });
@@ -589,6 +625,10 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       throw error;
     }
     if (typeof index.position !== 'number') throw new Error('judgment_journal_outbox_corrupt');
+    if (index.position <= (await readSummary(key)).settled_through) {
+      await unlink(keyPath(key, artifactId)).catch(() => undefined);
+      return undefined;
+    }
     let entry: JudgmentJournalTurnOutboxEntry;
     try { entry = await readEntry(key, index.position); } catch (error) {
       // Compaction removes the record after the index; a leftover index is stale.
@@ -614,8 +654,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     if (position <= (await readSummary(key)).settled_through) return undefined;
     const lease = await acquireLease(key, position);
     if (!lease) return undefined;
-    const settle = async (record: Omit<DoneRecord, 'at'>, sent: boolean) => {
-      const won = await finalize(key, position, record);
+    let bound: Pick<JudgmentJournalTurnOutboxEntry, 'position' | 'payload_digest'> | undefined;
+    const settle = async (record: Omit<DoneRecord, 'at' | 'payload_digest'>, sent: boolean) => {
+      const won = await finalize(key, bound!, record);
       return { streamKey: key, position, state: won.state, result: won.last_result, sent };
     };
     try {
@@ -625,6 +666,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         throw error;
       }
       if (entry.state !== 'pending') return undefined;
+      bound = entry;
       // A repeated Stop of the same turn does not skip the backoff of an earlier attempt.
       if (entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) return undefined;
       if (entry.scope.tenant_id !== input.tenantId || entry.scope.person_id !== input.personId
@@ -644,6 +686,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       // Count the attempt before sending, so a crash after the POST still consumes it.
       const attempts = entry.attempts + 1;
       await saveEntry(key, { ...entry, attempts, next_attempt_at: iso(now() + backoff(attempts)), last_result: 'sending' });
+      if (input.deadline !== undefined && now() >= input.deadline) {
+        return { streamKey: key, position, state: 'pending', result: 'deadline', sent: false };
+      }
       const outcome = await input.send(body, entry);
       if (outcome.kind === 'ack') {
         return settle({ state: 'acked', last_result: outcome.ack.status, ack: outcome.ack }, true);
@@ -698,6 +743,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     const streams: JudgmentJournalTurnStreamCoverage[] = [];
     for (const key of await streamKeys()) {
       const meta = await readMeta(key);
+      // Re-read when a compaction moved the summary during the scan, so folded ACKs never read as missing.
+      for (let round = 0; ; round += 1) {
       const summary = await readSummary(key);
       const overflow = await readOptional<{ count?: number }>(overflowPath(key), {});
       const list = await positions(key);
@@ -723,10 +770,13 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           gaps.push({ position, state });
         }
       }
+      if ((await readSummary(key)).settled_through !== summary.settled_through && round < 3) continue;
       streams.push({ stream_key: key, generation: meta.generation, source: meta.source, scope: meta.scope,
         destination: meta.destination, next_position: next, local_ack_prefix: prefix, counts, gaps,
         gap_count: gapCount, compacted_through: summary.settled_through,
         overflow_unpositioned: typeof overflow.count === 'number' ? overflow.count : 0, complete: false });
+      break;
+      }
     }
     return streams;
   }
