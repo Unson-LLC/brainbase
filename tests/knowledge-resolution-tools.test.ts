@@ -344,6 +344,24 @@ describe('handleKnowledgeResolutionToolCall', () => {
     });
 
     it.each([
+      ['brainbase_knowledge_resolve', resolveArgs],
+      ['brainbase_knowledge_retrieve', retrieveArgs],
+    ] as const)('fails closed when the decoder throws for %s', async (tool, args) => {
+      const { dependencies, tokenReads } = authority(() => jsonResponse(200, resolvedReceipt), {
+        companyAuthorityResponse: '{',
+        decodeCompanyAuthorityResponse: (encoded) => JSON.parse(encoded),
+      });
+      const result = await handleKnowledgeResolutionToolCall(tool, args, dependencies);
+      expect(result).toEqual({
+        status: 'error',
+        scope: { project_codes: [] },
+        error: { code: 'brainbase_authority_invalid', message: 'Signed authority transport is unavailable' },
+      });
+      expect(dependencies.calls).toHaveLength(0);
+      expect(tokenReads).toHaveLength(0);
+    });
+
+    it.each([
       [403, 'error'],
       [500, 'unavailable'],
     ] as const)('fails closed when the runtime rejects with %i', async (status, kind) => {

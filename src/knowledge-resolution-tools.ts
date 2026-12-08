@@ -161,7 +161,14 @@ async function callWithCompanyAuthority(
   // Any supplied authority that cannot be decoded or carried fails closed. The
   // static token route is never used as a fallback, so the signed company
   // boundary holds through both routing and content retrieval.
-  const authority = dependencies.decodeCompanyAuthorityResponse?.(encodedAuthority) ?? null;
+  let authority: unknown;
+  try {
+    authority = dependencies.decodeCompanyAuthorityResponse?.(encodedAuthority) ?? null;
+  } catch {
+    // A host decoder that throws on malformed input is the same as one that
+    // returns null: fail closed with the structured error, never reject.
+    authority = null;
+  }
   if (authority === null || !dependencies.runtimeServiceToken || !dependencies.runtimeApiUrl) {
     return toolError('error', 'brainbase_authority_invalid', 'Signed authority transport is unavailable', []);
   }
