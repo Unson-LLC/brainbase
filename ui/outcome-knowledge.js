@@ -518,7 +518,7 @@ function draftReadbackFrom(value, expectedDraftId = null) {
 }
 
 
-function errorFromPayload(payload, status = null) {
+function errorFromPayload(payload, status = null, options) {
   const body = isRecord(payload) ? payload : {};
   const source = isRecord(body.error) ? body.error : body;
   const rawCode = optionalText(fieldValue(source, 'code', 'error_code', 'type')).trim();
@@ -527,7 +527,7 @@ function errorFromPayload(payload, status = null) {
     || ['forbidden', 'permission_denied', 'permission_insufficient', 'not_allowed', 'read_only_permission_denied', 'permission_decision_denied'].includes(rawCode.toLowerCase())
     || ['forbidden', 'permission_denied', 'permission_insufficient', 'not_allowed', 'read_only_permission_denied', 'permission_decision_denied'].includes(rawState);
   const code = permissionFailure ? 'permission_denied' : rawCode || 'unknown_upstream_error';
-  const error = new Error(code);
+  const error = new Error(code, options);
   error.code = code;
   error.status = status ?? fieldValue(source, 'status', 'http_status') ?? fieldValue(body, 'status', 'http_status');
   error.detail = fieldValue(source, 'message', 'detail', 'reason');
@@ -563,18 +563,16 @@ export async function callKnowledgeApi(api, path, init = {}) {
       const payload = isRecord(rawPayload)
         ? rawPayload
         : { message: caught instanceof Error ? caught.message : String(caught) };
-      const error = errorFromPayload(payload, status);
+      const error = errorFromPayload(payload, status, { cause: caught });
       if (!error.detail && caught instanceof Error && caught.message) error.detail = caught.message;
       // ORG apiMutation throws a plain Error with status/payload but no code.
       // Keep the original object so callers can inspect the upstream failure
       // while the normalized error preserves conflict/permission metadata.
-      error.cause = caught;
       if (rawPayload !== undefined) error.payload = rawPayload;
       throw error;
     }
-    const error = new Error(caught instanceof Error ? caught.message : String(caught));
+    const error = new Error(caught instanceof Error ? caught.message : String(caught), { cause: caught });
     error.code = 'unknown_upstream_error';
-    error.cause = caught;
     throw error;
   }
 }

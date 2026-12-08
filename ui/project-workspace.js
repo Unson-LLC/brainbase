@@ -626,7 +626,7 @@ function renderDenseTableHeader(doc) {
 }
 
 function sortDenseItems(items) {
-  return [...items].sort((left, right) => {
+  return items.toSorted((left, right) => {
     const leftDate = Date.parse(left.dueAt ?? left.updatedAt ?? left.eventAt ?? '') || Number.MAX_SAFE_INTEGER;
     const rightDate = Date.parse(right.dueAt ?? right.updatedAt ?? right.eventAt ?? '') || Number.MAX_SAFE_INTEGER;
     return leftDate - rightDate;

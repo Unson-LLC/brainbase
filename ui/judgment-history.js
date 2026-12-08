@@ -587,7 +587,7 @@ function proofSearchText(proof, references) {
 }
 
 function sortItems(items) {
-  return [...items].sort((left, right) => {
+  return items.toSorted((left, right) => {
     const at = timestamp(right.proof.recorded_at) - timestamp(left.proof.recorded_at);
     if (at !== 0) return at;
     const attempt = text(right.proof.decision_attempt_id).localeCompare(text(left.proof.decision_attempt_id));

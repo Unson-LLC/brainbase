@@ -1702,7 +1702,7 @@ export function createMeetingMinutesUI({
         historyButton.textContent = collapsed ? `版の履歴を閉じる（${versions.length}件）` : `版の履歴（${versions.length}件）`;
       });
       meta.append(historyButton);
-      for (const version of [...versions].reverse()) {
+      for (const version of versions.toReversed()) {
         const versionButton = makeElement(doc, 'button', {
           className: `bb-minutes-version${version.version_id === selected?.version_id ? ' is-selected' : ''}`,
           type: 'button',

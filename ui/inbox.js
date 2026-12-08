@@ -98,7 +98,7 @@ export function inboxRouteTarget(route) {
 
 /** Blocking first, then the nearest due date (none last), then the newest arrival. */
 export function sortInboxItems(items) {
-  return [...(Array.isArray(items) ? items : [])].sort((left, right) => {
+  return (Array.isArray(items) ? items : []).toSorted((left, right) => {
     const blocking = Number(right.blocking === true) - Number(left.blocking === true);
     if (blocking !== 0) return blocking;
     const leftDue = timeOf(left.dueAt);
@@ -1097,8 +1097,8 @@ export function createInboxUI({
     view.append(workspaceButton(doc, { text: '対応待ちへ', variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
     view.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: which === 'later' ? 'あとで' : '片付けた' }));
     const rows = which === 'later'
-      ? [...shown.later].sort((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
-      : [...shown.cleared].sort((left, right) => (timeOf(state.dispositions.get(right.id)?.at) ?? 0) - (timeOf(state.dispositions.get(left.id)?.at) ?? 0));
+      ? shown.later.toSorted((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
+      : shown.cleared.toSorted((left, right) => (timeOf(state.dispositions.get(right.id)?.at) ?? 0) - (timeOf(state.dispositions.get(left.id)?.at) ?? 0));
     if (rows.length === 0) {
       view.append(el(doc, 'p', { className: 'bb-inbox-empty', text: which === 'later' ? 'あとでにしたものはありません。' : '片付けたものはありません。' }));
       return view;
