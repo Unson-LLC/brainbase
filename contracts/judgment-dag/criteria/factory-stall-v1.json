@@ -9,6 +9,11 @@
   },
   "sla_minutes": 120,
   "unresolved_cap_minutes": 240,
+  "mandatory_golden_event_ids": [
+    "golden_20261208_case1_staging_403",
+    "golden_20261208_case2_shared_box_4pr",
+    "golden_20261208_case3a_idle_zero_justified_wait"
+  ],
   "criteria": [
     {
       "criterion_id": "factory_stall.owner_intervention_required.v1",

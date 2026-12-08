@@ -181,7 +181,8 @@ describe('factory stall plan via the public DAG entrypoint', () => {
     expect(result.valid).toBe(true);
     expect(result.execution_order.map(id => FACTORY_STALL_RECOVERY_DAG.nodes.find(node => node.id === id)?.layer))
       .toEqual(['context', 'judgment', 'judgment', 'resource', 'execution', 'execution', 'execution', 'evaluation']);
-    expect(buildFactoryStallJudgmentDAG('separate').nodes.every(node => node.scope.id === 'separate')).toBe(true);
+    expect(FACTORY_STALL_RECOVERY_DAG.nodes.every(node => node.scope.id === 'factory-stall')).toBe(true);
+    expect(buildFactoryStallJudgmentDAG('unson').nodes.every(node => node.scope.id === 'unson')).toBe(true);
   });
 
   it('Case 1 groups three staging blockers and selects the constraint break', async () => {
@@ -335,6 +336,33 @@ describe('factory stall plan via the public DAG entrypoint', () => {
 });
 
 describe('compiled brainbase CLI', () => {
+  it('evaluates generic local input with a neutral default scope and optional owner policy', async () => {
+    const input = raw([row('work:station-7', 'LOCAL_QUEUE_BLOCKED', at - 7400, {
+      capabilities: {
+        ...noLv0, lv0_bypass_lanes: [],
+        lv3_owner_exception: {
+          available: true, category: '2. Local scheduling decision',
+          decision_ask: { theme: 'Unblock station 7', options: ['Use backup station', 'Defer the run'], recommended_index: 1 },
+        },
+      },
+    })]);
+    const result = oneJSON(invoke('judgment:dag:run', plan(), input));
+    expect(result.owner_lv3_card).toMatchObject({
+      lv3_header: '【Lv.3 該当: 2. Local scheduling decision】',
+      decision_ask: { theme: 'Unblock station 7', options: ['Use backup station', 'Defer the run'], recommended_index: 1 },
+    });
+    const stored = await loadJudgmentDAGRunArtifact({ root, artifact_id: result.artifact_id });
+    expect(stored.dag.nodes.every(node => node.scope.id === 'factory-stall')).toBe(true);
+    expect(JSON.stringify(stored)).not.toMatch(/unson/i);
+    const explicit = oneJSON(invoke('judgment:dag:run', [...plan(), '--scope-id', 'local-workspace'], input));
+    expect(explicit.artifact_id).not.toBe(result.artifact_id);
+    expect(explicit.run_id).not.toBe(result.run_id);
+    const later = { ...input, observed_at_epoch: at + 1800, observed_at: timestamp(at + 1800) };
+    const mismatched = invoke('judgment:dag:run', [...plan(), '--previous-artifact-id', explicit.artifact_id], later);
+    expect(mismatched.status).toBe(2);
+    expect(mismatched.stderr).toMatch(/scope/);
+  });
+
   it('reads file and stdin with one deterministic JSON result and a private artifact root', async () => {
     const input = staging();
     const file = await jsonFile('snapshot.json', input);
@@ -438,7 +466,7 @@ async function alternate(
   source: JudgmentDAGRunArtifactReference,
   settings: { cut?: string; relax?: boolean; legacy?: boolean } = {},
 ): Promise<JudgmentDAGRunArtifactReference> {
-  const built = buildFactoryStallJudgmentDAG('unson');
+  const built = buildFactoryStallJudgmentDAG(source.record.dag.nodes[0].scope.id);
   const rename = (id: string) => id === CUT && settings.cut ? settings.cut : id;
   const dag = {
     ...built, version: settings.legacy ? '0.9.0-fixture' : '2026-12-08.2-fixture',
@@ -620,8 +648,17 @@ describe('closed-loop outcomes and criterion gates through the compiled CLI', ()
     }
     const candidatePath = await jsonFile('candidate.json', FACTORY_STALL_RECOVERY_DAG);
     const outcomesPath = await jsonFile('candidate-outcomes.json', manifest);
-    const args = [...reportArgs(ids.join(',')), '--candidate-dag', candidatePath, '--candidate-outcomes', outcomesPath];
-    const result = oneJSON(invoke('judgment:dag:eval', args));
+    const args = ['--artifact-root', root, '--baseline-artifacts', ids.join(','),
+      '--candidate-dag', candidatePath, '--candidate-outcomes', outcomesPath];
+    expect(oneJSON(invoke('judgment:dag:eval', [...args, '--criterion-suite', suite]), 4).block_reasons)
+      .toContain('MISSING_GOLDEN_EVENTS');
+    const configuredSuite = JSON.parse(await readFile(suite, 'utf8'));
+    const deploymentIds = ['plant-staging', 'plant-review', 'plant-idle'];
+    const explicitSuite = await jsonFile('bound-suite.json', {
+      ...configuredSuite, mandatory_golden_event_ids: deploymentIds,
+      golden_artifacts: Object.fromEntries(deploymentIds.map((id, index) => [id, ids[index]])),
+    });
+    const result = oneJSON(invoke('judgment:dag:eval', [...args, '--criterion-suite', explicitSuite]));
     expect(result).toMatchObject({
       gate_verdict: 'PASS', failures: expect.any(Array),
       authority_boundary_diff: { requires_lv3_approval: true, required_labels: ['no-automerge', 'requires-lv3-owner-approval'] },

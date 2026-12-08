@@ -2036,7 +2036,9 @@ async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<numbe
         return 0;
       }
       eventSet = await replayFactoryStallEvaluation(
-        root, baselines, await readJSON(candidatePath), outcomesPath ? await readJSON(outcomesPath) : undefined, since,
+        root, baselines, await readJSON(candidatePath), {
+          candidateEvidence: outcomesPath ? await readJSON(outcomesPath) : undefined, since, criterion,
+        },
       );
     } else {
       return invalid('expected --event-set or --artifact-root with --baseline-artifacts');
@@ -2068,10 +2070,11 @@ async function judgmentDagRun(parsed: ParsedArgs, io: CliIo): Promise<number> {
   } = await import('./judgment-dag.js');
   const inputPath = first(parsed, 'input');
   const root = first(parsed, 'artifact-root');
+  const scopeId = first(parsed, 'scope-id');
   const mode = first(parsed, 'mode') ?? 'plan';
   const stderr = io.stderr ?? process.stderr;
   try {
-    if (!judgmentDagOptions(parsed, ['dag', 'input', 'artifact-root', 'previous-artifact-id', 'mode']) ||
+    if (!judgmentDagOptions(parsed, ['dag', 'input', 'artifact-root', 'previous-artifact-id', 'scope-id', 'mode']) ||
         first(parsed, 'dag') !== 'factory-stall-recovery' || !inputPath || !root || mode !== 'plan') {
       throw new JudgmentDAGExecutionError('invalid_request', 'expected factory-stall-recovery, --input, --artifact-root and plan mode');
     }
@@ -2091,7 +2094,7 @@ async function judgmentDagRun(parsed: ParsedArgs, io: CliIo): Promise<number> {
       root, artifact_id: previousId,
     }) } : undefined;
     const input = previousId ? { ...(raw as object), previous_run_artifact_id: previousId } : raw;
-    const record = await executeFactoryStallJudgmentDAG(input, { previous });
+    const record = await executeFactoryStallJudgmentDAG(input, { previous, scopeId });
     const receipt = await saveJudgmentDAGRunArtifact({ root, record });
     write(io, `${JSON.stringify(factoryStallCliResult({ artifact_id: receipt.artifact_id, record }))}\n`);
     return 0;
@@ -2693,7 +2696,7 @@ function usage(): string {
   brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
   brainbase judgment:antigravity-hook [--config path] [--registration id]
-  brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--mode plan]
+  brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--scope-id <id>] [--mode plan]
   brainbase judgment:dag:attach-outcome --artifact-id <sha256:...> --artifact-root <dir> (--from-run <sha256:...> | --outcome-json <path|stdin>)
   brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--candidate-dag <path> [--candidate-outcomes <path>]])
   brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]

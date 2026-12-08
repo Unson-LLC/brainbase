@@ -60,11 +60,15 @@ const constraint = z.discriminatedUnion('available', [
   z.strictObject({ available: z.literal(true), target_id: text, target_repo: text, summary: text.optional() }),
 ]);
 const category = z.string().regex(/^[1-6]\. [^\r\n【】]+$/);
+const decisionAsk = z.strictObject({
+  theme: text, options: z.array(text).min(2).max(3), recommended_index: count,
+}).refine(ask => ask.recommended_index < ask.options.length && new Set(ask.options).size === ask.options.length,
+  'decision requires distinct options and a valid recommended index');
 const exception = z.discriminatedUnion('available', [
   z.strictObject({ available: z.literal(false), category: z.null().optional(), summary: z.null().optional() }),
   z.strictObject({
     available: z.literal(true), category: text, summary: text.optional(),
-    primary_evidence_shas: z.array(sha).optional(),
+    primary_evidence_shas: z.array(sha).optional(), decision_ask: decisionAsk.optional(),
   }),
 ]);
 const entity = z.strictObject({
@@ -166,18 +170,15 @@ const cardSchema = z.strictObject({
   card_id: artifactId,
   lv3_header: z.string().regex(/^【Lv\.3 該当: [1-6]\. [^\r\n【】]+】$/),
   primary_evidence: primaryEvidence,
-  decision_ask: z.strictObject({
-    theme: text, options: z.array(text).min(2).max(3), recommended_index: count,
-  }),
+  decision_ask: decisionAsk,
   night_push_guard: z.strictObject({
     suppress_external_push: z.boolean(), orca_needs_you: z.literal(true),
   }),
 }).superRefine((value, ctx) => {
-  const { decision_ask: ask, primary_evidence: evidence, night_push_guard: guard } = value;
+  const { primary_evidence: evidence, night_push_guard: guard } = value;
   const declared = new Set(evidence.entity_ids);
   const measured = new Set(evidence.measurements.map(row => row.entity_id));
-  if (ask.recommended_index >= ask.options.length || new Set(ask.options).size !== ask.options.length ||
-      declared.size !== evidence.entity_ids.length || measured.size !== evidence.measurements.length ||
+  if (declared.size !== evidence.entity_ids.length || measured.size !== evidence.measurements.length ||
       declared.size !== measured.size || [...declared].some(id => !measured.has(id)) ||
       evidence.measurements.some(row => !('running_now' in row.metric) && !hasMetric(row.metric)) ||
       guard.suppress_external_push !== isNight(evidence.observed_at)) {
@@ -205,7 +206,7 @@ export function buildFactoryStallJudgmentDAG(scopeId: string): JudgmentDAG {
   return dag;
 }
 
-export const FACTORY_STALL_RECOVERY_DAG = buildFactoryStallJudgmentDAG('unson');
+export const FACTORY_STALL_RECOVERY_DAG = buildFactoryStallJudgmentDAG(definition.nodes[0].scope.id);
 
 function readSnapshot(input: unknown): Snapshot {
   const parsed = snapshot.safeParse(input);
@@ -224,7 +225,7 @@ const digest = (value: unknown): JudgmentDAGRunArtifactId => {
   return `sha256:${createHash('sha256').update(json).digest('hex')}`;
 };
 
-const factoryRunId = (raw: Snapshot): string => `factory-stall-${digest(raw).slice(7)}`;
+const factoryRunId = (raw: Snapshot, scopeId: string): string => `factory-stall-${digest({ raw, scopeId }).slice(7)}`;
 const lexical = (left: string, right: string): number => left < right ? -1 : left === right ? 0 : 1;
 const readOutput = (record: JudgmentDAGRunArtifactReference['record'], id: string): unknown =>
   record.nodes.find(node => node.node_id === id)?.output;
@@ -541,6 +542,10 @@ function issueCard(raw: Snapshot, choice: ReturnType<typeof choose>): JudgmentDA
       ? { metric_kind: 'factory_running_now', running_now: raw.factory_metrics.running_now }
       : row.outcome_metric,
   }));
+  const suppliedAsks = exceptions.flatMap(value => value.decision_ask ? [value.decision_ask] : []);
+  if (suppliedAsks.some(ask => !isDeepStrictEqual(ask, suppliedAsks[0]))) {
+    throw new JudgmentDAGExecutionError('runner_failed', 'Lv.3 card requires one consistent owner decision');
+  }
   const body = {
     lv3_header: `【Lv.3 該当: ${ownerCategory}】`,
     primary_evidence: {
@@ -548,9 +553,9 @@ function issueCard(raw: Snapshot, choice: ReturnType<typeof choose>): JudgmentDA
       measurements: evidence,
       fixed_shas: fixedShas,
     },
-    decision_ask: {
+    decision_ask: suppliedAsks[0] ?? {
       theme: exceptions[0]?.summary ?? top.blocker_code,
-      options: ['承認条件と必要な検証を確定する', '特例を承認せず別の解消策を指定する'],
+      options: ['Approve the proposed exception', 'Decline the proposed exception'],
       recommended_index: 0,
     },
     night_push_guard: { suppress_external_push: isNight(raw.observed_at), orca_needs_you: true },
@@ -576,7 +581,7 @@ const choiceSchema = cutSchema.safeExtend({
 export const factoryStallBranchCutSchema = choiceSchema;
 export type FactoryStallBranchCut = z.infer<typeof choiceSchema>;
 
-function buildAction(raw: Snapshot, choice: ReturnType<typeof choose>): JudgmentDAGJSONValue {
+function buildAction(raw: Snapshot, scopeId: string, choice: ReturnType<typeof choose>): JudgmentDAGJSONValue {
   if (choice.selected_branch === null) return { status: 'skipped_no_trip' } as const;
   if (choice.selected_branch === C) return { status: 'skipped_requires_lv3' } as const;
   const target = targetSchema.parse(choice.target);
@@ -586,7 +591,7 @@ function buildAction(raw: Snapshot, choice: ReturnType<typeof choose>): Judgment
     dispatch: {
       ...destination, chat_mode: 'new', carry_over_chat_history: false,
       context: {
-        run_id: factoryRunId(raw), top_bottleneck: topBottleneck.parse(choice.top_bottleneck), selected_branch,
+        run_id: factoryRunId(raw, scopeId), top_bottleneck: topBottleneck.parse(choice.top_bottleneck), selected_branch,
         evidence_refs: [raw.previous_run_artifact_id ?? null].filter(id => id !== null),
         constraints: ['plan_only', 'Lv.0'],
       },
@@ -661,7 +666,7 @@ export function createFactoryStallJudgmentDAGRunners(
         return choiceSchema.parse(choose(raw, top.top_bottleneck, detect(raw, history, thresholds(input.dag)), history));
       }
       case ACTION:
-        return buildAction(raw, choiceSchema.parse(dependency(input, CUT)));
+        return buildAction(raw, input.node.scope.id, choiceSchema.parse(dependency(input, CUT)));
       case CARD:
         return issueCard(raw, choiceSchema.parse(dependency(input, CUT)));
       case OUTCOME: {
@@ -695,10 +700,11 @@ export async function executeFactoryStallJudgmentDAG(
   options: { scopeId?: string; previous?: JudgmentDAGRunArtifactReference } = {},
 ) {
   const raw = readSnapshot(input);
-  const dag = buildFactoryStallJudgmentDAG(options.scopeId ?? 'unson');
+  const scopeId = options.scopeId ?? definition.nodes[0].scope.id;
+  const dag = buildFactoryStallJudgmentDAG(scopeId);
   resolveHistory(raw, dag, options.previous);
   return executeJudgmentDAG({
-    run_id: factoryRunId(raw), dag, input: raw,
+    run_id: factoryRunId(raw, scopeId), dag, input: raw,
     runners: createFactoryStallJudgmentDAGRunners(options.previous),
   });
 }

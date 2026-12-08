@@ -36,8 +36,6 @@ const OWNER = 'owner_intervention_required';
 const FALSE_ESC = 'false_escalation';
 const TIME = 'time_to_unblock_minutes';
 const COMPOSITE = 'factory_stall_composite_score';
-const GOLDEN = ['golden_20261208_case1_staging_403', 'golden_20261208_case2_shared_box_4pr',
-  'golden_20261208_case3a_idle_zero_justified_wait'];
 const aliasSource = 'dec_branch_cut_policy';
 const outcomeResponseVersion = 'factory-stall-dag.outcome-attachment.v1' as const;
 const artifactId = z.custom<JudgmentDAGRunArtifactId>(
@@ -406,27 +404,18 @@ function recordedPlan(run: JudgmentDAGEvaluationRun) {
   return { selected_branch: cut.data?.selected_branch ?? null, top_bottleneck: top.data?.top_bottleneck ?? null };
 }
 
-function eventIdentity(baseline: JudgmentDAGEvaluationRun): string {
-  const top = recordedPlan(baseline).top_bottleneck;
-  const time = validated(runTime, baseline.record.input, 'baseline observed_at').observed_at_epoch;
-  if (time !== 1796731544 || !top) return baseline.artifact_id;
-  const ids = new Set(top.affected_entity_ids);
-  if (top.blocker_code === 'STAGING_AUTH_403_401' && ids.size === 3 &&
-      ['pr:Unson-LLC/brainbase-organization#1796', 'item:1725', 'track:growin-3c'].every(id => ids.has(id))) return GOLDEN[0];
-  if (top.blocker_code === 'SHARED_BOX_REVIEW_GATE_BLOCKED' && ids.size === 4 &&
-      [3218, 3215, 3205, 3229].every(id => ids.has(`pr:Unson-LLC/brainbase-unson#${id}`))) return GOLDEN[1];
-  if (top.blocker_code === 'FACTORY_RUNNING_ZERO_STOP_FILL' && ids.size === 1 && ids.has('track:factory')) return GOLDEN[2];
-  return baseline.artifact_id;
-}
-
 /** Candidate evidence is keyed by baseline ID, and bound to the replay's content ID. */
 export async function replayFactoryStallEvaluation(
-  root: string, selection: string, candidate: unknown, candidateEvidence?: unknown, since?: string,
+  root: string, selection: string, candidate: unknown,
+  options: { candidateEvidence?: unknown; since?: string; criterion?: unknown } = {},
 ) {
   assertValidJudgmentDAG(candidate);
   const dag: JudgmentDAG = candidate;
-  const supplied = candidateEvidence === undefined ? undefined : validated(candidateOutcomes, candidateEvidence, 'candidate-outcomes');
-  const baselines = await readBaselines(root, selection, since);
+  const supplied = options.candidateEvidence === undefined ? undefined :
+    validated(candidateOutcomes, options.candidateEvidence, 'candidate-outcomes');
+  const suite = options.criterion === undefined ? null : criteria(options.criterion).suite;
+  const eventIds = new Map(Object.entries(suite?.golden_artifacts ?? {}).map(([eventId, id]) => [id, eventId]));
+  const baselines = await readBaselines(root, selection, options.since);
   if (supplied && baselines.some(baseline => !Object.hasOwn(supplied, baseline.artifact_id))) {
     contract('candidate-outcomes must cover the filtered baseline artifacts');
   }
@@ -448,9 +437,8 @@ export async function replayFactoryStallEvaluation(
     const candidateOutcome = supplied ? checkedOutcome(current, supplied[id]) :
       (await readBaselines(root, current.artifact_id))[0]?.outcome;
     if (!candidateOutcome) contract('candidate requires an observed outcome bound to its replay artifact');
-    const identity = eventIdentity(baseline);
     events.push({
-      event_id: events.some(event => event.event_id === identity) ? id : identity,
+      event_id: eventIds.get(id) ?? id,
       baseline,
       candidate: { ...current, outcome: candidateOutcome },
     });
@@ -487,7 +475,16 @@ const suiteSchema = z.strictObject({
   unresolved_cap_minutes: z.literal(CAP),
   criteria: z.array(criterionSchema).length(5),
   min_events: z.union([z.literal(3), z.literal(5)]).default(3),
-  mandatory_golden_event_ids: z.array(nonempty).optional(),
+  mandatory_golden_event_ids: z.array(nonempty).min(3).default(standardSuite.mandatory_golden_event_ids),
+  golden_artifacts: z.record(nonempty, artifactId).optional(),
+}).superRefine((suite, ctx) => {
+  const ids = new Set(suite.mandatory_golden_event_ids);
+  const bindings = Object.entries(suite.golden_artifacts ?? {});
+  if (ids.size !== suite.mandatory_golden_event_ids.length ||
+      new Set(bindings.map(([, id]) => id)).size !== bindings.length ||
+      bindings.some(([eventId]) => !ids.has(eventId))) {
+    ctx.addIssue({ code: 'custom', message: 'golden event IDs and artifact bindings must be unique and declared' });
+  }
 });
 
 function criteria(input: unknown) {
@@ -497,9 +494,9 @@ function criteria(input: unknown) {
       standardSuite.criteria.map(item => [item.criterion_id, item.metric_id, item.scoring]))) {
       contract('criterion suite must contain the official five criteria in order');
     }
-    return { list: suite.criteria, suite, golden: [...new Set([...GOLDEN, ...(suite.mandatory_golden_event_ids ?? [])])] };
+    return { list: suite.criteria, suite };
   }
-  return { list: [validated(criterionSchema, input, 'criterion')], suite: null, golden: [] };
+  return { list: [validated(criterionSchema, input, 'criterion')], suite: null };
 }
 
 function failed(row: JudgmentDAGOutcomeAttachment['observations'][number]) {
@@ -676,8 +673,12 @@ export function evaluateFactoryStallJudgmentDAG(
     if (originals.length > 0 && originals.every(event =>
       isDeepStrictEqual(event.baseline.record.dag, event.candidate.record.dag))) reasons.add('IDENTICAL_DAG');
 
-    const present = new Set(events.map(event => event.event_id));
-    if (config.golden.some(id => !present.has(id))) reasons.add('MISSING_GOLDEN_EVENTS');
+    const present = new Map(originals.map(event => [event.event_id, event.baseline.artifact_id]));
+    const expectedArtifacts = new Map(Object.entries(config.suite.golden_artifacts ?? {}));
+    if (config.suite.mandatory_golden_event_ids.some(id => {
+      const expected = expectedArtifacts.get(id);
+      return !present.has(id) || (expected !== undefined && present.get(id) !== expected);
+    })) reasons.add('MISSING_GOLDEN_EVENTS');
     for (const { baseline, candidate } of events) {
       const before = new Map(baseline.outcome.observations.filter(row => row.scope === 'run').map(row => [row.metric_id, row.value]));
       const after = new Map(candidate.outcome.observations.filter(row => row.scope === 'run').map(row => [row.metric_id, row.value]));
