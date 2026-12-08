@@ -251,6 +251,8 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
       return;
     }
     const endpoint = `${options.apiBaseUrl.replace(/\/$/, '')}/api/organization/judgment-journal/turns`;
+    // The hosted Stop handler stops waiting after 1.5s; no new POST may start after that with this token.
+    const deadline = (options.now ?? Date.now)() + 1400;
     const token = input.trustedToken;
     const expected = { resolution_id: String(body.resolution_id), content_digest: judgmentJournalTurnContentDigest(body),
       now: options.now };
@@ -296,7 +298,7 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
         tenantId: input.trustedPrincipal.tenantId, personId: input.trustedPrincipal.personId, destination: endpoint,
         prefer: enqueued.kind === 'queued' || enqueued.kind === 'existing'
           ? [{ streamKey: enqueued.streamKey, position: enqueued.position }] : [],
-        send: (text, entry) => send(text, entry),
+        send: (text, entry) => send(text, entry), deadline,
       });
       const current = drained.outcomes.find(outcome => outcome.streamKey === enqueued.streamKey
         && outcome.position === enqueued.position);

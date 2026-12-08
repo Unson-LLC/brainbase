@@ -77,6 +77,17 @@ function receiver(mode: { enabled: boolean; pool: boolean; projects?: string[] }
   return { fetch, rows, calls, mode };
 }
 
+/** Entry record with its immutable final outcome applied, as the outbox reads it. */
+async function effective(root: string, streamKey: string, position: number) {
+  const dir = join(root, 'turn-publish-outbox', 'streams', streamKey, 'positions');
+  const name = String(position).padStart(12, '0');
+  const entry = JSON.parse(await readFile(join(dir, `${name}.json`), 'utf8'));
+  try {
+    const done = JSON.parse(await readFile(join(dir, `${name}.done.json`), 'utf8'));
+    return { ...entry, state: done.state, last_result: done.last_result, ack: done.ack };
+  } catch { return entry; }
+}
+
 async function files(root: string): Promise<string[]> {
   const out: string[] = [];
   for (const entry of await readdir(root, { withFileTypes: true, recursive: true })) {
@@ -98,8 +109,7 @@ describe('judgment journal turn outbox', () => {
       expect(stream).toMatchObject({ source: 'hosted_stop:claude_code', next_position: 1, local_ack_prefix: -1,
         counts: { pending: 1 }, gaps: [{ position: 0, state: 'pending' }], complete: false,
         scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT });
-      const entry = JSON.parse(await readFile(join(root, 'turn-publish-outbox', 'streams', stream.stream_key,
-        'positions', '000000000000.json'), 'utf8'));
+      const entry = await effective(root, stream.stream_key, 0);
       expect(entry).toMatchObject({ state: 'pending', attempts: 1, last_result: `http_503:${code}` });
       expect(entry.ack).toBeUndefined();
     }
@@ -157,8 +167,7 @@ describe('judgment journal turn outbox', () => {
     expect(onError.mock.calls).toEqual([['judgment_journal_network_failed'], ['judgment_journal_ack_unverified']]);
     const [stream] = await readJudgmentJournalTurnOutboxCoverage(join(root, 'turn-publish-outbox'));
     expect(stream).toMatchObject({ next_position: 1, local_ack_prefix: 0, counts: { acked: 1 } });
-    const entry = JSON.parse(await readFile(join(root, 'turn-publish-outbox', 'streams', stream.stream_key,
-      'positions', '000000000000.json'), 'utf8'));
+    const entry = await effective(root, stream.stream_key, 0);
     expect(entry.ack).toMatchObject({ http_status: 200, status: 'already_saved', resolution_id: 'resolution-t1' });
 
     const other = await journal();
@@ -391,5 +400,85 @@ describe('judgment journal turn outbox', () => {
     const [stream] = await outbox.coverage();
     expect(stream).toMatchObject({ local_ack_prefix: queued.position, counts: { acked: 1 } });
     expect(server.calls).toHaveLength(0);
+  });
+
+  it('serializes concurrent enqueues so the ledger cap and accounting hold', async () => {
+    const root = join(await journal(), 'outbox');
+    const outboxes = [0, 1, 2].map(() => createJudgmentJournalTurnOutbox({ root,
+      limits: { maxLedgerEntries: 3, maxPendingEntries: 100 } }));
+    const scope = { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' };
+    await Promise.all(Array.from({ length: 9 }, (_, i) => outboxes[i % 3].enqueue({
+      source: 'hosted_stop:claude_code', scope, destination: ENDPOINT,
+      body: { resolution_id: `r${i}`, turn_ref: `${'a'.repeat(64)}/${hash(String(i))}`, entrypoint: 'claude_code',
+        episode: {}, final: {}, events: [] } })));
+    const [stream] = await outboxes[0].coverage();
+    expect(stream.next_position).toBe(3);
+    expect(stream.next_position + stream.overflow_unpositioned).toBe(9);
+  });
+
+  it('recovers a crash between indexing and pending on the next Stop, and ignores leftover temp files', async () => {
+    const root = await journal();
+    await writeTurn(root, 't1');
+    const server = receiver({ enabled: true, pool: true });
+    const outboxRoot = join(root, 'turn-publish-outbox');
+    const offline = receiver({ enabled: false, pool: false });
+    await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: offline.fetch,
+      onError: () => undefined })(turn('t1'));
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    const dir = join(outboxRoot, 'streams', stream.stream_key);
+    const entry = JSON.parse(await readFile(join(dir, 'positions', '000000000000.json'), 'utf8'));
+    // Simulate the crash window: indexed and frozen, but never marked pending; plus a torn temp file.
+    await writeFile(join(dir, 'positions', '000000000000.json'), JSON.stringify({ ...entry, state: 'reserved', attempts: 0 }));
+    await writeFile(join(dir, 'stream.json.torn.tmp'), '');
+    await createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch })(turn('t1'));
+    const [after] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    expect(after).toMatchObject({ next_position: 1, local_ack_prefix: 0 });
+    expect(server.rows.size).toBe(1);
+  });
+
+  it('counts an attempt before the POST, so a crash mid-send still consumes it', async () => {
+    let clock = Date.parse('2026-12-08T00:00:00Z');
+    const outbox = createJudgmentJournalTurnOutbox({ root: join(await journal(), 'outbox'), now: () => clock,
+      limits: { maxAttempts: 1 } });
+    await outbox.enqueue({ source: 'hosted_stop:claude_code',
+      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT,
+      body: { resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`, entrypoint: 'claude_code',
+        episode: {}, final: {}, events: [] } });
+    const drainInput = { tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT };
+    // The process "dies" during the POST: the send never settles.
+    void outbox.drain({ ...drainInput, send: () => new Promise<never>(() => undefined) });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    clock += 24 * 60 * 60 * 1000;
+    const send = vi.fn(async () => ({ kind: 'retry' as const, result: 'unexpected' }));
+    const result = await outbox.drain({ ...drainInput, send });
+    expect(send).not.toHaveBeenCalled();
+    expect(result.outcomes).toEqual([expect.objectContaining({ state: 'expired' })]);
+  });
+
+  it('starts no POST after the drain deadline', async () => {
+    const outbox = createJudgmentJournalTurnOutbox({ root: join(await journal(), 'outbox') });
+    await outbox.enqueue({ source: 'hosted_stop:claude_code',
+      scope: { tenant_id: 'tenant', person_id: 'per_owner', project_code: 'project' }, destination: ENDPOINT,
+      body: { resolution_id: 'r', turn_ref: `${'a'.repeat(64)}/${'b'.repeat(64)}`, entrypoint: 'claude_code',
+        episode: {}, final: {}, events: [] } });
+    const send = vi.fn(async () => ({ kind: 'retry' as const, result: 'late' }));
+    await outbox.drain({ tenantId: 'tenant', personId: 'per_owner', destination: ENDPOINT, send, deadline: Date.now() - 1 });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('reclaims files left by a compaction interrupted after its summary write', async () => {
+    const root = await journal();
+    const server = receiver({ enabled: true, pool: true });
+    const outboxRoot = join(root, 'turn-publish-outbox');
+    const publish = createJudgmentJournalTurnPublisher({ apiBaseUrl: API, journalRoot: root, fetch: server.fetch });
+    for (const id of ['t0', 't1']) { await writeTurn(root, id); await publish(turn(id)); }
+    const [stream] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    const dir = join(outboxRoot, 'streams', stream.stream_key);
+    await writeFile(join(dir, 'summary.json'), JSON.stringify({ settled_through: 1, acked_prefix: 1,
+      counts: { acked: 2 }, gap_count: 0, gap_sample: [] }));
+    await createJudgmentJournalTurnOutbox({ root: outboxRoot }).compact(stream.stream_key);
+    expect((await readdir(join(dir, 'positions'))).filter(name => name.endsWith('.json'))).toEqual([]);
+    const [after] = await readJudgmentJournalTurnOutboxCoverage(outboxRoot);
+    expect(after).toMatchObject({ next_position: 2, local_ack_prefix: 1, compacted_through: 1 });
   });
 });

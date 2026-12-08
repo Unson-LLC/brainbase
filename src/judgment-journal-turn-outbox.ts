@@ -18,10 +18,11 @@ export const JUDGMENT_JOURNAL_TURN_OUTBOX_DIRNAME = 'turn-publish-outbox';
 
 export type JudgmentJournalTurnOutboxState =
   | 'reserved' | 'pending' | 'acked' | 'conflict' | 'scope_denied' | 'invalid'
-  | 'ack_mismatch' | 'expired' | 'dropped_capacity' | 'duplicate';
+  | 'ack_mismatch' | 'expired' | 'dropped_capacity' | 'duplicate' | 'local_conflict';
 
 const TERMINAL = new Set<JudgmentJournalTurnOutboxState>([
   'acked', 'conflict', 'scope_denied', 'invalid', 'ack_mismatch', 'expired', 'dropped_capacity', 'duplicate',
+  'local_conflict',
 ]);
 
 export interface JudgmentJournalTurnOutboxScope {
@@ -190,14 +191,17 @@ async function readJson<T>(path: string): Promise<T> {
   return value as T;
 }
 
+/** Publish a fully written file at `path`, failing with EEXIST if it already exists. */
 async function writeExclusive(path: string, value: string): Promise<void> {
-  const handle = await open(path, 'wx', 0o600);
+  const temp = `${path}.${randomUUID()}.tmp`;
+  const handle = await open(temp, 'wx', 0o600);
   try {
     await handle.writeFile(value);
     await handle.sync();
   } finally {
     await handle.close();
   }
+  try { await link(temp, path); } finally { await unlink(temp).catch(() => undefined); }
 }
 
 async function replaceAtomic(path: string, value: string): Promise<void> {
@@ -220,6 +224,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   const entryPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.json`);
   const payloadPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.payload.json`);
   const leasePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.lease`);
+  /** Immutable final outcome. The first writer wins, so a stale drain can never undo an ACK. */
+  const donePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.done.json`);
   const keyPath = (key: string, artifactId: string) => join(streamDir(key), 'keys', `${sha256Hex(artifactId)}.json`);
   const summaryPath = (key: string) => join(streamDir(key), 'summary.json');
   const overflowPath = (key: string) => join(streamDir(key), 'overflow.json');
@@ -256,6 +262,16 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       }
     }
     try { return await operation(); } finally { await unlink(path).catch(() => undefined); }
+  }
+
+  async function withLockWait<T>(path: string, operation: () => Promise<T>, waitMs = 2000): Promise<T> {
+    const started = Date.now();
+    for (;;) {
+      const result = await withLock(path, async () => ({ value: await operation() }));
+      if (result) return result.value;
+      if (Date.now() - started > waitMs) throw new Error('judgment_journal_outbox_contended');
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
   }
 
   interface StreamMeta {
@@ -311,7 +327,28 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     }
   }
 
-  const readEntry = (key: string, position: number) => readJson<JudgmentJournalTurnOutboxEntry>(entryPath(key, position));
+  interface DoneRecord { state: JudgmentJournalTurnOutboxState; last_result: string | null; ack?: JudgmentJournalTurnAck; at: string }
+  /** The entry with its immutable final outcome applied, when one exists. */
+  async function readEntry(key: string, position: number): Promise<JudgmentJournalTurnOutboxEntry> {
+    const entry = await readJson<JudgmentJournalTurnOutboxEntry>(entryPath(key, position));
+    const done = await readOptional<DoneRecord | null>(donePath(key, position), null);
+    if (!done) return entry;
+    if (!TERMINAL.has(done.state)) throw new Error('judgment_journal_outbox_corrupt');
+    return { ...entry, state: done.state, last_result: done.last_result, next_attempt_at: null,
+      ...(done.ack ? { ack: done.ack } : {}) };
+  }
+  /** Record the final outcome once; returns the outcome that actually won. */
+  async function finalize(key: string, position: number, record: Omit<DoneRecord, 'at'>): Promise<DoneRecord> {
+    const done: DoneRecord = { ...record, at: iso(now()) };
+    try {
+      await writeExclusive(donePath(key, position), JSON.stringify(done));
+    } catch (error) {
+      if (code(error) !== 'EEXIST') throw error;
+      return readJson<DoneRecord>(donePath(key, position));
+    }
+    await unlink(payloadPath(key, position)).catch(() => undefined);
+    return done;
+  }
   const saveEntry = (key: string, entry: JudgmentJournalTurnOutboxEntry) =>
     replaceAtomic(entryPath(key, entry.position), JSON.stringify({ ...entry, updated_at: iso(now()) }));
 
@@ -345,7 +382,14 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   async function compact(key: string): Promise<void> {
     await withLock(join(streamDir(key), 'compact.lock'), async () => {
       const summary = structuredClone(await readSummary(key));
-      const present = new Set(await positions(key));
+      const all = await positions(key);
+      // Files left by a compaction interrupted after its summary write.
+      for (const stale of all.filter(position => position <= summary.settled_through)) {
+        for (const path of [payloadPath(key, stale), donePath(key, stale), entryPath(key, stale)]) {
+          await unlink(path).catch(() => undefined);
+        }
+      }
+      const present = new Set(all);
       const folded: number[] = [];
       for (let position = summary.settled_through + 1; present.has(position); position += 1) {
         let entry: JudgmentJournalTurnOutboxEntry;
@@ -369,8 +413,9 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       if (!folded.length) return;
       await replaceAtomic(summaryPath(key), JSON.stringify(summary));
       for (const position of folded) {
-        await unlink(payloadPath(key, position)).catch(() => undefined);
-        await unlink(entryPath(key, position)).catch(() => undefined);
+        for (const path of [payloadPath(key, position), donePath(key, position), entryPath(key, position)]) {
+          await unlink(path).catch(() => undefined);
+        }
       }
     });
   }
@@ -413,65 +458,73 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     const meta = await ensureStream(input.source, input.scope, input.destination);
     const key = meta.stream_key;
     const artifactId = body.turn_ref;
+    const resolutionId = body.resolution_id;
     const payloadDigest = judgmentJournalTurnPayloadDigest(body);
     const serialized = canonicalJson(body);
+    // One reservation at a time across processes, so the caps cannot be overrun.
+    return withLockWait(join(options.root, 'enqueue.lock'), async (): Promise<EnqueueResult> => {
+      // 1. Same artifact already indexed: identical frozen body is idempotent, a different one is never replaced.
+      const indexed = await readIndexed(key, artifactId);
+      if (indexed) {
+        if (indexed.payload_digest !== payloadDigest) {
+          return { kind: 'local_conflict', streamKey: key, position: indexed.position };
+        }
+        // Recover a crash between indexing and marking pending.
+        if (indexed.state === 'reserved') {
+          let frozen: string | undefined;
+          try { frozen = await readFile(payloadPath(key, indexed.position), 'utf8'); } catch { frozen = undefined; }
+          if (frozen !== undefined && sha256Hex(frozen) === payloadDigest) {
+            await saveEntry(key, { ...indexed, state: 'pending', next_attempt_at: iso(now()) });
+            return { kind: 'existing', streamKey: key, position: indexed.position, state: 'pending' };
+          }
+        }
+        return { kind: 'existing', streamKey: key, position: indexed.position, state: indexed.state };
+      }
 
-    // 1. Same artifact already indexed: identical frozen body is idempotent, a different one is never replaced.
-    const indexed = await readIndexed(key, artifactId);
-    if (indexed) {
-      return indexed.payload_digest === payloadDigest
-        ? { kind: 'existing', streamKey: key, position: indexed.position, state: indexed.state }
-        : { kind: 'local_conflict', streamKey: key, position: indexed.position };
-    }
+      const timestamp = iso(now());
+      const base: Omit<JudgmentJournalTurnOutboxEntry, 'position'> = {
+        schema_version: JUDGMENT_JOURNAL_TURN_OUTBOX_SCHEMA, generation: meta.generation, source: meta.source,
+        scope: meta.scope, destination: meta.destination, artifact_id: artifactId,
+        resolution_id: resolutionId, content_digest: judgmentJournalTurnContentDigest(body),
+        payload_digest: payloadDigest, state: 'reserved', attempts: 0, created_at: timestamp, updated_at: timestamp,
+        next_attempt_at: null, last_result: null,
+      };
 
-    const timestamp = iso(now());
-    const base: Omit<JudgmentJournalTurnOutboxEntry, 'position'> = {
-      schema_version: JUDGMENT_JOURNAL_TURN_OUTBOX_SCHEMA, generation: meta.generation, source: meta.source,
-      scope: meta.scope, destination: meta.destination, artifact_id: artifactId,
-      resolution_id: body.resolution_id, content_digest: judgmentJournalTurnContentDigest(body),
-      payload_digest: payloadDigest, state: 'reserved', attempts: 0, created_at: timestamp, updated_at: timestamp,
-      next_attempt_at: null, last_result: null,
-    };
-
-    // 2. Ledger cap: compact settled prefixes, then count only what could not be positioned.
-    if (await ledgerSize() >= limits.maxLedgerEntries) {
-      for (const stream of await streamKeys()) await compact(stream);
+      // 2. Ledger cap: compact settled prefixes, then count only what could not be positioned.
       if (await ledgerSize() >= limits.maxLedgerEntries) {
-        await recordOverflow(key);
-        return { kind: 'dropped_capacity', streamKey: key, position: null };
+        for (const stream of await streamKeys()) await compact(stream);
+        if (await ledgerSize() >= limits.maxLedgerEntries) {
+          await recordOverflow(key);
+          return { kind: 'dropped_capacity', streamKey: key, position: null };
+        }
       }
-    }
 
-    // 3. Capacity: the position is still consumed so the gap stays explained.
-    const usage = await pendingUsage();
-    const bytes = Buffer.byteLength(serialized, 'utf8');
-    if (usage.entries + 1 > limits.maxPendingEntries || usage.bytes + bytes > limits.maxPendingBytes) {
-      const dropped = await reserve(meta, { ...base, state: 'dropped_capacity', last_result: 'outbox_capacity' });
-      return { kind: 'dropped_capacity', streamKey: key, position: dropped.position };
-    }
-
-    // 4. Reserve, freeze payload, mark pending, then index. A crash leaves a visible `reserved` hole.
-    const entry = await reserve(meta, base);
-    const temp = `${payloadPath(key, entry.position)}.${randomUUID()}.tmp`;
-    await writeExclusive(temp, serialized);
-    try { await link(temp, payloadPath(key, entry.position)); } finally { await unlink(temp).catch(() => undefined); }
-    const pending: JudgmentJournalTurnOutboxEntry = { ...entry, state: 'pending', next_attempt_at: timestamp };
-    await saveEntry(key, pending);
-    try {
-      await writeExclusive(keyPath(key, artifactId), JSON.stringify({ position: entry.position, payload_digest: payloadDigest }));
-    } catch (error) {
-      if (code(error) !== 'EEXIST') throw error;
-      // A concurrent enqueue of the same artifact won the index.
-      const winner = await readIndexed(key, artifactId);
-      await saveEntry(key, { ...pending, state: 'duplicate', next_attempt_at: null,
-        ...(winner ? { duplicate_of: winner.position } : {}), last_result: 'concurrent_enqueue' });
-      await unlink(payloadPath(key, entry.position)).catch(() => undefined);
-      if (winner && winner.payload_digest !== payloadDigest) {
-        return { kind: 'local_conflict', streamKey: key, position: winner.position };
+      // 3. Capacity: the position is still consumed so the gap stays explained.
+      const usage = await pendingUsage();
+      const bytes = Buffer.byteLength(serialized, 'utf8');
+      if (usage.entries + 1 > limits.maxPendingEntries || usage.bytes + bytes > limits.maxPendingBytes) {
+        const dropped = await reserve(meta, { ...base, state: 'dropped_capacity', last_result: 'outbox_capacity' });
+        return { kind: 'dropped_capacity', streamKey: key, position: dropped.position };
       }
-      return { kind: 'existing', streamKey: key, position: winner?.position ?? entry.position, state: winner?.state ?? 'pending' };
-    }
-    return { kind: 'queued', streamKey: key, position: entry.position, state: 'pending' };
+
+      // 4. Reserve, freeze payload, index, then mark pending. Only pending entries are ever sent.
+      //    A crash leaves a visible `reserved` hole; one after indexing is recovered by the next Stop.
+      const entry = await reserve(meta, base);
+      await writeExclusive(payloadPath(key, entry.position), serialized);
+      try {
+        await writeExclusive(keyPath(key, artifactId), JSON.stringify({ position: entry.position, payload_digest: payloadDigest }));
+      } catch (error) {
+        if (code(error) !== 'EEXIST') throw error;
+        const winner = await readIndexed(key, artifactId);
+        const conflict = !!winner && winner.payload_digest !== payloadDigest;
+        await finalize(key, entry.position, { state: conflict ? 'local_conflict' : 'duplicate', last_result: 'concurrent_enqueue' });
+        return conflict
+          ? { kind: 'local_conflict', streamKey: key, position: winner!.position }
+          : { kind: 'existing', streamKey: key, position: winner?.position ?? entry.position, state: winner?.state ?? 'pending' };
+      }
+      await saveEntry(key, { ...entry, state: 'pending', next_attempt_at: timestamp });
+      return { kind: 'queued', streamKey: key, position: entry.position, state: 'pending' };
+    });
   }
 
   async function readIndexed(key: string, artifactId: string): Promise<JudgmentJournalTurnOutboxEntry | undefined> {
@@ -494,27 +547,36 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     return entry;
   }
 
-  async function acquireLease(key: string, position: number): Promise<boolean> {
+  async function acquireLease(key: string, position: number): Promise<string | undefined> {
     const path = leasePath(key, position);
-    const value = JSON.stringify({ expires_at: now() + limits.leaseMs });
+    const token = randomUUID();
+    const value = JSON.stringify({ token, expires_at: now() + limits.leaseMs });
     try {
       await writeExclusive(path, value);
-      return true;
+      return token;
     } catch (error) {
       if (code(error) !== 'EEXIST') throw error;
     }
     try {
       const current = await readJson<{ expires_at?: unknown }>(path);
-      if (typeof current.expires_at === 'number' && current.expires_at > now()) return false;
+      if (typeof current.expires_at === 'number' && current.expires_at > now()) return undefined;
     } catch { /* unreadable lease is stale */ }
     await unlink(path).catch(() => undefined);
     try {
       await writeExclusive(path, value);
-      return true;
+      return token;
     } catch (error) {
-      if (code(error) === 'EEXIST') return false;
+      if (code(error) === 'EEXIST') return undefined;
       throw error;
     }
+  }
+
+  async function releaseLease(key: string, position: number, token: string): Promise<void> {
+    try {
+      const current = await readJson<{ token?: unknown }>(leasePath(key, position));
+      if (current.token !== token) return; // another drain owns it now
+    } catch { return; }
+    await unlink(leasePath(key, position)).catch(() => undefined);
   }
 
   function backoff(attempts: number): number {
@@ -523,49 +585,44 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
 
   async function attempt(key: string, position: number, input: DrainInput):
   Promise<(DrainResult['outcomes'][number] & { sent: boolean }) | undefined> {
-    if (!(await acquireLease(key, position))) return undefined;
+    const lease = await acquireLease(key, position);
+    if (!lease) return undefined;
+    const settle = async (record: Omit<DoneRecord, 'at'>, sent: boolean) => {
+      const won = await finalize(key, position, record);
+      return { streamKey: key, position, state: won.state, result: won.last_result, sent };
+    };
     try {
       const entry = await readEntry(key, position);
       if (entry.state !== 'pending') return undefined;
       if (entry.scope.tenant_id !== input.tenantId || entry.scope.person_id !== input.personId
         || entry.destination !== input.destination) return undefined;
-      const current = now();
-      if (current - Date.parse(entry.created_at) > limits.maxAgeMs || entry.attempts >= limits.maxAttempts) {
-        await saveEntry(key, { ...entry, state: 'expired', next_attempt_at: null, last_result: entry.last_result ?? 'expired' });
-        await unlink(payloadPath(key, position)).catch(() => undefined);
-        return { streamKey: key, position, state: 'expired', result: entry.last_result, sent: false };
+      if (now() - Date.parse(entry.created_at) > limits.maxAgeMs || entry.attempts >= limits.maxAttempts) {
+        return settle({ state: 'expired', last_result: entry.last_result ?? 'expired' }, false);
       }
       let body: string;
       try { body = await readFile(payloadPath(key, position), 'utf8'); } catch (error) {
         if (code(error) !== 'ENOENT') throw error;
-        await saveEntry(key, { ...entry, state: 'invalid', next_attempt_at: null, last_result: 'payload_missing' });
-        return { streamKey: key, position, state: 'invalid', result: 'payload_missing', sent: false };
+        return settle({ state: 'invalid', last_result: 'payload_missing' }, false);
       }
       if (sha256Hex(body) !== entry.payload_digest) {
-        await saveEntry(key, { ...entry, state: 'invalid', next_attempt_at: null, last_result: 'payload_digest_mismatch' });
-        return { streamKey: key, position, state: 'invalid', result: 'payload_digest_mismatch', sent: false };
+        return settle({ state: 'invalid', last_result: 'payload_digest_mismatch' }, false);
       }
-      const outcome = await input.send(body, entry);
+      // Count the attempt before sending, so a crash after the POST still consumes it.
       const attempts = entry.attempts + 1;
-      // A drain whose lease expired mid-send must not overwrite a newer result.
-      const latest = await readEntry(key, position);
-      if (latest.state !== 'pending' || latest.attempts !== entry.attempts) {
-        return { streamKey: key, position, state: latest.state, result: latest.last_result, sent: true };
-      }
+      await saveEntry(key, { ...entry, attempts, next_attempt_at: iso(now() + backoff(attempts)), last_result: 'sending' });
+      const outcome = await input.send(body, entry);
       if (outcome.kind === 'ack') {
-        await saveEntry(key, { ...entry, attempts, state: 'acked', next_attempt_at: null,
-          last_result: outcome.ack.status, ack: outcome.ack });
-        await unlink(payloadPath(key, position)).catch(() => undefined);
-        return { streamKey: key, position, state: 'acked', result: outcome.ack.status, sent: true };
+        return settle({ state: 'acked', last_result: outcome.ack.status, ack: outcome.ack }, true);
       }
-      if (outcome.kind === 'terminal') {
-        await saveEntry(key, { ...entry, attempts, state: outcome.state, next_attempt_at: null, last_result: outcome.result });
-        return { streamKey: key, position, state: outcome.state, result: outcome.result, sent: true };
+      if (outcome.kind === 'terminal') return settle({ state: outcome.state, last_result: outcome.result }, true);
+      const latest = await readEntry(key, position);
+      if (latest.state === 'pending' && latest.attempts === attempts) {
+        await saveEntry(key, { ...latest, last_result: outcome.result });
       }
-      await saveEntry(key, { ...entry, attempts, next_attempt_at: iso(now() + backoff(attempts)), last_result: outcome.result });
-      return { streamKey: key, position, state: 'pending', result: outcome.result, sent: true };
+      const after = await readEntry(key, position);
+      return { streamKey: key, position, state: after.state, result: outcome.result, sent: true };
     } finally {
-      await unlink(leasePath(key, position)).catch(() => undefined);
+      await releaseLease(key, position, lease);
     }
   }
 
