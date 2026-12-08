@@ -916,7 +916,7 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",
-    "@types/node": "^22.15.29",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
     "modern-web-guidance": "1.0.0",
