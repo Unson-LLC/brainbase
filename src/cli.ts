@@ -2015,17 +2015,22 @@ async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<numbe
     const baselines = first(parsed, 'baseline-artifacts');
     const attachedSince = first(parsed, 'attached-since');
     if (!criterionPath || (single && suite)) return invalid('exactly one of --criterion and --criterion-suite is required');
+    if (first(parsed, 'attached-until') !== undefined && attachedSince === undefined) {
+      return invalid('--attached-until requires --attached-since');
+    }
     if (attachedSince !== undefined) {
       // REPORT_ONLY for /correct only. --since filters observation time and stays with Evals and candidate gates.
       if (!root || !baselines || !judgmentDagOptions(parsed,
-          ['criterion', 'criterion-suite', 'artifact-root', 'baseline-artifacts', 'attached-since'])) {
-        return invalid('--attached-since takes only --artifact-root, --baseline-artifacts and one criterion option');
+          ['criterion', 'criterion-suite', 'artifact-root', 'baseline-artifacts', 'attached-since', 'attached-until'])) {
+        return invalid('--attached-since takes only --artifact-root, --baseline-artifacts, --attached-until and one criterion option');
       }
       const criterion = await readJSON(criterionPath);
       if (suite && (criterion === null || typeof criterion !== 'object' || !('criteria' in criterion))) {
         return invalid('--criterion-suite must contain a criterion suite');
       }
-      write(io, `${JSON.stringify(await reportFactoryStallAttachedFailures(root, baselines, criterion, attachedSince))}\n`);
+      write(io, `${JSON.stringify(await reportFactoryStallAttachedFailures(
+        root, baselines, criterion, attachedSince, { until: first(parsed, 'attached-until') },
+      ))}\n`);
       return 0;
     }
     factoryStallSince(since);
@@ -2713,7 +2718,7 @@ function usage(): string {
   brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--scope-id <id>] [--mode plan]
   brainbase judgment:dag:attach-outcome --artifact-id <sha256:...> --artifact-root <dir> (--from-run <sha256:...> | --outcome-json <path|stdin>)
   brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--candidate-dag <path> [--candidate-outcomes <path>]])
-  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) --artifact-root <dir> --baseline-artifacts <dir> --attached-since <epoch-seconds|initial>
+  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) --artifact-root <dir> --baseline-artifacts <dir> --attached-since <epoch-seconds|initial> [--attached-until <epoch-seconds>]
   brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
   brainbase login:status [--credentials path]

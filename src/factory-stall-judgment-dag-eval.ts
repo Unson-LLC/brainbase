@@ -669,7 +669,8 @@ export async function reportFactoryStallOutcomes(root: string, selection: string
 
 export const FACTORY_STALL_ATTACHED_SETTLE_SEC = 120;
 export const FACTORY_STALL_ATTACHED_INITIAL_SEC = 7 * 24 * 3600;
-const attachedSinceSchema = z.union([z.literal('initial'), z.string().regex(/^(0|[1-9][0-9]{0,12})$/)]);
+const epochSeconds = z.string().regex(/^(0|[1-9][0-9]{0,12})$/);
+const attachedSinceSchema = z.union([z.literal('initial'), epochSeconds]);
 
 /**
  * REPORT_ONLY failures for /correct, windowed by the time Brainbase published
@@ -679,13 +680,19 @@ const attachedSinceSchema = z.union([z.literal('initial'), z.string().regex(/^(0
  * counted; the initial window also lists them with legacy_untimed.
  */
 export async function reportFactoryStallAttachedFailures(
-  root: string, selection: string, inputCriterion: unknown, attachedSince: string, now = Math.floor(Date.now() / 1000),
+  root: string, selection: string, inputCriterion: unknown, attachedSince: string,
+  options: { until?: string; now?: number } = {},
 ) {
+  const now = options.now ?? Math.floor(Date.now() / 1000);
   criteria(inputCriterion);
   const since = validated(attachedSinceSchema, attachedSince, '--attached-since must be epoch seconds or initial');
   const watermark = since === 'initial' ? null : Number(since);
   if (!Number.isSafeInteger(now) || now < 0) contract('query time is invalid');
-  const until = now - FACTORY_STALL_ATTACHED_SETTLE_SEC;
+  const ceiling = now - FACTORY_STALL_ATTACHED_SETTLE_SEC;
+  // A retry of an unfinished window passes that window's until so the range stays fixed.
+  const until = options.until === undefined ? ceiling
+    : Number(validated(epochSeconds, options.until, '--attached-until must be epoch seconds'));
+  if (until > ceiling) contract('--attached-until must not be later than the query time minus the settle margin');
   if (watermark !== null && until <= watermark) {
     contract('attached window is empty or the host clock moved backward: until must be after the watermark');
   }

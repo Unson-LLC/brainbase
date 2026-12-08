@@ -52,7 +52,8 @@ async function attachAt(at: number, id: JudgmentDAGRunArtifactId, failed = true)
 }
 
 const bindingPath = (id: string) => join(root, 'outcomes-by-run', `${id.slice(7)}.json`);
-const report = (since: string, now = NOW) => reportFactoryStallAttachedFailures(root, root, suite, since, now);
+const report = (since: string, now = NOW, until?: string) =>
+  reportFactoryStallAttachedFailures(root, root, suite, since, { now, until });
 const ids = (result: { failures: Array<{ artifact_id: string }> }) => result.failures.map(row => row.artifact_id);
 
 /** Rewrite a binding as the pre-attached_at format: a copy of its content file. */
@@ -160,6 +161,31 @@ describe('judgment:dag:eval --attached-since window', () => {
     expect(ids(await report(String(first.next_watermark), NOW + 300))).toEqual([settling]);
   });
 
+  it('replays an unfinished window with a fixed until and keeps later bindings out', async () => {
+    const inside = await savedRun(0);
+    const later = await savedRun(60);
+    const legacy = await savedRun(120);
+    await attachAt(NOW - 600, inside);
+    await attachAt(NOW - 5 * DAY, legacy);
+    await makeLegacy(legacy);
+    const first = await report('initial');
+    expect(ids(first)).toEqual([inside, legacy]);
+    // /correct did not finish. A later binding lands after the window closed.
+    await attachAt(NOW + 100, later);
+    const replay = await report('initial', NOW + 3600, String(first.until));
+    expect(replay).toEqual(first);
+    expect(replay.window.after_exclusive).toBe(first.until - FACTORY_STALL_ATTACHED_INITIAL_SEC);
+    const watermark = String(NOW - 7200);
+    const fixed = await report(watermark, NOW + 3600, String(NOW - 120));
+    expect(fixed).toMatchObject({ watermark: NOW - 7200, until: NOW - 120, next_watermark: NOW - 120 });
+    expect(ids(fixed)).toEqual([inside]);
+    expect(ids(await report(String(fixed.next_watermark), NOW + 3600))).toEqual([later]);
+    await expect(report(watermark, NOW, String(NOW - 119))).rejects.toThrow(/settle margin/);
+    await expect(report(watermark, NOW, String(NOW + 10))).rejects.toThrow(/settle margin/);
+    await expect(report(watermark, NOW, String(NOW - 7200))).rejects.toThrow(/after the watermark/);
+    for (const bad of ['1.5', '-1', 'x', '']) await expect(report(watermark, NOW, bad)).rejects.toThrow(/--attached-until/);
+  });
+
   it('refuses an empty window, a backward clock and invalid watermarks', async () => {
     const id = await savedRun(0);
     await attachAt(NOW - 300, id);
@@ -169,7 +195,7 @@ describe('judgment:dag:eval --attached-since window', () => {
     for (const bad of ['-1', '1.5', 'abc', '', '01']) {
       await expect(report(bad)).rejects.toThrow(/--attached-since/);
     }
-    await expect(reportFactoryStallAttachedFailures(root, id, suite, 'initial', NOW)).rejects.toThrow(/artifact root/);
+    await expect(reportFactoryStallAttachedFailures(root, id, suite, 'initial', { now: NOW })).rejects.toThrow(/artifact root/);
   });
 
   it('keeps --since and candidate options apart through the CLI', async () => {
@@ -191,11 +217,17 @@ describe('judgment:dag:eval --attached-since window', () => {
       ['--attached-since', 'initial', '--candidate-outcomes', suitePath],
       ['--attached-since', '-1'],
       ['--attached-since', String(nowSec)],
+      ['--attached-until', String(nowSec - 600)],
+      ['--attached-since', 'initial', '--attached-until', String(nowSec + 60)],
+      ['--attached-since', 'initial', '--attached-until', '1.5'],
     ]) {
       const rejected = invoke(extra);
       expect(rejected.status, extra.join(' ')).toBe(2);
       expect(rejected.stdout).toBe('');
     }
+    const fixedUntil = invoke(['--attached-since', 'initial', '--attached-until', String(nowSec - 600)]);
+    expect(fixedUntil.status, fixedUntil.stderr).toBe(0);
+    expect(JSON.parse(fixedUntil.stdout)).toMatchObject({ until: nowSec - 600, next_watermark: nowSec - 600 });
     const observedWindow = invoke(['--since', '2026-12-01T00:00:00Z']);
     expect(observedWindow.status, observedWindow.stderr).toBe(0);
     expect(JSON.parse(observedWindow.stdout)).toMatchObject({ gate_verdict: 'REPORT_ONLY', since: '2026-12-01T00:00:00Z' });
