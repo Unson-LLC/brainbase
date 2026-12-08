@@ -10,7 +10,7 @@
 // A new lazy screen must not reuse the pre-skeleton kit cached by an open tab.
 // The capability query gives this compatible kit its own browser module identity.
 import * as workspaceKit from './workspace-kit.js?capability=workspace-skeleton-v1';
-import { foundationRetirementAction } from './world-model-view.js';
+import { foundationRetirementAction } from './world-model-view.js?capability=foundation-retirement-v1';
 const {
   workspaceButton,
   workspaceDefinition,
