@@ -249,16 +249,17 @@ function canonicalDateTimeValue(value) {
   return Number.isNaN(date.getTime()) ? input : date.toISOString();
 }
 
-function copyJsonDefinition(definition) {
-  // Normalize host projections and write payloads to the same JSON shape.
-  const json = JSON.stringify(definition);
+function copyJsonProjection(value) {
+  // Host projections can supply toJSON methods. Preserve their wire shape in
+  // drafts, reference snapshots and payloads sent to injected ports.
+  const json = JSON.stringify(value);
   return JSON.parse(json);
 }
 
 // Empty date inputs are an unspecified draft period. A partial or invalid
 // period must still reach canonical validation instead of being discarded.
 function definitionForSave(definition) {
-  const draft = copyJsonDefinition(definition);
+  const draft = copyJsonProjection(definition);
   const period = objectValue(draft.evaluationPeriod);
   const blankDate = (value) => value === null || value === undefined || (typeof value === 'string' && !value.trim());
   if (period && Object.keys(period).every((key) => ['from', 'until'].includes(key))
@@ -617,7 +618,7 @@ function parseTarget(value) {
 function copyDefinition(normalized) {
   if (!normalized) return null;
   const source = objectValue(normalized.definition) ?? objectValue(normalized.raw) ?? {};
-  return copyJsonDefinition(source);
+  return copyJsonProjection(source);
 }
 
 function editorDraftFromObjective(objective, options = {}) {
@@ -630,7 +631,7 @@ function editorDraftFromObjective(objective, options = {}) {
     meaning: objective?.meaning ?? definition.meaning ?? '',
     beneficiaryIds: [...(objective?.beneficiaryIds ?? definition.beneficiaryIds ?? [])],
     desiredState: objective?.desiredState ?? definition.desiredState ?? '',
-    criteria: structuredClone(objective?.criteria ?? definition.criteria ?? []),
+    criteria: copyJsonProjection(objective?.criteria ?? definition.criteria ?? []),
     evaluationPeriod: {
       from: objective?.evaluationPeriod?.from ?? definition.evaluationPeriod?.from ?? '',
       until: objective?.evaluationPeriod?.until ?? definition.evaluationPeriod?.until ?? '',
@@ -1537,7 +1538,7 @@ export function createObjectiveEditorController(options = {}) {
       state.constraints = normalizeReferenceCollection(payload, ['refs', 'references', 'constraints', 'records', 'items', 'data']);
       if (state.constraints.refs && !state.editor.constraintRefsChanged) {
         state.editor.constraintRefs = state.constraints.refs;
-        state.editor.originalConstraintRefs = structuredClone(state.constraints.refs);
+        state.editor.originalConstraintRefs = copyJsonProjection(state.constraints.refs);
         state.editor.constraintRefsChanged = false;
       }
     } catch (error) {
@@ -1694,7 +1695,7 @@ export function createObjectiveEditorController(options = {}) {
       ...state.editor,
       state: 'ready', mode: 'edit', draft: editorDraftFromObjective(state.selected), expectedRevision: state.selected.revision,
       constraintRefs: state.constraints.refs ?? state.editor.constraintRefs ?? null,
-      originalConstraintRefs: state.constraints.refs ? structuredClone(state.constraints.refs) : state.editor.originalConstraintRefs,
+      originalConstraintRefs: state.constraints.refs ? copyJsonProjection(state.constraints.refs) : state.editor.originalConstraintRefs,
       constraintRefsChanged: false,
     };
     state.save = { state: 'idle' };
@@ -1759,7 +1760,7 @@ export function createObjectiveEditorController(options = {}) {
     const mode = state.editor.mode;
     const expectedRevision = state.editor.expectedRevision;
     const constraintRefsChanged = state.editor.constraintRefsChanged;
-    const constraintRefs = structuredClone(state.editor.constraintRefs ?? []);
+    const constraintRefs = copyJsonProjection(state.editor.constraintRefs ?? []);
     const updateMethod = mode === 'create' ? null : portMethod(port, 'updateObjective');
     const createMethod = mode === 'create' ? portMethod(port, 'createObjective') : null;
     if ((mode === 'create' && !createMethod) || (mode !== 'create' && !updateMethod)) {
