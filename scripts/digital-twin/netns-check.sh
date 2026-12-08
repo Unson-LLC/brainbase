@@ -5,6 +5,10 @@
 #
 #   sh scripts/digital-twin/netns-check.sh [--org-repo <brainbase-organization checkout>] [--org-ref <ref>]
 #
+# CI: not wired into a workflow yet. Repository hygiene allows only listed workflow files, and the self-hosted
+# runners refuse unprivileged user namespaces (kernel.apparmor_restrict_unprivileged_userns=1). Run it by hand
+# on a host that allows them.
+#
 # Exit 0: all passed with zero non-loopback attempts. 1: a test failed or an outbound attempt was seen.
 # 2: this host cannot create an unprivileged user and network namespace (the log says which permission is missing).
 set -eu
