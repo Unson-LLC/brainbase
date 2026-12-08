@@ -45,7 +45,7 @@ jobs:
           ref: main
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       - name: Resolve release target
@@ -171,7 +171,7 @@ jobs:
       # setup-node gets no registry URL, so it writes no token-reading .npmrc.
       # A failed OIDC exchange then fails as ENEEDAUTH instead of a stale token
       # failing as E404 on PUT.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
       # npm Trusted Publishing needs npm >= 11.5.1; dist-tag add/rm through
