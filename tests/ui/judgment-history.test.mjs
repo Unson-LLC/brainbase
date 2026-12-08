@@ -1816,8 +1816,10 @@ describe('judgment history scoped revalidation', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  it.each([401, 403, 'storage'])('purges snapshots on %s and blocks the invalidated epoch', async cause => {
-    const { document, root, requests, view, list } = setup();
+  it.each([401, 403, 'storage'])('purges snapshots on %s and displays a recovery action', async cause => {
+    const { document, root, requests, view, list, recordRow, flush } = setup();
+    const reloadPage = vi.fn();
+    document.defaultView.location = { reload: reloadPage };
     const first = view.load();
     requests.shift().resolve(list('private'));
     await first;
@@ -1828,10 +1830,47 @@ describe('judgment history scoped revalidation', () => {
     await pending;
     expect(request.init.signal.aborted).toBe(true);
     expect(view.state.home).toBeNull();
-    expect(root.children).toHaveLength(0);
+    expect(recordRow()).toBeUndefined();
+    expect(collectText(root)).toContain('判断履歴にアクセスできません');
     view.detach();
     await view.attach();
     expect(requests).toHaveLength(0);
+    const retry = findAll(root, node => node.attributes['data-action'] === 'retry-authorization')[0];
+    if (cause === 'storage') {
+      expect(retry).toBeUndefined();
+      findAll(root, node => node.textContent === 'ページを再読み込み')[0].listeners.get('click')();
+      expect(reloadPage).toHaveBeenCalledOnce();
+    } else {
+      retry.listeners.get('click')();
+      expect(recordRow()).toBeUndefined();
+      requests.shift().resolve(list('reauthenticated'));
+      await flush();
+      expect(recordRow().attributes['data-key']).toBe('reauthenticated');
+      expect(collectText(root)).not.toContain('判断履歴にアクセスできません');
+    }
+    view.dispose();
+  });
+
+  it('discards a recovery response when the host switches scope while it is in flight', async () => {
+    let scope = { orgId: 'old', personId: 'owner', sessionEpoch: 1 };
+    let notify;
+    const { root, requests, view, list, recordRow, flush } = setup({
+      getScope: () => scope,
+      subscribeScope: callback => { notify = callback; },
+    });
+    const first = view.load();
+    requests.shift().resolve(null, 401);
+    await first;
+    findAll(root, node => node.attributes['data-action'] === 'retry-authorization')[0].listeners.get('click')();
+    const recovery = requests.shift();
+    scope = { ...scope, orgId: 'new', sessionEpoch: 2 };
+    notify();
+    expect(recovery.init.signal.aborted).toBe(true);
+    requests.shift().resolve(list('new-scope'));
+    await flush();
+    recovery.resolve(list('old-scope'));
+    await flush();
+    expect(recordRow().attributes['data-key']).toBe('new-scope');
     view.dispose();
   });
 
@@ -1902,6 +1941,80 @@ describe('judgment history scoped revalidation', () => {
     expect(view.state.feedbackDrafts.get(rowId).phase).toBe('saved');
     expect(view.state.aggregate.rows[0].recordId).toBe(rowId);
     expect(view.state.details.get(rowId).record).toMatchObject({ digest: 'sha256:readback', revision: 9 });
+    view.dispose();
+  });
+
+  it('reuses the exact feedback operation key after detach and discards it after scope invalidation', async () => {
+    let scope = { personId: 'owner', sessionEpoch: 1 };
+    let notify;
+    const { document, requests, view, list, flush } = setup({
+      getScope: () => scope,
+      subscribeScope: callback => { notify = callback; },
+    });
+    const id = 'feedback-retry';
+    async function open() {
+      expect(view.openDecision(id)).toBe(true);
+      requests.shift().resolve({ record: normalRecord({ record_id: id }) });
+      await flush();
+    }
+    async function send(summary) {
+      const settled = answerFeedback(document.body, 'good', summary);
+      const request = requests.shift();
+      expect(request.path).toBe('/api/judgment-history/feedback');
+      const event = JSON.parse(request.init.body);
+      expect(request.init.headers['Idempotency-Key']).toBe(event.event_id);
+      view.detach();
+      expect(request.init.signal.aborted).toBe(true);
+      request.resolve({ status: 'accepted' });
+      await settled;
+      return event.event_id;
+    }
+    async function attach() {
+      const pending = view.attach();
+      requests.shift().resolve(list(id));
+      await pending;
+      await open();
+    }
+    const firstLoad = view.load();
+    requests.shift().resolve(list(id));
+    await firstLoad;
+    await open();
+    const first = await send('同じ操作');
+    await attach();
+    expect(await send('違う操作')).not.toBe(first);
+    await attach();
+    expect(await send('同じ操作')).toBe(first);
+    scope = { personId: 'another', sessionEpoch: 2 };
+    notify();
+    await attach();
+    expect(await send('同じ操作')).not.toBe(first);
+    view.dispose();
+  });
+
+  it('keeps the list and its freshness state when the next page fails, then retries that cursor', async () => {
+    const { root, requests, view, list, recordRow, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('first-page', { pagination: { next_cursor: 'more', has_next: true } }));
+    await first;
+    const checkedAt = view.state.checkedAt;
+    const next = () => findAll(root, node => node.attributes['data-action'] === 'next-page')[0].listeners.get('click')();
+    next();
+    const failure = requests.shift();
+    expect(failure.path).toContain('cursor=more');
+    failure.resolve(null, 503);
+    await flush();
+    expect(view.state.phase).toBe('ready');
+    expect(view.state.checkedAt).toBe(checkedAt);
+    expect(recordRow().attributes['data-key']).toBe('first-page');
+    expect(collectText(root)).toContain('次のページを読み込めませんでした');
+    expect(collectText(root)).not.toContain('前回取得した記録を表示中');
+    next();
+    const retry = requests.shift();
+    expect(retry.path).toBe(failure.path);
+    retry.resolve(list('second-page'));
+    await flush();
+    expect(view.state.aggregate.rows.map(row => row.recordId).sort()).toEqual(['first-page', 'second-page']);
+    expect(collectText(root)).not.toContain('次のページを読み込めませんでした');
     view.dispose();
   });
 

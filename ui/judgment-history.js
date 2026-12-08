@@ -1975,6 +1975,7 @@ export function createJudgmentHistoryUI({
     detailError: null,
     activeBasePath: normalizedBasePath,
     feedbackDrafts: new Map(),
+    appendFailed: false,
     disposed: false,
     generation: 0,
     detailGeneration: 0,
@@ -2090,6 +2091,9 @@ export function createJudgmentHistoryUI({
   let lifetime = new AbortController();
   let listRequest;
   let blockedScope;
+  let authFailure;
+  // Exact operations with an unresolved write outcome, retained across detach.
+  const pendingFeedback = new Map();
   const storageKey = 'brainbase:session-invalidated';
   const window = doc.defaultView;
 
@@ -2115,9 +2119,10 @@ export function createJudgmentHistoryUI({
     lifetime = new AbortController();
     snapshots.clear();
     writes.clear();
+    pendingFeedback.clear();
     for (const map of [state.details, state.sourceReads, state.personalMemories, state.feedbackDrafts]) map.clear();
     Object.assign(state, {
-      phase: 'idle', error: null, home: null, aggregate: null, arrived: null, checkedAt: null,
+      phase: 'idle', error: null, home: null, aggregate: null, arrived: null, checkedAt: null, appendFailed: false,
       selectedKey: null, selectedRow: null, pendingDecisionId: null, cursor: null, lastFocusedKey: null,
       detailPhase: 'idle', detailError: null, query: '', project: null, entrypoint: null,
       period: PERIODS.past30days, activeBasePath: normalizedBasePath,
@@ -2137,32 +2142,65 @@ export function createJudgmentHistoryUI({
     if (next === scopeKey) return;
     clearScope();
     scopeKey = next;
+    authFailure = next === null ? 'signed_out' : null;
   }
 
-  function active(signal = lifetime.signal) {
+  function active(signal) {
     syncScope();
-    return attached && !state.disposed && scopeKey !== null && !signal.aborted;
+    return attached && !state.disposed && scopeKey !== null && !signal?.aborted;
   }
 
-  function invalidateAuth() {
+  function invalidateAuth(reason = 'request') {
+    const identity = scopeKey ?? blockedScope;
     clearScope();
     scopeKey = null;
-    // Keep the current identity blocked until the host supplies a new epoch.
-    blockedScope = readScope();
+    blockedScope = identity;
+    authFailure = reason;
+    render();
+  }
+
+  function retryAuthorization() {
+    if (!attached || state.disposed || authFailure !== 'request' || readScope() !== blockedScope) return;
+    // Explicitly verify the current credentials with a fresh read. All previous
+    // data and requests were discarded before this action became available.
+    blockedScope = undefined;
+    return load();
   }
 
   function onScopeChange() {
     const previous = scopeKey;
     syncScope();
-    if (attached && scopeKey && scopeKey !== previous) void load();
+    if (!attached || scopeKey === previous) return;
+    if (scopeKey) void load();
+    else render();
   }
 
   function onStorage(event) {
     if (event.key === storageKey) {
       // If the host already rotated its epoch, this notification targets the previous scope.
-      if (scopeKey === readScope()) invalidateAuth();
+      const identity = readScope();
+      if (identity && (scopeKey === identity || blockedScope === identity)) invalidateAuth('storage');
       else onScopeChange();
     }
+  }
+
+  function renderAuthorizationError() {
+    const card = workspaceErrorCard(doc, {
+      title: '判断履歴にアクセスできません',
+      message: authFailure === 'request'
+        ? '現在の認証情報では判断履歴にアクセスできません。再認証するか、ページを再読み込みしてください。'
+        : 'セッションが終了しました。再認証してからページを再読み込みしてください。',
+      open: true,
+    });
+    card.setAttribute('role', 'alert');
+    if (authFailure === 'request') card.append(workspaceButton(doc, {
+      text: 'アクセスを再確認', onClick: () => void retryAuthorization(),
+      attrs: { 'data-action': 'retry-authorization' },
+    }));
+    if (typeof window?.location?.reload === 'function') card.append(workspaceButton(doc, {
+      text: 'ページを再読み込み', onClick: () => window.location.reload(),
+    }));
+    root.replaceChildren(card);
   }
 
   function checkedResponse(response, signal) {
@@ -2213,7 +2251,6 @@ export function createJudgmentHistoryUI({
     if (!draft) {
       draft = {
         recordId,
-        eventId: newFeedbackEventId(),
         answer: null,
         summary: '',
         phase: 'idle',
@@ -2327,9 +2364,9 @@ export function createJudgmentHistoryUI({
     const { kind } = answer;
     const content = { summary };
     if (answer.outcomeStatus) content.outcome_status = answer.outcomeStatus;
-    // The draft keeps one event id per record, so a retry after an
-    // unconfirmed save appends the same event instead of a second one.
-    const eventId = current?.eventId || newFeedbackEventId();
+    const operation = canonicalJson([row.recordId, kind, content]);
+    const eventId = pendingFeedback.get(operation) ?? newFeedbackEventId();
+    pendingFeedback.set(operation, eventId);
     const expected = { recordId: row.recordId, eventId, kind, content };
     const signal = lifetime.signal;
     const cacheKey = historyPath(normalizedBasePath);
@@ -2337,7 +2374,7 @@ export function createJudgmentHistoryUI({
     cancelReads();
     snapshots.clear();
     if (state.phase === 'revalidating') state.phase = 'stale_error';
-    updateFeedbackDraft(row.recordId, { eventId, summary: written, phase: 'submitting', status: '' });
+    updateFeedbackDraft(row.recordId, { summary: written, phase: 'submitting', status: '' });
     render();
     try {
       let response;
@@ -2347,6 +2384,7 @@ export function createJudgmentHistoryUI({
           signal,
           headers: {
             'content-type': 'application/json',
+            'Idempotency-Key': eventId,
             ...(token ? { 'x-brainbase-review-token': token } : {}),
           },
           body: JSON.stringify({ record_id: row.recordId, event_id: eventId, kind, content }),
@@ -2359,6 +2397,7 @@ export function createJudgmentHistoryUI({
       const ambiguous = !statusCode || statusCode === 408 || statusCode >= 500;
       const conflict = statusCode === 409;
       if (!response?.ok && !ambiguous && !conflict) {
+        pendingFeedback.delete(operation);
         updateFeedbackDraft(row.recordId, { phase: 'unavailable', status: '記録先が変更を受け付けませんでした。' });
         return false;
       }
@@ -2373,6 +2412,7 @@ export function createJudgmentHistoryUI({
       try { detail = await readDetail(row); } catch { /* A read failure leaves the outcome unconfirmed. */ }
       if (!active(signal)) return false;
       const confirmed = feedbackReadbackMatches(detail, expected) || responseFeedbackReadback(responsePayload, expected);
+      if (confirmed || (conflict && detail)) pendingFeedback.delete(operation);
       updateFeedbackDraft(row.recordId, { phase: confirmed ? 'saved' : conflict && detail ? 'unavailable' : 'unconfirmed', status: '' });
       if (detail && cacheKey === historyPath(normalizedBasePath) && applyFeedbackToHome(row.recordId, detail.feedbackEvents)) {
         snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
@@ -2551,7 +2591,11 @@ export function createJudgmentHistoryUI({
   }
 
   function render() {
-    if (!active()) return;
+    if (!active()) {
+      if (attached && !state.disposed && authFailure) renderAuthorizationError();
+      return;
+    }
+    const renderSignal = lifetime.signal;
     updateNotifications(state.phase === 'loading');
     if (state.phase === 'loading' && !hasArrivedRows(state.arrived)) {
       // Before any rows arrive, say in the page what is happening. Decide this
@@ -2616,6 +2660,7 @@ export function createJudgmentHistoryUI({
     const controls = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-controls', attrs: { role: 'group', 'aria-label': '判断の履歴の絞り込み' } });
     const filterFields = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-filter-fields' });
     filterFields.append(periodButtons(doc, state.period, (period) => {
+      if (!active(renderSignal)) return;
       state.period = period;
       clearSelection();
       state.cursor = null;
@@ -2627,11 +2672,14 @@ export function createJudgmentHistoryUI({
     }));
     const showNormalFilters = loading ? sourceHome?.mode !== 'legacy' : normalMode();
     if (showNormalFilters) {
-      const controlsForFilters = normalFilterControls(doc, sourceHome ?? state.home, state, handleNormalFilterChange);
+      const controlsForFilters = normalFilterControls(doc, sourceHome ?? state.home, state, (changes) => {
+        if (active(renderSignal)) handleNormalFilterChange(changes);
+      });
       filterComboboxes = controlsForFilters.comboboxes;
       filterFields.append(controlsForFilters.root);
     }
     controls.append(createSearch(doc, state.query, (query) => {
+      if (!active(renderSignal)) return;
       state.query = String(query);
       state.focusSearch = true;
       clearSelection();
@@ -2678,7 +2726,7 @@ export function createJudgmentHistoryUI({
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
     const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
-      if (!active()) return;
+      if (!active(renderSignal)) return;
       if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
       state.selectedKey = key;
@@ -2696,6 +2744,7 @@ export function createJudgmentHistoryUI({
     });
     const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
     const onCandidate = (event) => {
+      if (!active(renderSignal)) return;
       const key = event.target?.closest?.('[data-key]')?.getAttribute('data-key');
       prefetchDetail(rowsByKey.get(key));
     };
@@ -2704,11 +2753,15 @@ export function createJudgmentHistoryUI({
     wrapper.append(ledger);
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
-      if (aggregate.pagination?.nextCursor) {
+      if (active(renderSignal) && aggregate.pagination?.nextCursor) {
         state.cursor = aggregate.pagination.nextCursor;
         void load({ cursor: state.cursor, append: true });
       }
     });
+    if (state.appendFailed) wrapper.append(makeWorkspaceElement(doc, 'p', {
+      text: '次のページを読み込めませんでした。次のページから再試行できます。',
+      attrs: { role: 'alert' },
+    }));
     if (pagination) wrapper.append(pagination);
     const nextSearchInput = findFirst(wrapper, isSearchInput);
     if (previousSearchInput && nextSearchInput) {
@@ -2741,6 +2794,7 @@ export function createJudgmentHistoryUI({
         detailPhase: state.detailPhase,
         draft: feedbackDraft(selected.recordId),
         onAnswerChange: (answer) => {
+          if (!active(renderSignal)) return;
           const current = feedbackDraft(selected.recordId);
           updateFeedbackDraft(selected.recordId, {
             answer: feedbackAnswer(answer)?.value ?? null,
@@ -2749,11 +2803,17 @@ export function createJudgmentHistoryUI({
           });
           render();
         },
-        onSummaryChange: (summary) => updateFeedbackDraft(selected.recordId, { summary: String(summary ?? '') }),
+        onSummaryChange: (summary) => {
+          if (active(renderSignal)) updateFeedbackDraft(selected.recordId, { summary: String(summary ?? '') });
+        },
         recordDetailsOpen,
         onRecordDetailsToggle: (open) => { recordDetailsOpen = open; },
-        onSubmitFeedback: (controls) => void submitFeedback(selected, controls),
-        onCopyReference: (payload) => void copyReference(payload),
+        onSubmitFeedback: (controls) => {
+          if (active(renderSignal)) void submitFeedback(selected, controls);
+        },
+        onCopyReference: (payload) => {
+          if (active(renderSignal)) void copyReference(payload);
+        },
         labels: state.sourceReads,
         personalMemories: state.personalMemories,
       }
@@ -2799,7 +2859,10 @@ export function createJudgmentHistoryUI({
   }
 
   async function load({ cursor = null, append = false } = {}) {
-    if (!active()) return null;
+    if (!active()) {
+      render();
+      return null;
+    }
     listRequest?.abort();
     listRequest = new AbortController();
     const { signal } = listRequest;
@@ -2807,8 +2870,9 @@ export function createJudgmentHistoryUI({
     const current = () => active(signal) && generation === state.generation;
     const cacheKey = historyPath(normalizedBasePath);
     const cached = snapshots.get(cacheKey);
-    state.error = null;
+    state.appendFailed = false;
     if (!append) {
+      state.error = null;
       state.phase = cached ? 'revalidating' : 'loading';
       state.home = cached?.home ?? null;
       state.checkedAt = cached?.checkedAt ?? null;
@@ -2857,11 +2921,11 @@ export function createJudgmentHistoryUI({
       const payload = await response.json();
       if (!current()) return null;
       const normalized = normalizeJudgmentHistoryHome(payload);
-      if (cached || append) {
-        if (['invalid', 'unavailable', 'error'].includes(normalized.status)) throw new Error(normalized.reason ?? normalized.status);
+      if ((cached || append) && ['invalid', 'unavailable', 'error'].includes(normalized.status)) {
+        throw new Error(normalized.reason ?? normalized.status);
       }
-      state.activeBasePath = activePath;
-      if (append && state.home?.mode === 'normal' && normalized.mode === 'normal') {
+      if (append) {
+        if (state.home?.mode !== 'normal' || normalized.mode !== 'normal') throw new Error('invalid_page');
         const records = [...state.home.records];
         const knownRecordIds = new Set(records.map((record) => record.recordId));
         for (const record of normalized.records) {
@@ -2873,6 +2937,7 @@ export function createJudgmentHistoryUI({
       } else {
         state.home = normalized;
       }
+      state.activeBasePath = activePath;
       if (state.home.mode === 'normal') {
         state.project = state.project ?? state.home.filters?.project ?? null;
         state.entrypoint = state.entrypoint ?? state.home.filters?.entrypoint ?? null;
@@ -2906,8 +2971,12 @@ export function createJudgmentHistoryUI({
       clearLoadTimers();
       state.showSkeleton = false;
       state.slow = false;
-      state.phase = state.home ? 'stale_error' : 'error';
-      state.error = error instanceof Error ? error.message : String(error);
+      if (append) {
+        state.appendFailed = true;
+      } else {
+        state.phase = state.home ? 'stale_error' : 'error';
+        state.error = error instanceof Error ? error.message : String(error);
+      }
       render();
       return null;
     }
