@@ -40,7 +40,7 @@ function facts(change: Record<string, unknown> = {}, run: Record<string, unknown
     base_sha: A, changed_paths: [CANDIDATE_DAG_PATH],
     pull_request: { repository: 'Unson-LLC/brainbase', number: 42, head_sha: B, labels: [] },
     candidate: { blob_sha: C, sha256: '4'.repeat(64) },
-    base_has_candidate: true, trusted_config: config, observed_head_sha: B,
+    base_has_candidate: true, trusted_config: config, observed_head_sha: B, observed_labels: [],
     eval: {
       exit_code: 0, result: passing, candidate_sha256: '4'.repeat(64), candidate_blob_sha: C,
       criterion_suite_sha256: '1'.repeat(64), ...run,
@@ -92,6 +92,8 @@ describe('candidate promotion decision', () => {
     ['eval exit 2', facts({}, { exit_code: 2, result: null }), 'EVAL_NONZERO'],
     ['head moved during eval', facts({ observed_head_sha: A }), 'HEAD_MISMATCH'],
     ['head unreadable after eval', facts({ observed_head_sha: null }), 'HEAD_MISMATCH'],
+    ['labels unreadable after eval', facts({ observed_labels: null }), 'LABELS_UNREADABLE'],
+    ['malformed labels after eval', facts({ observed_labels: [{}] }), 'LABELS_UNREADABLE'],
     ['eval consumed other bytes', facts({}, { candidate_sha256: '5'.repeat(64) }), 'CANDIDATE_HASH_MISMATCH'],
     ['eval consumed another blob', facts({}, { candidate_blob_sha: A }), 'CANDIDATE_BLOB_MISMATCH'],
     ['criterion suite drifted', facts({}, { criterion_suite_sha256: '6'.repeat(64) }), 'CRITERION_SUITE_HASH_MISMATCH'],
@@ -118,6 +120,10 @@ describe('candidate promotion decision', () => {
     labelled.pull_request.labels = ['no-automerge'];
     expect(decideCandidatePromotion(labelled)).toMatchObject({
       decision: DECISIONS.OWNER_APPROVAL_REQUIRED, stop_reasons: ['NO_AUTOMERGE'],
+    });
+    // A hold added while the eval ran is read with the head afterwards and counts.
+    expect(decideCandidatePromotion(facts({ observed_labels: [{ name: 'no-automerge' }] }))).toMatchObject({
+      decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, auto_promotion: false, stop_reasons: ['NO_AUTOMERGE'],
     });
   });
 
@@ -318,10 +324,10 @@ beforeAll(async () => {
 afterAll(async () => { await rm(repo, { recursive: true, force: true }); });
 
 const pullRequest = { repository: 'Unson-LLC/brainbase', number: 7, labels: [] as string[] };
-async function gate(name: string, observed?: string, baseSha = base) {
+async function gate(name: string, observed?: string, baseSha = base, observedLabels: unknown = []) {
   const collected = collectStaticFacts({ repo, baseSha, headSha: heads[name], pullRequest });
   if (decideBeforeEval(collected)) return decideCandidatePromotion(collected);
-  await runCandidateEval({ repo, cli, facts: collected, observeHead: async () => observed ?? heads[name] });
+  await runCandidateEval({ repo, cli, facts: collected, observeHead: async () => ({ head_sha: observed ?? heads[name], labels: observedLabels }) });
   return decideCandidatePromotion(collected);
 }
 
@@ -380,5 +386,9 @@ describe('candidate promotion gate over Git objects and the compiled eval', () =
     });
     const moved = await gate('improved', heads.regressed);
     expect(moved).toMatchObject({ decision: DECISIONS.BLOCKED, stop_reasons: ['HEAD_MISMATCH'] });
+    const heldDuringEval = await gate('improved', undefined, base, [{ name: 'no-automerge' }]);
+    expect(heldDuringEval).toMatchObject({
+      decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, auto_promotion: false, stop_reasons: ['NO_AUTOMERGE'],
+    });
   }, 120_000);
 });

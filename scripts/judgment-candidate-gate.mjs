@@ -226,6 +226,10 @@ export function decideCandidatePromotion(facts) {
   if (run.candidate_sha256 !== candidate.sha256) reasons.add('CANDIDATE_HASH_MISMATCH');
   if (run.candidate_blob_sha !== candidate.blob_sha) reasons.add('CANDIDATE_BLOB_MISMATCH');
   if (facts.observed_head_sha !== binding.head_sha) reasons.add('HEAD_MISMATCH');
+  // Labels read with the head after the eval: a hold added while the eval ran
+  // must count. Unreadable labels fail closed.
+  const observedLabels = labelNames(facts.observed_labels);
+  if (!observedLabels) reasons.add('LABELS_UNREADABLE');
   if (run.exit_code !== 0) reasons.add('EVAL_NONZERO');
   const output = isRecord(run.result) ? run.result : null;
   if (!output || typeof output.passed !== 'boolean' || typeof output.gate_verdict !== 'string') {
@@ -253,7 +257,8 @@ export function decideCandidatePromotion(facts) {
     authority_boundary_diff: diff,
   };
   if (reasons.size) return finish(DECISIONS.BLOCKED, reasons, binding, extra);
-  const labels = Array.isArray(pr.labels) ? pr.labels : [];
+  // Keep a hold that was already on the event and add any hold seen after the eval.
+  const labels = [...(labelNames(pr.labels) ?? []), ...observedLabels];
   for (const reason of contractReasons(binding.contract_paths, facts)) reasons.add(reason);
   if (diff.requires_lv3_approval) reasons.add('REQUIRES_LV3_APPROVAL');
   if (diff.required_labels.includes(NO_AUTOMERGE) || labels.includes(NO_AUTOMERGE)) reasons.add('NO_AUTOMERGE');
@@ -361,11 +366,22 @@ export async function runCandidateEval({ repo, cli, facts, observeHead }) {
   }
   // Read the pull request head again after the eval, so a head that moved
   // while the eval ran is caught.
-  facts.observed_head_sha = await observeHead();
+  // The labels come from the same response, so a hold added while the eval
+  // ran reaches the final decision.
+  const observed = await observeHead();
+  facts.observed_head_sha = observed?.head_sha ?? null;
+  facts.observed_labels = observed?.labels ?? null;
   return facts;
 }
 
-/** Read-only lookup of the pull request's current head. */
+/** Label names from a GitHub labels array or a list of names; null when unreadable. */
+export function labelNames(labels) {
+  if (!Array.isArray(labels)) return null;
+  const names = labels.map(label => (typeof label === 'string' ? label : label?.name));
+  return names.every(name => typeof name === 'string') ? names : null;
+}
+
+/** Read-only lookup of the pull request's current head and labels, from one response. */
 async function currentHead(repository, number) {
   const token = process.env.GITHUB_TOKEN;
   if (!token || !REPO.test(repository ?? '') || !Number.isSafeInteger(number)) return null;
@@ -374,7 +390,8 @@ async function currentHead(repository, number) {
   });
   if (!response.ok) return null;
   const body = await response.json();
-  return SHA1.test(body?.head?.sha ?? '') ? body.head.sha : null;
+  if (!SHA1.test(body?.head?.sha ?? '')) return null;
+  return { head_sha: body.head.sha, labels: labelNames(body.labels) };
 }
 
 function publicFacts(facts) {
