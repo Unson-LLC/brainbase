@@ -374,7 +374,7 @@ function renderUnavailable(root, normalized, doc) {
 export function renderMeetingMinutesLineage(root, payload, { actions = {}, candidateDefaults = null, onCandidateCreated, actionError = null, documentRef = globalThis.document } = {}) {
   if (!root || !documentRef || typeof documentRef.createElement !== 'function') throw new TypeError('root and documentRef are required');
   const normalized = normalizeMeetingMinutesLineageView(payload);
-  while (root.firstChild) root.removeChild(root.firstChild);
+  root.replaceChildren();
   root.className = `${root.className || ''} bb-mml`.trim();
   if (normalized.status !== 'available') return renderUnavailable(root, normalized, documentRef);
 

@@ -463,7 +463,7 @@ export function createWorldCanvasUI({
   function dismissOverlay() {
     if (disposed) return false;
     // A selected task outside the camera is not a visible overlay to dismiss.
-    const name = [...overlayOrder].reverse().find((entry) => entry !== 'task' || !task.hidden);
+    const name = overlayOrder.findLast((entry) => entry !== 'task' || !task.hidden);
     if (!name) return false;
     if (name === 'help') closeHelp();
     else if (name === 'rail') closeRail();
