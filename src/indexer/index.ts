@@ -1,5 +1,5 @@
 import { getExtensionRegistrations, isActiveCanonicalPerson, isActiveLifecycle } from '../entity-indexer.js';
-import type { Entity, EntityType, EntityIndex, EntityTypeRegistration, ExtensionEntity } from '../entity-indexer.js';
+import type { Entity, EntityType, EntityIndex, EntityTypeRegistration, ExtensionEntity, PersonProjectMembership, PersonRaciRole } from '../entity-indexer.js';
 
 export { buildIndex, createEmptyIndex, isActiveLifecycle } from '../entity-indexer.js';
 export type { Entity, EntityType, EntityIndex } from '../entity-indexer.js';
@@ -18,6 +18,16 @@ export interface EntityResolverCandidate {
   confidence: EntityResolverConfidence;
   project_code?: string;
   details?: Record<string, string>;
+  /** RACI assignment only: the recorded R/A/C/I code, person and scope. */
+  role_code?: string;
+  person_id?: string;
+  authority_scope?: string;
+  /** Person only: whether the project `member_of` read ran (Graph sources). */
+  project_membership_status?: 'resolved' | 'none' | 'unavailable';
+  /** Person only: current project memberships with each edge's role and basis. */
+  project_memberships?: PersonProjectMembership[];
+  /** Person only: current RACI assignments naming this person, with their source. */
+  raci_roles?: PersonRaciRole[];
   why: string;
 }
 
@@ -347,6 +357,9 @@ function searchableFields(entity: ResolvableEntity): Array<{ field: string; valu
   addField('name', getEntityDisplayName(entity));
   addField('aliases', getEntityAliases(entity));
   addField('role', record.role);
+  addField('role_code', record.role_code);
+  addField('person_id', record.person_id);
+  addField('authority_scope', record.authority_scope);
   addField('org', record.org);
   addField('org_tags', record.org_tags);
   addField('orgs', record.orgs);
@@ -387,7 +400,7 @@ function fieldWeight(field: string, exact: boolean): number {
   if (field === 'name') return exact ? 100 : 85;
   if (field === 'aliases') return exact ? 95 : 80;
   if (['id', 'term', 'title'].includes(field)) return exact ? 90 : 75;
-  if (['role', 'org', 'org_tags', 'orgs', 'projects', 'project', 'project_id', 'decider'].includes(field)) return exact ? 70 : 55;
+  if (['role', 'role_code', 'person_id', 'org', 'org_tags', 'orgs', 'projects', 'project', 'project_id', 'decider'].includes(field)) return exact ? 70 : 55;
   if (['source', 'source_path', 'legacy_source_path', 'path', 'tags'].includes(field)) return exact ? 60 : 45;
   return exact ? 40 : 25;
 }
@@ -490,6 +503,7 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
         confidence: confidenceForScore(score),
         project_code: getEntityProjectCode(entity),
         ...(details && Object.keys(details).length > 0 ? { details } : {}),
+        ...candidateRoles(entity),
         why: `${name} matched ${matchedTerms.join(', ')} in ${matchedFields.join(', ')}`,
       });
     }
@@ -497,7 +511,9 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
 
   const candidates = Array.from(candidatesByKey.values()).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.name.localeCompare(b.name, 'ja');
+    // Same name and score (two people with one name): order by id so each
+    // read lists them the same way and neither is merged into the other.
+    return a.name.localeCompare(b.name, 'ja') || a.entity_id.localeCompare(b.entity_id, 'en');
   });
 
   return {
@@ -508,6 +524,32 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
     fallbacks_used: fallbacksUsed,
     unsupported_types: requestedTypes.unsupported,
   };
+}
+
+/**
+ * Project roles a candidate carries as recorded: a RACI assignment's own
+ * fields, or a person's project memberships and RACI roles from the source.
+ * Nothing is added when the source did not record them.
+ */
+function candidateRoles(entity: ResolvableEntity): Partial<EntityResolverCandidate> {
+  const record = entity as unknown as Record<string, unknown>;
+  const roles: Partial<EntityResolverCandidate> = {};
+  if (entity.type === 'raci') {
+    for (const key of ['role_code', 'person_id', 'authority_scope'] as const) {
+      if (typeof record[key] === 'string' && record[key]) roles[key] = record[key] as string;
+    }
+  }
+  if (entity.type === 'person') {
+    const status = record.project_membership_status;
+    if (status === 'resolved' || status === 'none' || status === 'unavailable') roles.project_membership_status = status;
+    if (Array.isArray(record.project_memberships) && record.project_memberships.length > 0) {
+      roles.project_memberships = structuredClone(record.project_memberships as PersonProjectMembership[]);
+    }
+    if (Array.isArray(record.raci_roles) && record.raci_roles.length > 0) {
+      roles.raci_roles = structuredClone(record.raci_roles as PersonRaciRole[]);
+    }
+  }
+  return roles;
 }
 
 function isMergedEntity(entity: ResolvableEntity): boolean {

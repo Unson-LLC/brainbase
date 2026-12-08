@@ -1,0 +1,141 @@
+import { bodyEvidenceFields, extractEvidence } from '../retrieval/evidence.js';
+import { isActiveLifecycle } from '../entity-indexer.js';
+import type { PersonProjectMembership, PersonRaciRole } from '../entity-indexer.js';
+import { isActiveGraphEdge, isWithinRecordedValidity } from './graphapi-source.js';
+import type { GraphEdgeRecord, GraphEntity } from './graphapi-source.js';
+
+/**
+ * Person -> project roles read from the same snapshot, kept apart from the org
+ * affiliation (`membership`). Only rows the Graph API already returned for the
+ * caller are used, so nothing outside the caller's view can appear.
+ */
+export interface GraphPersonProjectRoles {
+  /** `unavailable` when the project edge read was refused (403/404) or could not be complete. */
+  status: 'resolved' | 'none' | 'unavailable';
+  memberships: PersonProjectMembership[];
+  raci_roles: PersonRaciRole[];
+}
+
+function text(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+function isCurrent(entity: GraphEntity | undefined, now: number): boolean {
+  return entity !== undefined && isActiveLifecycle(entity) && isWithinRecordedValidity(entity.payload, now);
+}
+
+function projectCodeOf(entity: GraphEntity | undefined): string | undefined {
+  return text(entity?.project_code) ?? text(entity?.payload.code);
+}
+
+function statusOf(evidence: ReturnType<typeof extractEvidence>): 'present' | 'missing' {
+  return bodyEvidenceFields(evidence).length > 0 ? 'present' : 'missing';
+}
+
+/** The R/A/C/I fields a `raci_assignment` row records, or null for older RACI documents. */
+export function raciAssignmentFields(payload: Record<string, unknown>): {
+  role_code: string;
+  person_id?: string;
+  authority_scope?: string;
+} | null {
+  const roleCode = text(payload.role_code);
+  if (!roleCode) return null;
+  const personId = text(payload.person_id);
+  const authorityScope = text(payload.authority_scope);
+  return {
+    role_code: roleCode,
+    ...(personId ? { person_id: personId } : {}),
+    ...(authorityScope ? { authority_scope: authorityScope } : {}),
+  };
+}
+
+/**
+ * Attach each current person's project memberships and RACI roles.
+ * - Memberships: current `member_of` edges from the person to a current project
+ *   in this snapshot. The role is the edge's own `payload.role_code`.
+ * - RACI roles: current RACI rows in this snapshot whose `payload.person_id` is
+ *   the person and that record a `role_code`.
+ * `edges === null` means the edge read was refused, so memberships are
+ * `unavailable` and empty; RACI rows the caller can read are still listed.
+ */
+export function applyPersonProjectRoles(
+  entities: GraphEntity[],
+  edges: GraphEdgeRecord[] | null,
+  now = Date.now(),
+): GraphEntity[] {
+  const byId = new Map(entities.map(entity => [entity.entity_id, entity]));
+  const raciByPerson = new Map<string, PersonRaciRole[]>();
+  for (const entity of entities) {
+    if (entity.entity_type !== 'raci' || !isCurrent(entity, now)) continue;
+    const fields = raciAssignmentFields(entity.payload);
+    if (!fields?.person_id) continue;
+    const raw = entity as unknown as Record<string, unknown>;
+    const evidence = extractEvidence(entity.payload);
+    const source = text(entity.payload.source);
+    const projectId = text(raw.project_id);
+    const projectCode = text(entity.project_code) ?? projectCodeOf(projectId ? byId.get(projectId) : undefined);
+    const role: PersonRaciRole = {
+      raci_id: entity.entity_id,
+      ...(projectId ? { project_id: projectId } : {}),
+      ...(projectCode ? { project_code: projectCode } : {}),
+      role_code: fields.role_code,
+      ...(fields.authority_scope ? { authority_scope: fields.authority_scope } : {}),
+      ...(source ? { source } : {}),
+      source_status: source ? 'present' : 'missing',
+      ...(text(entity.updated_at) ? { updated_at: entity.updated_at } : {}),
+      evidence,
+      evidence_status: statusOf(evidence),
+    };
+    const list = raciByPerson.get(fields.person_id) ?? [];
+    list.push(role);
+    raciByPerson.set(fields.person_id, list);
+  }
+
+  for (const person of entities) {
+    if (person.entity_type !== 'person') continue;
+    if (!isCurrent(person, now)) {
+      person.projectRoles = { status: edges === null ? 'unavailable' : 'none', memberships: [], raci_roles: [] };
+      continue;
+    }
+    const memberships: PersonProjectMembership[] = (edges ?? [])
+      .filter(edge => edge.rel_type === 'member_of'
+        && edge.from_id === person.entity_id
+        && isActiveGraphEdge(edge, now)
+        && byId.get(edge.to_id)?.entity_type === 'project'
+        && isCurrent(byId.get(edge.to_id), now))
+      .map(edge => {
+        const project = byId.get(edge.to_id)!;
+        const payload = edge.payload ?? {};
+        const evidence = extractEvidence(payload);
+        const projectCode = projectCodeOf(project) ?? text(edge.project_code);
+        const projectName = text(project.payload.name);
+        const roleCode = text(payload.role_code);
+        const source = text(payload.source);
+        return {
+          project_id: edge.to_id,
+          ...(projectCode ? { project_code: projectCode } : {}),
+          ...(projectName ? { project_name: projectName } : {}),
+          ...(edge.id ? { edge_id: edge.id } : {}),
+          ...(roleCode ? { role_code: roleCode } : {}),
+          ...(edge.updated_at ? { updated_at: edge.updated_at } : {}),
+          ...(source ? { source } : {}),
+          source_status: source ? 'present' as const : 'missing' as const,
+          evidence,
+          evidence_status: statusOf(evidence),
+        };
+      })
+      .sort((left, right) => (left.project_code ?? left.project_id).localeCompare(right.project_code ?? right.project_id, 'en')
+        || (left.role_code ?? '').localeCompare(right.role_code ?? '', 'en')
+        || (left.edge_id ?? '').localeCompare(right.edge_id ?? '', 'en'));
+    const raciRoles = (raciByPerson.get(person.entity_id) ?? [])
+      .sort((left, right) => (left.project_code ?? '').localeCompare(right.project_code ?? '', 'en')
+        || left.role_code.localeCompare(right.role_code, 'en')
+        || left.raci_id.localeCompare(right.raci_id, 'en'));
+    person.projectRoles = {
+      status: edges === null ? 'unavailable' : memberships.length > 0 ? 'resolved' : 'none',
+      memberships,
+      raci_roles: raciRoles,
+    };
+  }
+  return entities;
+}

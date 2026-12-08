@@ -37,6 +37,8 @@ import {
 import { isActiveLifecycle } from '../entity-indexer.js';
 import { objectiveBodyText } from '../judgment-frame.js';
 import type { DecisionReviewPromise, GraphDecision, GraphEntityMetadata } from '../indexer/types.js';
+import { applyPersonProjectRoles, raciAssignmentFields } from './graph-project-roles.js';
+import type { GraphPersonProjectRoles } from './graph-project-roles.js';
 
 export interface GraphEntity {
   entity_id: string;
@@ -56,6 +58,12 @@ export interface GraphEntity {
    * the Graph payload.
    */
   membership?: GraphPersonMembership;
+  /**
+   * Person only: current `member_of` edges to projects and RACI assignments
+   * read from the same snapshot. Set by the snapshot loader; separate from
+   * `membership`, which stays the org affiliation.
+   */
+  projectRoles?: GraphPersonProjectRoles;
 }
 
 /**
@@ -74,6 +82,10 @@ export interface GraphPersonMembership {
 }
 
 export interface GraphEdgeRecord {
+  /** The Graph edge row id, when the API returns one. */
+  id?: string;
+  project_code?: string;
+  updated_at?: string;
   from_id: string;
   to_id: string;
   rel_type: string;
@@ -599,6 +611,7 @@ export class GraphAPISource implements EntitySource {
     const baseUrl = `${this.apiUrl}/api/info/graph/entities`;
     const allEntities: GraphEntity[] = [];
     let orgPageFull = false;
+    let projectPageFull = false;
 
     for (const type of getGraphFetchTypes()) {
       const response = await this.fetchWithRetry(
@@ -623,6 +636,7 @@ export class GraphAPISource implements EntitySource {
       });
       allEntities.push(...records);
       if (type === getStorageType('org') && records.length >= GRAPH_ENTITY_PAGE_LIMIT) orgPageFull = true;
+      if (type === getStorageType('project') && records.length >= GRAPH_ENTITY_PAGE_LIMIT) projectPageFull = true;
       if (records.length > 0) {
         console.error(`[GraphAPISource]   ${type}: ${records.length}`);
       }
@@ -678,7 +692,23 @@ export class GraphAPISource implements EntitySource {
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
-    return applyPersonMembership(merged, edges);
+    applyPersonMembership(merged, edges);
+    // Project roles are read the same way, in a separate request, so a refused
+    // or incomplete project read never changes the org affiliation above.
+    const projectIds = merged
+      .filter(entity => entity.entity_type === 'project' && isActiveLifecycle(entity))
+      .map(entity => entity.entity_id);
+    if (projectPageFull) {
+      console.error(`[GraphAPISource] project list reached the ${GRAPH_ENTITY_PAGE_LIMIT}-row page; project member_of marked unavailable`);
+    }
+    let projectEdges: GraphEdgeRecord[] | null = null;
+    if (!projectPageFull) {
+      projectEdges = projectIds.length === 0 ? [] : await this.fetchMembershipEdges(personIds, projectIds, token, signal);
+    }
+    if (signal.aborted) {
+      throw this.requestDeadlineError(signal, signal.reason);
+    }
+    return applyPersonProjectRoles(merged, projectEdges);
   }
 
   /**
@@ -787,7 +817,13 @@ export class GraphAPISource implements EntitySource {
         );
       }
       const payload = (raw.payload ?? {}) as Record<string, unknown>;
+      const id = boundedString(raw.id);
+      const projectCode = boundedString(raw.project_code);
+      const updatedAt = boundedString(raw.updated_at);
       return {
+        ...(id ? { id } : {}),
+        ...(projectCode ? { project_code: projectCode } : {}),
+        ...(updatedAt ? { updated_at: updatedAt } : {}),
         from_id: fromId,
         to_id: toId,
         rel_type: relType,
@@ -1149,6 +1185,15 @@ export class GraphAPISource implements EntitySource {
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
       ...(orgNote ? { org_note: orgNote } : {}),
+      ...(entity.projectRoles ? {
+        project_membership_status: entity.projectRoles.status,
+        ...(entity.projectRoles.memberships.length > 0
+          ? { project_memberships: structuredClone(entity.projectRoles.memberships) }
+          : {}),
+        ...(entity.projectRoles.raci_roles.length > 0
+          ? { raci_roles: structuredClone(entity.projectRoles.raci_roles) }
+          : {}),
+      } : {}),
       org_tags: this.ensureArray(payload.org_tags),
       projects: this.ensureArray(payload.projects),
       aliases: this.ensureArray(payload.aliases),
@@ -1215,6 +1260,10 @@ export class GraphAPISource implements EntitySource {
     for (const assign of (Array.isArray(payload.assignments) ? payload.assignments : []) as Array<Record<string, unknown>>) {
       assignments.push({ person: (assign.person as string) || '', areas: (assign.areas as string) || '' });
     }
+    // A `raci_assignment` row records one role for one person; older RACI
+    // documents have none of these keys and keep their previous shape.
+    const assignment = raciAssignmentFields(payload);
+    const projectId = boundedString((entity as unknown as Record<string, unknown>).project_id);
     return {
       id: (payload.org_id as string) || entity.entity_id,
       filePath: `[Graph API: ${entity.entity_id}]`,
@@ -1226,6 +1275,8 @@ export class GraphAPISource implements EntitySource {
       decisions,
       assignments,
       products: this.ensureArray(payload.products),
+      ...(assignment ?? {}),
+      ...(assignment && projectId ? { project_id: projectId } : {}),
       content: this.contentFromPayload(payload),
       retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
