@@ -52,6 +52,7 @@ export type FoundationGraphWriteIssueCode =
   | 'ADOPTION_TARGET_CHANGED'
   | 'ADOPTER_IS_OWNER'
   | 'ALREADY_ADOPTED'
+  | 'ALREADY_RETIRED'
   | 'DEFINITION_NOT_READY'
   | 'AUTHORITY_REQUIRED';
 
@@ -488,6 +489,139 @@ export function normalizeFoundationGraphAdoption(input: unknown): FoundationGrap
   return result.normalized;
 }
 
+export const FOUNDATION_GRAPH_RETIREMENT_CONTRACT_VERSION = 'foundation-graph-retirement.v1' as const;
+
+export interface FoundationGraphRetirementInput {
+  readonly context: FoundationGraphWriteContext;
+  readonly row: FoundationGraphWriteRow & { readonly payload: { readonly status?: unknown } };
+  readonly expected: { readonly revision: string };
+  readonly retirement: { readonly authorityRef: string; readonly retiredAt: string; readonly reason?: string };
+}
+
+export interface FoundationGraphRetirementRecord {
+  readonly retiredBy: string;
+  readonly authorityRef: string;
+  readonly retiredRevision: string;
+  readonly retiredDigest: string;
+  readonly retiredAt: string;
+  readonly reason?: string;
+}
+
+export interface FoundationGraphRetirementResult {
+  readonly contractVersion: typeof FOUNDATION_GRAPH_RETIREMENT_CONTRACT_VERSION;
+  readonly operation: 'retire';
+  readonly projectCode: string;
+  readonly row: {
+    readonly id: string;
+    readonly type: FoundationType;
+    readonly revision: string;
+    readonly projectCode: string;
+    readonly payload: {
+      readonly foundation: FoundationDefinition;
+      readonly status: 'retired';
+      readonly retirement: FoundationGraphRetirementRecord;
+    };
+  };
+  readonly definition: FoundationDefinition;
+  readonly retirement: FoundationGraphRetirementRecord;
+}
+
+export interface FoundationGraphRetirementValidationResult {
+  readonly valid: boolean;
+  readonly status: 'valid' | 'invalid';
+  readonly issues: readonly FoundationGraphWriteIssue[];
+  readonly normalized?: FoundationGraphRetirementResult;
+}
+
+/** Prepare a retirement patch from the host's authenticated, locked current row. */
+export function validateFoundationGraphRetirement(input: unknown): FoundationGraphRetirementValidationResult {
+  const issues: FoundationGraphWriteIssue[] = [];
+  const fail = (): FoundationGraphRetirementValidationResult => ({ valid: false, status: 'invalid', issues });
+  if (!isRecord(input) || !isRecord(input.context) || !isRecord(input.row) || !isRecord(input.expected) || !isRecord(input.retirement)) {
+    issues.push({ code: 'INVALID_INPUT', path: 'input', message: 'Retirement needs context, row, expected and retirement objects.' });
+    return fail();
+  }
+  const context = input.context as unknown as FoundationGraphWriteContext;
+  const row = input.row as unknown as FoundationGraphRetirementInput['row'];
+  const { expected, retirement } = input;
+  validateContext(context, issues);
+  validateGraphRow(row, issues);
+  if (isNonEmptyString(row.projectCode) && isNonEmptyString(context.projectCode) && row.projectCode !== context.projectCode) {
+    issues.push({ code: 'PROJECT_MISMATCH', path: 'row.projectCode', message: 'Graph row projectCode must match the trusted selected project.' });
+  }
+  if (!isCanonicalRevision(expected.revision)) {
+    issues.push({ code: 'INVALID_INPUT', path: 'expected.revision', message: 'expected.revision must be a positive canonical decimal.' });
+  }
+  if (!isNonEmptyString(retirement.authorityRef)) {
+    issues.push({ code: 'AUTHORITY_REQUIRED', path: 'retirement.authorityRef', message: 'Retirement requires the evidence of organization authority.' });
+  }
+  if (typeof retirement.retiredAt !== 'string' || !isRfc3339(retirement.retiredAt)) {
+    issues.push({ code: 'INVALID_INPUT', path: 'retirement.retiredAt', message: 'retirement.retiredAt must be an RFC 3339 timestamp.' });
+  }
+  if (retirement.reason !== undefined && !isNonEmptyString(retirement.reason)) {
+    issues.push({ code: 'INVALID_INPUT', path: 'retirement.reason', message: 'retirement.reason must be a non-empty string when supplied.' });
+  }
+  if (issues.length > 0) return fail();
+
+  const current = unwrapFoundation(row.payload.foundation);
+  const rowType = resolveRowType(row);
+  const checked = validateFoundationDefinition(current, { use: 'draft' });
+  appendDefinitionIssues(issues, 'row.payload.foundation', checked.issues);
+  if (!checked.valid || !isFoundationDefinitionRecord(current) || !rowType) return fail();
+  if (current.id !== row.id || current.type !== rowType || current.revision !== row.revision) {
+    issues.push({ code: 'ROW_DEFINITION_MISMATCH', path: 'row.payload.foundation', message: 'The current definition must match the Graph row identity and revision.' });
+    return fail();
+  }
+  validateCandidateScope(current, context, issues);
+  if (issues.length > 0) return fail();
+  if (expected.revision !== current.revision) {
+    issues.push({ code: 'REVISION_CONFLICT', path: 'expected.revision', message: `The current revision is ${current.revision}.` });
+    return fail();
+  }
+  if (current.adoptionState === 'retired' || [row.payload.status, current.lifecycle]
+    .some((value) => typeof value === 'string' && /^(superseded|retired|rejected)/u.test(value))) {
+    issues.push({ code: 'ALREADY_RETIRED', path: 'row.payload.foundation.adoptionState', message: 'The definition is already retired.' });
+    return fail();
+  }
+
+  let revision: string;
+  try {
+    revision = nextFoundationRevision(current.revision);
+  } catch {
+    issues.push({ code: 'REVISION_CONFLICT', path: 'row.revision', message: 'The next revision cannot be derived from the current revision.' });
+    return fail();
+  }
+  const definition = cloneFoundationDefinition(current);
+  definition.revision = revision;
+  definition.adoptionState = 'retired';
+  definition.authorizedUses = [...FOUNDATION_USES_DRAFT];
+  const after = validateFoundationDefinition(definition, { use: 'draft' });
+  appendDefinitionIssues(issues, 'row.payload.foundation', after.issues);
+  if (!after.valid) return fail();
+
+  const record: FoundationGraphRetirementRecord = {
+    retiredBy: context.principal,
+    authorityRef: String(retirement.authorityRef),
+    retiredRevision: current.revision,
+    retiredDigest: digestFoundationDefinition(current),
+    retiredAt: String(retirement.retiredAt),
+    ...(typeof retirement.reason === 'string' ? { reason: retirement.reason } : {})
+  };
+  return {
+    valid: true,
+    status: 'valid',
+    issues: [],
+    normalized: {
+      contractVersion: FOUNDATION_GRAPH_RETIREMENT_CONTRACT_VERSION,
+      operation: 'retire',
+      projectCode: context.projectCode,
+      row: { id: current.id, type: rowType, revision, projectCode: context.projectCode, payload: { foundation: definition, status: 'retired', retirement: record } },
+      definition,
+      retirement: record
+    }
+  };
+}
+
 function validateContext(
   context: FoundationGraphWriteContext,
   issues: FoundationGraphWriteIssue[]
@@ -590,6 +724,9 @@ function validateCurrentDefinition(
   const currentValidation = validateFoundationDefinition(current, { use: 'draft' });
   appendDefinitionIssues(issues, 'currentDefinition', currentValidation.issues);
   if (!currentValidation.valid) return;
+  if (current.adoptionState === 'retired') {
+    issues.push({ code: 'ALREADY_RETIRED', path: 'currentDefinition.adoptionState', message: 'A retired Foundation definition cannot be edited as a draft.' });
+  }
   if (current.id !== rowId || (rowType !== undefined && current.type !== rowType)) {
     issues.push({ code: 'ROW_DEFINITION_MISMATCH', path: 'currentDefinition', message: 'currentDefinition identity must match the Graph row.' });
   }
