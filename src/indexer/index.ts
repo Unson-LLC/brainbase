@@ -3,6 +3,8 @@ import type { Entity, EntityType, EntityIndex, EntityTypeRegistration, Extension
 
 export { buildIndex, createEmptyIndex, isActiveLifecycle } from '../entity-indexer.js';
 export type { Entity, EntityType, EntityIndex } from '../entity-indexer.js';
+import { readSourceReference, sourceStatus } from '../retrieval/source-reference.js';
+import type { MembershipEvidence, SourceReference, SourceStatus } from '../retrieval/source-reference.js';
 
 export type EntityResolverConfidence = 'high' | 'medium' | 'low';
 export type EntityResolverAbsenceVerdict = 'candidates_found' | 'no_candidate_after_resolver_checks';
@@ -18,6 +20,19 @@ export interface EntityResolverCandidate {
   confidence: EntityResolverConfidence;
   project_code?: string;
   details?: Record<string, string>;
+  /**
+   * The candidate record's own source keys; see `SourceReference`.
+   * `resolveEntities` always sets it. Optional so a consumer that builds a
+   * candidate with the fields published before it still type-checks.
+   */
+  source_reference?: SourceReference;
+  /**
+   * `missing` when the record carries no source reference; nothing is filled in.
+   * `resolveEntities` always sets it; optional for the same reason.
+   */
+  source_status?: SourceStatus;
+  /** Person only: the current `member_of` edges behind its affiliation, with their basis. */
+  member_of_evidence?: MembershipEvidence[];
   why: string;
 }
 
@@ -442,6 +457,7 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
         score: 100,
         confidence: 'high',
         project_code: owner.projects[0],
+        ...candidateSources(owner),
         why: `${owner.name} matched the authenticated owner identity`,
       });
       fallbacksUsed.push('authenticated_owner_binding');
@@ -490,6 +506,7 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
         confidence: confidenceForScore(score),
         project_code: getEntityProjectCode(entity),
         ...(details && Object.keys(details).length > 0 ? { details } : {}),
+        ...candidateSources(entity),
         why: `${name} matched ${matchedTerms.join(', ')} in ${matchedFields.join(', ')}`,
       });
     }
@@ -497,7 +514,9 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
 
   const candidates = Array.from(candidatesByKey.values()).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.name.localeCompare(b.name, 'ja');
+    // Same name and score (two people with one name): order by id so each
+    // read lists them the same way and neither is merged into the other.
+    return a.name.localeCompare(b.name, 'ja') || a.entity_id.localeCompare(b.entity_id, 'en');
   });
 
   return {
@@ -507,6 +526,35 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
     searched_terms: searchedTerms,
     fallbacks_used: fallbacksUsed,
     unsupported_types: requestedTypes.unsupported,
+  };
+}
+
+/**
+ * The source keys a candidate carries. A Graph record arrives with its
+ * reference already read from the payload; any other record is read from its
+ * own source fields and evidence. Nothing is inferred when they are absent.
+ */
+function candidateSources(entity: ResolvableEntity): Pick<EntityResolverCandidate, 'source_reference' | 'source_status' | 'member_of_evidence'> {
+  const record = entity as unknown as Record<string, unknown>;
+  const recorded = record.source_reference;
+  const reference = recorded && typeof recorded === 'object' && !Array.isArray(recorded)
+    ? structuredClone(recorded as SourceReference)
+    : readSourceReference({
+      ...(record.retrieval_evidence && typeof record.retrieval_evidence === 'object'
+        ? record.retrieval_evidence as Record<string, unknown>
+        : {}),
+      ...('payload' in entity ? entity.payload : {}),
+      ...Object.fromEntries((['source', 'source_path', 'legacy_source_path'] as const)
+        .filter(key => record[key] !== undefined)
+        .map(key => [key, record[key]])),
+    });
+  const memberOf = entity.type === 'person' && Array.isArray(record.member_of_evidence)
+    ? structuredClone(record.member_of_evidence as MembershipEvidence[])
+    : undefined;
+  return {
+    source_reference: reference,
+    source_status: sourceStatus(reference),
+    ...(memberOf && memberOf.length > 0 ? { member_of_evidence: memberOf } : {}),
   };
 }
 
