@@ -1762,7 +1762,7 @@ describe('judgment history scoped revalidation', () => {
   }
 
   it('draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
-    const { root, requests, view, list, recordRow, flush } = setup();
+    const { document, root, requests, view, list, recordRow, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('recent'));
     await first;
@@ -1778,12 +1778,14 @@ describe('judgment history scoped revalidation', () => {
     expect(root.children).toHaveLength(0);
     const revisit = view.attach();
     expect(recordRow().attributes['data-key']).toBe('recent');
+    recordRow().focus();
     requests.shift().resolve(null, 503);
     await revisit;
     old.resolve(list('superseded'));
     await flush();
     expect(recordRow().attributes['data-key']).toBe('recent');
     expect(view.state.phase).toBe('stale_error');
+    expect(document.activeElement).toBe(recordRow());
     expect(collectText(root)).toContain('前回取得した記録を表示中');
     view.dispose();
   });

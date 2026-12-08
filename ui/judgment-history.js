@@ -2577,6 +2577,7 @@ export function createJudgmentHistoryUI({
     for (const combobox of filterComboboxes) combobox.destroy();
     filterComboboxes = [];
     const previousSearchInput = findFirst(root, isSearchInput);
+    const focusedRowKey = attributeValue(doc.activeElement, 'data-key');
     const previousSearchSelection = previousSearchInput && Number.isInteger(previousSearchInput.selectionStart)
       ? { start: previousSearchInput.selectionStart, end: previousSearchInput.selectionEnd ?? previousSearchInput.selectionStart }
       : null;
@@ -2789,8 +2790,9 @@ export function createJudgmentHistoryUI({
         }
       } else if (drawer) drawer.close();
     } else renderRail(doc, rail, selected, selectedDetail, selected ? closeSelected : null, { ...railOptions, loading });
-    if (state.lastFocusedKey && !drawer) {
-      const row = findFirst(root, (node) => attributeValue(node, 'data-key') === state.lastFocusedKey);
+    const focusKey = state.lastFocusedKey ?? focusedRowKey;
+    if (focusKey && !drawer) {
+      const row = findFirst(root, (node) => attributeValue(node, 'data-key') === focusKey);
       row?.focus?.();
       state.lastFocusedKey = null;
     }
@@ -2897,8 +2899,6 @@ export function createJudgmentHistoryUI({
           if (pending.mode === 'normal') void loadDetail(pending);
         }
       }
-      if (state.selectedKey && !state.home.pagination?.hasNext && state.home.status === 'available'
-          && state.home.coverage?.complete === true && !state.aggregate.rows.some((row) => row.key === state.selectedKey)) clearSelection();
       render();
       return state.aggregate;
     } catch (error) {
