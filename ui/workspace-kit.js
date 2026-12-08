@@ -6,8 +6,9 @@
  * owner selects, and a right rail with the selected item's detail. The look
  * comes from workspace-kit.css (organization design values through the
  * `--bb-*` tokens). Builders take the host's document and return elements;
- * they keep no state. Column widths are set by the caller's CSS class on the
- * ledger, because the hosts' CSP forbids inline styles.
+ * they keep no state. Column widths come from CSS, never inline styles,
+ * because the hosts' CSP forbids them: the kit lays out two to six equal
+ * columns, and a caller's CSS class on the ledger can set its own template.
  */
 
 export const WORKSPACE_KIT_CONTRACT_VERSION = 'brainbase.workspace-kit.v1';
@@ -238,14 +239,31 @@ function ledgerRowLabel(cells = []) {
   return String(first);
 }
 
+// Column counts the kit lays out by itself (`data-cols`). One column keeps the
+// single-track row; more than six is left to the caller's CSS.
+const LEDGER_KIT_MIN_COLUMNS = 2;
+const LEDGER_KIT_MAX_COLUMNS = 6;
+
+function ledgerColumnCount(columns) {
+  const count = Array.isArray(columns) ? columns.length : 0;
+  return count >= LEDGER_KIT_MIN_COLUMNS && count <= LEDGER_KIT_MAX_COLUMNS ? count : undefined;
+}
+
 /**
- * A ledger: a header row and selectable rows. `className` sets the column
- * template in the caller's CSS. A cell is text, an element, `{ text, className }`,
- * or `{ primary, secondary, leading }` for a name with its id underneath and
- * an optional leading element (for example a project icon).
+ * A ledger: a header row and selectable rows. With two to six columns the
+ * ledger carries `data-cols` and the kit gives it equal columns; a caller's
+ * `className` rule for the row template still wins, because the kit's rule
+ * stays at the specificity of `.bb-ws-ledger-row`. Without `className` the kit
+ * also owns the narrow layout: at 760px or less the ledger scrolls sideways
+ * instead of squeezing the columns. A cell is text, an element,
+ * `{ text, className }`, or `{ primary, secondary, leading }` for a name with
+ * its id underneath and an optional leading element (for example a project icon).
  */
 export function workspaceLedger(doc, { columns = [], rows = [], className = '', ariaLabel, empty } = {}) {
-  const ledger = el(doc, 'div', { className: `bb-ws-ledger${className ? ` ${className}` : ''}`, attrs: { role: 'table', 'aria-label': ariaLabel } });
+  const ledger = el(doc, 'div', {
+    className: `bb-ws-ledger${className ? ` ${className}` : ''}`,
+    attrs: { role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns) },
+  });
   const head = el(doc, 'div', { className: 'bb-ws-ledger-row bb-ws-ledger-head', attrs: { role: 'row' } });
   for (const column of columns) head.append(el(doc, 'span', { text: column, attrs: { role: 'columnheader' } }));
   ledger.append(head);

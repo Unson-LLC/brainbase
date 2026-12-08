@@ -130,6 +130,20 @@ describe('workspace kit (the organization edition screen pattern)', () => {
     expect(byClass(rows[2], 'is-unresolved')[0].textContent).toBe('未記録');
   });
 
+  it('marks two to six columns with data-cols and leaves one column and more than six to the single track or the caller', () => {
+    const cols = (n) => Array.from({ length: n }, (_, index) => `列${index + 1}`);
+    expect(workspaceLedger(doc, { columns: cols(1), rows: [] }).attributes['data-cols']).toBeUndefined();
+    for (const n of [2, 3, 4, 5, 6]) {
+      expect(workspaceLedger(doc, { columns: cols(n), rows: [] }).attributes['data-cols']).toBe(String(n));
+    }
+    expect(workspaceLedger(doc, { columns: cols(7), rows: [] }).attributes['data-cols']).toBeUndefined();
+    expect(workspaceLedger(doc, { rows: [] }).attributes['data-cols']).toBeUndefined();
+    const owned = workspaceLedger(doc, { className: 'bb-fov-objective-ledger', columns: cols(4), rows: [] });
+    expect(owned.className).toBe('bb-ws-ledger bb-fov-objective-ledger');
+    expect(owned.attributes['data-cols']).toBe('4');
+    expect(owned.attributes.role).toBe('table');
+  });
+
   it('says why a ledger is empty instead of leaving a blank table', () => {
     const ledger = workspaceLedger(doc, { columns: ['名前'], rows: [], empty: 'まだ登録がありません。' });
     expect(byClass(ledger, 'bb-ws-ledger-empty')[0].textContent).toBe('まだ登録がありません。');
@@ -202,6 +216,42 @@ describe('readable colors', () => {
   });
 });
 
+
+describe('ledger column layout', () => {
+  const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+  const rulesFor = (pattern) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, selector, body]) => ({ selector: selector.trim().replace(/^\/\*[\s\S]*?\*\/\s*/u, ''), body }))
+    .filter(({ selector }) => pattern.test(selector));
+
+  it('gives two to six equal columns at the specificity of .bb-ws-ledger-row, so screen templates still win', () => {
+    const rules = rulesFor(/data-cols="\d"\]\) > \.bb-ws-ledger-row$/u).filter(({ body }) => /grid-template-columns/u.test(body));
+    expect(rules.map(({ selector }) => selector)).toEqual([2, 3, 4, 5, 6].map((n) => `:where(.bb-ws-ledger[data-cols="${n}"]) > .bb-ws-ledger-row`));
+    for (const [index, { body }] of rules.entries()) {
+      expect(body).toContain(`grid-template-columns: repeat(${index + 2}, minmax(0, 1fr))`);
+    }
+    // Every data-cols selector stays inside :where(), so it adds no specificity
+    // over `.bb-ws-ledger-row` (0,1,0) and loses to `.bb-<screen>-ledger .bb-ws-ledger-row` (0,2,0).
+    for (const { selector } of rulesFor(/data-cols/u)) {
+      expect(selector.replace(/:where\([^()]*\)/gu, '')).not.toContain('data-cols');
+    }
+    // The single-track default stays for one column.
+    expect(rulesFor(/^\.bb-ws-ledger-row$/u)[0].body).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/u);
+  });
+
+  it('scrolls a kit-laid ledger sideways at 760px or less and leaves screen ledgers with their own narrow layout', () => {
+    const start = css.indexOf('@media (max-width: 760px) {\n  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols])');
+    expect(start).toBeGreaterThan(css.indexOf(':where(.bb-ws-ledger[data-cols="6"]) > .bb-ws-ledger-row'));
+    const block = css.slice(start, css.indexOf('\n}\n', start));
+    expect(block).toContain(':where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols]) { overflow-x: auto; }');
+    for (const n of [2, 3, 4, 5, 6]) {
+      expect(block).toContain(`:where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="${n}"]) > .bb-ws-ledger-row { min-width: ${n * 8}rem; }`);
+    }
+    // Overflow and min-width are never set for a ledger that carries a screen class.
+    for (const { selector, body } of rulesFor(/data-cols/u)) {
+      if (/overflow|min-width/u.test(body)) expect(selector).toContain('[class="bb-ws-ledger"]');
+    }
+  });
+});
 
 describe('centered loading stage', () => {
   it('renders a friendly status with three dots inside a hidden mark, a title and an optional detail', () => {
