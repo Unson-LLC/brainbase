@@ -32,6 +32,10 @@ const FORKED_TEST_PATTERNS = [
   'tests/brainbase-login-round14.test.ts',
 ];
 
+// Digital Twin tests run with a loopback-only network guard that is installed by setupFiles, before each
+// file's static imports are evaluated. They get their own project so the guard never touches other tests.
+const DIGITAL_TWIN_TEST_PATTERNS = ['tests/digital-twin/**/*.test.ts'];
+
 const timeouts = sharedRunnerTimeouts(process.env);
 
 function cliExcludes(argv = process.argv) {
@@ -75,6 +79,22 @@ export default defineConfig({
             '**/dist/**',
             ...ISOLATED_TEST_PATTERNS,
             ...FORKED_TEST_PATTERNS,
+            ...DIGITAL_TWIN_TEST_PATTERNS,
+            ...extraExcludes,
+          ],
+        },
+      },
+      {
+        test: {
+          name: 'digital-twin',
+          ...timeouts,
+          pool: 'threads',
+          isolate: true,
+          include: DIGITAL_TWIN_TEST_PATTERNS,
+          setupFiles: ['./tests/digital-twin/loopback-guard.setup.ts'],
+          exclude: [
+            '**/node_modules/**',
+            '**/dist/**',
             ...extraExcludes,
           ],
         },
