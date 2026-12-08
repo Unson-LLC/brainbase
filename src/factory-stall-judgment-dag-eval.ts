@@ -613,13 +613,158 @@ function normalizeEventRun(run: JudgmentDAGEvaluationRun): JudgmentDAGEvaluation
   return { ...run, outcome: checkedOutcome(run, run.outcome) };
 }
 
-export async function reportFactoryStallOutcomes(root: string, selection: string, inputCriterion: unknown, since?: string) {
+function verifiedEvaluationEventSet(eventSet: unknown): JudgmentDAGEvaluationEventSet | null {
+  if (eventSet === null) return null;
+  validated(eventSetSchema, eventSet, 'event set');
+  const supplied = eventSet as JudgmentDAGEvaluationEventSet;
+  const verified = createJudgmentDAGEvaluationEventSet({ events: supplied.events });
+  if (verified.event_set_id !== supplied.event_set_id || !isDeepStrictEqual(verified.event_ids, supplied.event_ids)) {
+    contract('evaluation event set identity is invalid');
+  }
+  return verified;
+}
+
+function observedAt(event: JudgmentDAGEvaluationEvent) {
+  return validated(runTime, event.baseline.record.input, 'baseline observed_at').observed_at_epoch;
+}
+
+function compareEvaluationEvents(eventSet: JudgmentDAGEvaluationEventSet, criterion: JudgmentDAGEvaluationCriterion) {
+  const comparison = evaluateJudgmentDAGVersions({ event_set: eventSet, criterion });
+  const direction = criterion.scoring.kind === 'numeric' && criterion.scoring.direction === 'lower_is_better' ? -1 : 1;
+  const delta = direction * comparison.overall.delta || 0;
+  if (!Number.isFinite(delta)) throw new JudgmentDAGReplayEvaluationError('invalid_score', 'overall score overflow');
+  return { comparison, direction, delta };
+}
+
+function missingNodeObservations(baseline: JudgmentDAGEvaluationRun, candidate: JudgmentDAGEvaluationRun) {
+  const observed = new Set(candidate.outcome.observations.filter(row => row.scope === 'node')
+    .map(row => nodeMetricKey(row.node_id!, row.metric_id)));
+  return baseline.outcome.observations.filter(row => row.scope === 'node' &&
+    !observed.has(nodeMetricKey(row.node_id!, row.metric_id)));
+}
+
+function nodeMetricKey(nodeId: string, metricId: string) {
+  return JSON.stringify([nodeId, metricId]);
+}
+
+const calibrationMetrics = new Map<string, readonly string[]>([
+  [STALL, [RESOLVED, FALSE_ESC, TIME]],
+  [TOP, [RESOLVED, FALSE_ESC]],
+  [CUT, [OWNER, FALSE_ESC, RESOLVED]],
+  ['execution.autonomous_action', [RESOLVED, TIME]],
+  [CARD, [FALSE_ESC, OWNER]],
+]);
+
+// The caller must obtain this pin from the same trusted source used by CI.
+const calibrationPin = z.strictObject({
+  event_set_id: artifactId,
+  baseline_dag_version: nonempty,
+  candidate_dag_version: nonempty,
+  case_3b_event_id: nonempty,
+  min_events: z.union([z.literal(3), z.literal(5)]),
+  since: sinceSchema,
+  until: sinceSchema,
+});
+
+export interface FactoryStallReportComparison {
+  eventSet: unknown;
+  trustedPin: z.input<typeof calibrationPin>;
+}
+
+type CalibrationReason = 'COMPARISON_UNAVAILABLE' | 'INSUFFICIENT_EVENTS' | 'MISSING_GOLDEN_EVENTS' |
+  'MISSING_REQUIRED_NODE_CALIBRATION';
+
+function reportNodeCalibration(since: string | undefined, comparison?: FactoryStallReportComparison) {
+  const unavailable = (reason: CalibrationReason, scope: {
+    event_set_id: JudgmentDAGRunArtifactId | null;
+    event_ids: string[];
+    baseline_dag_version: string | null;
+    candidate_dag_version: string | null;
+    since: string | null;
+    until: string | null;
+  }) => ({ regression_count: null, disappeared_count: null, coverage_drop_count: null, reason, scope });
+  if (!comparison) return unavailable('COMPARISON_UNAVAILABLE', {
+    event_set_id: null, event_ids: [], baseline_dag_version: null, candidate_dag_version: null,
+    since: since ?? null, until: null,
+  });
+
+  const pin = validated(calibrationPin, comparison.trustedPin, 'trusted calibration pin');
+  const lower = Date.parse(pin.since) / 1000;
+  const upper = Date.parse(pin.until) / 1000;
+  if (lower > upper || (since !== undefined && factoryStallSince(since) !== lower)) {
+    contract('calibration comparison window does not match the report');
+  }
+  if (standardSuite.mandatory_golden_event_ids.includes(pin.case_3b_event_id)) {
+    contract('Case 3-b must have a distinct event ID');
+  }
+  const verified = verifiedEvaluationEventSet(comparison.eventSet);
+  if (verified?.event_set_id !== pin.event_set_id) {
+    contract('calibration event set does not match trusted pin');
+  }
+  for (const { baseline, candidate } of verified.events) {
+    if (baseline.record.dag.id !== 'factory-stall-recovery' || candidate.record.dag.id !== 'factory-stall-recovery' ||
+        baseline.record.dag.version !== pin.baseline_dag_version || candidate.record.dag.version !== pin.candidate_dag_version) {
+      contract('calibration DAG versions do not match trusted pin');
+    }
+  }
+  const selected = verified.events.filter(event => {
+    const epoch = observedAt(event);
+    return epoch >= lower && epoch <= upper;
+  });
+  const scope = {
+    event_set_id: pin.event_set_id, event_ids: selected.map(event => event.event_id),
+    baseline_dag_version: pin.baseline_dag_version, candidate_dag_version: pin.candidate_dag_version,
+    since: pin.since, until: pin.until,
+  };
+  if (selected.length < pin.min_events) return unavailable('INSUFFICIENT_EVENTS', scope);
+  if ([...standardSuite.mandatory_golden_event_ids, pin.case_3b_event_id].some(id => !scope.event_ids.includes(id))) {
+    return unavailable('MISSING_GOLDEN_EVENTS', scope);
+  }
+
+  const events = selected.map(event => ({
+    ...event, baseline: normalizeEventRun(event.baseline), candidate: normalizeEventRun(event.candidate),
+  }));
+  const eventSet = createJudgmentDAGEvaluationEventSet({ events });
+  const comparable = new Set<string>();
+  let regression_count = 0;
+  let disappeared_count = 0;
+  const coverageDrops = new Set<string>();
+  for (const { baseline, candidate } of events) {
+    for (const row of missingNodeObservations(baseline, candidate)) {
+      if (calibrationMetrics.get(row.node_id!)?.includes(row.metric_id)) {
+        coverageDrops.add(nodeMetricKey(row.node_id!, row.metric_id));
+      }
+    }
+  }
+  for (const criterion of criteria(standardSuite).list) {
+    const { comparison: result, direction } = compareEvaluationEvents(eventSet, criterion);
+    for (const node of result.node_calibration) {
+      if (!calibrationMetrics.get(node.node_id)?.includes(criterion.metric_id)) continue;
+      if (node.status === 'baseline_only') disappeared_count++;
+      if (node.status !== 'comparable' || node.delta === null) continue;
+      comparable.add(node.node_id);
+      if (!Number.isFinite(node.delta)) throw new JudgmentDAGReplayEvaluationError('invalid_score', 'node score overflow');
+      if (direction * node.delta < 0) regression_count++;
+    }
+  }
+  const missingRequired = CORE.some(id => !comparable.has(id));
+  return {
+    regression_count: missingRequired ? null : regression_count,
+    disappeared_count, coverage_drop_count: coverageDrops.size,
+    reason: missingRequired ? 'MISSING_REQUIRED_NODE_CALIBRATION' as const : null, scope,
+  };
+}
+
+export async function reportFactoryStallOutcomes(
+  root: string, selection: string, inputCriterion: unknown, since?: string, comparison?: FactoryStallReportComparison,
+) {
   criteria(inputCriterion);
   return {
     schema_version: 'factory-stall-dag.eval-result.v1',
     passed: true, gate_verdict: 'REPORT_ONLY', since: since ?? null, overall_signed_delta: null,
     regressed_nodes: [], block_reasons: [], comparison: null, comparisons: [],
     authority_boundary_diff: promotionBoundary([]),
+    node_calibration: reportNodeCalibration(since, comparison),
     ...summarize(await readBaselines(root, selection, since)),
   };
 }
@@ -631,17 +776,8 @@ export function evaluateFactoryStallJudgmentDAG(
   const sinceEpoch = factoryStallSince(options.since);
   const alias = options.nodeAliases !== undefined;
   if (alias) validated(z.strictObject({ [aliasSource]: z.literal(CUT) }), options.nodeAliases, 'node aliases');
-  let originals: readonly JudgmentDAGEvaluationEvent[] = [];
-  if (eventSet !== null) {
-    validated(eventSetSchema, eventSet, 'event set');
-    const supplied = eventSet as JudgmentDAGEvaluationEventSet;
-    const verified = createJudgmentDAGEvaluationEventSet({ events: supplied.events });
-    if (verified.event_set_id !== supplied.event_set_id || !isDeepStrictEqual(verified.event_ids, supplied.event_ids)) {
-      contract('evaluation event set identity is invalid');
-    }
-    originals = verified.events.filter(event => sinceEpoch === null ||
-      validated(runTime, event.baseline.record.input, 'baseline observed_at').observed_at_epoch >= sinceEpoch);
-  }
+  const originals = (verifiedEvaluationEventSet(eventSet)?.events ?? []).filter(event => sinceEpoch === null ||
+    observedAt(event) >= sinceEpoch);
   const prepared = originals.map(event => ({
     event_id: event.event_id, baseline: normalizeEventRun(event.baseline), candidate: normalizeEventRun(event.candidate),
   }));
@@ -653,10 +789,7 @@ export function evaluateFactoryStallJudgmentDAG(
   const reasons = new Set<string>();
   const comparable = new Set<string>();
   const comparisons = checked ? config.list.map(criterion => {
-    const comparison = evaluateJudgmentDAGVersions({ event_set: checked, criterion });
-    const direction = criterion.scoring.kind === 'numeric' && criterion.scoring.direction === 'lower_is_better' ? -1 : 1;
-    const delta = direction * comparison.overall.delta || 0;
-    if (!Number.isFinite(delta)) throw new JudgmentDAGReplayEvaluationError('invalid_score', 'overall score overflow');
+    const { comparison, direction, delta } = compareEvaluationEvents(checked, criterion);
     for (const node of comparison.node_calibration) {
       if (node.status !== 'comparable' || node.delta === null) continue;
       comparable.add(node.node_id);
@@ -693,11 +826,7 @@ export function evaluateFactoryStallJudgmentDAG(
       for (const id of [...CORE, ...oldNodeMetrics.map(row => row.node_id!)]) {
         if (!candidateNodes.has(id)) reasons.add('NODE_DISAPPEARED_BLOCKED');
       }
-      const observed = new Set(candidate.outcome.observations.filter(row => row.scope === 'node')
-        .map(row => JSON.stringify([row.node_id, row.metric_id])));
-      if (oldNodeMetrics.some(row => !observed.has(JSON.stringify([row.node_id, row.metric_id])))) {
-        reasons.add('NODE_OBSERVATION_COVERAGE_DROP');
-      }
+      if (missingNodeObservations(baseline, candidate).length) reasons.add('NODE_OBSERVATION_COVERAGE_DROP');
     }
     if (CORE.some(id => !comparable.has(id))) reasons.add('MISSING_REQUIRED_NODE_CALIBRATION');
     const time = comparisons.find(row => row.criterion.metric_id === TIME)?.overall_signed_delta ?? 0;
