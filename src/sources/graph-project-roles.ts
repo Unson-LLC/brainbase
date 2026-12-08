@@ -78,7 +78,8 @@ export function raciAssignmentFields(payload: Record<string, unknown>): {
  * - Memberships: current `member_of` edges from the person to a current project
  *   in this snapshot. The role is the edge's own `payload.role_code`.
  * - RACI roles: current RACI rows in this snapshot whose `payload.person_id` is
- *   the person and that record a `role_code`.
+ *   the person and that record a `role_code`, on a project that is current
+ *   when the row names one in this snapshot.
  * `edges === null` means the edge read was refused, so memberships are
  * `unavailable` and empty; RACI rows the caller can read are still listed.
  */
@@ -97,7 +98,13 @@ export function applyPersonProjectRoles(
     const evidence = extractEvidence(entity.payload);
     const source = text(entity.payload.source);
     const projectId = text(raw.project_id);
-    const projectCode = text(entity.project_code) ?? projectCodeOf(projectId ? byId.get(projectId) : undefined);
+    const project = projectId ? byId.get(projectId) : undefined;
+    // An assignment on a project that has ended or not yet started is not a
+    // current role. Same time and validity rule as the project edge read and
+    // `project_memberships`. A project outside the caller's snapshot is left
+    // as before: the row itself is what the caller can read.
+    if (project?.entity_type === 'project' && !isCurrent(project, now)) continue;
+    const projectCode = text(entity.project_code) ?? projectCodeOf(project);
     const role: PersonRaciRole = {
       raci_id: entity.entity_id,
       ...(projectId ? { project_id: projectId } : {}),

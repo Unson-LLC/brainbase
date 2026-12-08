@@ -364,6 +364,36 @@ describe('MCP person project roles (Graph source)', () => {
     }
   });
 
+  it('lists only RACI roles on current projects: an ended or not-yet-started project drops the role', async () => {
+    const future = { entity_id: 'prj_future', entity_type: 'project', project_code: 'future', payload: { code: 'future', name: 'Future', valid_from: '2099-01-01T00:00:00Z' } };
+    const extra = [
+      { id: 'rac_blue_closed_a', entity_type: 'raci_assignment', project_id: 'prj_closed', project_code: 'closed', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'A', source: 'fixture-source-closed' } },
+      { id: 'rac_blue_future_c', entity_type: 'raci_assignment', project_id: 'prj_future', project_code: 'future', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'C', source: 'fixture-source-future' } },
+      { id: 'rac_blue_beta_i', entity_type: 'raci_assignment', project_id: 'prj_beta', project_code: 'beta', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'I', source_refs: ['fixture-ref-beta'] } },
+    ];
+    PROJECTS.push(future as typeof PROJECTS[number]);
+    RACI.push(...(extra as typeof RACI));
+    try {
+      mockGraph();
+      const [blue, resolved] = await withClient(async call => [
+        await call('get_entity', { type: 'person', id: 'per_blue' }),
+        await call('resolve_entity', { query: '試験姓 青', types: ['person'] }),
+      ]);
+      const roleIds = (roles: Array<{ raci_id: string }> | undefined) => (roles ?? []).map(role => role.raci_id).sort();
+      expect(roleIds(blue.raci_roles)).toEqual(['rac_blue_beta_i', 'rac_blue_r']);
+      const candidate = resolved.candidates.find((item: { entity_id: string }) => item.entity_id === 'per_blue');
+      expect(roleIds(candidate.raci_roles)).toEqual(['rac_blue_beta_i', 'rac_blue_r']);
+      // A current project's role keeps its JSON-only source reference.
+      expect(blue.raci_roles.find((role: { raci_id: string }) => role.raci_id === 'rac_blue_beta_i').source_status).toBe('present');
+      for (const leaked of ['rac_blue_closed_a', 'rac_blue_future_c', 'fixture-source-closed', 'fixture-source-future']) {
+        expect(JSON.stringify([blue, candidate])).not.toContain(leaked);
+      }
+    } finally {
+      for (const row of extra) RACI.splice(RACI.indexOf(row as typeof RACI[number]), 1);
+      PROJECTS.splice(PROJECTS.indexOf(future as typeof PROJECTS[number]), 1);
+    }
+  });
+
   it('lists every current project of one person in project order and leaves people without one bare', async () => {
     mockGraph();
     const [multi, none, left] = await withClient(async call => [
