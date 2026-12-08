@@ -1,8 +1,9 @@
-import { Server } from 'node:http';
+import { Server, createServer } from 'node:http';
+import { connect } from 'node:net';
 import { once } from 'node:events';
 import { expect, it, vi } from 'vitest';
 import type { FaultRule } from '../../src/testing/digital-twin/index.js';
-import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
+import { multitenantSeed, startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import { message, seed, slack } from './fixtures.js';
 
 // Observe the Twin's own http.Server instead of re-binding its port: on shared runners another process may
@@ -102,5 +103,29 @@ it('rejects malformed fault rules through HTTP and direct injection without chan
     expect((await slack(twin, 'chat.postMessage', message)).status).toBe(500);
   } finally {
     await twin.close();
+  }
+});
+
+it('closes with unfinished connections open and frees the port for a new listener', async () => {
+  const twin = await startDigitalTwin({ seed: multitenantSeed() });
+  const port = Number(new URL(twin.origin).port);
+  // An unfinished request (headers never end) and an idle keep-alive connection.
+  const partial = connect(port, '127.0.0.1');
+  await once(partial, 'connect');
+  partial.write('GET /user_management/users/user_alpha_ceo HTTP/1.1\r\nHost: 127.0.0.1\r\n');
+  const idle = connect(port, '127.0.0.1');
+  await once(idle, 'connect');
+  twin.inject({ provider: 'workos', match: 'users.get', respond: { timeout: true } });
+  await expect(fetch(`${twin.origin}/user_management/users/user_alpha_ceo`)).rejects.toThrow();
+  const closedSockets = Promise.all([once(partial, 'close'), once(idle, 'close')]);
+  await twin.close();
+  await closedSockets;
+  const replacement = createServer();
+  try {
+    replacement.listen(port, '127.0.0.1');
+    await once(replacement, 'listening');
+    expect((replacement.address() as { port: number }).port).toBe(port);
+  } finally {
+    await new Promise(resolve => replacement.close(resolve));
   }
 });

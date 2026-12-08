@@ -6,14 +6,22 @@ import { createTwinFetch } from './egress.js';
 import { json, readBody } from './http.js';
 import { authorizeGoogle, handleGoogle } from './providers/google.js';
 import { authorizeMeeting, handleMeeting, issueMeetingTokens } from './providers/meeting-mcp.js';
+import { createJwtSigner } from './jwt.js';
 import { createSlackHandler } from './providers/slack.js';
+import { createWorkosProvider, isWorkosPath } from './providers/workos.js';
 import { digest, TwinState } from './state.js';
 import type { DigitalTwinSeed, FaultRule, GoogleAuthorization, MeetingProvider } from './state.js';
 
 export { TwinEgressError } from './egress.js';
+export { WorkosControlError } from './providers/workos.js';
+export {
+  MULTITENANT_CLOCK, PRINCIPALS, ROLE_PERMISSIONS, ROLES, TENANTS, WORKOS_TWIN_CLIENT, multitenantSeed,
+} from './seeds/multitenant.js';
+export type { Principal, RoleKey, TenantKey } from './seeds/multitenant.js';
 export type {
   DigitalTwinSeed, FaultResponse, FaultRule, GoogleAccountSeed, GoogleAuthorization, MeetingProvider, MeetingSeed,
   MeetingUserSeed, SlackMessage, SlackUserSeed, SlackWorkspaceSeed, TwinProvider, TwinRequestLog,
+  WorkosApiKeySeed, WorkosIdentitySeed, WorkosMembershipSeed, WorkosOrganizationSeed, WorkosSeed, WorkosUserSeed,
 } from './state.js';
 /** Loopback test fixture. See {@link startDigitalTwin} for clock and routing details. */
 export type DigitalTwin = Awaited<ReturnType<typeof startDigitalTwin>>;
@@ -35,6 +43,7 @@ export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
   let state = new TwinState(initial);
   const nonce = randomBytes(24).toString('base64url');
   const slack = await createSlackHandler();
+  const workos = createWorkosProvider(await createJwtSigner());
   let origin: string;
   const reset = (replacement = initial) => { state = new TwinState(replacement); };
   const inject = (rule: FaultRule) => state.inject(rule);
@@ -59,6 +68,7 @@ export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
     const current = state;
     if (path.startsWith('/slack/')) return slack(current, url, req, res);
     if (path.startsWith('/google/')) return handleGoogle(current, url, req, res);
+    if (isWorkosPath(path)) return workos.handle(current, origin, url, req, res);
     const provider = /^\/(?:\.well-known\/[^/]+\/)?(tactiq|plaud)(?:\/|$)/.exec(path)?.[1] as MeetingProvider | undefined;
     if (provider) return handleMeeting(current, provider, origin, url, req, res);
     return json(res, { error: 'not_found' }, 404);
@@ -94,6 +104,9 @@ export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
       googleCalendar: `${origin}/google/www/calendar/v3`,
       tactiqMcp: `${origin}/tactiq/mcp`,
       plaudMcp: `${origin}/plaud/mcp`,
+      /** Base URL for a WorkOS client that uses ordinary fetch. With twin.fetch, keep https://api.workos.com instead. */
+      workosApi: origin,
+      workosJwks: (clientId: string) => `${origin}/sso/jwks/${encodeURIComponent(clientId)}`,
     },
     fetch: createTwinFetch(origin),
     inject,
@@ -116,6 +129,7 @@ export async function startDigitalTwin({ seed = {}, host = '127.0.0.1' }: {
           if (access) access.expiresAt = state.now;
         },
       },
+      workos: workos.control(() => state, () => origin),
       slack: {
         history: (channel: string) => structuredClone(state.seed.slack?.workspaces
           .flatMap(workspace => workspace.channels).find(item => item.id === channel)?.messages ?? []),

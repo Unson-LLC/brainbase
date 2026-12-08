@@ -43,18 +43,53 @@ export interface MeetingUserSeed {
   notes?: Record<string, string>;
   access_required?: boolean;
 }
+export interface WorkosOrganizationSeed { id: string; name: string }
+export interface WorkosIdentitySeed { idp_id: string; type: 'OAuth'; provider: string; email?: string }
+export interface WorkosUserSeed {
+  id: string;
+  email: string;
+  email_verified?: boolean;
+  first_name?: string;
+  last_name?: string;
+  identities?: WorkosIdentitySeed[];
+}
+export interface WorkosMembershipSeed {
+  id: string;
+  user_id: string;
+  organization_id: string;
+  role: string;
+  status?: 'active' | 'inactive' | 'pending';
+}
+/** A synthetic API key. Without `organizations` it sees the whole environment, as a WorkOS key does. */
+export interface WorkosApiKeySeed { key: string; client_id: string; organizations?: string[] }
+export interface WorkosSeed {
+  clients: { id: string; redirect_uris: string[] }[];
+  api_keys: WorkosApiKeySeed[];
+  organizations: WorkosOrganizationSeed[];
+  users: WorkosUserSeed[];
+  memberships: WorkosMembershipSeed[];
+  /** Permissions each role slug grants. A role without an entry grants none. */
+  roles: Record<string, string[]>;
+  /** Role slugs that may only receive scoped tokens from the control API, never sign in or approve a device. */
+  bot_roles?: string[];
+}
 export interface DigitalTwinSeed {
   clock?: { now: string };
+  workos?: WorkosSeed;
   slack?: { workspaces: SlackWorkspaceSeed[] };
   google?: { accounts: GoogleAccountSeed[]; clients: { id: string; secret: string }[] };
   tactiq?: { users: MeetingUserSeed[] };
   plaud?: { users: MeetingUserSeed[] };
 }
 export type MeetingProvider = 'tactiq' | 'plaud';
-export type TwinProvider = 'slack' | 'google' | MeetingProvider;
+export type TwinProvider = 'slack' | 'google' | MeetingProvider | 'workos';
 export type FaultResponse =
   | { status: 429; retryAfter: number }
   | { status: 500 | 401 }
+  | { status: 503 }
+  | { status: 403; code: 'organization_request_scope_unsupported' }
+  | { timeout: true }
+  | { tokenExpired: true }
   | { slackError: string }
   | { mcpToolError: string }
   | { emptyList: true }
@@ -108,6 +143,10 @@ function validFaultResponse(provider: TwinProvider, value: unknown): value is Fa
     return keys === 2 && typeof value.retryAfter === 'number'
       && Number.isSafeInteger(value.retryAfter) && value.retryAfter >= 0;
   }
+  if (provider === 'workos') {
+    if (value.status === 403) return keys === 2 && value.code === 'organization_request_scope_unsupported';
+    return keys === 1 && (value.status === 401 || value.status === 503 || value.timeout === true || value.tokenExpired === true);
+  }
   if (keys !== 1) return false;
   if (value.status === 500 || value.status === 401) return true;
   if (provider === 'slack') return nonEmptyString(value.slackError);
@@ -118,7 +157,7 @@ function validFaultResponse(provider: TwinProvider, value: unknown): value is Fa
 function assertFaultRule(rule: unknown): asserts rule is FaultRule {
   if (!isObject(rule)) throw new TypeError('Expected a Twin fault rule object');
   const { provider, match, respond, times } = rule;
-  if (provider !== 'slack' && provider !== 'google' && provider !== 'tactiq' && provider !== 'plaud') {
+  if (provider !== 'slack' && provider !== 'google' && provider !== 'tactiq' && provider !== 'plaud' && provider !== 'workos') {
     throw new TypeError('Unknown Twin fault provider');
   }
   if (!nonEmptyString(match) || !validFaultResponse(provider, respond)) {
@@ -143,6 +182,7 @@ export class TwinState {
   meetingAccess = new Map<string, { refresh: string; expiresAt: number }>();
   meetingClients = new Map<string, { provider: MeetingProvider; redirectUris: string[] }>();
   meetingCodes = new Map<string, { provider: MeetingProvider; user: string; clientId: string; redirectUri: string; challenge: string }>();
+  workos = new WorkosState();
 
   constructor(seed: DigitalTwinSeed) {
     this.seed = structuredClone(seed);
@@ -178,6 +218,40 @@ export class TwinState {
       requests: this.requests, googleCodes: [...this.googleCodes], googleGrants: [...this.googleGrants],
       googleAccess: [...this.googleAccess], meetingGrants: [...this.meetingGrants],
       meetingAccess: [...this.meetingAccess], meetingClients: [...this.meetingClients], meetingCodes: [...this.meetingCodes],
+      ...(this.seed.workos ? { workos: this.workos.snapshot() } : {}),
     });
+  }
+}
+
+export interface WorkosGrant {
+  clientId: string;
+  userId: string;
+  organizationId: string | null;
+  authenticationMethod: string;
+  /** Permissions narrowed below the role, used for bot tokens. Undefined means the role's permissions. */
+  permissions?: string[];
+}
+export type WorkosDeviceStatus = 'pending' | 'authorized' | 'denied' | 'consumed';
+
+/**
+ * WorkOS state. Values that differ between instances, such as the signing key, the port and signed
+ * tokens, are kept out of it, so equal histories give equal digests. Access tokens are stored by jti.
+ */
+export class WorkosState {
+  signIns: (Omit<WorkosGrant, 'clientId'>)[] = [];
+  codes = new Map<string, WorkosGrant & { redirectUri: string; challenge?: string; expiresAt: number }>();
+  devices = new Map<string, {
+    clientId: string; userCode: string; status: WorkosDeviceStatus; expiresAt: number; interval: number; lastPoll?: number;
+    grant?: WorkosGrant;
+  }>();
+  sessions = new Map<string, WorkosGrant & { status: 'active' | 'revoked'; refresh: string; createdAt: number; publicClient: boolean }>();
+  refresh = new Map<string, { session: string; active: boolean }>();
+  access = new Map<string, { session: string; expiresAt: number }>();
+
+  snapshot() {
+    return {
+      signIns: this.signIns, codes: [...this.codes], devices: [...this.devices], sessions: [...this.sessions],
+      refresh: [...this.refresh], access: [...this.access],
+    };
   }
 }
