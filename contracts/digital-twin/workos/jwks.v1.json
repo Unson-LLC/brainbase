@@ -1,0 +1,36 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "jwks",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/session-tokens",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "keys": [
+          {
+            "kty": "enum:RSA",
+            "kid": "string",
+            "n": "string",
+            "e": "string",
+            "alg": "enum:RS256",
+            "use": "enum:sig"
+          }
+        ]
+      }
+    },
+    "404": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "91ace56512abf399f934af41cbbe6f1c46fd7b6680239d2219eb8640636f1055"
+}
