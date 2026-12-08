@@ -50,15 +50,20 @@ function facts(change: Record<string, unknown> = {}, run: Record<string, unknown
 }
 
 describe('candidate promotion decision', () => {
-  it('passes unrelated pull requests and holds bootstrap without failing', () => {
-    expect(decideCandidatePromotion(facts({ changed_paths: ['src/cli.ts', 'contracts/judgment-dag/schema.json'] })))
-      .toMatchObject({ decision: DECISIONS.NOT_APPLICABLE, exit_code: 0, required_labels: [], auto_promotion: false });
+  it('passes only pull requests outside contracts/judgment-dag/, and holds bootstrap with a non-zero exit', () => {
+    for (const paths of [
+      ['src/cli.ts'], [], ['contracts/brainbase-public-contract.v1.json'],
+      ['contracts/judgment-dag.json', 'contracts/judgment-dagx/a.json', 'docs/contracts/judgment-dag/a.json'],
+    ]) {
+      expect(decideCandidatePromotion(facts({ changed_paths: paths })))
+        .toMatchObject({ decision: DECISIONS.NOT_APPLICABLE, exit_code: 0, required_labels: [], auto_promotion: false });
+    }
     for (const [change, reason] of [
       [{ trusted_config: null }, 'TRUSTED_BASELINE_NOT_PROVISIONED'],
       [{ base_has_candidate: false }, 'BASE_HAS_NO_PROMOTED_DAG'],
     ] as const) {
       expect(decideCandidatePromotion(facts(change))).toMatchObject({
-        decision: DECISIONS.BOOTSTRAP_HELD, exit_code: 0, auto_promotion: false,
+        decision: DECISIONS.BOOTSTRAP_HELD, exit_code: 6, auto_promotion: false,
         stop_reasons: [reason], required_labels: ['no-automerge'],
       });
     }
@@ -114,6 +119,43 @@ describe('candidate promotion decision', () => {
     expect(decideCandidatePromotion(labelled)).toMatchObject({
       decision: DECISIONS.OWNER_APPROVAL_REQUIRED, stop_reasons: ['NO_AUTOMERGE'],
     });
+  });
+
+  it.each([
+    ['criterion only', [SUITE_PATH], 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+    ['schema only', ['contracts/judgment-dag/schema.json'], 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+    ['digest and source lock', ['contracts/judgment-dag/digest.json', 'contracts/judgment-dag/source-lock.json'], 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+    ['a new file', ['contracts/judgment-dag/criteria/other.json'], 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+    ['gate config change', [TRUSTED_CONFIG_PATH], 'TRUSTED_CONFIG_CHANGE'],
+  ])('holds a contract change the eval cannot judge: %s', (_label, paths, reason) => {
+    for (const trusted of [config, null]) {
+      const result = decideCandidatePromotion(facts({ changed_paths: ['src/x.ts', ...paths], trusted_config: trusted, eval: undefined }));
+      const expected = reason === 'TRUSTED_CONFIG_CHANGE' && trusted === null ? 'TRUSTED_CONFIG_SUPPLY' : reason;
+      expect(result).toMatchObject({
+        decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, auto_promotion: false, stop_reasons: [expected],
+        required_labels: ['no-automerge', 'requires-lv3-owner-approval'],
+      });
+      expect(result.binding.contract_paths).toEqual([...paths].sort());
+    }
+  });
+
+  it('keeps the first supply of trusted config out of automatic promotion', () => {
+    expect(decideCandidatePromotion(facts({ changed_paths: [TRUSTED_CONFIG_PATH], trusted_config: null }))).toMatchObject({
+      decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, auto_promotion: false, stop_reasons: ['TRUSTED_CONFIG_SUPPLY'],
+    });
+    expect(decideCandidatePromotion(facts({ changed_paths: [CANDIDATE_DAG_PATH, TRUSTED_CONFIG_PATH], trusted_config: null }))).toMatchObject({
+      decision: DECISIONS.BOOTSTRAP_HELD, exit_code: 6, auto_promotion: false,
+      stop_reasons: ['TRUSTED_BASELINE_NOT_PROVISIONED', 'TRUSTED_CONFIG_SUPPLY'],
+    });
+  });
+
+  it('holds a passing candidate that also changes the contract, and blocks a contract change without provenance', () => {
+    expect(decideCandidatePromotion(facts({ changed_paths: [CANDIDATE_DAG_PATH, SUITE_PATH] }))).toMatchObject({
+      decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, eval: { gate_verdict: 'PASS' },
+      stop_reasons: ['CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+    });
+    expect(decideCandidatePromotion(facts({ changed_paths: [SUITE_PATH], pull_request: { repository: 'Unson-LLC/brainbase', head_sha: B } })))
+      .toMatchObject({ decision: DECISIONS.BLOCKED, exit_code: 4, stop_reasons: ['MISSING_PROVENANCE'] });
   });
 
   it('asks for the eval only once the Git facts and trusted config are complete', () => {
@@ -249,6 +291,25 @@ beforeAll(async () => {
   branch('unrelated', base);
   await put('README.md', 'changed\n');
   heads.unrelated = commit('unrelated');
+  branch('criterion-only', base);
+  await put(SUITE_PATH, boundSuite.replace('"sla_minutes": 120', '"sla_minutes": 121'));
+  heads['criterion-only'] = commit('criterion only');
+  branch('schema-deleted', base);
+  sh(['rm', '-q', SUITE_PATH]);
+  heads['schema-deleted'] = commit('delete a contract file');
+  branch('candidate-renamed-out', base);
+  sh(['mv', CANDIDATE_DAG_PATH, 'moved-dag.json']);
+  heads['candidate-renamed-out'] = commit('rename the official DAG out');
+  branch('renamed-in', base);
+  sh(['mv', 'README.md', 'contracts/judgment-dag/README.md']);
+  heads['renamed-in'] = commit('rename a file into the scope');
+  branch('lookalike', base);
+  await put('contracts/judgment-dag-notes.md', 'outside\n');
+  await put('contracts/judgment-dagx/a.json', '{}\n');
+  heads.lookalike = commit('look-alike paths outside the scope');
+  branch('config-supply', bootstrap);
+  await put(TRUSTED_CONFIG_PATH, '{}\n');
+  heads['config-supply'] = commit('first supply of trusted config');
   branch('bootstrap', bootstrap);
   await put(CANDIDATE_DAG_PATH, `${JSON.stringify(improved, null, 2)}\n`);
   heads.bootstrap = commit('candidate before trusted data');
@@ -267,8 +328,26 @@ async function gate(name: string, observed?: string, baseSha = base) {
 describe('candidate promotion gate over Git objects and the compiled eval', () => {
   it('skips unrelated changes and holds a candidate before trusted data exists', async () => {
     expect(await gate('unrelated')).toMatchObject({ decision: DECISIONS.NOT_APPLICABLE, exit_code: 0 });
+    expect(await gate('lookalike')).toMatchObject({ decision: DECISIONS.NOT_APPLICABLE, exit_code: 0 });
     expect(await gate('bootstrap', undefined, heads.bootstrapBase)).toMatchObject({
-      decision: DECISIONS.BOOTSTRAP_HELD, exit_code: 0, stop_reasons: ['TRUSTED_BASELINE_NOT_PROVISIONED'],
+      decision: DECISIONS.BOOTSTRAP_HELD, exit_code: 6, stop_reasons: ['TRUSTED_BASELINE_NOT_PROVISIONED'],
+    });
+  });
+
+  it('closes the scope over every change under contracts/judgment-dag/', async () => {
+    for (const [name, reason] of [
+      ['criterion-only', 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'], ['schema-deleted', 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+      ['renamed-in', 'CONTRACT_CHANGE_OUTSIDE_CANDIDATE'],
+    ] as const) {
+      const result = await gate(name);
+      expect(result, name).toMatchObject({ decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, stop_reasons: [reason] });
+      expect(result.eval, name).toBeUndefined();
+    }
+    expect(await gate('candidate-renamed-out')).toMatchObject({
+      decision: DECISIONS.BLOCKED, exit_code: 4, stop_reasons: ['CANDIDATE_DELETED'],
+    });
+    expect(await gate('config-supply', undefined, heads.bootstrapBase)).toMatchObject({
+      decision: DECISIONS.OWNER_APPROVAL_REQUIRED, exit_code: 5, auto_promotion: false, stop_reasons: ['TRUSTED_CONFIG_SUPPLY'],
     });
   });
 

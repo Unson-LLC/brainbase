@@ -17,6 +17,9 @@ import { pathToFileURL } from 'node:url';
 
 export const GATE_SCHEMA_VERSION = 'factory-stall-dag.candidate-promotion-gate.v1';
 export const CONFIG_SCHEMA_VERSION = 'factory-stall-dag.candidate-promotion-config.v1';
+// Every change under this directory needs the gate (design §3). Only the
+// official DAG can be evaluated; any other change there is held for approval.
+export const JUDGMENT_DAG_SCOPE = 'contracts/judgment-dag/';
 export const CANDIDATE_DAG_PATH = 'contracts/judgment-dag/factory-stall-recovery.v1.json';
 export const TRUSTED_CONFIG_PATH = 'contracts/judgment-dag/candidate-promotion-gate.v1.json';
 export const NO_AUTOMERGE = 'no-automerge';
@@ -31,7 +34,10 @@ export const DECISIONS = Object.freeze({
 });
 
 const EXIT = Object.freeze({
-  NOT_APPLICABLE: 0, BOOTSTRAP_HELD: 0, AUTO_PROMOTION_ELIGIBLE: 0, BLOCKED: 4, OWNER_APPROVAL_REQUIRED: 5,
+  // Only these two may succeed. A hold must never read as success, so that a
+  // later required check cannot pass a held change.
+  NOT_APPLICABLE: 0, AUTO_PROMOTION_ELIGIBLE: 0,
+  BLOCKED: 4, OWNER_APPROVAL_REQUIRED: 5, BOOTSTRAP_HELD: 6,
 });
 
 const SHA1 = /^[0-9a-f]{40}$/;
@@ -111,7 +117,7 @@ function newBinding(facts) {
     pull_request_number: Number.isSafeInteger(pr.number) && pr.number > 0 ? pr.number : null,
     base_sha: SHA1.test(facts.base_sha ?? '') ? facts.base_sha : null,
     head_sha: SHA1.test(pr.head_sha ?? '') ? pr.head_sha : null,
-    candidate_path: CANDIDATE_DAG_PATH,
+    candidate_path: CANDIDATE_DAG_PATH, contract_paths: null,
     candidate_blob_sha: null, candidate_dag_sha256: null,
     criterion_suite_sha256: null, event_set_id: null, event_ids: null,
   };
@@ -131,6 +137,26 @@ function finish(decision, reasons, binding, extra = {}) {
 }
 
 /**
+ * Reasons a change under the scope needs human approval besides the eval.
+ * Supplying the trusted config for the first time is kept apart from a later
+ * change to it: the first supply is the precondition of the approval route
+ * and never counts as an automatic promotion.
+ */
+export function contractReasons(scoped, facts) {
+  const reasons = new Set();
+  for (const path of scoped) {
+    if (path === CANDIDATE_DAG_PATH) continue;
+    if (path === TRUSTED_CONFIG_PATH) {
+      reasons.add(facts.trusted_config === null || facts.trusted_config === undefined
+        ? 'TRUSTED_CONFIG_SUPPLY' : 'TRUSTED_CONFIG_CHANGE');
+    } else {
+      reasons.add('CONTRACT_CHANGE_OUTSIDE_CANDIDATE');
+    }
+  }
+  return reasons;
+}
+
+/**
  * Checks that need only Git facts. Returns a final decision, or null when the
  * base commit's eval must run. Nothing here reads files or the network.
  */
@@ -140,11 +166,21 @@ export function decideBeforeEval(facts, binding = newBinding(facts)) {
     reasons.add('CHANGED_PATHS_UNAVAILABLE');
     return finish(DECISIONS.BLOCKED, reasons, binding);
   }
-  if (!facts.changed_paths.includes(CANDIDATE_DAG_PATH)) return finish(DECISIONS.NOT_APPLICABLE, reasons, binding);
+  const scoped = [...new Set(facts.changed_paths.filter(path => typeof path === 'string' && path.startsWith(JUDGMENT_DAG_SCOPE)))].sort();
+  if (!scoped.length) return finish(DECISIONS.NOT_APPLICABLE, reasons, binding);
+  binding.contract_paths = scoped;
+  const candidateChanged = scoped.includes(CANDIDATE_DAG_PATH);
+  const approval = contractReasons(scoped, facts);
   if (!binding.repository || !binding.pull_request_number || !binding.head_sha || !binding.base_sha) {
     reasons.add('MISSING_PROVENANCE');
   }
   const candidate = isRecord(facts.candidate) ? facts.candidate : null;
+  if (!candidateChanged) {
+    // A contract change the eval cannot judge: criterion, schema, digest,
+    // fixture, source lock, or the gate's own trusted config.
+    if (reasons.size) return finish(DECISIONS.BLOCKED, reasons, binding);
+    return finish(DECISIONS.OWNER_APPROVAL_REQUIRED, approval, binding);
+  }
   if (candidate?.deleted) {
     reasons.add('CANDIDATE_DELETED');
   } else if (!candidate || !SHA1.test(candidate.blob_sha ?? '') || !SHA256.test(candidate.sha256 ?? '')) {
@@ -155,10 +191,14 @@ export function decideBeforeEval(facts, binding = newBinding(facts)) {
   }
   if (reasons.size) return finish(DECISIONS.BLOCKED, reasons, binding);
   // Bootstrap: the base commit pins no trusted gate data yet, or carries no
-  // official DAG to promote from. Hold auto-promotion without failing.
+  // official DAG to promote from. The candidate cannot be judged, so it is held
+  // with a non-zero exit.
   if (facts.base_has_candidate === false) reasons.add('BASE_HAS_NO_PROMOTED_DAG');
   if (facts.trusted_config === null || facts.trusted_config === undefined) reasons.add('TRUSTED_BASELINE_NOT_PROVISIONED');
-  if (reasons.size) return finish(DECISIONS.BOOTSTRAP_HELD, reasons, binding);
+  if (reasons.size) {
+    for (const reason of approval) reasons.add(reason);
+    return finish(DECISIONS.BOOTSTRAP_HELD, reasons, binding);
+  }
   const problems = configProblems(facts.trusted_config);
   if (problems.length) {
     reasons.add('TRUSTED_CONFIG_INVALID');
@@ -214,6 +254,7 @@ export function decideCandidatePromotion(facts) {
   };
   if (reasons.size) return finish(DECISIONS.BLOCKED, reasons, binding, extra);
   const labels = Array.isArray(pr.labels) ? pr.labels : [];
+  for (const reason of contractReasons(binding.contract_paths, facts)) reasons.add(reason);
   if (diff.requires_lv3_approval) reasons.add('REQUIRES_LV3_APPROVAL');
   if (diff.required_labels.includes(NO_AUTOMERGE) || labels.includes(NO_AUTOMERGE)) reasons.add('NO_AUTOMERGE');
   if (reasons.size) return finish(DECISIONS.OWNER_APPROVAL_REQUIRED, reasons, binding, extra);
@@ -247,7 +288,7 @@ export function collectStaticFacts({ repo, baseSha, headSha, pullRequest }) {
   }
   const mergeBase = git(repo, ['merge-base', baseSha, headSha], { allowFailure: true })?.trim();
   facts.changed_paths = mergeBase
-    ? git(repo, ['diff', '--name-only', '--no-renames', mergeBase, headSha]).split('\n').filter(Boolean)
+    ? git(repo, ['diff', '-z', '--name-only', '--no-renames', mergeBase, headSha]).split('\0').filter(Boolean)
     : null;
   const candidate = blobAt(repo, headSha, CANDIDATE_DAG_PATH);
   facts.candidate = candidate
