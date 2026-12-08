@@ -226,6 +226,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   const leasePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.lease`);
   /** Immutable final outcome. The first writer wins, so a stale drain can never undo an ACK. */
   const donePath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.done.json`);
+  /** Immutable ACK evidence. It outranks a non-ACK final outcome, because it proves the receiver saved the turn. */
+  const ackPath = (key: string, position: number) => join(streamDir(key), 'positions', `${pad(position)}.ack.json`);
   const keyPath = (key: string, artifactId: string) => join(streamDir(key), 'keys', `${sha256Hex(artifactId)}.json`);
   const summaryPath = (key: string) => join(streamDir(key), 'summary.json');
   const overflowPath = (key: string) => join(streamDir(key), 'overflow.json');
@@ -248,20 +250,53 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   }
   const readSummary = (key: string) => readOptional<StreamSummary>(summaryPath(key), EMPTY_SUMMARY);
 
-  /** Short exclusive section guarded by a lock file; a stale lock is broken after leaseMs. */
-  async function withLock<T>(path: string, operation: () => Promise<T>): Promise<T | undefined> {
-    const value = JSON.stringify({ expires_at: now() + limits.leaseMs });
-    try { await writeExclusive(path, value); } catch (error) {
-      if (code(error) !== 'EEXIST') throw error;
-      const current = await readOptional<{ expires_at?: unknown }>(path, {}).catch(() => ({} as { expires_at?: unknown }));
-      if (typeof current.expires_at === 'number' && current.expires_at > now()) return undefined;
-      await unlink(path).catch(() => undefined);
-      try { await writeExclusive(path, value); } catch (retry) {
-        if (code(retry) === 'EEXIST') return undefined;
-        throw retry;
+  /**
+   * Token lock file. A stale lock is taken over only by moving aside exactly the
+   * lock that was read as expired; any other lock found there is put back.
+   */
+  async function acquireFileLock(path: string): Promise<string | undefined> {
+    const token = randomUUID();
+    const value = JSON.stringify({ token, expires_at: now() + limits.leaseMs });
+    for (let round = 0; round < 3; round += 1) {
+      try {
+        await writeExclusive(path, value);
+        return token;
+      } catch (error) {
+        if (code(error) !== 'EEXIST') throw error;
       }
+      let current: { token?: unknown; expires_at?: unknown };
+      try { current = await readJson(path); } catch (error) {
+        if (code(error) === 'ENOENT') continue;
+        current = {};
+      }
+      if (typeof current.expires_at === 'number' && current.expires_at > now()) return undefined;
+      if (!(await moveAsideIf(path, current.token))) return undefined;
     }
-    try { return await operation(); } finally { await unlink(path).catch(() => undefined); }
+    return undefined;
+  }
+
+  /** Remove the lock at `path` only if it still carries `token`. */
+  async function moveAsideIf(path: string, token: unknown): Promise<boolean> {
+    const aside = `${path}.${randomUUID()}.aside`;
+    try { await rename(path, aside); } catch (error) {
+      if (code(error) === 'ENOENT') return true;
+      throw error;
+    }
+    let moved: { token?: unknown };
+    try { moved = await readJson(aside); } catch { moved = {}; }
+    if (moved.token !== token) {
+      await link(aside, path).catch(() => undefined);
+      await unlink(aside).catch(() => undefined);
+      return false;
+    }
+    await unlink(aside).catch(() => undefined);
+    return true;
+  }
+
+  async function withLock<T>(path: string, operation: () => Promise<T>): Promise<T | undefined> {
+    const token = await acquireFileLock(path);
+    if (!token) return undefined;
+    try { return await operation(); } finally { await moveAsideIf(path, token); }
   }
 
   async function withLockWait<T>(path: string, operation: () => Promise<T>, waitMs = 2000): Promise<T> {
@@ -331,7 +366,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   /** The entry with its immutable final outcome applied, when one exists. */
   async function readEntry(key: string, position: number): Promise<JudgmentJournalTurnOutboxEntry> {
     const entry = await readJson<JudgmentJournalTurnOutboxEntry>(entryPath(key, position));
-    const done = await readOptional<DoneRecord | null>(donePath(key, position), null);
+    const ack = await readOptional<DoneRecord | null>(ackPath(key, position), null);
+    const done = ack ?? await readOptional<DoneRecord | null>(donePath(key, position), null);
     if (!done) return entry;
     if (!TERMINAL.has(done.state)) throw new Error('judgment_journal_outbox_corrupt');
     return { ...entry, state: done.state, last_result: done.last_result, next_attempt_at: null,
@@ -340,11 +376,16 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
   /** Record the final outcome once; returns the outcome that actually won. */
   async function finalize(key: string, position: number, record: Omit<DoneRecord, 'at'>): Promise<DoneRecord> {
     const done: DoneRecord = { ...record, at: iso(now()) };
+    const path = record.state === 'acked' ? ackPath(key, position) : donePath(key, position);
     try {
-      await writeExclusive(donePath(key, position), JSON.stringify(done));
+      await writeExclusive(path, JSON.stringify(done));
     } catch (error) {
       if (code(error) !== 'EEXIST') throw error;
-      return readJson<DoneRecord>(donePath(key, position));
+      return readJson<DoneRecord>(path);
+    }
+    if (record.state !== 'acked') {
+      const ack = await readOptional<DoneRecord | null>(ackPath(key, position), null);
+      if (ack) return ack;
     }
     await unlink(payloadPath(key, position)).catch(() => undefined);
     return done;
@@ -385,9 +426,17 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       const all = await positions(key);
       // Files left by a compaction interrupted after its summary write.
       for (const stale of all.filter(position => position <= summary.settled_through)) {
-        for (const path of [payloadPath(key, stale), donePath(key, stale), entryPath(key, stale)]) {
+        for (const path of [payloadPath(key, stale), donePath(key, stale), ackPath(key, stale), entryPath(key, stale)]) {
           await unlink(path).catch(() => undefined);
         }
+      }
+      // Temp files of an exclusive write interrupted before its link.
+      for (const name of await readdir(join(streamDir(key), 'positions')).catch(() => [] as string[])) {
+        if (!name.endsWith('.tmp') && !name.endsWith('.aside')) continue;
+        const path = join(streamDir(key), 'positions', name);
+        try {
+          if (now() - (await stat(path)).mtimeMs > limits.reservedStaleMs) await unlink(path);
+        } catch { /* already gone */ }
       }
       const present = new Set(all);
       const folded: number[] = [];
@@ -406,14 +455,14 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         }
         summary.settled_through = position;
         folded.push(position);
-        if (entry.state !== 'duplicate') {
-          await unlink(keyPath(key, entry.artifact_id)).catch(() => undefined);
-        }
+        // Drop the index only when it points at this position; a later position may own the artifact now.
+        const index = await readOptional<{ position?: unknown } | null>(keyPath(key, entry.artifact_id), null).catch(() => null);
+        if (index?.position === position) await unlink(keyPath(key, entry.artifact_id)).catch(() => undefined);
       }
       if (!folded.length) return;
       await replaceAtomic(summaryPath(key), JSON.stringify(summary));
       for (const position of folded) {
-        for (const path of [payloadPath(key, position), donePath(key, position), entryPath(key, position)]) {
+        for (const path of [payloadPath(key, position), donePath(key, position), ackPath(key, position), entryPath(key, position)]) {
           await unlink(path).catch(() => undefined);
         }
       }
@@ -474,6 +523,12 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
           let frozen: string | undefined;
           try { frozen = await readFile(payloadPath(key, indexed.position), 'utf8'); } catch { frozen = undefined; }
           if (frozen !== undefined && sha256Hex(frozen) === payloadDigest) {
+            const usage = await pendingUsage();
+            if (usage.entries + 1 > limits.maxPendingEntries
+              || usage.bytes + Buffer.byteLength(frozen, 'utf8') > limits.maxPendingBytes) {
+              await finalize(key, indexed.position, { state: 'dropped_capacity', last_result: 'outbox_capacity' });
+              return { kind: 'dropped_capacity', streamKey: key, position: indexed.position };
+            }
             await saveEntry(key, { ...indexed, state: 'pending', next_attempt_at: iso(now()) });
             return { kind: 'existing', streamKey: key, position: indexed.position, state: 'pending' };
           }
@@ -547,37 +602,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
     return entry;
   }
 
-  async function acquireLease(key: string, position: number): Promise<string | undefined> {
-    const path = leasePath(key, position);
-    const token = randomUUID();
-    const value = JSON.stringify({ token, expires_at: now() + limits.leaseMs });
-    try {
-      await writeExclusive(path, value);
-      return token;
-    } catch (error) {
-      if (code(error) !== 'EEXIST') throw error;
-    }
-    try {
-      const current = await readJson<{ expires_at?: unknown }>(path);
-      if (typeof current.expires_at === 'number' && current.expires_at > now()) return undefined;
-    } catch { /* unreadable lease is stale */ }
-    await unlink(path).catch(() => undefined);
-    try {
-      await writeExclusive(path, value);
-      return token;
-    } catch (error) {
-      if (code(error) === 'EEXIST') return undefined;
-      throw error;
-    }
-  }
-
-  async function releaseLease(key: string, position: number, token: string): Promise<void> {
-    try {
-      const current = await readJson<{ token?: unknown }>(leasePath(key, position));
-      if (current.token !== token) return; // another drain owns it now
-    } catch { return; }
-    await unlink(leasePath(key, position)).catch(() => undefined);
-  }
+  const acquireLease = (key: string, position: number) => acquireFileLock(leasePath(key, position));
+  const releaseLease = (key: string, position: number, token: string) => moveAsideIf(leasePath(key, position), token);
 
   function backoff(attempts: number): number {
     return Math.min(limits.maxBackoffMs, limits.baseBackoffMs * 2 ** Math.max(0, attempts - 1));
@@ -585,6 +611,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
 
   async function attempt(key: string, position: number, input: DrainInput):
   Promise<(DrainResult['outcomes'][number] & { sent: boolean }) | undefined> {
+    if (position <= (await readSummary(key)).settled_through) return undefined;
     const lease = await acquireLease(key, position);
     if (!lease) return undefined;
     const settle = async (record: Omit<DoneRecord, 'at'>, sent: boolean) => {
@@ -592,8 +619,14 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       return { streamKey: key, position, state: won.state, result: won.last_result, sent };
     };
     try {
-      const entry = await readEntry(key, position);
+      let entry: JudgmentJournalTurnOutboxEntry;
+      try { entry = await readEntry(key, position); } catch (error) {
+        if (code(error) === 'ENOENT') return undefined; // compacted under a stale drain
+        throw error;
+      }
       if (entry.state !== 'pending') return undefined;
+      // A repeated Stop of the same turn does not skip the backoff of an earlier attempt.
+      if (entry.attempts > 0 && entry.next_attempt_at && Date.parse(entry.next_attempt_at) > now()) return undefined;
       if (entry.scope.tenant_id !== input.tenantId || entry.scope.person_id !== input.personId
         || entry.destination !== input.destination) return undefined;
       if (now() - Date.parse(entry.created_at) > limits.maxAgeMs || entry.attempts >= limits.maxAttempts) {
@@ -607,6 +640,7 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       if (sha256Hex(body) !== entry.payload_digest) {
         return settle({ state: 'invalid', last_result: 'payload_digest_mismatch' }, false);
       }
+      if (input.deadline !== undefined && now() >= input.deadline) return undefined;
       // Count the attempt before sending, so a crash after the POST still consumes it.
       const attempts = entry.attempts + 1;
       await saveEntry(key, { ...entry, attempts, next_attempt_at: iso(now() + backoff(attempts)), last_result: 'sending' });
@@ -615,12 +649,12 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
         return settle({ state: 'acked', last_result: outcome.ack.status, ack: outcome.ack }, true);
       }
       if (outcome.kind === 'terminal') return settle({ state: outcome.state, last_result: outcome.result }, true);
-      const latest = await readEntry(key, position);
-      if (latest.state === 'pending' && latest.attempts === attempts) {
+      const latest = await readEntry(key, position).catch(() => undefined);
+      if (latest?.state === 'pending' && latest.attempts === attempts
+        && position > (await readSummary(key)).settled_through) {
         await saveEntry(key, { ...latest, last_result: outcome.result });
       }
-      const after = await readEntry(key, position);
-      return { streamKey: key, position, state: after.state, result: outcome.result, sent: true };
+      return { streamKey: key, position, state: latest?.state ?? 'pending', result: outcome.result, sent: true };
     } finally {
       await releaseLease(key, position, lease);
     }
@@ -647,7 +681,8 @@ export function createJudgmentJournalTurnOutbox(options: JudgmentJournalTurnOutb
       try { meta = await readMeta(key); } catch { continue; }
       if (meta.scope.tenant_id !== input.tenantId || meta.scope.person_id !== input.personId
         || meta.destination !== input.destination) continue;
-      for (const position of await positions(key)) {
+      const floor = (await readSummary(key)).settled_through;
+      for (const position of (await positions(key)).filter(value => value > floor)) {
         if (result.attempted >= limits.maxSendsPerDrain || deadlinePassed()) break;
         let entry: JudgmentJournalTurnOutboxEntry;
         try { entry = await readEntry(key, position); } catch { continue; }

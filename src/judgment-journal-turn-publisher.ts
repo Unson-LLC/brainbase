@@ -159,6 +159,9 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
     try { (options.onError ?? console.warn)(reason); } catch { /* Diagnostics must fail open too. */ }
   };
   return async (input) => {
+    // The hosted Stop handler stops waiting 1.5s after it calls the publisher; no POST may start
+    // after that with this request's token. The margin covers the time before this call.
+    const deadline = (options.now ?? Date.now)() + 1300;
     if (!options.apiBaseUrl || !options.journalRoot) {
       report('judgment_journal_not_configured');
       return;
@@ -251,8 +254,6 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
       return;
     }
     const endpoint = `${options.apiBaseUrl.replace(/\/$/, '')}/api/organization/judgment-journal/turns`;
-    // The hosted Stop handler stops waiting after 1.5s; no new POST may start after that with this token.
-    const deadline = (options.now ?? Date.now)() + 1400;
     const token = input.trustedToken;
     const expected = { resolution_id: String(body.resolution_id), content_digest: judgmentJournalTurnContentDigest(body),
       now: options.now };
@@ -285,6 +286,7 @@ export function createJudgmentJournalTurnPublisher(options: JudgmentJournalTurnP
     } catch {
       // Without a durable record the turn cannot be retried; send once and say so.
       report('judgment_journal_outbox_unavailable');
+      if ((options.now ?? Date.now)() >= deadline) return;
       const outcome = await send(canonicalJson(body), expected);
       const reason = outcome.kind === 'ack' ? undefined
         : reasonFor(outcome.kind === 'terminal' ? outcome : { state: 'pending', result: outcome.result });
