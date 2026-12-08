@@ -7,9 +7,9 @@
  * definitions, and hypotheses visually separate.
  */
 
-// A new lazy screen must not reuse the pre-loading-stage kit cached by an open tab.
+// A new lazy screen must not reuse the pre-skeleton kit cached by an open tab.
 // The capability query gives this compatible kit its own browser module identity.
-import * as workspaceKit from './workspace-kit.js?capability=loading-stage-v1';
+import * as workspaceKit from './workspace-kit.js?capability=workspace-skeleton-v1';
 const {
   workspaceButton,
   workspaceDefinition,
@@ -17,7 +17,7 @@ const {
   workspaceNotice,
   workspacePageHeader,
   workspaceSectionTitle,
-  workspaceHelp, workspaceDialog, workspaceDisclosure, workspaceErrorCard, workspaceLoadingCard, workspaceLoadingStage, workspaceDismissNotification,
+  workspaceHelp, workspaceDialog, workspaceDisclosure, workspaceErrorCard, workspaceLoadingCard, workspaceSkeleton, workspaceDismissNotification,
 } = workspaceKit;
 
 export const FOUNDATION_OVERVIEW_CONTRACT_VERSION = 'foundation-overview.v1';
@@ -923,9 +923,9 @@ export function renderFoundationOverview(root, state, {
     else surface.append(workspaceErrorCard(doc, notice));
   };
   if (state.status === 'loading') {
-    surface.append(workspaceLoadingStage(doc, { title: '目的と現状を準備しています' }));
+    surface.append(workspaceSkeleton(doc, { variant: 'cards', ariaLabel: '目的と現状を読み込み中' }));
     root.append(surface);
-    // The stage says it in the page; close any old floating loading card.
+    // The skeleton indicates loading in the page; close any old floating loading card.
     renderLoadingState(doc, root, viewState, false, onLoading);
     return surface;
   }
@@ -1011,9 +1011,9 @@ export function renderFoundationCollectionOverview(root, sources, {
   }
   const loading = sources.some(source => source.state.status === 'loading');
   if (loading && ready === 0) {
-    // The stage says it in the page; close any old floating loading card.
+    // The skeleton indicates loading in the page; close any old floating loading card.
     renderLoadingState(doc, root, viewState, false, onLoading);
-    root.append(workspaceLoadingStage(doc, { title: '目的と現状を準備しています' }));
+    root.append(workspaceSkeleton(doc, { variant: 'cards', ariaLabel: '目的と現状を読み込み中' }));
   } else {
     renderLoadingState(doc, root, viewState, loading, onLoading);
   }
