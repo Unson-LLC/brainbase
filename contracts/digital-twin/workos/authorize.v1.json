@@ -1,0 +1,33 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "authorize",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/authentication/get-authorization-url",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": [
+      "client_id",
+      "redirect_uri",
+      "response_type"
+    ]
+  },
+  "responses": {
+    "302": {
+      "headers": [
+        "location"
+      ],
+      "wire": "text",
+      "shape": "empty"
+    },
+    "400": {
+      "shape": {
+        "error": "enum:invalid_client|invalid_redirect_uri",
+        "error_description": "string"
+      }
+    }
+  },
+  "sha256": "8e5c661595072afc2fb46fe5e4aa901566080a50241cabfcb1f0a06df9201306"
+}
