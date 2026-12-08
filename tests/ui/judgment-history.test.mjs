@@ -1043,6 +1043,24 @@ describe('judgment history UI', () => {
     });
   }
 
+  it('offers Antigravity as a filter only when the API reports it', async () => {
+    const root = new FakeElement('div');
+    const view = createJudgmentHistoryUI({
+      root,
+      document: new FakeDocument(),
+      autoLoad: false,
+      fetcher: async () => ({ ok: true, status: 200, json: async () => normalHome([normalRecord()]) }),
+      now: OWNER_NOW,
+    });
+    await view.load();
+    const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
+    trigger.listeners.get('click')();
+    const options = findAll(root, (node) => node.attributes.role === 'option').map((node) => node.attributes['data-value']);
+    expect(options).toContain('opencode');
+    expect(options).not.toContain('antigravity');
+    view.dispose();
+  });
+
   it('hides an unknown reason code outside the source detail', async () => {
     const root = new FakeElement('div');
     const view = createJudgmentHistoryUI({

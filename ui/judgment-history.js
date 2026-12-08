@@ -46,6 +46,9 @@ const NORMAL_ENTRYPOINT_LABELS = Object.freeze({
   company_os: '組織のBrainbase',
   unknown: '記録元が不明',
 });
+// Antigravity is named in rows, but the OSS reader cannot filter by it yet, so
+// the filter offers it only when the API reports it as a filter, source or row.
+const NORMAL_FILTER_DEFAULT_ENTRYPOINTS = Object.freeze(NORMAL_ENTRYPOINTS.filter((entrypoint) => entrypoint !== 'antigravity'));
 // The filter names the organization source a little more fully than a row.
 const NORMAL_ENTRYPOINT_FILTER_LABELS = Object.freeze({
   company_os: '組織のBrainbase（自動の判断）',
@@ -1788,8 +1791,11 @@ function normalFilterControls(doc, home, state, onChange) {
   const sources = Array.isArray(home?.coverage?.sources) ? home.coverage.sources : [];
   const unconnected = new Set(sources.filter((source) => source.status === 'unavailable').map((source) => normalEntrypoint(source.entrypoint)));
   const entrypoints = [...(filters.entrypoints ?? [])];
-  const knownEntrypoints = (home?.records ?? []).map((record) => record.entrypoint).filter(Boolean);
-  for (const entrypoint of [...NORMAL_ENTRYPOINTS, ...knownEntrypoints]) {
+  const knownEntrypoints = [
+    ...(home?.records ?? []).map((record) => record.entrypoint),
+    ...sources.map((source) => normalEntrypoint(source.entrypoint)),
+  ].filter(Boolean);
+  for (const entrypoint of [...NORMAL_FILTER_DEFAULT_ENTRYPOINTS, ...knownEntrypoints]) {
     if (!entrypoints.some((option) => option.value === entrypoint)) {
       entrypoints.push({ value: entrypoint, label: NORMAL_ENTRYPOINT_LABELS[entrypoint] ?? entrypoint });
     }
