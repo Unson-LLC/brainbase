@@ -67,34 +67,51 @@ async function guardedFetch(input, init) {
 }
 
 /**
- * Wrap a lookup so that only loopback results reach the socket.
+ * Wrap a lookup so that only loopback results reach the socket. The wrapped lookup is always asked for every
+ * resolved address (all: true), and the connection passes only when all of them are loopback. The answer is then
+ * returned in the shape Node asked for: the list for all: true, otherwise the first address and its family.
  * @param {string} host @param {Function} lookup
  */
 function guardedLookup(host, lookup) {
   return (/** @type {string} */ hostname, /** @type {any} */ options, /** @type {Function} */ callback) => {
     if (typeof options === 'function') [callback, options] = [options, {}];
-    lookup(hostname, options, (/** @type {Error | null} */ error, /** @type {any} */ address, /** @type {number} */ family) => {
+    const asked = typeof options === 'number' ? { family: options } : { ...options };
+    lookup(hostname, { ...asked, all: true }, (/** @type {Error | null} */ error, /** @type {any} */ found) => {
       if (error) return callback(error);
-      const addresses = Array.isArray(address) ? address.map(item => item.address) : [address];
-      const outside = addresses.filter(item => !isLoopbackAddress(item));
+      /** @type {{ address: string, family: number }[]} */
+      const entries = Array.isArray(found) ? found : [];
+      if (!entries.length) return callback(refuse(`${host} -> (no address)`));
+      const outside = entries.map(item => item.address).filter(item => !isLoopbackAddress(item));
       if (outside.length) return callback(refuse(`${host} -> ${outside.join(',')}`));
-      return callback(null, address, family);
+      if (asked.all) return callback(null, entries);
+      return callback(null, entries[0].address, entries[0].family);
     });
   };
 }
 
-/** @param {unknown[]} args */
-function connectOptions(args) {
-  // net.connect() passes Node's normalized [options, callback] array. Direct calls pass options, a port or a path.
-  const first = Array.isArray(args[0]) ? args[0][0] : args[0];
-  if (first && typeof first === 'object') return /** @type {Record<string, any>} */ (first);
-  if (typeof first === 'string' && !/^\d+$/.test(first)) return { path: first };
-  return { port: first, host: typeof args[1] === 'string' ? args[1] : 'localhost' };
+/**
+ * Turn connect's arguments into one options object and callback, the way Node's normalizeArgs does: an object is
+ * the options, a string that is not a number (Number(' 80 ') is a port) is a Unix socket path, anything else is
+ * a port with an optional host. net.connect() passes Node's already normalized [options, callback] array.
+ * @param {unknown[]} args
+ * @returns {{ options: Record<string, any>, callback: Function | null }}
+ */
+function connectArguments(args) {
+  if (Array.isArray(args[0])) return { options: { ...args[0][0] }, callback: typeof args[0][1] === 'function' ? args[0][1] : null };
+  const last = args[args.length - 1];
+  const callback = typeof last === 'function' ? last : null;
+  const first = args[0];
+  if (first && typeof first === 'object') return { options: { ...first }, callback };
+  if (typeof first === 'string' && !(Number(first) >= 0)) return { options: { path: first }, callback };
+  return { options: { port: first, ...(typeof args[1] === 'string' ? { host: args[1] } : {}) }, callback };
 }
 
-/** @this {net.Socket} @param {...any} args */
+/**
+ * Node receives exactly the options checked here, with the guarded lookup on them, whatever argument form was used.
+ * @this {net.Socket} @param {...any} args
+ */
 function guardedConnect(...args) {
-  const options = connectOptions(args);
+  const { options, callback } = connectArguments(args);
   if (!options.path) {
     const host = String(options.host ?? 'localhost');
     if (!hostAllowed(host)) {
@@ -104,7 +121,7 @@ function guardedConnect(...args) {
     }
     if (!net.isIP(host)) options.lookup = guardedLookup(host, options.lookup ?? dns.lookup);
   }
-  return /** @type {Function} */ (state.connect).apply(this, args);
+  return /** @type {Function} */ (state.connect).call(this, options, callback);
 }
 Object.defineProperty(guardedFetch, marker, { value: true });
 Object.defineProperty(guardedConnect, marker, { value: true });

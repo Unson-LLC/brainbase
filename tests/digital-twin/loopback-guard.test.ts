@@ -1,3 +1,4 @@
+import dns from 'node:dns';
 import { createServer } from 'node:http';
 import net, { connect } from 'node:net';
 import { once } from 'node:events';
@@ -59,5 +60,58 @@ it('refuses ordinary fetch, redirect hops, raw sockets and non-loopback name res
   expect(takeRefused()).toEqual([
     'https://api.workos.com', 'http://example.invalid', 'http://example.invalid', 'localhost -> 203.0.113.5',
     'example.invalid:443', '192.0.2.1:443', '198.51.100.7:443',
+  ]);
+});
+
+it('checks every resolved address and the positional connect forms (R3)', async () => {
+  const server = createServer((_request, response) => response.end('ok'));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const port = (server.address() as { port: number }).port;
+  // DNS stub: nothing reaches a resolver or the network. A single-address answer would pick the loopback entry.
+  const asked: boolean[] = [];
+  const mixed = (_host: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) => {
+    asked.push(Boolean(options.all));
+    return options.all
+      ? callback(null, [{ address: '127.0.0.1', family: 4 }, { address: '203.0.113.5', family: 4 }])
+      : callback(null, '127.0.0.1', 4);
+  };
+  const loopbackOnly = (_host: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) =>
+    options.all ? callback(null, [{ address: '127.0.0.1', family: 4 }]) : callback(null, '127.0.0.1', 4);
+  const realLookup = dns.lookup;
+  const realAutoSelect = net.getDefaultAutoSelectFamily();
+  try {
+    // Mixed answer on the single-address path (family 4): refused although the picked address is loopback.
+    const single = connect({ host: 'localhost', port, family: 4, lookup: mixed } as net.NetConnectOpts);
+    expect((await once(single, 'error'))[0]).toBeInstanceOf(LoopbackGuardError);
+    expect(asked).toEqual([true]);
+    // All-loopback answer still connects, in the single-address shape Node asked for.
+    const allowed = connect({ host: 'localhost', port, family: 4, lookup: loopbackOnly } as net.NetConnectOpts);
+    await once(allowed, 'connect');
+    expect(allowed.remoteAddress).toBe('127.0.0.1');
+    allowed.destroy();
+
+    // Positional Socket#connect(port, host): the guarded lookup reaches Node, so the stubbed default lookup is checked.
+    net.setDefaultAutoSelectFamily(false);
+    (dns as { lookup: unknown }).lookup = mixed;
+    const positional = new net.Socket().connect(port, 'localhost');
+    expect((await once(positional, 'error'))[0]).toBeInstanceOf(LoopbackGuardError);
+    const positionalSpaced = new net.Socket().connect(` ${port} ` as unknown as number, 'localhost');
+    expect((await once(positionalSpaced, 'error'))[0]).toBeInstanceOf(LoopbackGuardError);
+  } finally {
+    (dns as { lookup: unknown }).lookup = realLookup;
+    net.setDefaultAutoSelectFamily(realAutoSelect);
+    server.close();
+  }
+
+  // A numeric port string with spaces is a port, not a Unix socket path: other host names are refused before DNS.
+  const spaced = new net.Socket().connect(' 443 ' as unknown as number, 'example.invalid');
+  expect((await once(spaced, 'error'))[0]).toBeInstanceOf(LoopbackGuardError);
+  const spacedOptions = connect({ port: ' 443 ' as unknown as number, host: '192.0.2.1' });
+  expect((await once(spacedOptions, 'error'))[0]).toBeInstanceOf(LoopbackGuardError);
+
+  expect(takeRefused()).toEqual([
+    'localhost -> 203.0.113.5', 'localhost -> 203.0.113.5', 'localhost -> 203.0.113.5',
+    'example.invalid: 443 ', '192.0.2.1: 443 ',
   ]);
 });
