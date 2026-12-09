@@ -130,6 +130,8 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
         return await judgmentDagEvaluate(parsed, io);
       case 'judgment:dag:eval':
         return await judgmentDagEvaluate(parsed, io);
+      case 'judgment:dag:factory-tick':
+        return await judgmentDagFactoryTick(parsed, io);
       case 'judgment:dag:run':
         return await judgmentDagRun(parsed, io);
       case 'judgment:hook':
@@ -2067,6 +2069,48 @@ async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<numbe
   }
 }
 
+async function judgmentDagFactoryTick(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const {
+    runFactoryTick, FactoryTickBusyError, FactoryStallOutcomeConflictError, JudgmentDAGValidationError,
+    JudgmentDAGExecutionError, JudgmentDAGReplayEvaluationError, JudgmentDAGArtifactError,
+  } = await import('./judgment-dag.js');
+  const stderr = io.stderr ?? process.stderr;
+  try {
+    const inputPath = first(parsed, 'observation');
+    const root = first(parsed, 'artifact-root');
+    if (!judgmentDagOptions(parsed, ['observation', 'artifact-root', 'scope-id']) || !inputPath || !root) {
+      throw new JudgmentDAGExecutionError('invalid_request', 'expected --observation and --artifact-root');
+    }
+    let raw: unknown;
+    try {
+      raw = JSON.parse(inputPath === '-' || inputPath === 'stdin' ? await readStdin(io.stdin) : await readFile(inputPath, 'utf8'));
+    } catch {
+      throw new JudgmentDAGExecutionError('invalid_request', 'could not read observation as JSON');
+    }
+    await mkdir(root, { mode: 0o700, recursive: true });
+    const result = await runFactoryTick(root, raw, { scopeId: first(parsed, 'scope-id') });
+    write(io, `${JSON.stringify(result)}\n`);
+    return 0;
+  } catch (error) {
+    if (error instanceof FactoryStallOutcomeConflictError) {
+      stderr.write(`outcome_conflict: ${error.message}\n`);
+      return 2;
+    }
+    if (error instanceof FactoryTickBusyError) {
+      stderr.write(`busy: ${error.message}\n`);
+      return 3;
+    }
+    const contract = error instanceof JudgmentDAGValidationError ||
+      error instanceof JudgmentDAGReplayEvaluationError ||
+      (error instanceof JudgmentDAGExecutionError && error.code === 'invalid_request') ||
+      (error instanceof JudgmentDAGArtifactError &&
+        ['integrity_mismatch', 'invalid_artifact_id', 'invalid_artifact', 'invalid_request'].includes(error.code));
+    const detail = error instanceof JudgmentDAGExecutionError && error.cause instanceof Error ? error.cause : error;
+    stderr.write(`${contract ? 'invalid_request' : 'execution_error'}: ${detail instanceof Error ? detail.message : String(detail)}\n`);
+    return contract ? 2 : 3;
+  }
+}
+
 async function judgmentDagRun(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const {
     executeFactoryStallJudgmentDAG, factoryStallCliResult, factoryStallPreviousArtifactId,
@@ -2703,6 +2747,7 @@ function usage(): string {
   brainbase judgment:antigravity-hook [--config path] [--registration id]
   brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--scope-id <id>] [--mode plan]
   brainbase judgment:dag:attach-outcome --artifact-id <sha256:...> --artifact-root <dir> (--from-run <sha256:...> | --outcome-json <path|stdin>)
+  brainbase judgment:dag:factory-tick --observation <path|stdin> --artifact-root <dir> [--scope-id <id>]
   brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--candidate-dag <path> [--candidate-outcomes <path>]])
   brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]

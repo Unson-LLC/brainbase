@@ -694,6 +694,15 @@ export function createMeetingMinutesUI({
   createProjectOptions,
   createProjectValue,
   createMeeting,
+  // The optional host callback receives a createMeeting or saveVersion intent and a view signal.
+  // It returns confirmed with canonical detail, rejected with a display message, or unknown
+  // with an optional read-only reconcile callback. Use the signal to detach the view,
+  // not to cancel an in-flight mutation. A canceled result clears the old view.
+  runMinutesWrite,
+  // Creation stays confirmed-only. Its positive result includes operationKey and
+  // meetingId from the matching write, and its definite rejection includes operationKey.
+  // The host keeps pending(), begin(key), and finish(key) scoped to the authenticated session.
+  createWriteScope,
   shouldOpenCreatedMeeting,
   createUnavailableReason,
   canEditMinutes,
@@ -734,6 +743,13 @@ export function createMeetingMinutesUI({
   let listRequestGeneration = 0;
   let seenListCursors = new Set();
   let detailRequestGeneration = 0;
+  let pendingWrite = null;
+
+  function advanceDetailGeneration() {
+    pendingWrite?.abort();
+    pendingWrite = null;
+    return ++detailRequestGeneration;
+  }
   let createReasonSequence = 0;
   let connectionsSlot = null;
   let participantsSlot = null;
@@ -767,7 +783,10 @@ export function createMeetingMinutesUI({
   let createProjectBox = null;
   const cleanupCreateProject = () => { createProjectBox?.destroy(); createProjectBox = null; };
   const detailDrawer = detailPresentation === 'drawer' ? workspaceDetailDrawer(doc, {
-    title: '議事録の詳細', onClose: cleanupCreateProject, opener: () => detailPane.querySelector('.bb-minutes-create-form') ? toolbar.querySelector('.bb-minutes-button.is-primary') : listPane.querySelector('.bb-minutes-meeting-item.is-selected') ?? listPane,
+    title: '議事録の詳細', onClose: () => {
+      if (pendingWrite) advanceDetailGeneration();
+      cleanupCreateProject();
+    }, opener: () => detailPane.querySelector('.bb-minutes-create-form') ? toolbar.querySelector('.bb-minutes-button.is-primary') : listPane.querySelector('.bb-minutes-meeting-item.is-selected') ?? listPane,
   }) : null;
   if (detailDrawer) {
     if (searchBand) detailDrawer.dialog.classList.add('bb-ws-search-band-drawer');
@@ -1753,6 +1772,96 @@ export function createMeetingMinutesUI({
     return section;
   }
 
+  async function showMinutesWrite(intent, title, body, onConfirmed, createSubmit) {
+    if (pendingWrite) return;
+    const create = intent.kind === 'createMeeting';
+    if (create) {
+      if (!createWriteScope.begin(intent.operationKey)) {
+        setStatus('前の作成結果を確認できるまで、新しい会議は作成できません。', 'error');
+        return;
+      }
+      createSubmit.disabled = true;
+    }
+    const controller = new AbortController();
+    pendingWrite = controller;
+    const generation = detailRequestGeneration;
+    const current = () => !disposed && !controller.signal.aborted && generation === detailRequestGeneration;
+    const original = [...detailPane.children].filter(child => child.className !== 'bb-minutes-warning bb-minutes-write-error');
+    const notice = makeElement(doc, 'p', { textContent: '保存しています。', attrs: { role: 'status', tabindex: '-1' } });
+    const preview = create ? detailPane : makeElement(doc, 'section', { className: 'bb-minutes-detail-card' });
+    if (create) {
+      preview.append(notice);
+    } else {
+      preview.append(makeElement(doc, 'h2', { textContent: title }), notice);
+      if (body) preview.append(versionContent(doc, { body }, { title }));
+      detailPane.replaceChildren(preview);
+    }
+    notice.focus({ preventScroll: true });
+
+    let execute = () => runMinutesWrite(intent, { signal: controller.signal });
+    async function settle() {
+      let result;
+      try {
+        result = await execute();
+      } catch {
+        result = { outcome: 'unknown' };
+      }
+      const detail = result?.detail;
+      const meetingId = detail?.meeting?.meeting_id;
+      const sameMeeting = typeof meetingId === 'string' && Boolean(meetingId) && (intent.meetingId === undefined || intent.meetingId === meetingId);
+      const hasDetail = sameMeeting && Array.isArray(detail.minutes) && Array.isArray(detail.versions);
+      const savedDocument = hasDetail && detail.minutes.find(item => item?.minutes_id === intent.minutesId);
+      const savedVersion = savedDocument?.current_version_id;
+      const newerVersion = Number.isSafeInteger(savedDocument?.revision) && savedDocument.revision > intent.body.expected_revision
+        && detail.versions.some(version => version?.minutes_id === intent.minutesId && version.version_id === savedVersion);
+      const confirmedCreate = create && result?.operationKey === intent.operationKey && result.meetingId === meetingId;
+      const confirmed = result?.outcome === 'confirmed' && hasDetail && (create ? confirmedCreate : newerVersion);
+      const rejected = result?.outcome === 'rejected' && (!create || result.operationKey === intent.operationKey);
+      if (create && (confirmed || rejected)) createWriteScope.finish(intent.operationKey);
+      if (!current()) return;
+      if (confirmed) {
+        pendingWrite = null;
+        await onConfirmed(detail);
+      } else if (rejected) {
+        pendingWrite = null;
+        if (create) createSubmit.disabled = false;
+        detailPane.replaceChildren(...original);
+        const message = result.message || '保存できませんでした。';
+        const error = makeElement(doc, 'p', { className: 'bb-minutes-warning bb-minutes-write-error', textContent: message, attrs: { role: 'alert', tabindex: '-1' } });
+        detailPane.append(error);
+        error.focus({ preventScroll: true });
+      } else if (result?.outcome === 'canceled') {
+        advanceDetailGeneration();
+        state.meetingId = null;
+        state.minutesId = null;
+        state.versionId = null;
+        state.detail = null;
+        state.detailError = null;
+        state.editingMinutesId = null;
+        state.withdrawingMinutesId = null;
+        renderList();
+        renderDetail(null);
+        setStatus('議事録の表示範囲を確認できませんでした。', 'error');
+      } else {
+        notice.textContent = '保存結果を確認できませんでした。';
+        if (typeof result?.reconcile === 'function') {
+          execute = result.reconcile;
+          const retry = button(doc, '保存結果を確認', () => {
+            retry.disabled = true;
+            retry.hidden = true;
+            notice.textContent = '保存結果を確認しています。';
+            notice.focus({ preventScroll: true });
+            void settle();
+          });
+          preview.append(retry);
+        } else if (!create) {
+          preview.append(makeElement(doc, 'p', { textContent: 'ページを読み込み直して、保存した内容があるか確認してください。' }));
+        }
+      }
+    }
+    await settle();
+  }
+
   // Editing writes a new version; the earlier versions stay (story-meeting-minutes-edit-and-withdraw-ui-v1 AC-01).
   function renderEditForm(detail, documentRecord, selected, versions) {
     const form = makeElement(doc, 'form', { className: 'bb-minutes-edit-form' });
@@ -1779,12 +1888,22 @@ export function createMeetingMinutesUI({
         rerender(detail, documentRecord, selected);
         return;
       }
+      const body = { body: field.input.value, expected_revision: documentRecord.revision };
+      if (typeof runMinutesWrite === 'function') {
+        await showMinutesWrite({
+          kind: 'saveVersion', meetingId: detail.meeting.meeting_id, minutesId: documentRecord.minutes_id, body,
+        }, documentRecord.title, body.body, async (confirmed) => {
+          const generation = detailRequestGeneration + 1;
+          await loadDetail(detail.meeting.meeting_id, confirmed);
+          if (!disposed && generation === detailRequestGeneration && !state.detailError) {
+            setStatus('新しい版を保存しました。', 'success');
+          }
+        });
+        return;
+      }
       save.disabled = true;
       try {
-        await mutate(`/${encodeURIComponent(detail.meeting.meeting_id)}/minutes/${encodeURIComponent(documentRecord.minutes_id)}`, {
-          body: field.input.value,
-          expected_revision: documentRecord.revision,
-        });
+        await mutate(`/${encodeURIComponent(detail.meeting.meeting_id)}/minutes/${encodeURIComponent(documentRecord.minutes_id)}`, body);
         state.editingMinutesId = null;
         await loadDetail(detail.meeting.meeting_id);
         if (!state.detailError) setStatus(`第${versions.length + 1}版として保存しました。確認待ちです。`, 'success');
@@ -1842,6 +1961,7 @@ export function createMeetingMinutesUI({
   }
 
   function renderDetail(detail, documentRecord = null, selectedVersion = null) {
+    if (pendingWrite) return;
     detailDrawer?.setTitle?.('議事録の詳細');
     clear(detailPane);
     connectionsSlot = null;
@@ -1920,9 +2040,16 @@ export function createMeetingMinutesUI({
 
   function renderCreateForm() {
     detailDrawer?.setTitle?.('会議を作成');
-    detailRequestGeneration += 1;
+    advanceDetailGeneration();
     detailDrawer?.open();
     clear(detailPane);
+    if (createWriteScope?.pending()) {
+      detailPane.append(makeElement(doc, 'p', {
+        textContent: '前の作成結果を確認できるまで、新しい会議は作成できません。',
+        attrs: { role: 'status' },
+      }));
+      return;
+    }
     if (!canCreate()) {
       renderCreateUnavailable();
       return;
@@ -1969,6 +2096,27 @@ export function createMeetingMinutesUI({
           ...(minutesTitle.input.value.trim() ? { minutes_title: minutesTitle.input.value } : {}),
           initial_body: body.input.value,
         };
+        if (typeof runMinutesWrite === 'function' && createWriteScope) {
+          await showMinutesWrite({
+            kind: 'createMeeting', projectCode, body: payload, operationKey: idempotencyKey(),
+          }, payload.title, payload.initial_body, async (confirmed) => {
+            const id = confirmed.meeting.meeting_id;
+            state.meetingId = null;
+            state.detail = null;
+            state.detailError = null;
+            const generation = detailRequestGeneration;
+            await loadMeetings();
+            if (disposed || generation !== detailRequestGeneration) return;
+            if (typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(confirmed, projectCode) !== false) {
+              await loadDetail(id, confirmed);
+            } else {
+              detailDrawer?.close();
+              renderDetail(null);
+            }
+            if (!disposed && !state.listError && !state.detailError) setStatus('会議を保存しました。', 'success');
+          }, save);
+          return;
+        }
         const created = typeof createMeeting === 'function' && Array.isArray(projectOptions) ? await createMeeting(payload, projectCode) : await mutate('', payload);
         const id = created?.meeting?.meeting_id;
         setStatus('会議を保存しました。', 'success');
@@ -2012,7 +2160,7 @@ export function createMeetingMinutesUI({
       const selectedMeetingStillListed = state.meetingId !== null
         && state.meetings.some((entry) => entry?.meeting?.meeting_id === state.meetingId);
       if (state.meetingId !== null && !selectedMeetingStillListed && !append) {
-        detailRequestGeneration += 1;
+        advanceDetailGeneration();
         state.detail = null;
         state.meetingId = null;
         state.minutesId = null;
@@ -2042,7 +2190,7 @@ export function createMeetingMinutesUI({
         state.meetings = [];
         state.nextCursor = null;
         if (hadDetail) {
-          detailRequestGeneration += 1;
+          advanceDetailGeneration();
           state.detail = null;
           state.meetingId = null;
           state.minutesId = null;
@@ -2059,11 +2207,11 @@ export function createMeetingMinutesUI({
     return state.meetings;
   }
 
-  async function loadDetail(meetingId) {
+  async function loadDetail(meetingId, readback) {
     if (disposed) return null;
     cleanupCreateProject();
     detailDrawer?.open();
-    const requestGeneration = ++detailRequestGeneration;
+    const requestGeneration = advanceDetailGeneration();
     const isCurrentRequest = () => !disposed && requestGeneration === detailRequestGeneration
       && state.meetingId === meetingId;
     state.meetingId = meetingId;
@@ -2075,7 +2223,7 @@ export function createMeetingMinutesUI({
     setStatus('会議詳細を読み込んでいます。');
     if (detailDrawer) detailPane.replaceChildren(makeElement(doc, 'p', { attrs: { role: 'status' }, textContent: '会議詳細を読み込んでいます。' }));
     try {
-      const detail = await call(`/${encodeURIComponent(meetingId)}`);
+      const detail = readback ?? await call(`/${encodeURIComponent(meetingId)}`);
       if (!isCurrentRequest()) return state.detail;
       if (!isRecord(detail) || !isRecord(detail.meeting) || !Array.isArray(detail.minutes) || !Array.isArray(detail.versions)) throw new Error('会議詳細の形式を確認できません。');
       state.detail = detail;
@@ -2105,9 +2253,9 @@ export function createMeetingMinutesUI({
   return {
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,
-    openMeeting: loadDetail,
+    openMeeting: meetingId => loadDetail(meetingId),
     destroy() {
-      disposed = true; listRequestGeneration += 1; detailRequestGeneration += 1;
+      disposed = true; listRequestGeneration += 1; advanceDetailGeneration();
       cleanupCreateProject();
       detailDrawer?.dispose();
       compactToolbar?.destroy();
