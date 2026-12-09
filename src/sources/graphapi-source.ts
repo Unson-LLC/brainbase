@@ -757,7 +757,13 @@ export class GraphAPISource implements EntitySource {
     }
     let projectEdges: GraphEdgeRecord[] | null = null;
     if (!projectPageFull) {
-      projectEdges = projectIds.length === 0 ? [] : await this.fetchMembershipEdges(personIds, projectIds, token, signal);
+      projectEdges = projectIds.length === 0
+        ? []
+        : await GraphAPISource.fetchMembershipEdges(personIds, projectIds, params => this.fetchWithRetry(
+          `${this.apiUrl}/api/info/graph/edges?${params}`,
+          headers,
+          signal,
+        ));
     }
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
