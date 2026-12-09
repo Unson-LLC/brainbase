@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createHash, randomBytes } from 'node:crypto';
 import { constants, realpathSync } from 'node:fs';
 import { access, chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -293,7 +292,7 @@ async function judgmentClaudeCodeHook(parsed: ParsedArgs, io: CliIo): Promise<nu
 }
 
 async function judgmentAntigravityHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const { handleAntigravityJudgmentHook, antigravityFailOpenOutput } = await import('./antigravity-judgment-hook.js');
+  const { handleAntigravityJudgmentHook, antigravityFailOpenOutput } = await import('./antigravity-hook-entry.js');
   // Fail-open: whatever happens, Antigravity gets a valid hook answer and exit 0.
   let eventName: unknown;
   let output: Record<string, unknown>;
@@ -414,6 +413,7 @@ async function judgmentInstallClaudeCode(parsed: ParsedArgs, io: CliIo): Promise
   }
   const remove = parsed.flags.has('remove');
   const dryRun = parsed.flags.has('dry-run');
+  const { randomBytes } = await import('node:crypto');
   const registrationId = randomBytes(16).toString('hex');
   let config: ClaudeCodeHookConfig | undefined;
   if (!remove) {
@@ -816,6 +816,7 @@ async function judgmentInstallAntigravity(parsed: ParsedArgs, io: CliIo): Promis
   }
   const remove = parsed.flags.has('remove');
   const dryRun = parsed.flags.has('dry-run');
+  const { randomBytes } = await import('node:crypto');
   const registrationId = randomBytes(16).toString('hex');
   let config: AntigravityHookConfig | undefined;
   if (!remove) {
@@ -1137,6 +1138,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
     if (link?.isSymbolicLink()) throw new Error(`${path} is a symbolic link to a missing file; nothing was changed`);
     await mkdir(dirname(target), { recursive: true });
   }
+  const { randomBytes } = await import('node:crypto');
   const temporary = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     await writeFile(temporary, content, { mode: targetMode, flag: 'wx' });
@@ -1167,6 +1169,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
  */
 async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null): Promise<void> {
   const changed = () => new SettingsChangedError(`${path} was saved by someone else while it was being changed; nothing was written over it`);
+  const { randomBytes } = await import('node:crypto');
   const tag = `${process.pid}.${randomBytes(4).toString('hex')}`;
   // A file system without hard links fails here, before the settings are touched.
   const probe = `${temporary}.link`;
