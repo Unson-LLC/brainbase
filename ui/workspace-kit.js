@@ -26,6 +26,14 @@ export function makeWorkspaceElement(doc, tag, { className, text, attrs = {} } =
 
 const el = makeWorkspaceElement;
 
+// Joins the kit's own class with a caller's `className`. The caller's value is
+// trimmed and split on whitespace, so ' ', '  ' or ' a ' never add an empty
+// token or trailing space (a ledger with className ' ' stays class="bb-ws-ledger").
+function withCallerClass(base, extra) {
+  const names = String(extra ?? '').trim().split(/\s+/u).filter(Boolean);
+  return names.length ? `${base} ${names.join(' ')}` : base;
+}
+
 function toggleWorkspaceClass(node, name, active) {
   if (!node) return;
   const names = new Set(String(node.className || '').split(/\s+/u).filter(Boolean));
@@ -261,7 +269,7 @@ function ledgerColumnCount(columns) {
  */
 export function workspaceLedger(doc, { columns = [], rows = [], className = '', ariaLabel, empty } = {}) {
   const ledger = el(doc, 'div', {
-    className: `bb-ws-ledger${className ? ` ${className}` : ''}`,
+    className: withCallerClass('bb-ws-ledger', className),
     attrs: { role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns) },
   });
   const head = el(doc, 'div', { className: 'bb-ws-ledger-row bb-ws-ledger-head', attrs: { role: 'row' } });
@@ -274,7 +282,7 @@ export function workspaceLedger(doc, { columns = [], rows = [], className = '', 
   for (const row of rows) {
     const selectable = typeof row.onSelect === 'function';
     const item = el(doc, selectable ? 'button' : 'div', {
-      className: `bb-ws-ledger-row${selectable ? ' is-selectable' : ''}${row.selected ? ' is-selected' : ''}${row.className ? ` ${row.className}` : ''}`,
+      className: withCallerClass(`bb-ws-ledger-row${selectable ? ' is-selectable' : ''}${row.selected ? ' is-selected' : ''}`, row.className),
       attrs: {
         type: selectable ? 'button' : undefined,
         role: 'row',
@@ -318,7 +326,7 @@ export function workspaceRailHead(doc, { kicker, title, sub, lead, leading } = {
 }
 
 export function workspaceRailBlock(doc, { title, content, className } = {}) {
-  const block = el(doc, 'section', { className: `bb-ws-rail-block${className ? ` ${className}` : ''}`, attrs: { 'aria-label': title } });
+  const block = el(doc, 'section', { className: withCallerClass('bb-ws-rail-block', className), attrs: { 'aria-label': title } });
   if (title) block.append(el(doc, 'h3', { text: title }));
   appendContent(block, doc, content);
   return block;
@@ -559,7 +567,7 @@ export function workspaceFilterPopover(doc, { content, open = false, onToggle, t
  */
 export function workspaceNotificationCard(doc, { tone = 'info', content, tag = 'section', className = '', role } = {}) {
   const severity = tone === 'attention' ? 'warning' : ['info', 'warning', 'danger'].includes(tone) ? tone : 'info';
-  const card = el(doc, tag, { className: `bb-ws-notification-card is-${severity} ${className}`.trim(), attrs: { role } });
+  const card = el(doc, tag, { className: withCallerClass(`bb-ws-notification-card is-${severity}`, className), attrs: { role } });
   appendContent(card, doc, content);
   return card;
 }
