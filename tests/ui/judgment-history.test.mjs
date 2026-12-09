@@ -1002,6 +1002,65 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
+  for (const [entrypoint, label] of [['antigravity', 'Antigravity'], ['opencode', 'OpenCode']]) {
+    it(`names ${entrypoint} rows by their source and filters by it`, async () => {
+      const root = new FakeElement('div');
+      const calls = [];
+      const view = createJudgmentHistoryUI({
+        root,
+        document: new FakeDocument(),
+        autoLoad: false,
+        fetcher: async (path) => {
+          calls.push(path);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => normalHome([normalRecord({ entrypoint, record_id: `${entrypoint}-1` })], {
+              coverage: {
+                complete: true, storage: 'server', total: 1,
+                sources: [{ entrypoint, status: 'partial', reason: null }],
+              },
+            }),
+          };
+        },
+        now: OWNER_NOW,
+      });
+      await view.load();
+      const row = findAll(root, (node) => node.className === 'bb-jh-entrypoint')[0];
+      expect(collectText(row)).toContain(label);
+      expect(collectText(row)).not.toContain('記録元が不明');
+      const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
+      expect(collectText(findAll(banner, (node) => node.className === 'bb-jh-banner-sources')[0])).toContain(`${label}：`);
+
+      const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
+      trigger.listeners.get('click')();
+      const option = findAll(root, (node) => node.attributes.role === 'option' && node.attributes['data-value'] === entrypoint)[0];
+      expect(collectText(option)).toContain(label);
+      chooseFilter(root, 'entrypoint', entrypoint);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(calls.at(-1)).toContain(`entrypoint=${entrypoint}`);
+      view.dispose();
+    });
+  }
+
+  it('offers Antigravity as a filter only when the API reports it', async () => {
+    const root = new FakeElement('div');
+    const view = createJudgmentHistoryUI({
+      root,
+      document: new FakeDocument(),
+      autoLoad: false,
+      fetcher: async () => ({ ok: true, status: 200, json: async () => normalHome([normalRecord()]) }),
+      now: OWNER_NOW,
+    });
+    await view.load();
+    const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
+    trigger.listeners.get('click')();
+    const options = findAll(root, (node) => node.attributes.role === 'option').map((node) => node.attributes['data-value']);
+    expect(options).toContain('opencode');
+    expect(options).not.toContain('antigravity');
+    view.dispose();
+  });
+
   it('hides an unknown reason code outside the source detail', async () => {
     const root = new FakeElement('div');
     const view = createJudgmentHistoryUI({
