@@ -854,3 +854,118 @@ describe('official criterion suite T01–T13', () => {
     });
   });
 });
+
+describe('REPORT_ONLY node calibration', () => {
+  const case3b = 'fixture_case_3b';
+  const optional = 'execution.autonomous_action';
+
+  async function report(options: {
+    minutes?: number;
+    removeCut?: boolean;
+    disappearCut?: boolean;
+    optionalPaired?: boolean;
+    minEvents?: 3 | 5;
+    until?: string;
+    wrongPin?: boolean;
+    outsideWindow?: boolean;
+  } = {}) {
+    const fixtures = await goldenRuns();
+    if (options.outsideWindow) fixtures.push({ actual: await run(staging(at + 3600)) });
+    const events = await Promise.all(fixtures.map(async ({ actual }, index) => {
+      const baseline = await alternate(actual, { legacy: true });
+      const candidate = await alternate(actual, options.disappearCut ? { cut: oldCut } : {});
+      const before = telemetry(values(45));
+      const after = telemetry(values(options.minutes ?? 50), {
+        cut: options.disappearCut ? oldCut : CUT,
+        removeCut: options.removeCut,
+      });
+      before.push({ scope: 'node', node_id: optional, metric_id: TIME, value: 15 });
+      if (options.optionalPaired) {
+        after.push({ scope: 'node', node_id: optional, metric_id: TIME, value: 20 });
+      }
+      return {
+        event_id: GOLDEN[index] ?? (index === 3 ? case3b : 'fixture_outside_window'),
+        baseline: { ...baseline, outcome: attachment(baseline, before) },
+        candidate: { ...candidate, outcome: attachment(candidate, after) },
+      };
+    }));
+    const eventSet = createJudgmentDAGEvaluationEventSet({ events });
+    const { reportFactoryStallOutcomes } = await import('../src/judgment-dag.js');
+    const since = timestamp(at - 1);
+    return reportFactoryStallOutcomes(root, root, JSON.parse(await readFile(suite, 'utf8')), since, {
+      eventSet,
+      trustedPin: {
+        event_set_id: options.wrongPin ? events[0].baseline.artifact_id : eventSet.event_set_id,
+        baseline_dag_version: events[0].baseline.record.dag.version,
+        candidate_dag_version: events[0].candidate.record.dag.version,
+        case_3b_event_id: case3b,
+        min_events: options.minEvents ?? 3,
+        since,
+        until: options.until ?? timestamp(at + 1800),
+      },
+    });
+  }
+
+  it('keeps the existing CLI report and provides a reason when comparison data is absent', async () => {
+    const since = timestamp(at);
+    const result = oneJSON(invoke('judgment:dag:eval', [...reportArgs(), '--since', since]));
+    expect(result).toMatchObject({
+      passed: true, gate_verdict: 'REPORT_ONLY', comparison: null, comparisons: [],
+      summary_metrics: { evaluated_count: 0 }, failures: [],
+      node_calibration: {
+        regression_count: null, disappeared_count: null, coverage_drop_count: null,
+        reason: 'COMPARISON_UNAVAILABLE',
+        scope: { event_ids: [], baseline_dag_version: null, candidate_dag_version: null, since, until: null },
+      },
+    });
+  });
+
+  it('signs lower-is-better deltas and counts an optional pair only with paired observations', async () => {
+    const first = await report();
+    expect(first.node_calibration).toMatchObject({
+      regression_count: 1, disappeared_count: 0, coverage_drop_count: 1, reason: null,
+      scope: {
+        event_ids: [...GOLDEN, case3b],
+        baseline_dag_version: '0.9.0-fixture', candidate_dag_version: '2026-12-08.2-fixture',
+        since: timestamp(at - 1), until: timestamp(at + 1800),
+      },
+    });
+    expect((await report({ optionalPaired: true })).node_calibration).toMatchObject({
+      regression_count: 2, coverage_drop_count: 0,
+    });
+    expect((await report({ minutes: 40 })).node_calibration.regression_count).toBe(0);
+  });
+
+  it('excludes absent nodes and missing observations from the regression count', async () => {
+    expect((await report({ removeCut: true })).node_calibration).toMatchObject({
+      regression_count: null, disappeared_count: 0, coverage_drop_count: 4,
+      reason: 'MISSING_REQUIRED_NODE_CALIBRATION',
+    });
+    expect((await report({ disappearCut: true })).node_calibration).toMatchObject({
+      regression_count: null, disappeared_count: 3, coverage_drop_count: 4,
+      reason: 'MISSING_REQUIRED_NODE_CALIBRATION',
+    });
+  });
+
+  it('reports insufficient samples and requires Case 3-b inside the comparison window', async () => {
+    expect((await report({ minEvents: 5 })).node_calibration).toMatchObject({
+      regression_count: null, reason: 'INSUFFICIENT_EVENTS', scope: { event_ids: [...GOLDEN, case3b] },
+    });
+    expect((await report({ until: timestamp(at) })).node_calibration).toMatchObject({
+      regression_count: null, reason: 'MISSING_GOLDEN_EVENTS', scope: { event_ids: GOLDEN, until: timestamp(at) },
+    });
+    expect((await report({ until: timestamp(at - 1) })).node_calibration).toMatchObject({
+      regression_count: null, reason: 'INSUFFICIENT_EVENTS', scope: { event_ids: [] },
+    });
+  });
+
+  it('rejects an otherwise sufficient subset of the event set shared with CI', async () => {
+    await expect(report({ outsideWindow: true })).rejects.toThrow(
+      'trusted calibration event set must already match the comparison window',
+    );
+  });
+
+  it('rejects a candidate-supplied event set that disagrees with the trusted pin', async () => {
+    await expect(report({ wrongPin: true })).rejects.toThrow('calibration event set does not match trusted pin');
+  });
+});
