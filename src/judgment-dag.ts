@@ -164,3 +164,14 @@ export {
   requireFactoryStallArtifactRoot,
   type FactoryStallReportComparison
 } from './factory-stall-judgment-dag-eval.js';
+
+export {
+  FACTORY_FLOW_MAP_REQUIRED_FIELDS,
+  factoryIdFor,
+  factoryObservationSchema,
+  factoryObservationSnapshot,
+  FactoryTickBusyError,
+  runFactoryTick,
+  type FactoryObservation,
+  type FactoryTickStatus
+} from './factory-stall-observation.js';
