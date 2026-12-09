@@ -204,11 +204,31 @@ const runTime = z.object({
   previous_run_artifact_id: artifactId.nullish(),
 }).refine(value => Date.parse(value.observed_at) / 1000 === value.observed_at_epoch, 'inconsistent observation time');
 
+const factoryObservationOf = z.object({ factory_observation: z.object({ factory_id: z.string() }) });
 const runEntities = z.object({ entities: z.array(z.object({ entity_id: z.string() })) });
 const runTop = z.object({ top_bottleneck: z.object({ affected_entity_ids: z.array(z.string()) }).nullable() });
 const runObservations = z.object({
   observations: z.array(z.object({ entity_id: z.string(), output_delta: z.number().nullable() })),
 });
+
+/**
+ * Runs from the factory observation path carry Flow-map provenance. When the
+ * stall node could not compare the two running counts (another runner set,
+ * stale or missing Flow-map), the outcome stays pending however much time has
+ * passed, on every attach path.
+ */
+function incomparableFactoryObservation(
+  previous: JudgmentDAGRunArtifactReference, current: JudgmentDAGRunArtifactReference,
+): boolean {
+  const factories = [previous, current].flatMap(run => {
+    const parsed = factoryObservationOf.safeParse(run.record.input);
+    return parsed.success ? [parsed.data.factory_observation.factory_id] : [];
+  });
+  if (factories.length === 0) return false;
+  const stall = runObservations.safeParse(current.record.nodes.find(node => node.node_id === STALL)?.output);
+  if (!stall.success) return true;
+  return factories.some(id => (stall.data.observations.find(row => row.entity_id === id)?.output_delta ?? null) === null);
+}
 
 /**
  * Deltas the current run measured for the original run's targets against the
@@ -239,6 +259,7 @@ function deriveOutcome(previous: JudgmentDAGRunArtifactReference, current: Judgm
       !isDeepStrictEqual(current.record.dag, previous.record.dag)) {
     contract('current run must follow the previous artifact in the same DAG scope');
   }
+  if (incomparableFactoryObservation(previous, current)) return undefined;
   const planned = factoryStallCliResult(previous);
   const measured = factoryStallCliResult(current);
   // Elapsed time alone never settles an outcome. Only before/after primary
