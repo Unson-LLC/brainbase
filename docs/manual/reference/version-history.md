@@ -2,7 +2,15 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.7 candidate — npm公開前
+## 0.52.9 candidate — npm公開前
+
+テスト用の `@unson/brainbase-mcp/testing/digital-twin` が、WorkOS の認証（ログイン、トークン更新、Device Code）と、3つの組織×4つの役割の組み合わせを手元で再現できるようになります。本番の動作は変わりません。
+
+## 0.52.8 — npm公開済み
+
+CLIは、コマンドを選んだ後に、その処理に必要なモジュールを読み込むようになります。
+
+## 0.52.7 — npm公開済み
 
 MCP ホストが、認証済みの利用者に用途ごとのツール一覧を提示できる独立プロファイルを `@unson/brainbase-mcp/mcp-runtime` から登録できるようにします。
 
