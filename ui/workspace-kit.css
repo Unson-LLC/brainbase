@@ -159,6 +159,12 @@
   border-color: var(--bb-color-muted);
 }
 
+/* Shared display rules (inline-flex/grid/flex) override the UA [hidden] rule; keep hidden controls hidden inside dialogs too. */
+.bb-ws-button[hidden],
+.bb-ws-dialog [hidden] {
+  display: none;
+}
+
 .bb-ws-button.is-primary {
   border-color: var(--bb-color-action);
   background: var(--bb-color-action);

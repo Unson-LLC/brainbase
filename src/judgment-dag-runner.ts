@@ -378,9 +378,9 @@ export async function executeJudgmentDAG(
   // that will be executed and recorded so no later mutation can change the
   // execution order or node lookup basis.
   validateRequestDAG(requestSnapshot.dag);
-  const dagSnapshot = snapshotRequestJSON(requestSnapshot.dag, 'request.dag') as unknown as JudgmentDAG;
+  const dagSnapshot = deepFreeze(snapshotRequestJSON(requestSnapshot.dag, 'request.dag')) as unknown as JudgmentDAG;
   const validation = validateRequestDAG(dagSnapshot);
-  const inputSnapshot = snapshotRequestJSON(requestSnapshot.input, 'request.input');
+  const inputSnapshot = deepFreeze(snapshotRequestJSON(requestSnapshot.input, 'request.input'));
   const runners = requiredRunnerEntries(
     dagSnapshot,
     validation.execution_order,
@@ -457,7 +457,7 @@ export async function executeJudgmentDAG(
       );
     }
 
-    const output = snapshotRunnerOutput(rawOutput, node);
+    const output = deepFreeze(snapshotRunnerOutput(rawOutput, node));
     outputByNode.set(node.id, output);
     nodeRecords.push({
       node_id: node.id,

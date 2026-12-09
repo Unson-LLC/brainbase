@@ -1,7 +1,8 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
@@ -89,6 +90,9 @@ const envelopeSchema = z.strictObject({
   failed_for_llmops: z.boolean(),
   warn_for_reflect: z.boolean(),
   attachment: storedAttachment,
+  // Host epoch seconds when the binding was published. Bindings written before
+  // this field existed have no time and are reported as legacy.
+  attached_at: z.number().int().nonnegative().max(8.64e12).optional(),
 });
 
 function contract(message: string): never {
@@ -331,6 +335,251 @@ function checkedOutcome(run: JudgmentDAGRunArtifactReference, value: Omit<z.infe
   return rebuilt;
 }
 
+/** The binding repeats its content file, plus the time it was published. */
+function sameBinding(binding: StoredEnvelope, content: StoredEnvelope): boolean {
+  const { attached_at: _published, ...bound } = binding;
+  return content.attached_at === undefined && isDeepStrictEqual(bound, content);
+}
+
+/**
+ * Outcome publication and /correct sealing share one artifact-root lock.
+ * Inside it, a binding is stamped with the host time and must be later than the
+ * sealed upper bound; a sealed window therefore cannot gain a binding later.
+ * Lock order: a caller that holds the factory-tick scope lock may take this
+ * lock, never the reverse.
+ */
+const SEAL_DIRECTORY = 'correct-seal';
+const SEAL_LOCK_WAIT_MS = 5000;
+const PUBLISH_MARGIN_SEC = 30;
+const hostEpoch = () => Math.floor(Date.now() / 1000);
+
+export class FactoryStallSealError extends Error {
+  constructor(readonly code: 'busy' | 'sealed', message: string) { super(message); }
+}
+
+async function sealDirectory(root: string): Promise<string> {
+  await requireFactoryStallArtifactRoot(root);
+  const directory = join(root, SEAL_DIRECTORY);
+  await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+  });
+  const details = await lstat(directory);
+  if (!details.isDirectory() || (details.mode & 0o777) !== 0o700) {
+    throw new JudgmentDAGArtifactError('invalid_artifact', 'correct-seal must be a directory with mode 0700');
+  }
+  return directory;
+}
+
+async function readPrivate(file: string): Promise<string> {
+  const details = await lstat(file);
+  if (!details.isFile() || (details.mode & 0o777) !== 0o600) {
+    throw new JudgmentDAGArtifactError('invalid_artifact', `${file} must be a regular file with mode 0600`);
+  }
+  const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    return await handle.readFile('utf8');
+  } finally {
+    await handle.close();
+  }
+}
+
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/**
+ * The lock is a sequence of generations. Holding generation g means having
+ * created `lock.<g>` with link(2), which fails if the name exists, so each
+ * generation has at most one holder. A contender may take g + 1 only when the
+ * newest generation g is released (`released.<g>` exists) or its holder on this
+ * host has exited. Nothing that names a holder is deleted or renamed while it
+ * can matter, so recovering a dead holder never removes a live one, and the
+ * record is written to a private temporary file before link publishes it, so a
+ * holder that dies at any point leaves either no lock or a complete one.
+ */
+const lockHolder = z.strictObject({ pid: z.number().int().positive(), host: z.string(), token: z.string().uuid() });
+const generationName = /^(lock|released)\.([1-9][0-9]{0,15})$/;
+const lockTemporary = /^\.([1-9][0-9]*)\.[0-9a-f-]{36}\.lock\.tmp$/;
+
+type LockState = { newest: number; locks: Set<number>; released: Set<number>; temporaries: string[] };
+
+async function lockState(directory: string): Promise<LockState> {
+  const state: LockState = { newest: 0, locks: new Set(), released: new Set(), temporaries: [] };
+  for (const name of await readdir(directory)) {
+    const match = generationName.exec(name);
+    if (match) {
+      const generation = Number(match[2]);
+      (match[1] === 'lock' ? state.locks : state.released).add(generation);
+      if (match[1] === 'lock') state.newest = Math.max(state.newest, generation);
+    } else if (lockTemporary.test(name)) {
+      state.temporaries.push(name);
+    }
+  }
+  return state;
+}
+
+/** True when generation g may be followed: released, or held by an exited process on this host. */
+async function generationFree(directory: string, state: LockState, generation: number): Promise<boolean> {
+  if (generation === 0 || state.released.has(generation)) return true;
+  let holder: unknown;
+  try {
+    holder = JSON.parse(await readPrivate(join(directory, `lock.${generation}`)));
+  } catch (error) {
+    // Collected by a later holder: a newer generation exists, and link or the recheck settles it.
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    if (error instanceof SyntaxError) {
+      throw new JudgmentDAGArtifactError('invalid_artifact', `correct-seal lock.${generation} is not a lock record`);
+    }
+    throw error;
+  }
+  const parsed = lockHolder.safeParse(holder);
+  if (!parsed.success) throw new JudgmentDAGArtifactError('invalid_artifact', `correct-seal lock.${generation} is not a lock record`);
+  return parsed.data.host === hostname() && !processAlive(parsed.data.pid);
+}
+
+async function markReleased(directory: string, generation: number): Promise<void> {
+  const handle = await open(join(directory, `released.${generation}`), 'wx', 0o600).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'EEXIST') return null;
+    throw error;
+  });
+  await handle?.close();
+}
+
+/** Drop generations below the newest and temporaries of exited writers; the newest generation always stays. */
+async function collectLockGarbage(directory: string, keep: number): Promise<void> {
+  const state = await lockState(directory);
+  const newest = Math.max(state.newest, keep);
+  for (const generation of [...state.locks, ...state.released]) {
+    if (generation >= newest) continue;
+    await unlink(join(directory, `released.${generation}`)).catch(() => undefined);
+    await unlink(join(directory, `lock.${generation}`)).catch(() => undefined);
+  }
+  for (const name of state.temporaries) {
+    const pid = Number(lockTemporary.exec(name)![1]);
+    if (pid !== process.pid && !processAlive(pid)) await unlink(join(directory, name)).catch(() => undefined);
+  }
+}
+
+async function acquireSealLock(directory: string): Promise<number> {
+  const record = JSON.stringify({ pid: process.pid, host: hostname(), token: randomUUID() });
+  const temporary = join(directory, `.${process.pid}.${randomUUID()}.lock.tmp`);
+  const handle = await open(temporary, 'wx', 0o600);
+  try {
+    await handle.writeFile(record, 'utf8');
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    const deadline = Date.now() + SEAL_LOCK_WAIT_MS;
+    for (;;) {
+      const state = await lockState(directory);
+      if (await generationFree(directory, state, state.newest)) {
+        const generation = state.newest + 1;
+        try {
+          await link(temporary, join(directory, `lock.${generation}`));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+          continue;
+        }
+        // A contender that read an old newest generation may create a name below the
+        // current newest one (after garbage collection). Such a generation never holds.
+        if ((await lockState(directory)).newest === generation) return generation;
+        await markReleased(directory, generation);
+        continue;
+      }
+      if (Date.now() >= deadline) throw new FactoryStallSealError('busy', 'another publisher or committer holds the artifact-root lock');
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+  } finally {
+    await unlink(temporary).catch(() => undefined);
+  }
+}
+
+async function withSealLock<T>(root: string, work: (directory: string) => Promise<T>): Promise<T> {
+  const directory = await sealDirectory(root);
+  const generation = await acquireSealLock(directory);
+  try {
+    return await work(directory);
+  } finally {
+    await markReleased(directory, generation);
+    await collectLockGarbage(directory, generation).catch(() => undefined);
+  }
+}
+
+/** The sealed upper bound is one integer; absent means nothing has been sealed. */
+async function readSealedUntil(directory: string): Promise<number | null> {
+  let text: string;
+  try {
+    text = await readPrivate(join(directory, 'sealed_until'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+  if (!/^(0|[1-9][0-9]{0,12})\n$/.test(text)) {
+    throw new JudgmentDAGArtifactError('invalid_artifact', 'sealed_until is not a single epoch-second value');
+  }
+  return Number(text);
+}
+
+async function writeSealedUntil(directory: string, value: number): Promise<void> {
+  const tempfile = join(directory, `.${randomUUID()}.sealed.tmp`);
+  const handle = await open(tempfile, 'wx', 0o600);
+  try {
+    try {
+      await handle.writeFile(`${value}\n`, 'utf8');
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(tempfile, join(directory, 'sealed_until'));
+  } catch (error) {
+    await unlink(tempfile).catch(() => undefined);
+    throw error;
+  }
+  const folder = await open(directory, constants.O_RDONLY);
+  try {
+    await folder.sync();
+  } finally {
+    await folder.close();
+  }
+}
+
+async function publishBinding(root: string, directory: string, binding: string, content: StoredEnvelope): Promise<void> {
+  await withSealLock(root, async seal => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const attached_at = hostEpoch();
+      const sealed = await readSealedUntil(seal);
+      if (sealed !== null && attached_at <= sealed) {
+        // Never move the time forward: a sealed window must not gain a binding.
+        throw new FactoryStallSealError('sealed', `host time ${attached_at} is not after the sealed bound ${sealed}`);
+      }
+      const tempfile = join(directory, `.${randomUUID()}.binding.tmp`);
+      const handle = await open(tempfile, 'wx', 0o600);
+      try {
+        try {
+          await handle.writeFile(`${JSON.stringify({ ...content, attached_at })}\n`, 'utf8');
+          await handle.sync();
+        } finally {
+          await handle.close();
+        }
+        const now = hostEpoch();
+        if (now < attached_at || now - attached_at > PUBLISH_MARGIN_SEC) continue;
+        await link(tempfile, binding);
+        return;
+      } finally {
+        await unlink(tempfile).catch(() => undefined);
+      }
+    }
+    throw new JudgmentDAGArtifactError('storage_io_error', 'host clock moved while publishing the outcome binding');
+  });
+}
+
 export async function attachFactoryStallOutcome(
   root: string, id: string, input: { metrics: unknown } | { fromRun: string },
 ) {
@@ -355,7 +604,7 @@ export async function attachFactoryStallOutcome(
     checkedOutcome(run, previous.attachment);
     if (previous.attachment_id !== result.attachment_id) throw new FactoryStallOutcomeConflictError();
     const original = await readEnvelope(content);
-    if (!isDeepStrictEqual(previous, original)) contract('outcome index does not match content');
+    if (!sameBinding(previous, original)) contract('outcome index does not match content');
     return { ...previous, status: 'existing' as const };
   };
   try {
@@ -383,7 +632,7 @@ export async function attachFactoryStallOutcome(
     }
     try {
       // This single atomic operation chooses the immutable binding for the run.
-      await link(content, binding);
+      await publishBinding(root, index, binding, await readEnvelope(content));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       try {
@@ -435,7 +684,7 @@ async function readBaselines(root: string, selection: string, since?: string): P
     const outcome = checkedOutcome(run, saved.attachment);
     const content = await outcomesDirectory(root, 'outcomes', false);
     const original = await readEnvelope(join(content, `${saved.attachment_id.slice(7)}.json`));
-    if (!isDeepStrictEqual(saved, original)) contract('outcome index does not match content');
+    if (!sameBinding(saved, original)) contract('outcome index does not match content');
     baselines.push({ ...run, outcome });
   }
   return baselines;
@@ -821,6 +1070,107 @@ export async function reportFactoryStallOutcomes(
     node_calibration: reportNodeCalibration(since, comparison),
     ...summarize(await readBaselines(root, selection, since)),
   };
+}
+
+export const FACTORY_STALL_ATTACHED_SETTLE_SEC = 120;
+export const FACTORY_STALL_ATTACHED_INITIAL_SEC = 7 * 24 * 3600;
+const epochSeconds = z.string().regex(/^(0|[1-9][0-9]{0,12})$/);
+const attachedSinceSchema = z.union([z.literal('initial'), epochSeconds]);
+
+/**
+ * REPORT_ONLY failures for /correct, windowed by the time Brainbase published
+ * each outcome binding: (watermark, until] with until = query time - 120 s,
+ * ordered by (attached_at, artifact_id). The caller advances its watermark to
+ * next_watermark only after its own run finishes. Bindings without a time are
+ * counted; the initial window also lists them with legacy_untimed.
+ */
+export async function reportFactoryStallAttachedFailures(
+  root: string, selection: string, inputCriterion: unknown, attachedSince: string,
+  options: { until?: string; now?: number } = {},
+) {
+  const now = options.now ?? Math.floor(Date.now() / 1000);
+  criteria(inputCriterion);
+  const since = validated(attachedSinceSchema, attachedSince, '--attached-since must be epoch seconds or initial');
+  const watermark = since === 'initial' ? null : Number(since);
+  if (!Number.isSafeInteger(now) || now < 0) contract('query time is invalid');
+  const ceiling = now - FACTORY_STALL_ATTACHED_SETTLE_SEC;
+  // A retry of an unfinished window passes that window's until so the range stays fixed.
+  const until = options.until === undefined ? ceiling
+    : Number(validated(epochSeconds, options.until, '--attached-until must be epoch seconds'));
+  if (until > ceiling) contract('--attached-until must not be later than the query time minus the settle margin');
+  if (watermark !== null && until <= watermark) {
+    contract('attached window is empty or the host clock moved backward: until must be after the watermark');
+  }
+  await requireFactoryStallArtifactRoot(root);
+  if (selection.startsWith('sha256:') || selection.includes(',') ||
+      ![resolve(root), resolve(join(root, 'outcomes-by-run'))].includes(resolve(selection))) {
+    contract('--attached-since requires --baseline-artifacts to be the artifact root or its outcomes-by-run directory');
+  }
+  const index = await outcomesDirectory(root, 'outcomes-by-run', false).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const names = index === null ? [] : (await readdir(index)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).sort();
+  const lower = watermark ?? until - FACTORY_STALL_ATTACHED_INITIAL_SEC;
+  const timed: Array<{ id: JudgmentDAGRunArtifactId; attached_at: number }> = [];
+  const legacy: JudgmentDAGRunArtifactId[] = [];
+  let untimed_failure_count = 0;
+  for (const name of names) {
+    const saved = await readEnvelope(join(index!, name));
+    const id = `sha256:${name.slice(0, -5)}` as const;
+    if (saved.run_artifact_id !== id) contract('outcome index name does not match its run');
+    // Every timed binding, failed or not, proves the clock had reached its time.
+    if (saved.attached_at !== undefined && saved.attached_at > now) {
+      contract('an outcome binding is newer than the query time: the host clock moved backward');
+    }
+    if (!saved.failed_for_llmops) continue;
+    if (saved.attached_at === undefined) {
+      untimed_failure_count++;
+      if (watermark === null) legacy.push(id);
+      continue;
+    }
+    if (saved.attached_at > lower && saved.attached_at <= until) timed.push({ id, attached_at: saved.attached_at });
+  }
+  timed.sort((a, b) => a.attached_at - b.attached_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const ordered = [...timed.map(row => row.id), ...legacy];
+  const runs = ordered.length ? await readBaselines(root, ordered.join(',')) : [];
+  const times = new Map(timed.map(row => [row.id, row.attached_at]));
+  const failures = summarize(runs).failures.map(row => times.has(row.artifact_id)
+    ? { ...row, attached_at: times.get(row.artifact_id)!, legacy_untimed: false }
+    : { ...row, attached_at: null, legacy_untimed: true });
+  if (failures.length !== ordered.length) contract('stored failure flags differ from their outcomes');
+  return {
+    schema_version: 'factory-stall-dag.attached-failures.v1' as const,
+    passed: true, gate_verdict: 'REPORT_ONLY' as const,
+    watermark, until, next_watermark: until,
+    window: { after_exclusive: lower, until_inclusive: until, initial: watermark === null },
+    untimed_failure_count, failure_count: failures.length, failures,
+  };
+}
+
+const handledIds = z.array(artifactId).refine(ids => new Set(ids).size === ids.length, 'IDs must be unique');
+
+/**
+ * Seal a /correct window. Under the publication lock it queries the window
+ * again, requires every failure to be in the handled IDs, and only then raises
+ * the sealed upper bound to max(previous, until). It never lowers the bound.
+ */
+export async function sealFactoryStallAttachedWindow(
+  root: string, selection: string, inputCriterion: unknown, attachedSince: string, handled: unknown,
+  options: { until?: string; now?: () => number } = {},
+) {
+  const ids = new Set(validated(handledIds, handled, '--seal-handled-artifacts-json must be a JSON array of artifact IDs'));
+  return withSealLock(root, async directory => {
+    const previous = await readSealedUntil(directory);
+    const report = await reportFactoryStallAttachedFailures(root, selection, inputCriterion, attachedSince, {
+      until: options.until, now: (options.now ?? hostEpoch)(),
+    });
+    const unhandled = report.failures.filter(row => !ids.has(row.artifact_id)).map(row => row.artifact_id);
+    if (unhandled.length) contract(`window has failures that were not handled: ${unhandled.join(',')}`);
+    const sealed_until = Math.max(previous ?? 0, report.until);
+    if (previous === null || sealed_until !== previous) await writeSealedUntil(directory, sealed_until);
+    return { ...report, schema_version: 'factory-stall-dag.attached-seal.v1' as const, sealed_until, previous_sealed_until: previous };
+  });
 }
 
 export function evaluateFactoryStallJudgmentDAG(
