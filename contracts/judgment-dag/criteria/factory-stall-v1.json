@@ -1,0 +1,49 @@
+{
+  "schema_version": "factory-stall-dag.criterion-suite.v1",
+  "suite_id": "factory-stall-recovery.llmops-gate.v1",
+  "weights": {
+    "owner_intervention_required": 0.40,
+    "stall_resolved_within_2h": 0.30,
+    "false_escalation": 0.20,
+    "time_to_unblock_minutes": 0.10
+  },
+  "sla_minutes": 120,
+  "unresolved_cap_minutes": 240,
+  "mandatory_golden_event_ids": [
+    "golden_20261208_case1_staging_403",
+    "golden_20261208_case2_shared_box_4pr",
+    "golden_20261208_case3a_idle_zero_justified_wait"
+  ],
+  "criteria": [
+    {
+      "criterion_id": "factory_stall.owner_intervention_required.v1",
+      "goal": "Drive manual owner intervention required to 0 (target false)",
+      "metric_id": "owner_intervention_required",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": false }
+    },
+    {
+      "criterion_id": "factory_stall.stall_resolved_within_2h.v1",
+      "goal": "Increase rate of primary exit outcome progression within 2 hours (120 min)",
+      "metric_id": "stall_resolved_within_2h",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": true }
+    },
+    {
+      "criterion_id": "factory_stall.false_escalation.v1",
+      "goal": "Eliminate false-positive trips and unnecessary Lv.3 escalations (target false)",
+      "metric_id": "false_escalation",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": false }
+    },
+    {
+      "criterion_id": "factory_stall.time_to_unblock_minutes.v1",
+      "goal": "Minimize elapsed minutes from stall detection to primary outcome recovery (capped at 240 min)",
+      "metric_id": "time_to_unblock_minutes",
+      "scoring": { "kind": "numeric", "direction": "lower_is_better" }
+    },
+    {
+      "criterion_id": "factory_stall.composite_score.v1",
+      "goal": "Maximize lexicographically safe weighted composite score (0.40 owner + 0.30 resolve + 0.20 no_fp + 0.10 speed)",
+      "metric_id": "factory_stall_composite_score",
+      "scoring": { "kind": "numeric", "direction": "higher_is_better" }
+    }
+  ]
+}

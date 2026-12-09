@@ -1002,6 +1002,65 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
+  for (const [entrypoint, label] of [['antigravity', 'Antigravity'], ['opencode', 'OpenCode']]) {
+    it(`names ${entrypoint} rows by their source and filters by it`, async () => {
+      const root = new FakeElement('div');
+      const calls = [];
+      const view = createJudgmentHistoryUI({
+        root,
+        document: new FakeDocument(),
+        autoLoad: false,
+        fetcher: async (path) => {
+          calls.push(path);
+          return {
+            ok: true,
+            status: 200,
+            json: async () => normalHome([normalRecord({ entrypoint, record_id: `${entrypoint}-1` })], {
+              coverage: {
+                complete: true, storage: 'server', total: 1,
+                sources: [{ entrypoint, status: 'partial', reason: null }],
+              },
+            }),
+          };
+        },
+        now: OWNER_NOW,
+      });
+      await view.load();
+      const row = findAll(root, (node) => node.className === 'bb-jh-entrypoint')[0];
+      expect(collectText(row)).toContain(label);
+      expect(collectText(row)).not.toContain('記録元が不明');
+      const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
+      expect(collectText(findAll(banner, (node) => node.className === 'bb-jh-banner-sources')[0])).toContain(`${label}：`);
+
+      const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
+      trigger.listeners.get('click')();
+      const option = findAll(root, (node) => node.attributes.role === 'option' && node.attributes['data-value'] === entrypoint)[0];
+      expect(collectText(option)).toContain(label);
+      chooseFilter(root, 'entrypoint', entrypoint);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(calls.at(-1)).toContain(`entrypoint=${entrypoint}`);
+      view.dispose();
+    });
+  }
+
+  it('offers Antigravity as a filter only when the API reports it', async () => {
+    const root = new FakeElement('div');
+    const view = createJudgmentHistoryUI({
+      root,
+      document: new FakeDocument(),
+      autoLoad: false,
+      fetcher: async () => ({ ok: true, status: 200, json: async () => normalHome([normalRecord()]) }),
+      now: OWNER_NOW,
+    });
+    await view.load();
+    const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
+    trigger.listeners.get('click')();
+    const options = findAll(root, (node) => node.attributes.role === 'option').map((node) => node.attributes['data-value']);
+    expect(options).toContain('opencode');
+    expect(options).not.toContain('antigravity');
+    view.dispose();
+  });
+
   it('hides an unknown reason code outside the source detail', async () => {
     const root = new FakeElement('div');
     const view = createJudgmentHistoryUI({
@@ -1197,7 +1256,7 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
-  it('shows the centered loading stage instead of placeholder rows or a floating card, and hides reload until rows arrive', async () => {
+  it('shows the shared loading stage and skeleton without a floating card or premature counts', async () => {
     const root = new FakeElement('div');
     const rail = new FakeElement('aside');
     let resolve;
@@ -1219,7 +1278,7 @@ describe('judgment history UI', () => {
     expect(collectText(root)).not.toContain('ロード中');
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-card'))).toHaveLength(0);
     expect(findAll(root, node => node.className?.split(' ').includes('bb-ws-loading-stage'))).toHaveLength(1);
-    expect(findAll(root, (node) => node.className?.includes('bb-ws-skeleton'))).toHaveLength(0);
+    expect(findAll(root, (node) => node.classList.contains('bb-ws-skeleton--table'))).toHaveLength(1);
     expect(findAll(root, (node) => node.attributes.role === 'columnheader')).toHaveLength(0);
     expect(findAll(root, (node) => node.attributes['data-action'] === 'reload')).toHaveLength(0);
     expect(collectText(root)).not.toContain('確認しています…');
@@ -1456,7 +1515,7 @@ describe('judgment history shared drawer and filter lifecycle', () => {
     view.dispose(); expect(page.contains(stack)).toBe(false);
   });
 
-  it('shows loading in the page on retry and leaves one collapsed source warning', async () => {
+  it('shows cached rows during retry and leaves one collapsed source warning', async () => {
     vi.useFakeTimers();
     const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
     const pending = [];
@@ -1469,7 +1528,8 @@ describe('judgment history shared drawer and filter lifecycle', () => {
       pending.shift()({ ok: true, json: async () => normalHome([normalRecord()]) }); await first;
       expect(collectText(root)).not.toContain('準備しています');
       const retry = view.load(); view.render();
-      expect(collectText(root)).toContain('判断の履歴を準備しています');
+      expect(collectText(root)).toContain('判断の履歴を読み込んでいます…');
+      expect(collectText(root)).toContain('既存の項目で進める');
       pending.shift()({ ok: true, json: async () => normalHome([normalRecord()], {
         status: 'partial', coverage: { complete: false, sources: [{ entrypoint: 'mana', status: 'unavailable', reason: 'mana_not_connected' }] },
       }) }); await retry;
@@ -1648,7 +1708,7 @@ describe('judgment basis (story-judgment-history-frame-basis-v1)', () => {
   it('shows the owner the opening of each used memory with a link to マイメモリ (AC-08)', async () => {
     const resolvePersonalMemory = vi.fn(async (refs) => new Map(refs.map((ref) => [ref, { excerpt: '可逆な決定は早く決め、不可逆な決定だけ時間をかける。決める前に、戻せるかどうかと戻すときの費用を確かめる。迷ったら小さく試し、結果を見てから広げる。', href: `#memory?id=${ref}` }])));
     const { view, rail } = await openRecord([...frameReferences, personalReference], { resolvePersonalMemory });
-    expect(resolvePersonalMemory).toHaveBeenCalledWith([personalReference.ref]);
+    expect(resolvePersonalMemory).toHaveBeenCalledWith([personalReference.ref], expect.objectContaining({ signal: expect.any(AbortSignal) }));
     const owner = findAll(rail, (node) => node.tagName === 'SECTION' && node.attributes['aria-label'] === '本人の考え')[0];
     const links = findAll(owner, (node) => node.tagName === 'A');
     expect(links.map((link) => link.attributes.href)).toEqual([`#memory?id=${personalReference.ref}`]);
@@ -1739,6 +1799,297 @@ describe('RQ-015 / UR-015: the small supplementary notes are dropped from the no
     expect(findAll(details, (node) => node.attributes['data-action'] === 'copy-judgment-reference').length).toBeGreaterThan(0);
     expect(collectText(details)).not.toContain('AIへ渡す参照です');
     expect(collectText(details)).not.toContain('コピーしてAIとの会話に貼ります');
+    view.dispose();
+  });
+});
+
+describe('judgment history scoped revalidation', () => {
+  function setup(options = {}) {
+    const document = new DialogDocument();
+    document.defaultView = new EventTarget();
+    const root = document.createElement('main');
+    document.body.append(root);
+    const requests = [];
+    const fetcher = (path, init, hooks) => new Promise(resolve => requests.push({
+      path, init, hooks, resolve: (payload, status = 200) => resolve({ ok: status === 200, status, json: async () => payload }),
+    }));
+    const view = createJudgmentHistoryUI({ root, document, now: OWNER_NOW, autoLoad: false, fetcher, ...options });
+    const list = (id, options) => normalHome([normalRecord({ record_id: id })], options);
+    const recordRow = () => findAll(root, node => node.classList.contains('bb-jh-row'))[0];
+    const flush = () => new Promise(resolve => setTimeout(resolve, 0));
+    return { document, root, requests, view, list, recordRow, flush };
+  }
+
+  it('draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
+    const { document, root, requests, view, list, recordRow, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('recent'));
+    await first;
+    const period = (value) => findAll(root, node => node.attributes['data-period'] === value)[0].listeners.get('click')();
+    period('all');
+    requests.shift().resolve(list('all-periods'));
+    await flush();
+    period('past30days');
+    expect(recordRow().attributes['data-key']).toBe('recent');
+    const old = requests.shift();
+    view.detach();
+    expect(old.init.signal.aborted).toBe(true);
+    expect(root.children).toHaveLength(0);
+    const revisit = view.attach();
+    expect(recordRow().attributes['data-key']).toBe('recent');
+    recordRow().focus();
+    requests.shift().resolve(null, 503);
+    await revisit;
+    old.resolve(list('superseded'));
+    await flush();
+    expect(recordRow().attributes['data-key']).toBe('recent');
+    expect(view.state.phase).toBe('stale_error');
+    expect(document.activeElement).toBe(recordRow());
+    expect(collectText(root)).toContain('前回取得した記録を表示中');
+    view.dispose();
+  });
+
+  it.each(['orgId', 'personId', 'sessionEpoch'])('discards all previous state on a change to %s', async field => {
+    let scope = { orgId: 'first', personId: 'owner', sessionEpoch: 1 };
+    let notify;
+    const unsubscribe = vi.fn();
+    const { root, requests, view, list, recordRow, flush } = setup({
+      getScope: () => scope,
+      subscribeScope: listener => { notify = listener; return unsubscribe; },
+    });
+    const first = view.load();
+    requests.shift().resolve(list('private'));
+    await first;
+    const old = view.load();
+    const oldRequest = requests.shift();
+    scope = { ...scope, [field]: 'next' };
+    notify();
+    expect(oldRequest.init.signal.aborted).toBe(true);
+    expect(collectText(root)).not.toContain('既存の項目で進める');
+    requests.shift().resolve(list('public'));
+    await flush();
+    oldRequest.resolve(list('private'));
+    await old;
+    expect(recordRow().attributes['data-key']).toBe('public');
+    view.dispose();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it.each([401, 403, 'storage'])('purges snapshots on %s and displays a recovery action', async cause => {
+    const { document, root, requests, view, list, recordRow, flush } = setup();
+    const reloadPage = vi.fn();
+    document.defaultView.location = { reload: reloadPage };
+    const first = view.load();
+    requests.shift().resolve(list('private'));
+    await first;
+    const pending = view.load();
+    const request = requests.shift();
+    if (cause === 'storage') document.defaultView.dispatchEvent(Object.assign(new Event('storage'), { key: 'brainbase:session-invalidated' }));
+    request.resolve(null, typeof cause === 'number' ? cause : 200);
+    await pending;
+    expect(request.init.signal.aborted).toBe(true);
+    expect(view.state.home).toBeNull();
+    expect(recordRow()).toBeUndefined();
+    expect(collectText(root)).toContain('判断履歴にアクセスできません');
+    view.detach();
+    await view.attach();
+    expect(requests).toHaveLength(0);
+    const retry = findAll(root, node => node.attributes['data-action'] === 'retry-authorization')[0];
+    if (cause === 'storage') {
+      expect(retry).toBeUndefined();
+      findAll(root, node => node.textContent === 'ページを再読み込み')[0].listeners.get('click')();
+      expect(reloadPage).toHaveBeenCalledOnce();
+    } else {
+      retry.listeners.get('click')();
+      expect(recordRow()).toBeUndefined();
+      requests.shift().resolve(list('reauthenticated'));
+      await flush();
+      expect(recordRow().attributes['data-key']).toBe('reauthenticated');
+      expect(collectText(root)).not.toContain('判断履歴にアクセスできません');
+    }
+    view.dispose();
+  });
+
+  it('discards a recovery response when the host switches scope while it is in flight', async () => {
+    let scope = { orgId: 'old', personId: 'owner', sessionEpoch: 1 };
+    let notify;
+    const { root, requests, view, list, recordRow, flush } = setup({
+      getScope: () => scope,
+      subscribeScope: callback => { notify = callback; },
+    });
+    const first = view.load();
+    requests.shift().resolve(null, 401);
+    await first;
+    findAll(root, node => node.attributes['data-action'] === 'retry-authorization')[0].listeners.get('click')();
+    const recovery = requests.shift();
+    scope = { ...scope, orgId: 'new', sessionEpoch: 2 };
+    notify();
+    expect(recovery.init.signal.aborted).toBe(true);
+    requests.shift().resolve(list('new-scope'));
+    await flush();
+    recovery.resolve(list('old-scope'));
+    await flush();
+    expect(recordRow().attributes['data-key']).toBe('new-scope');
+    view.dispose();
+  });
+
+  it('prefetches record and detail-only source reads before selection, and discards reads after closing', async () => {
+    const resolveReferenceLabels = vi.fn(async () => ({ 'new-source': '追加の出典' }));
+    const { document, root, requests, view, recordRow, flush } = setup({ resolveReferenceLabels });
+    const canonical = { digest: 'sha256:canonical', revision: 7, version: 'v2', approved_at: '2026-10-05T09:00:00.000Z' };
+    const record = normalRecord({ record_id: 'candidate' });
+    const detailed = { ...record, ...canonical, judgment: { ...record.judgment,
+      selected_references: [{ ref: 'new-source', kind: 'objective' }],
+    } };
+    const first = view.load();
+    requests.shift().resolve(normalHome([record]));
+    await first;
+    const ledger = findAll(root, node => node.attributes['aria-label'] === '判断履歴')[0];
+    ledger.listeners.get('focusin')({ target: { closest: () => recordRow() } });
+    const prefetch = requests.shift();
+    expect(prefetch.path).toBe('/api/judgment-history/records/candidate');
+    expect(prefetch.init.priority).toBe('low');
+    prefetch.resolve({ record: detailed });
+    await flush();
+    expect(resolveReferenceLabels).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ ref: 'new-source' })]), expect.anything(),
+    );
+    expect(view.state.sourceReads.get('new-source')).toEqual({ status: 'found', label: '追加の出典' });
+    expect(view.state.details.get('candidate').record).toMatchObject(canonical);
+    expect(findAll(document.body, node => node.tagName === 'DIALOG')).toHaveLength(0);
+    recordRow().listeners.get('click')();
+    expect(collectText(document.body)).toContain('追加の出典');
+    const refresh = requests.shift();
+    const dialog = findAll(document.body, node => node.tagName === 'DIALOG')[0];
+    dialog.listeners.get('cancel')({ preventDefault() {} });
+    dialog.listeners.get('animationend')({ target: dialog, animationName: 'bb-ws-drawer-out' });
+    expect(refresh.init.signal.aborted).toBe(true);
+    refresh.resolve({ record: { ...detailed, revision: 8 } });
+    await flush();
+    expect(view.state.selectedKey).toBeNull();
+    expect(view.state.details.get('candidate').record).toMatchObject(canonical);
+    expect(findAll(document.body, node => node.tagName === 'DIALOG' && node.open)).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('discards a pre-write list response and confirms an ambiguous write by canonical readback', async () => {
+    const { document, requests, view, list, flush } = setup();
+    const rowId = 'readback';
+    const first = view.load();
+    requests.shift().resolve(list(rowId));
+    await first;
+    view.openDecision(rowId);
+    requests.shift().resolve({ record: normalRecord({ record_id: rowId }) });
+    await flush();
+    const pendingRead = view.load();
+    const oldRead = requests.shift();
+    const submit = answerFeedback(document.body, 'good', '確認済み');
+    expect(oldRead.init.signal.aborted).toBe(true);
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve(null, 503);
+    await flush();
+    expect(view.state.feedbackDrafts.get(rowId).phase).toBe('reconciling_unknown');
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    oldRead.resolve(list('superseded'));
+    await pendingRead;
+    requests.shift().resolve({ record: normalRecord({
+      record_id: rowId, digest: 'sha256:readback', revision: 9, feedback_events: [event],
+    }) });
+    await submit;
+    expect(view.state.feedbackDrafts.get(rowId).phase).toBe('saved');
+    expect(view.state.aggregate.rows[0].recordId).toBe(rowId);
+    expect(view.state.details.get(rowId).record).toMatchObject({ digest: 'sha256:readback', revision: 9 });
+    view.dispose();
+  });
+
+  it('reuses the exact feedback operation key after detach and discards it after scope invalidation', async () => {
+    let scope = { personId: 'owner', sessionEpoch: 1 };
+    let notify;
+    const { document, requests, view, list, flush } = setup({
+      getScope: () => scope,
+      subscribeScope: callback => { notify = callback; },
+    });
+    const id = 'feedback-retry';
+    async function open() {
+      expect(view.openDecision(id)).toBe(true);
+      requests.shift().resolve({ record: normalRecord({ record_id: id }) });
+      await flush();
+    }
+    async function send(summary) {
+      const settled = answerFeedback(document.body, 'good', summary);
+      const request = requests.shift();
+      expect(request.path).toBe('/api/judgment-history/feedback');
+      const event = JSON.parse(request.init.body);
+      expect(request.init.headers['Idempotency-Key']).toBe(event.event_id);
+      view.detach();
+      expect(request.init.signal.aborted).toBe(true);
+      request.resolve({ status: 'accepted' });
+      await settled;
+      return event.event_id;
+    }
+    async function attach() {
+      const pending = view.attach();
+      requests.shift().resolve(list(id));
+      await pending;
+      await open();
+    }
+    const firstLoad = view.load();
+    requests.shift().resolve(list(id));
+    await firstLoad;
+    await open();
+    const first = await send('同じ操作');
+    await attach();
+    expect(await send('違う操作')).not.toBe(first);
+    await attach();
+    expect(await send('同じ操作')).toBe(first);
+    scope = { personId: 'another', sessionEpoch: 2 };
+    notify();
+    await attach();
+    expect(await send('同じ操作')).not.toBe(first);
+    view.dispose();
+  });
+
+  it('keeps the list and its freshness state when the next page fails, then retries that cursor', async () => {
+    const { root, requests, view, list, recordRow, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('first-page', { pagination: { next_cursor: 'more', has_next: true } }));
+    await first;
+    const checkedAt = view.state.checkedAt;
+    const next = () => findAll(root, node => node.attributes['data-action'] === 'next-page')[0].listeners.get('click')();
+    next();
+    const failure = requests.shift();
+    expect(failure.path).toContain('cursor=more');
+    failure.resolve(null, 503);
+    await flush();
+    expect(view.state.phase).toBe('ready');
+    expect(view.state.checkedAt).toBe(checkedAt);
+    expect(recordRow().attributes['data-key']).toBe('first-page');
+    expect(collectText(root)).toContain('次のページを読み込めませんでした');
+    expect(collectText(root)).not.toContain('前回取得した記録を表示中');
+    next();
+    const retry = requests.shift();
+    expect(retry.path).toBe(failure.path);
+    retry.resolve(list('second-page'));
+    await flush();
+    expect(view.state.aggregate.rows.map(row => row.recordId).sort()).toEqual(['first-page', 'second-page']);
+    expect(collectText(root)).not.toContain('次のページを読み込めませんでした');
+    view.dispose();
+  });
+
+  it('keeps an open detail when an incomplete response omits the selected record', async () => {
+    const { requests, view, list, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('selected'));
+    await first;
+    view.openDecision('selected');
+    requests.shift().resolve({ record: normalRecord({ record_id: 'selected' }) });
+    await flush();
+    const reload = view.load();
+    requests.shift().resolve({ ...list('another'), isComplete: false });
+    await reload;
+    expect(view.state.aggregate.countComplete).toBe(false);
+    expect(view.state.selectedKey).toBe('selected');
     view.dispose();
   });
 });
