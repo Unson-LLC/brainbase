@@ -10,6 +10,7 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveEntities } from '../../src/indexer/index.js';
 import { createGraphMcpServer, createMcpEntityIndex } from '../../src/server.js';
 import { GraphAPISource, GraphSourceUnavailableError } from '../../src/sources/graphapi-source.js';
 import type { TokenProvider } from '../../src/sources/graphapi-source.js';
@@ -424,6 +425,21 @@ describe('MCP person project roles (Graph source)', () => {
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
     expect(green.project_memberships.map((m: { role_code: string }) => m.role_code)).toEqual(['A']);
     expect(green.raci_roles.map((r: { raci_id: string }) => r.raci_id)).toEqual(['rac_green_a']);
+  });
+
+  it('gives the authenticated owner found by 私 the same project roles as the same person found by name', async () => {
+    mockGraph();
+    const index = await createMcpEntityIndex(new GraphAPISource('http://localhost:31013', tokenProvider())).read();
+    const byName = resolveEntities(index, { query: '試験姓 青', types: ['person'] }).candidates
+      .find(candidate => candidate.entity_id === 'per_blue');
+    const byOwner = resolveEntities(index, { query: '私', types: ['person'], ownerPersonId: 'per_blue' }).candidates
+      .find(candidate => candidate.entity_id === 'per_blue');
+    expect(byOwner?.matched_fields).toEqual(['authenticated_owner']);
+    for (const candidate of [byName, byOwner]) {
+      expect(candidate?.project_membership_status).toBe('resolved');
+      expect(candidate?.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+      expect(candidate?.raci_roles).toEqual([BLUE_RACI_ROLE]);
+    }
   });
 
   it('counts JSON-only and numeric references as a recorded source, and blank ones as missing', async () => {
