@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createWorldModelView,
   normalizeWorldModelSection,
+  renderWorldModelView,
 } from '../../ui/world-model-view.js';
 
 class FakeElement {
@@ -482,4 +483,31 @@ describe('World Model view', () => {
       for (const label of ['変数とモデル', '観測', 'モデルの採用']) expect(section(plain.root, label)).toBeDefined();
     });
   });
+});
+
+it('renders one authorized model retirement control in the details and hides it after reload', async () => {
+  const document = new FakeDocument();
+  const root = document.createElement('main');
+  const empty = { state: 'empty', items: [] };
+  const model = modelsPayload.records[0];
+  const state = { variables: empty, observations: empty, adoptions: empty, models: { state: 'ready', items: [model] } };
+  let confirmations = 0;
+  document.defaultView = { confirm() { confirmations++; return true; } };
+  const requests = [];
+  const callbacks = {
+    canRetire: () => true,
+    async onRetire(request) { requests.push(request); },
+    async load() {
+      state.models.items = [{ ...model, definition: { ...model.definition, adoptionState: 'retired' } }];
+      renderWorldModelView(root, state, callbacks, { document });
+    },
+  };
+  renderWorldModelView(root, state, callbacks, { document });
+  const details = findAll(root, (node) => node.tagName === 'DETAILS');
+  const buttons = findAll(details[0], (node) => node.tagName === 'BUTTON' && node.textContent === '退役にする');
+  expect(buttons).toHaveLength(1);
+  await buttons[0].listeners.get('click')();
+  expect(confirmations).toBe(1);
+  expect(requests).toEqual([{ id: model.definition.id, type: 'model', expected_revision: model.definition.revision }]);
+  expect(collectText(root)).not.toContain('退役にする');
 });
