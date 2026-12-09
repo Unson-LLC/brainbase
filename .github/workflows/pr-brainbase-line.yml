@@ -93,3 +93,31 @@ jobs:
       - name: Test the CSS ratchet
         if: ${{ github.event.pull_request.base.ref == 'develop' || github.event.merge_group.base_ref == 'refs/heads/develop' }}
         run: node --test tests/ui/css-ratchet.node.mjs
+      - name: Check PR RQ-ID
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'develop'
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+
+          const { pull_request: pr } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+          if (['dependabot[bot]', 'github-actions[bot]'].includes(pr.user?.login)) {
+            process.exit(0);
+          }
+          const values = (pr.body ?? '').split(/\r?\n/)
+            .filter(line => line.startsWith('RQ-ID:'))
+            .map(line => line.slice('RQ-ID:'.length).trim());
+
+          if (!values.length || values.some(value => ['', '—', 'TBD'].includes(value))) {
+            console.error('::error::Fill in the RQ-ID line in the PR body.');
+            process.exitCode = 1;
+          } else {
+            for (const value of values) {
+              const ids = /^RQ-[0-9]{3,6}(?:[ \t]*,[ \t]*RQ-[0-9]{3,6})*$/.test(value);
+              const chore = /^chore\/no-rq[ \t]+\((.*)\)$/.exec(value);
+              if (!ids && !chore?.[1]?.trim()) {
+                console.log('::warning::Use RQ-ID: RQ-123 (comma-separated for multiple IDs) or RQ-ID: chore/no-rq (reason).');
+                break;
+              }
+            }
+          }
+          NODE

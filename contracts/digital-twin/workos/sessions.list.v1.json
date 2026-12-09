@@ -1,0 +1,41 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "sessions.list",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/session",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "data": [
+          {
+            "object": "enum:session",
+            "id": "string",
+            "user_id": "string",
+            "organization_id": "string|null",
+            "status": "enum:active|revoked",
+            "auth_method": "string",
+            "created_at": "string"
+          }
+        ],
+        "list_metadata": {
+          "before": "string|null",
+          "after": "string|null"
+        }
+      }
+    },
+    "404": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "94fe087b3543f5f392618c0b38b13a55e656392cfc0a778a79d4ea39e23a27e8"
+}

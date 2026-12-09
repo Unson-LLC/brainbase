@@ -3,9 +3,44 @@
 /** Source-projected evidence; interpretation remains with the consumer. */
 export type RetrievalEvidence = Partial<Record<
   'content' | 'statement' | 'decision' | 'rationale' | 'body' | 'markdown'
-  | 'body_summary' | 'summary' | 'description' | 'notes' | 'source_pointer' | 'provenance',
+  | 'body_summary' | 'summary' | 'description' | 'notes' | 'source_pointer' | 'provenance' | 'source_refs',
   unknown
 >>;
+
+/**
+ * Where a Graph record says its facts came from. Only keys the record carries
+ * are set. `source`, `source_path` and `legacy_source_path` are strings;
+ * `source_pointer`, `provenance` and `source_refs` keep the recorded JSON
+ * value as is. Nothing is inferred from other fields.
+ */
+export interface SourceReference {
+  source?: string;
+  source_path?: string;
+  legacy_source_path?: string;
+  source_pointer?: unknown;
+  provenance?: unknown;
+  source_refs?: unknown;
+}
+
+/** `missing` means the record carries no source reference; nothing was filled in. */
+export type SourceStatus = 'present' | 'missing';
+
+/**
+ * The basis of one current `member_of` edge the caller can read. `evidence`
+ * holds the edge's own body and reference fields; `evidence_status` is
+ * `present` only when the edge carries a substantive body.
+ */
+export interface MembershipEvidence {
+  org_id: string;
+  org_name: string;
+  edge_id?: string;
+  project_code?: string;
+  updated_at?: string;
+  source_reference: SourceReference;
+  source_status: SourceStatus;
+  evidence: RetrievalEvidence;
+  evidence_status: 'present' | 'missing';
+}
 
 export interface BaseEntity {
   graph_entity_id?: string;
@@ -17,6 +52,10 @@ export interface BaseEntity {
   source?: string;
   source_path?: string;
   legacy_source_path?: string;
+  /** Graph sources: the record's own source keys, see `SourceReference`. */
+  source_reference?: SourceReference;
+  /** Graph sources: `missing` when the record carries no source reference. */
+  source_status?: SourceStatus;
   lifecycle_status?: string;
   lifecycle_state?: string;
   semantic_state?: string;
@@ -57,6 +96,11 @@ export interface Person extends BaseEntity {
   org_ids?: string[];
   /** Whether the `member_of` read ran: resolved / none / unavailable (legacy text only). */
   membership_status?: 'resolved' | 'none' | 'unavailable';
+  /**
+   * Graph sources: one entry per current `member_of` edge behind `org_ids`,
+   * with the edge's body and source reference. Empty unless `resolved`.
+   */
+  member_of_evidence?: MembershipEvidence[];
   /** The recorded org text when it disagrees with `member_of`; a note, never canonical. */
   org_note?: string;
   org_tags: string[];
@@ -64,6 +108,51 @@ export interface Person extends BaseEntity {
   aliases: string[];
   status: 'active' | 'inactive' | 'stakeholder' | string;
   content: string;
+  /**
+   * Graph only: whether the person -> project `member_of` read ran. Absent
+   * when the source has no such read. Separate from `membership_status`,
+   * which stays the org affiliation.
+   */
+  project_membership_status?: 'resolved' | 'none' | 'unavailable';
+  /** Graph only: current `member_of` edges to projects the caller can read. */
+  project_memberships?: PersonProjectMembership[];
+  /** Graph only: current RACI assignments the caller can read that name this person. */
+  raci_roles?: PersonRaciRole[];
+}
+
+/** One current person -> project `member_of` edge, as recorded on the edge. */
+export interface PersonProjectMembership {
+  project_id: string;
+  project_code?: string;
+  project_name?: string;
+  edge_id?: string;
+  /** `payload.role_code` of the edge, when recorded. Never inferred from RACI. */
+  role_code?: string;
+  updated_at?: string;
+  /** `payload.source` of the edge, when recorded. */
+  source?: string;
+  /** `present` when `source` or a recorded `source_pointer` / `provenance` / `source_refs` exists. */
+  source_status: 'present' | 'missing';
+  evidence: RetrievalEvidence;
+  /** `present` only when the edge carries body evidence; never filled in. */
+  evidence_status: 'present' | 'missing';
+}
+
+/** One current RACI assignment that names the person, with its recorded basis. */
+export interface PersonRaciRole {
+  raci_id: string;
+  project_id?: string;
+  project_code?: string;
+  role_code: string;
+  authority_scope?: string;
+  /** `payload.source` of the assignment; absent when not recorded. */
+  source?: string;
+  /** `present` when `source` or a recorded `source_pointer` / `provenance` / `source_refs` exists. */
+  source_status: 'present' | 'missing';
+  updated_at?: string;
+  evidence: RetrievalEvidence;
+  /** `present` only when the assignment carries body evidence; never filled in. */
+  evidence_status: 'present' | 'missing';
 }
 
 export interface Organization extends BaseEntity {
@@ -105,6 +194,12 @@ export interface RACI extends BaseEntity {
 
   entries?: RACIEntry[];
   project_id?: string;
+  /** Graph `raci_assignment` only: the assignment's R/A/C/I code, as recorded. */
+  role_code?: string;
+  /** Graph `raci_assignment` only: the assigned person's entity id. */
+  person_id?: string;
+  /** Graph `raci_assignment` only: what the assignment covers. */
+  authority_scope?: string;
 }
 
 export interface PositionEntry {
