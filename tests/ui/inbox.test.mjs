@@ -1148,6 +1148,56 @@ describe('cards preserve exceptional source states and focus', () => {
     findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
     expect(document.activeElement.textContent).toBe('確認');
   });
+  it('returns focus to the title when the detail opened from the title closes with Escape', async () => {
+    const document = new FakeDocument();
+    document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
+    const root = document.createElement('div');
+    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
+    await view.load();
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
+    const title = () => findAll(row(), n => `${n.className ?? ''} ${n.attributes?.class ?? ''}`.split(' ').includes('bb-inbox-card-title'))[0];
+    title().dispatch('click');
+    expect(findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].attributes).not.toHaveProperty('hidden');
+    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
+    expect(document.activeElement).toBe(title());
+  });
+  it('scrolls only to card controls, not to the sticky tabs and filters', async () => {
+    const document = new FakeDocument();
+    const scrolled = [];
+    document.createElement = tag => {
+      const node = new FakeElement(tag);
+      node.focus = () => { document.activeElement = node; };
+      node.scrollIntoView = () => { scrolled.push(node); };
+      return node;
+    };
+    const root = document.createElement('div');
+    let view;
+    view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW, onRouteChange: route => view.applyRoute(route) });
+    await view.load();
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
+    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
+    expect(document.activeElement).toBe(findAll(root, n => n.attributes?.role === 'tab')[2]);
+    expect(scrolled).toEqual([]);
+    findAll(root, n => n.attributes?.role === 'tab')[0].dispatch('click');
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
+    scrolled.length = 0;
+    buttonIn(row(), '確認').dispatch('click');
+    expect(scrolled).toEqual([document.activeElement]);
+    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
+    expect(scrolled.at(-1)).toBe(buttonIn(row(), '確認'));
+  });
+  it('keeps one scroll margin for card content and none inside the sticky toolbar', () => {
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+      .filter(([, selector, declarations]) => /\.bb-inbox\.is-cards\b/u.test(selector) && /scroll-margin-top\s*:/u.test(declarations));
+    expect(rules).toHaveLength(1);
+    const selectors = rules[0][1].split(/,(?![^()]*\))/u).map(part => part.trim());
+    expect(selectors).toHaveLength(1);
+    expect(selectors[0]).toMatch(/:is\([^)]*\.bb-inbox-group[^)]*\.bb-inbox-card[^)]*\)/u);
+    expect(selectors[0].endsWith(':not(.bb-inbox-card-toolbar *)')).toBe(true);
+    expect(rules[0][2]).toContain('var(--bb-inbox-toolbar-height');
+  });
 });
 
 
