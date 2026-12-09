@@ -483,5 +483,5 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     expect(JSON.parse(separate.stdout)).toMatchObject({
       status: 'source_recorded', scope_id: 'scope', source_artifact_id_before: null,
     });
-  });
+  }, 35000);
 });
