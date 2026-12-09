@@ -470,6 +470,7 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
         score: 100,
         confidence: 'high',
         project_code: owner.projects[0],
+        ...candidateRoles(owner),
         ...candidateSources(owner),
         why: `${owner.name} matched the authenticated owner identity`,
       });
