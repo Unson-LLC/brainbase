@@ -1366,6 +1366,75 @@ describe('editing and withdrawing minutes', () => {
     expect(collectText(root)).toContain('確認待ち');
   });
 
+  it.each(['confirmed', 'rejected', 'unknown', 'stale', 'detached'])('projects a pending save until the host reports %s', async outcome => {
+    const write = deferred();
+    const initial = detailWith();
+    let captured;
+    const { root, view } = await open(initial, {
+      runMinutesWrite: (intent, context) => {
+        captured = { intent, ...context };
+        return write.promise;
+      },
+    });
+    buttonNamed(root, '編集')[0].listeners.get('click')();
+    const [textarea] = findAll(root, node => node.tagName === 'TEXTAREA');
+    textarea.value = '送信した本文';
+    const [form] = findAll(root, node => node.className === 'bb-minutes-edit-form');
+    const submitting = form.listeners.get('submit')({ preventDefault() {} });
+    expect(captured.intent).toEqual({
+      kind: 'saveVersion', meetingId: 'meeting-1', minutesId: 'minutes-1',
+      body: { body: '送信した本文', expected_revision: 1 },
+    });
+    expect(collectText(root)).toContain('保存しています。');
+    expect(collectText(root)).toContain('送信した本文');
+    expect(view.state.detail).toEqual(initial);
+    const detail = {
+      ...initial,
+      minutes: [{ ...initial.minutes[0], current_version_id: 'version-2', revision: 2 }],
+      versions: [...initial.versions, {
+        ...initial.versions[0], version_id: 'version-2', body: '正本から読んだ本文',
+        created_at: '2026-10-06T01:00:00.000Z',
+      }],
+    };
+    if (outcome === 'detached') {
+      await view.openMeeting('meeting-1');
+      expect(captured.signal.aborted).toBe(true);
+    }
+    const reconcile = outcome === 'unknown' ? async () => ({ outcome: 'confirmed', detail }) : undefined;
+    write.resolve({
+      outcome: ['detached', 'stale'].includes(outcome) ? 'confirmed' : outcome,
+      detail: outcome === 'stale' ? initial : detail,
+      message: '保存が拒否されました。',
+      reconcile,
+    });
+    await submitting;
+    if (outcome === 'confirmed') {
+      expect(collectText(root)).toContain('正本から読んだ本文');
+      expect(collectText(root)).not.toContain('送信した本文');
+      expect(findAll(root, node => node.tagName === 'TEXTAREA')).toHaveLength(0);
+      expect(view.state.detail).toEqual(detail);
+    } else {
+      expect(view.state.detail).toEqual(initial);
+      if (outcome === 'rejected') {
+        expect(collectText(root)).toContain('保存が拒否されました。');
+        expect(findAll(root, node => node.tagName === 'TEXTAREA')[0].value).toBe('送信した本文');
+      } else if (outcome === 'unknown') {
+        expect(collectText(root)).toContain('保存結果を確認できませんでした。');
+        buttonNamed(root, '保存結果を確認')[0].listeners.get('click')();
+        await flush();
+        expect(view.state.detail).toEqual(detail);
+        expect(collectText(root)).toContain('正本から読んだ本文');
+      } else if (outcome === 'stale') {
+        expect(collectText(root)).toContain('保存結果を確認できませんでした。');
+        expect(collectText(root)).not.toContain('新しい版を保存しました。');
+      } else {
+        expect(collectText(root)).not.toContain('送信した本文');
+        expect(collectText(root)).not.toContain('正本から読んだ本文');
+      }
+    }
+    view.destroy();
+  });
+
   it('cancels an edit without saving', async () => {
     const { root, calls } = await open(detailWith());
     buttonNamed(root, '編集')[0].listeners.get('click')();
@@ -1654,6 +1723,92 @@ describe('meeting minutes connections', () => {
 });
 
 describe('explicit creation project', () => {
+  it.each(['confirmed-off-page', 'rejected', 'detached', 'unknown', 'wrong-id', 'wrong-key'])(
+    'keeps creation confirmed-only when the host reports %s', async outcome => {
+      const root = new FakeElement('div');
+      const write = deferred();
+      const detail = meetingDetail();
+      let key;
+      const scope = {
+        pending: () => key !== undefined,
+        begin: operationKey => {
+          if (key !== undefined) return false;
+          key = operationKey;
+          return true;
+        },
+        finish: operationKey => { if (key === operationKey) key = undefined; },
+      };
+      const attempts = [];
+      const config = {
+        createWriteScope: scope,
+        document: new FakeDocument(),
+        runMinutesWrite: (intent, context) => {
+          attempts.push({ intent, context });
+          return write.promise;
+        },
+        fetcher: async () => jsonResponse(200, { absence_confirmed: true, meetings: [], next_cursor: 'page-2' }),
+      };
+      const createButton = target => findAll(target, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0];
+      const createForm = target => findAll(target, node => node.className === 'bb-minutes-create-form')[0];
+      const view = createMeetingMinutesUI({ root, ...config });
+      await flush();
+      createButton(root).listeners.get('click')();
+      const form = createForm(root);
+      findAll(form, node => node.getAttribute?.('name') === 'title')[0].value = '入力した会議';
+      findAll(form, node => node.getAttribute?.('name') === 'initial_body')[0].value = '入力した本文';
+      const submit = () => form.listeners.get('submit')({ preventDefault() {} });
+      const submitting = submit();
+      const { intent, context } = attempts[0];
+      expect(intent).toMatchObject({
+        kind: 'createMeeting', operationKey: expect.any(String),
+        body: { title: '入力した会議', initial_body: '入力した本文' },
+      });
+      expect(createForm(root)).toBe(form);
+      expect(collectText(root)).toContain('保存しています。');
+      expect(view.state.meetings).toHaveLength(0);
+      if (outcome === 'detached') {
+        view.destroy();
+        expect(context.signal.aborted).toBe(true);
+      }
+      const created = { ...detail, meeting: { ...detail.meeting, title: '正本の会議名' } };
+      write.resolve({
+        outcome: ['rejected', 'unknown'].includes(outcome) ? outcome : 'confirmed',
+        operationKey: outcome === 'wrong-key' ? 'some-other-operation' : intent.operationKey,
+        meetingId: outcome === 'wrong-id' ? 'some-other-meeting' : created.meeting.meeting_id,
+        detail: created,
+        message: '会議を作成できませんでした。',
+      });
+      await submitting;
+      if (outcome === 'confirmed-off-page') {
+        expect(view.state.meetings).toHaveLength(0);
+        expect(view.state.meetingId).toBe(created.meeting.meeting_id);
+        expect(collectText(root)).toContain('正本の会議名');
+      } else {
+        expect(view.state.meetingId).toBeNull();
+        expect(collectText(root)).not.toContain('正本の会議名');
+        if (outcome === 'rejected') {
+          expect(collectText(root)).toContain('会議を作成できませんでした。');
+          expect(createForm(root)).toBe(form);
+        }
+      }
+      view.destroy();
+
+      const nextRoot = new FakeElement('div');
+      const reopened = createMeetingMinutesUI({ root: nextRoot, ...config });
+      await flush();
+      createButton(nextRoot).listeners.get('click')();
+      if (['unknown', 'wrong-id', 'wrong-key'].includes(outcome)) {
+        expect(createForm(nextRoot)).toBeUndefined();
+        expect(collectText(nextRoot)).toContain('前の作成結果を確認できるまで');
+        await submit();
+        expect(attempts).toHaveLength(1);
+      } else {
+        expect(createForm(nextRoot)).toBeTruthy();
+      }
+      reopened.destroy();
+    },
+  );
+
   it('validates the form scope and can keep an out-of-list creation from making a wrongly scoped detail request', async () => {
     const doc = new CompactDocument(); const root = doc.createElement('div');
     const requests = []; const creations = [];
