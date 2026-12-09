@@ -201,3 +201,27 @@ describe('判断の枠組みの記録の照合', () => {
     expect(validateJudgmentFrameRecord({ ...frame(), record_version: 'v0' }, catalog).issues[0].code).toBe('frame_record_invalid');
   });
 });
+
+it('keeps active model quality labels and always excludes retired objectives and models', () => {
+  const source = (id: string, entity_type: 'objective' | 'model', payload: object, lifecycle_status = 'active') =>
+    ({ id, entity_type, lifecycle_status, payload });
+  const batch = [
+    source('active-objective', 'objective', { status: 'active', statement: 'Current' }),
+    source('draft-objective', 'objective', { foundation: { adoptionState: 'proposed', meaning: 'Draft' } }),
+    source('draft-model', 'model', { status: 'draft', statement: 'Draft' }),
+    source('verified-model', 'model', { foundation: { adoptionState: 'approved', validationState: 'verified', meaning: 'Verified' } }),
+    source('legacy-model', 'model', { status: 'adopted_unverified', statement: 'Hypothesis' }),
+    source('retired-objective', 'objective', { status: 'superseded_by_current', statement: 'Old' }),
+    source('retired-model', 'model', { foundation: { adoptionState: 'retired', validationState: 'verified', meaning: 'Old' } }),
+    source('legacy-retired', 'model', { statement: 'Old' }, 'rejected'),
+  ];
+  const filtered = buildJudgmentFrameCatalog(batch, { excludeDrafts: true });
+  expect(Object.fromEntries(filtered.catalog.items.map(({ id, status }) => [id, status]))).toEqual({
+    'active-objective': 'active', 'verified-model': 'verified', 'legacy-model': 'adopted_unverified',
+  });
+  const inclusive = buildJudgmentFrameCatalog(batch, { excludeDrafts: false });
+  expect(inclusive.catalog.items).toHaveLength(5);
+  expect(inclusive.excluded).toHaveLength(3);
+  for (const exclusion of inclusive.excluded) expect(exclusion.reason).toBe('retired');
+  expect(filtered.excluded.filter(({ reason }) => reason === 'draft')).toHaveLength(2);
+});

@@ -10,6 +10,7 @@
 // A new lazy screen must not reuse the pre-loading-stage kit cached by an open tab.
 // The capability query gives this compatible kit its own browser module identity.
 import * as workspaceKit from './workspace-kit.js?capability=loading-stage-v1';
+import { foundationRetirementAction } from './world-model-view.js?capability=foundation-retirement-v1';
 const {
   workspaceButton,
   workspaceDefinition,
@@ -562,7 +563,10 @@ function objectiveActionElement(doc, record, recordContexts, callbacks, dialog) 
       onClick: () => { dialog()?.close(); action.onSelect(); },
     }));
     part.append(makeElement(doc, 'p', { className: 'bb-fov-action-note', text: action.description ?? '目指す状態・評価基準・現状を編集し、新しい版として保存します。保存すると、この一覧の「待っていること」が変わります。' }));
-  } else {
+  }
+  const retirement = foundationRetirementAction(doc, record, 'objective', callbacks, context?.scopeIds);
+  if (retirement) part.append(retirement);
+  if (!retirement && typeof action?.onSelect !== 'function') {
     part.append(makeElement(doc, 'p', {
       className: 'bb-fov-action-note is-unavailable',
       text: nonEmpty(action?.unavailable) ?? 'この画面は読むだけです。ここからは記録を変えられません。',
@@ -643,7 +647,9 @@ function renderObjectives(doc, catalog, viewState, callbacks, recordContexts) {
   section.append(workspaceLedger(doc, { className: 'bb-fov-objective-ledger', ariaLabel: '登録された目的', columns: ['目的', '現状', '待っていること', '確認日'], rows }));
   section.append(makeElement(doc, 'p', { className: 'bb-fov-ledger-hint', text: typeof callbacks?.objectiveAction === 'function'
     ? '行を押すと、目的の詳細と、この目的でできること（編集・現状を記録する）が開きます。'
-    : '行を押すと、目的の詳細が開きます。この画面は読むだけです。' }));
+    : typeof callbacks?.onRetire === 'function'
+      ? '行を押すと、目的の詳細が開きます。'
+      : '行を押すと、目的の詳細が開きます。この画面は読むだけです。' }));
   return section;
 }
 
@@ -764,7 +770,7 @@ function renderReferenceList(doc, refs, variableMap, label) {
   return list;
 }
 
-function modelCard(doc, record, variableMap) {
+function modelCard(doc, record, variableMap, retirement) {
   const definition = recordDefinition(record);
   const card = makeElement(doc, 'article', { className: 'bb-fov-model-card' });
   // The stored scope is ids and a registration time, not the reader's "where it applies"; the
@@ -783,7 +789,7 @@ function modelCard(doc, record, variableMap) {
     ['入力変数', renderReferenceList(doc, definition.inputVariableRefs, variableMap, '入力変数')],
     ['出力変数', renderReferenceList(doc, definition.outputVariableRefs, variableMap, '出力変数')],
   ]));
-  card.append(recordDetailsElement(doc, [
+  const details = recordDetailsElement(doc, [
     ['状態の内訳', statusText(definition)],
     ['記録ID', definition.id],
     ['版', definition.revision],
@@ -792,7 +798,9 @@ function modelCard(doc, record, variableMap) {
     ['登録上の開始日時', formatValidity(firstValue(registered, 'validFrom', 'valid_from'), firstValue(registered, 'validUntil', 'valid_until'))],
     ['入力変数の参照', referenceLabels(definition.inputVariableRefs)],
     ['出力変数の参照', referenceLabels(definition.outputVariableRefs)],
-  ]));
+  ]);
+  if (retirement) details.append(retirement);
+  card.append(details);
   return card;
 }
 
@@ -835,7 +843,9 @@ function renderModels(doc, catalog, viewState, callbacks, recordContexts) {
     const variableMap = new Map(catalog.variables.map((record) => [foundationKey(recordDefinition(record)), record]));
     const cards = makeElement(doc, 'div', { className: 'bb-fov-model-grid' });
     for (const record of pageItems) {
-      const card = modelCard(doc, record, recordContexts?.get(record)?.variableMap ?? variableMap);
+      const context = recordContexts?.get(record);
+      const retirement = foundationRetirementAction(doc, record, 'model', callbacks, context?.scopeIds);
+      const card = modelCard(doc, record, context?.variableMap ?? variableMap, retirement);
       appendRecordSource(doc, card, record, recordContexts);
       cards.append(card);
     }
@@ -1020,8 +1030,8 @@ export function renderFoundationCollectionOverview(root, sources, {
   return root;
 }
 
-/** Mount the read-only overview and ignore responses from a destroyed generation. */
-export function createFoundationOverview({ root, port, scopeId, document: explicitDocument, autoLoad = true, showHeader = true } = {}) {
+/** Mount the overview and ignore responses from a destroyed generation. */
+export function createFoundationOverview({ root, port, scopeId, document: explicitDocument, autoLoad = true, showHeader = true, canRetire, onRetire } = {}) {
   if (!root) throw new TypeError('root is required');
   if (!port || typeof port.readCatalog !== 'function') throw new TypeError('port.readCatalog is required');
   const doc = getDocument(explicitDocument);
@@ -1039,7 +1049,7 @@ export function createFoundationOverview({ root, port, scopeId, document: explic
         document: doc,
         scopeId: selectedScope,
         viewState,
-        callbacks: { load: () => controller.load(), render: () => controller.render() },
+        callbacks: { canRetire, onRetire, load: () => controller.load(), render: () => controller.render() },
         showHeader,
       });
       return controller;

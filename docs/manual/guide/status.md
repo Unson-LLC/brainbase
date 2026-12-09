@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.10（npm公開前）
+## Candidate — v0.52.11（npm公開前）
+
+目的と世界モデルを、記録を消さずに退役できるようになります。`@unson/brainbase-mcp/foundation-graph-write` の `validateFoundationGraphRetirement` は、版の食い違い・退役済み・別案件・権限根拠なしを止め、退役後の記録を下書き扱い（`authorizedUses: ['draft']`）に固定します。判断の目録は退役した記録を外し、`BRAINBASE_CATALOG_EXCLUDE_DRAFT=true` のときだけ下書きも外します（既定は外さない）。`createGraphFoundationReaders` には、認証済みの組織版読み取り専用の `trustedRlsVisibility`（既定 `false`）が加わります。共通の目的一覧・世界モデル画面は、利用側が退役の操作を渡したときだけ退役ボタンを表示します。DBの変更はありません。
+
+## Released — v0.52.10（npm公開済み）
 
 判断ハーネスの利用側が、SHA-256 で固定した `npm pack` の成果物から必要なモジュールだけを確認して読み込めるようになります（`@unson/brainbase-mcp/judgment-verified-module-loader`）。判断イベントの受け取り側は、状態ディレクトリを渡すだけで作れるようになり、呼び出し側が明示した `varDir` / `root` が環境変数より優先されます。既存の公開関数と既定の保存先は変わりません。
 
