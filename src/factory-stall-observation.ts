@@ -15,9 +15,9 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { z } from 'zod';
 import {
   JudgmentDAGArtifactError, loadJudgmentDAGRunArtifact, saveJudgmentDAGRunArtifact,
@@ -395,7 +395,30 @@ async function publishLock(directory: string, file: string): Promise<boolean> {
   }
 }
 
-const MAX_CLAIM_DEPTH = 2;
+/** Claims for one dead lock: `<lock>.break-<identity>.<generation>`. */
+function claimPrefix(file: string, identity: string): string {
+  return `${file}.break-${identity.slice(0, 32)}.`;
+}
+
+/** Highest claim generation published for the dead lock with `identity`; 0 when none. */
+async function newestClaim(directory: string, file: string, identity: string): Promise<number> {
+  const prefix = basename(claimPrefix(file, identity));
+  let newest = 0;
+  for (const name of await readdir(directory)) {
+    if (!name.startsWith(prefix)) continue;
+    const generation = name.slice(prefix.length);
+    if (/^[1-9][0-9]{0,15}$/.test(generation)) newest = Math.max(newest, Number(generation));
+  }
+  return newest;
+}
+
+/** Remove every reclaim claim left for `file`, whatever lock it was for. */
+async function removeClaims(directory: string, file: string, identity?: string): Promise<void> {
+  const prefix = identity === undefined ? `${basename(file)}.break-` : basename(claimPrefix(file, identity));
+  for (const name of await readdir(directory)) {
+    if (name.startsWith(prefix)) await unlink(join(directory, name)).catch(() => undefined);
+  }
+}
 
 /**
  * Remove a lock only when its holder on this host has exited. Locks are
@@ -403,21 +426,32 @@ const MAX_CLAIM_DEPTH = 2;
  * can never belong to a live tick and is removed too.
  *
  * The lock path is never moved aside, so a live lock is never out of place.
- * A breaker first takes an exclusive claim named after the dead lock's
- * identity, re-reads the lock under that claim and unlinks it only if it is
- * still that same dead lock. Only the owner (exited) or the one claim holder
- * can remove that lock, so nothing can replace it between the re-read and the
- * unlink. A claim left by a breaker that exited is itself broken the same way.
+ * A breaker first takes an exclusive claim for the dead lock's identity,
+ * re-reads the lock under that claim and unlinks it only if it is still that
+ * same dead lock. Claims for one identity form generations: generation g+1 is
+ * published with link() only after generation g is seen with an exited holder,
+ * so at most one live breaker holds a claim for that identity, and a breaker
+ * that exits while holding one is superseded by the next generation instead of
+ * having its claim removed. Any number of exited breakers therefore never stops
+ * a later tick. Claims for an identity are removed only once the lock with that
+ * identity is gone; a claim for a gone lock can never unlink anything, because
+ * every published lock carries a random token and so a new identity.
  * Returns true when the caller should retry at once.
  */
-async function breakDeadLock(directory: string, file: string, depth = 0): Promise<boolean> {
+async function breakDeadLock(directory: string, file: string): Promise<boolean> {
   const seen = await readLock(file);
   if (seen === 'missing') return true;
   if (seen === 'foreign' || holderLive(seen.holder)) return false;
-  const claim = `${file}.break-${seen.identity.slice(0, 32)}`;
-  if (!(await publishLock(directory, claim))) {
-    return depth < MAX_CLAIM_DEPTH ? breakDeadLock(directory, claim, depth + 1) : false;
+  const newest = await newestClaim(directory, file, seen.identity);
+  if (newest > 0) {
+    const previous = await readLock(`${claimPrefix(file, seen.identity)}${newest}`);
+    // Its breaker finished or gave up meanwhile: look at the lock again.
+    if (previous === 'missing') return true;
+    if (previous === 'foreign' || holderLive(previous.holder)) return false;
   }
+  const claim = `${claimPrefix(file, seen.identity)}${newest + 1}`;
+  if (!(await publishLock(directory, claim))) return false;
+  let gone = false;
   try {
     const current = await readLock(file);
     if (typeof current === 'object' && current.identity === seen.identity) {
@@ -425,8 +459,10 @@ async function breakDeadLock(directory: string, file: string, depth = 0): Promis
         if (error.code !== 'ENOENT') throw error;
       });
     }
+    gone = true;
   } finally {
-    await unlink(claim).catch(() => undefined);
+    if (gone) await removeClaims(directory, file, seen.identity);
+    else await unlink(claim).catch(() => undefined);
   }
   return true;
 }
@@ -440,6 +476,9 @@ async function withLock<T>(directory: string, key: string, work: () => Promise<T
     await new Promise(resolve => setTimeout(resolve, 50));
   }
   try {
+    // This lock is now the one at `file`, so every claim left by a breaker
+    // that exited names a lock that is gone and can never unlink anything.
+    await removeClaims(directory, file);
     return await work();
   } finally {
     await unlink(file).catch(() => undefined);

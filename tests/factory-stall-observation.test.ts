@@ -340,10 +340,65 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     await writeFile(lock, dead, { mode: 0o600 });
     const { dev, ino } = await lstat(lock);
     const identity = createHash('sha256').update(`${dev}:${ino}\0${dead}`).digest('hex');
-    await writeFile(`${lock}.break-${identity.slice(0, 32)}`, dead, { mode: 0o600 });
+    await writeFile(`${lock}.break-${identity.slice(0, 32)}.1`, dead, { mode: 0o600 });
     expect(await runFactoryTick(root, observation(at + 10 * MIN))).toMatchObject({ status: 'pending' });
     expect((await readdir(join(root, 'outcome-source'))).filter(name => !name.endsWith('.json'))).toEqual([]);
   });
+
+  it('recovers after any number of ticks and breakers exited right after publishing their lock or claim', async () => {
+    const child = join(root, '..', 'crash.mjs');
+    const module = new URL('../dist/judgment-dag.js', import.meta.url).href;
+    await writeFile(child, [
+      "import fs from 'node:fs/promises';",
+      "import { syncBuiltinESMExports } from 'node:module';",
+      'const [root, step, input] = process.argv.slice(2);',
+      'const link = fs.link;',
+      'fs.link = async (from, to) => {',
+      '  await link(from, to);',
+      "  if (step === '1' ? String(to).endsWith('.lock') : String(to).includes('.lock.break-')) process.exit(71);",
+      '};',
+      'syncBuiltinESMExports();',
+      `const { runFactoryTick } = await import(${JSON.stringify(module)});`,
+      'await runFactoryTick(root, JSON.parse(input));',
+    ].join('\n'));
+    const input = JSON.stringify(observation(at));
+    for (let step = 1; step <= 6; step++) {
+      const run = spawnSync(process.execPath, [child, root, String(step), input], { encoding: 'utf8' });
+      expect(run.status, run.stderr).toBe(71);
+    }
+    const left = (await readdir(join(root, 'outcome-source'))).filter(name => /\.lock(\.break-|$)/.test(name));
+    expect(left.filter(name => name.includes('.lock.break-'))).toHaveLength(5);
+    const retry = spawnSync(process.execPath, [cli, 'judgment:dag:factory-tick', '--observation', 'stdin', '--artifact-root', root],
+      { input, encoding: 'utf8' });
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(JSON.parse(retry.stdout)).toMatchObject({ status: 'source_recorded' });
+    expect((await readdir(join(root, 'outcome-source'))).filter(name => /\.lock(\.break-|$)/.test(name))).toEqual([]);
+    expect(await runFactoryTick(root, observation(at + 10 * MIN))).toMatchObject({ status: 'pending' });
+  }, 30000);
+
+  it('waits behind a live or other-host reclaim claim and leaves the dead lock to its breaker', async () => {
+    await runFactoryTick(root, observation(at));
+    const { path } = await referenceFile();
+    const lock = path.replace(/\.json$/, '.lock');
+    const exited = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' });
+    const dead = JSON.stringify({ pid: Number(exited.stdout), host: hostname() });
+    await writeFile(lock, dead, { mode: 0o600 });
+    const { dev, ino } = await lstat(lock);
+    const claim = `${lock}.break-${createHash('sha256').update(`${dev}:${ino}\0${dead}`).digest('hex').slice(0, 32)}`;
+    await writeFile(`${claim}.1`, dead, { mode: 0o600 });
+    for (const holder of [{ pid: process.pid, host: hostname() }, { pid: 1, host: `${hostname()}-other` }]) {
+      await writeFile(`${claim}.2`, JSON.stringify(holder), { mode: 0o600 });
+      await expect(runFactoryTick(root, observation(at + 10 * MIN))).rejects.toBeInstanceOf(FactoryTickBusyError);
+      expect(await readFile(lock, 'utf8')).toBe(dead);
+    }
+    // A different scope has its own lock and is not held up.
+    expect(await runFactoryTick(root, observation(at + 10 * MIN), { scopeId: 'other-scope' }))
+      .toMatchObject({ status: 'source_recorded' });
+    await writeFile(`${claim}.2`, dead, { mode: 0o600 });
+    const results = await Promise.all([1, 2, 3, 4].map(n => runFactoryTick(root, observation(at + n * 10 * MIN, { running: 2 }))));
+    expect(results.filter(result => result.status === 'attached')).toHaveLength(1);
+    expect((await readdir(join(root, 'outcome-source'))).filter(name => /\.lock(\.break-|$)/.test(name))).toEqual([]);
+  }, 30000);
 
   it('clears a lock that never got its holder written, and leaves no partial lock behind', async () => {
     await runFactoryTick(root, observation(at));
