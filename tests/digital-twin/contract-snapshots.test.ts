@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { expect, it } from 'vitest';
-import { startDigitalTwin } from '../../src/testing/digital-twin/index.js';
+import { PRINCIPALS, WORKOS_TWIN_CLIENT, multitenantSeed, startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import type { DigitalTwin, MeetingProvider } from '../../src/testing/digital-twin/index.js';
 import { digest } from '../../src/testing/digital-twin/state.js';
 import { authorization, clientSecret, google, googleExchange, googleToken, message, now, redirectUri, seed, slack } from './fixtures.js';
@@ -22,7 +22,7 @@ interface Contract {
 }
 
 const root = resolve(import.meta.dirname, '../../contracts/digital-twin');
-const providers = ['slack', 'google', 'tactiq', 'plaud'] as const;
+const providers = ['slack', 'google', 'tactiq', 'plaud', 'workos'] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -192,7 +192,70 @@ function meetingContracts(provider: MeetingProvider): Exercise {
   };
 }
 
-const exercises = { slack: slackContracts, google: googleContracts, tactiq: meetingContracts('tactiq'), plaud: meetingContracts('plaud') };
+const workosContracts: Exercise = async (twin, check) => {
+  const client = WORKOS_TWIN_CLIENT;
+  const api = 'https://api.workos.com';
+  const callback = 'http://127.0.0.1:4100/api/auth/workos/callback';
+  const post = (path: string, body: object) => twin.fetch(`${api}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const get = (path: string, key = client.apiKey) => twin.fetch(`${api}${path}`, { headers: { authorization: `Bearer ${key}` } });
+  const human = PRINCIPALS['alpha.ceo'];
+  const authorize = (query: Record<string, string>) => twin.fetch(`${api}/user_management/authorize?${new URLSearchParams(query)}`);
+  twin.control.workos.signInAs(human.id);
+  const redirect = await authorize({ client_id: client.id, redirect_uri: callback, response_type: 'code', state: 'synthetic-state' });
+  await check('authorize', Promise.resolve(redirect), '302');
+  await check('authorize', authorize({ client_id: 'client_unknown', redirect_uri: callback, response_type: 'code' }), '400');
+  const code = new URL(redirect.headers.get('location')!).searchParams.get('code')!;
+  const exchange = (secret: string) => post('/user_management/authenticate', { client_id: client.id, client_secret: secret, grant_type: 'authorization_code', code });
+  await check('authenticate.authorization_code', exchange('wrong-key'), '401');
+  const session = await check('authenticate.authorization_code', exchange(client.apiKey)) as { refresh_token: string };
+  await check('authenticate.authorization_code', exchange(client.apiKey), '400');
+  const refresh = (token: string) => post('/user_management/authenticate', { client_id: client.id, client_secret: client.apiKey, grant_type: 'refresh_token', refresh_token: token });
+  await check('authenticate.refresh_token', refresh(session.refresh_token));
+  await check('authenticate.refresh_token', refresh(session.refresh_token), '400');
+
+  await check('authorize.device', post('/user_management/authorize/device', { client_id: 'client_unknown' }), '400');
+  const startDevice = async () => await check('authorize.device', post('/user_management/authorize/device', { client_id: client.id })) as { device_code: string; user_code: string };
+  const poll = (device: string) => post('/user_management/authenticate', { client_id: client.id, grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: device });
+  const device = await startDevice();
+  await check('authenticate.device_code', poll(device.device_code), '400:authorization_pending');
+  await check('authenticate.device_code', poll(device.device_code), '400:slow_down');
+  twin.control.workos.approveDevice(device.user_code, human.id);
+  await check('authenticate.device_code', poll(device.device_code));
+  await check('authenticate.device_code', poll(device.device_code), '400:invalid_grant');
+  const denied = await startDevice();
+  twin.control.workos.denyDevice(denied.user_code);
+  await check('authenticate.device_code', poll(denied.device_code), '400:access_denied');
+  const expired = await startDevice();
+  twin.advanceClock(300_000);
+  await check('authenticate.device_code', poll(expired.device_code), '400:expired_token');
+
+  await check('jwks', twin.fetch(`${api}/sso/jwks/${client.id}`));
+  await check('jwks', twin.fetch(`${api}/sso/jwks/client_unknown`), '404');
+  await check('users.get', get(`/user_management/users/${human.id}`));
+  await check('users.get', get(`/user_management/users/${human.id}`, 'unknown-key'), '401');
+  await check('users.get', get('/user_management/users/user_unknown'), '404');
+  await check('users.identities', get(`/user_management/users/${human.id}/identities`));
+  await check('users.identities', get('/user_management/users/user_unknown/identities'), '404');
+  const sessions = await check('sessions.list', get(`/user_management/users/${human.id}/sessions`)) as { data: { id: string }[] };
+  await check('sessions.list', get('/user_management/users/user_unknown/sessions'), '404');
+  const revoke = (id: string) => twin.fetch(`${api}/user_management/sessions/revoke`, {
+    method: 'POST', headers: { authorization: `Bearer ${client.apiKey}`, 'content-type': 'application/json' }, body: JSON.stringify({ session_id: id }),
+  });
+  await check('sessions.revoke', revoke(sessions.data[0].id));
+  await check('sessions.revoke', revoke('session_unknown'), '404');
+  await check('organization_memberships.list', get(`/user_management/organization_memberships?user_id=${human.id}&statuses=active&limit=100`));
+  await check('organization_memberships.list', get('/user_management/organization_memberships'), '422');
+  twin.inject({ provider: 'workos', match: 'organization_memberships.list', respond: { status: 429, retryAfter: 11 } });
+  await check('organization_memberships.list', get(`/user_management/organization_memberships?user_id=${human.id}`), '429');
+  await check('organizations.get', get(`/organizations/${human.organizationId}`));
+  await check('organizations.get', get('/organizations/org_unknown'), '404');
+};
+
+const exercises = {
+  slack: slackContracts, google: googleContracts, tactiq: meetingContracts('tactiq'), plaud: meetingContracts('plaud'), workos: workosContracts,
+};
 
 it.each(providers)('%s agrees with every masked contract and response variant', async provider => {
   const directory = resolve(root, provider);
@@ -217,7 +280,7 @@ it.each(providers)('%s agrees with every masked contract and response variant', 
     for (const variant of Object.keys(contract.responses)) remaining.add(`${contract.method} ${variant}`);
   }
 
-  const twin = await startDigitalTwin({ seed });
+  const twin = await startDigitalTwin({ seed: provider === 'workos' ? multitenantSeed() : seed });
   try {
     await exercises[provider](twin, async (method, pending, variant = '200') => {
       const response = await pending;
