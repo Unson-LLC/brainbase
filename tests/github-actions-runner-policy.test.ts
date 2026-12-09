@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
-// Only the merge_group guard job runs on the light runners; it checks out the base SHA, never the group.
+// Light runners are reserved for merge group guards and the ADR index job.
 const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
 const mergeGroupWorkflows = new Set([
   '.github/workflows/adr-index.yml',
@@ -31,13 +31,20 @@ describe('public CI self-hosted runner policy', () => {
         : workflow;
       const runsOn = (jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? []).map((line) => line.trim());
       expect(runsOn, workflowPaths[index]).not.toHaveLength(0);
-      const light = mergeGroupWorkflows.has(workflowPaths[index]) ? 1 : 0;
+      const hasGuard = mergeGroupWorkflows.has(workflowPaths[index]);
+      const hasAdrIndex = workflowPaths[index] === '.github/workflows/adr-index.yml';
+      const light = Number(hasGuard) + Number(hasAdrIndex);
       expect(runsOn.filter((line) => line === lightRunner), workflowPaths[index]).toHaveLength(light);
       expect(runsOn.filter((line) => line === selfHostedRunner), workflowPaths[index]).toHaveLength(runsOn.length - light);
-      if (light) {
+      if (hasGuard) {
         const guard = jobs.slice(jobs.indexOf('  merge-group-guard:'), jobs.indexOf(lightRunner) + lightRunner.length);
         expect(guard, workflowPaths[index]).toMatch(/^  merge-group-guard:\n/u);
         expect(guard, workflowPaths[index]).toContain("if: ${{ github.event_name == 'merge_group' }}");
+      }
+      if (hasAdrIndex) {
+        const adrIndexJob = jobs.slice(jobs.indexOf('  adr-index:\n')).split(/\n  [\w-]+:\n/u)[0];
+        expect(adrIndexJob).toMatch(/^  adr-index:\n/u);
+        expect(adrIndexJob.split('\n')).toContain(`    ${lightRunner}`);
       }
       expect(jobs, workflowPaths[index]).not.toMatch(/windows-latest|macos-latest/u);
     }
