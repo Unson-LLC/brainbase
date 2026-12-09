@@ -1059,3 +1059,61 @@ it('projects legacy route scope together with the host-verified organization', (
   expect(() => toKnowledgeEventFromJudgmentEpisode(invalidRoute, { useInitialRouteProjectCode: true }))
     .toThrow('project_code is invalid');
 });
+
+it('resolves the consumer queue from an injected varDir when paths are omitted', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-consumer-vardir-'));
+  roots.push(root);
+  const consumer = createJudgmentKnowledgeEventOssConsumer({ varDir: root, env: {} });
+  expect(consumer.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ varDir: root }));
+  expect(consumer.enqueue(event())).toMatchObject({ status: 'queued' });
+  expect(await readdir(consumer.paths.outboxDir)).toHaveLength(1);
+
+  // Explicit paths keep the existing contract and win over path inputs.
+  const explicit = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+  expect(createJudgmentKnowledgeEventOssConsumer({ paths: explicit }).paths).toBe(explicit);
+});
+
+it('prefers an explicit consumer varDir or root over env outbox directory fallbacks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-consumer-vardir-env-'));
+  roots.push(root);
+  const varDir = join(root, 'explicit-var');
+  const envOutbox = join(root, 'env-outbox', 'knowledge-events');
+  const envReceipts = join(root, 'env-receipts');
+  const env = {
+    BRAINBASE_KNOWLEDGE_EVENT_OUTBOX_DIR: envOutbox,
+    BRAINBASE_KNOWLEDGE_EVENT_DELIVERY_RECEIPT_DIR: envReceipts,
+    BRAINBASE_VAR_DIR: join(root, 'env-var'),
+  };
+  const previous = { ...process.env };
+  Object.assign(process.env, env);
+  try {
+    // Env read from process.env (no `env` option) must not leak past varDir.
+    const consumer = createJudgmentKnowledgeEventOssConsumer({ varDir });
+    expect(consumer.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ varDir }));
+    expect(consumer.enqueue(event())).toMatchObject({ status: 'queued' });
+    expect(await readdir(consumer.paths.outboxDir)).toHaveLength(1);
+    await expect(readdir(envOutbox)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const fromRoot = createJudgmentKnowledgeEventOssConsumer({ root, env });
+    expect(fromRoot.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ root }));
+  } finally {
+    for (const key of Object.keys(env)) {
+      if (key in previous) process.env[key] = previous[key];
+      else delete process.env[key];
+    }
+  }
+
+  // Explicit directories still win, and env fallbacks still apply without a caller state dir.
+  const explicitOutbox = join(root, 'explicit-outbox', 'knowledge-events');
+  expect(createJudgmentKnowledgeEventOssConsumer({ varDir, outboxDir: explicitOutbox, env }).paths.outboxDir)
+    .toBe(explicitOutbox);
+  expect(createJudgmentKnowledgeEventOssConsumer({ env }).paths).toMatchObject({
+    outboxDir: envOutbox, deliveryReceiptDir: envReceipts,
+  });
+  expect(createJudgmentKnowledgeEventOssConsumer({ repoDir: root, env }).paths.outboxDir).toBe(envOutbox);
+});
+
+it('fails loudly at construction when no consumer state directory can be resolved', () => {
+  expect(() => createJudgmentKnowledgeEventOssConsumer({ env: {} }))
+    .toThrow('judgment outbox requires varDir, root, or outboxDir');
+});
