@@ -256,7 +256,7 @@ test('pr-brainbase-line checks every grouped PR body in the guard', () => {
   const text = fs.readFileSync(path.join(root, '.github/workflows/pr-brainbase-line.yml'), 'utf8');
   assert.match(jobBlock(text, 'merge-group-guard'), /run: node scripts\/merge-group-guard\.mjs --check-brainbase-line/);
   const block = jobBlock(text, 'check-pr-brainbase-line');
-  assert.match(block, /- name: Check Brainbase task line\n        if: \$\{\{ github\.event_name == 'pull_request' \}\}/);
+  assert.match(block, /- name: Check current PR Brainbase task line and RQ-ID\n        if: \$\{\{ github\.event_name == 'pull_request' \}\}/);
   assert.match(block, /CSS_BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \}\}/);
   assert.match(block, /CSS_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.event\.merge_group\.head_sha \}\}/);
 });
