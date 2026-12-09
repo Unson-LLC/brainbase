@@ -2,7 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.9 candidate — npm公開前
+## 0.52.10 candidate — npm公開前
+
+判断ハーネスの利用側が、SHA-256 で固定した `npm pack` の成果物から必要なモジュールだけを確認して読み込めるようになります（`@unson/brainbase-mcp/judgment-verified-module-loader`）。判断イベントの受け取り側は、状態ディレクトリを渡すだけで作れるようになり、呼び出し側が明示した `varDir` / `root` が環境変数より優先されます。既存の公開関数と既定の保存先は変わりません。
+
+## 0.52.9 — npm公開済み
 
 テスト用の `@unson/brainbase-mcp/testing/digital-twin` が、WorkOS の認証（ログイン、トークン更新、Device Code）と、3つの組織×4つの役割の組み合わせを手元で再現できるようになります。本番の動作は変わりません。
 

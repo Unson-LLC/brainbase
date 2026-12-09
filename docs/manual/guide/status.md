@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.9（npm公開前）
+## Candidate — v0.52.10（npm公開前）
+
+判断ハーネスの利用側が、SHA-256 で固定した `npm pack` の成果物から必要なモジュールだけを確認して読み込めるようになります（`@unson/brainbase-mcp/judgment-verified-module-loader`）。判断イベントの受け取り側は、状態ディレクトリを渡すだけで作れるようになり、呼び出し側が明示した `varDir` / `root` が環境変数より優先されます。既存の公開関数と既定の保存先は変わりません。
+
+## Released — v0.52.9（npm公開済み）
 
 テスト用の `@unson/brainbase-mcp/testing/digital-twin` が、WorkOS の認証（ログイン、トークン更新、Device Code）と、3つの組織×4つの役割の組み合わせを手元で再現できるようになります。本番の動作は変わりません。
 
