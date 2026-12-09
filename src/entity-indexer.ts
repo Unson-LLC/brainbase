@@ -108,6 +108,51 @@ export interface Person extends BaseEntity {
   aliases: string[];
   status: 'active' | 'inactive' | 'stakeholder' | string;
   content: string;
+  /**
+   * Graph only: whether the person -> project `member_of` read ran. Absent
+   * when the source has no such read. Separate from `membership_status`,
+   * which stays the org affiliation.
+   */
+  project_membership_status?: 'resolved' | 'none' | 'unavailable';
+  /** Graph only: current `member_of` edges to projects the caller can read. */
+  project_memberships?: PersonProjectMembership[];
+  /** Graph only: current RACI assignments the caller can read that name this person. */
+  raci_roles?: PersonRaciRole[];
+}
+
+/** One current person -> project `member_of` edge, as recorded on the edge. */
+export interface PersonProjectMembership {
+  project_id: string;
+  project_code?: string;
+  project_name?: string;
+  edge_id?: string;
+  /** `payload.role_code` of the edge, when recorded. Never inferred from RACI. */
+  role_code?: string;
+  updated_at?: string;
+  /** `payload.source` of the edge, when recorded. */
+  source?: string;
+  /** `present` when `source` or a recorded `source_pointer` / `provenance` / `source_refs` exists. */
+  source_status: 'present' | 'missing';
+  evidence: RetrievalEvidence;
+  /** `present` only when the edge carries body evidence; never filled in. */
+  evidence_status: 'present' | 'missing';
+}
+
+/** One current RACI assignment that names the person, with its recorded basis. */
+export interface PersonRaciRole {
+  raci_id: string;
+  project_id?: string;
+  project_code?: string;
+  role_code: string;
+  authority_scope?: string;
+  /** `payload.source` of the assignment; absent when not recorded. */
+  source?: string;
+  /** `present` when `source` or a recorded `source_pointer` / `provenance` / `source_refs` exists. */
+  source_status: 'present' | 'missing';
+  updated_at?: string;
+  evidence: RetrievalEvidence;
+  /** `present` only when the assignment carries body evidence; never filled in. */
+  evidence_status: 'present' | 'missing';
 }
 
 export interface Organization extends BaseEntity {
@@ -149,6 +194,12 @@ export interface RACI extends BaseEntity {
 
   entries?: RACIEntry[];
   project_id?: string;
+  /** Graph `raci_assignment` only: the assignment's R/A/C/I code, as recorded. */
+  role_code?: string;
+  /** Graph `raci_assignment` only: the assigned person's entity id. */
+  person_id?: string;
+  /** Graph `raci_assignment` only: what the assignment covers. */
+  authority_scope?: string;
 }
 
 export interface PositionEntry {
