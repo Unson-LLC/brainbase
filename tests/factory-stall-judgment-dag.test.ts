@@ -542,6 +542,27 @@ describe('closed-loop outcomes and criterion gates through the compiled CLI', ()
       await expect(stat(join(root, 'outcomes'))).rejects.toMatchObject({ code: 'ENOENT' });
       await expect(stat(join(root, 'outcomes-by-run'))).rejects.toMatchObject({ code: 'ENOENT' });
     }
+    // 150 minutes later the original target still lacks a comparable primary
+    // measurement: the running count is missing, the run was measured without
+    // the original as its baseline, or only an unrelated entity was measured.
+    const missing = factory(at + 9000, false);
+    missing.factory_metrics.running_now = null as unknown as number;
+    const unrelated = factory(at + 9000, false);
+    unrelated.factory_metrics.running_now = null as unknown as number;
+    unrelated.entities.push(staging(at + 9000).entities[0]);
+    const firstTick = await run(factory(at + 9000, false));
+    for (const current of [await run(missing, first), await run(unrelated, first), firstTick]) {
+      const args = attachArgs(first.artifact_id, ['--from-run', current.artifact_id]);
+      const pending = oneJSON(invoke('judgment:dag:attach-outcome', args));
+      expect(pending).toEqual({
+        schema_version: pending.schema_version, status: 'pending', attachment_id: null,
+        run_artifact_id: first.artifact_id, source_run_artifact_id: current.artifact_id, run_id: first.record.run_id,
+        failed_for_llmops: null, warn_for_reflect: null, attachment: null,
+      });
+      await expect(stat(join(root, 'outcomes'))).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(stat(join(root, 'outcomes-by-run'))).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+    // A measured zero against the original is a comparable stall, so it is recorded after the SLA.
     const current = await run(factory(at + 7260, false), first);
     const args = attachArgs(first.artifact_id, ['--from-run', current.artifact_id]);
     const created = oneJSON(invoke('judgment:dag:attach-outcome', args));
