@@ -1,0 +1,5 @@
+{
+  "wranglerProfile": "replace-with-wrangler-profile-name",
+  "cfProfile": "replace-with-cf-profile-name",
+  "accountId": "00000000000000000000000000000000"
+}
