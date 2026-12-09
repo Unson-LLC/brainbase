@@ -51,6 +51,7 @@
         "input_contract": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "output_contract": { "type": "string", "minLength": 1, "pattern": "\\S" },
         "runner_type": { "enum": ["deterministic", "agent", "human", "committee", "external"] },
+        "params": { "$ref": "#/$defs/metadata" },
         "authority": { "$ref": "#/$defs/metadata" },
         "confidence": { "type": "number", "minimum": 0, "maximum": 1 },
         "valid_from": { "type": ["string", "null"] },
