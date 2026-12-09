@@ -183,3 +183,28 @@ describe('meeting page project selection', () => {
     expect(h.box().selectionLabel).toBe('自分の2つ');
   });
 });
+
+describe('meeting page tab counts', () => {
+  const tabCounts = () => Object.fromEntries(['おすすめ', '自分が出た会議', '確認待ち', 'すべて'].map(label => {
+    const badge = controls.buttons.find(button => button.textContent === label).querySelector('b');
+    return [label, [badge.textContent, badge.attributes['aria-label']]];
+  }));
+
+  it('shows the loaded counts as exact when every page has been read', () => {
+    const h = pageHarness();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2', '2件'], 自分が出た会議: ['2', '2件'], 確認待ち: ['1', '1件'], すべて: ['3', '3件'],
+    });
+    expect(h.visible).toHaveLength(2);
+  });
+
+  it('marks every tab count as a lower bound while older pages remain unread', () => {
+    const h = pageHarness();
+    h.state.nextCursor = 'older'; h.render();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2+', '2件以上'], 自分が出た会議: ['2+', '2件以上'], 確認待ち: ['1+', '1件以上'], すべて: ['3+', '3件以上'],
+    });
+    h.state.nextCursor = null; h.render();
+    expect(tabCounts()['すべて']).toEqual(['3', '3件']);
+  });
+});

@@ -209,8 +209,13 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function render(entries) {
     syncProjectSelection();
     const hasStates=entries.some(listState);
+    // A tab counts only the loaded pages. While older meetings remain unread, the count is a
+    // lower bound, so it says so instead of reading as the total.
+    const more=Boolean(state.nextCursor);
     for(let i=0;i<VIEWS.length;i++){
-      const [value]=VIEWS[i],b=tabButtons[i]; b.setAttribute('aria-selected',String(view===value));b.querySelector('b').textContent=String(entries.filter(e=>matchesPreset(e,value,entries)).length);
+      const [value]=VIEWS[i],b=tabButtons[i],count=entries.filter(e=>matchesPreset(e,value,entries)).length,badge=b.querySelector('b');
+      b.setAttribute('aria-selected',String(view===value));badge.textContent=`${count}${more?'+':''}`;
+      badge.setAttribute('aria-label',more?`${count}件以上`:`${count}件`);
       b.disabled=value==='waiting'&&!hasStates;
     }
     strip.update();add.hidden=!canCreate();
