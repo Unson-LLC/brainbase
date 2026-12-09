@@ -54,7 +54,7 @@ jobs:
   adr-index:
     needs: merge-group-guard
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, Linux, X64, unson-ci-linux]
+    runs-on: [self-hosted, Linux, X64, unson-ci-light]
     timeout-minutes: 5
     steps:
       # A failed or skipped guard must fail this required context, not skip it.
