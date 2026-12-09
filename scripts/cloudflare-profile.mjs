@@ -14,6 +14,10 @@ const FORBIDDEN_PROFILE_KEYS = new Set([
   "CLOUDFLARE_API_TOKEN",
   "CLOUDFLARE_API_KEY",
   "CLOUDFLARE_EMAIL",
+  "CF_API_TOKEN",
+  "CF_API_KEY",
+  "CF_EMAIL",
+  "CF_API_EMAIL",
 ]);
 // Removed before every Wrangler run. Kept as-is so the Wrangler path behaves exactly
 // as before the cf 1.0 support was added.
@@ -41,8 +45,10 @@ const AUTH_ENV_KEYS = [
 const CF_CONFIG_NAMES = [
   "cloudflare.config.ts",
   "cloudflare.config.mts",
+  "cloudflare.config.cts",
   "cloudflare.config.js",
   "cloudflare.config.mjs",
+  "cloudflare.config.cjs",
 ];
 
 function usage() {
@@ -174,20 +180,31 @@ async function validateConfig(profile, requestedPath) {
   return path;
 }
 
+// A cf config is TypeScript/JavaScript, so it is not parsed. Instead every mention of
+// accountId (in any letter case) must be one of the two verifiable forms below, each
+// ending the property. Anything else — shorthand, assignment, a computed or trailing
+// expression, a comment — fails closed.
+const CF_ACCOUNT_KEY = String.raw`(?:(["'])accountId\1|\baccountId)\s*:\s*`;
+const CF_PROPERTY_END = String.raw`(?=[ \t]*(?:\/\/[^\n]*)?\s*(?:[,;}]|$))`;
+const CF_LITERAL_ACCOUNT = new RegExp(
+  String.raw`${CF_ACCOUNT_KEY}(["'\`])([a-fA-F0-9]{32})\2${CF_PROPERTY_END}`,
+  "g",
+);
+// An accountId taken from CLOUDFLARE_ACCOUNT_ID is bound to the account the wrapper
+// sets, so it is accepted when it is the whole value.
+const CF_ENVIRONMENT_ACCOUNT = new RegExp(
+  String.raw`${CF_ACCOUNT_KEY}process\.env(?:\.CLOUDFLARE_ACCOUNT_ID|\[\s*(["'])CLOUDFLARE_ACCOUNT_ID\2\s*\])${CF_PROPERTY_END}`,
+  "g",
+);
+
 function cfConfigAccountIds(source) {
   const ids = new Set();
-  const pattern = /\baccountId\s*:\s*["'`]([a-f0-9]{32})["'`]/gi;
-  for (const match of source.matchAll(pattern)) ids.add(match[1].toLowerCase());
-  return [...ids];
-}
-
-// An accountId taken from CLOUDFLARE_ACCOUNT_ID is bound to the account the wrapper
-// sets, so it is accepted. Any other non-literal value cannot be verified.
-function strippedEnvironmentReferences(source) {
-  return source.replace(
-    /\baccountId\s*:\s*process\.env(?:\.CLOUDFLARE_ACCOUNT_ID\b|\[\s*["']CLOUDFLARE_ACCOUNT_ID["']\s*\])/g,
-    "",
-  );
+  const withoutLiterals = source.replace(CF_LITERAL_ACCOUNT, (_match, _key, _quote, id) => {
+    ids.add(id.toLowerCase());
+    return "";
+  });
+  const unverified = /accountid/i.test(withoutLiterals.replace(CF_ENVIRONMENT_ACCOUNT, ""));
+  return { ids: [...ids], unverified };
 }
 
 async function validateCfConfigFile(profile, path) {
@@ -198,16 +215,15 @@ async function validateCfConfigFile(profile, path) {
     throw new Error(`cannot read cf config ${path}: ${error.message}`);
   }
   const expected = profile.accountId.toLowerCase();
-  const declared = cfConfigAccountIds(source);
-  const remaining = strippedEnvironmentReferences(source);
-  const declarations = [...remaining.matchAll(/\baccountId\s*:/g)].length;
-  const literals = [...remaining.matchAll(/\baccountId\s*:\s*["'`][a-f0-9]{32}["'`]/gi)].length;
-  if (declarations > literals) {
-    throw new Error(`cannot verify accountId in ${basename(path)}; use a quoted literal Account ID`);
-  }
-  if (declared.some((id) => id !== expected)) {
+  const { ids, unverified } = cfConfigAccountIds(source);
+  if (ids.some((id) => id !== expected)) {
     throw new Error(
       `account mismatch: ${basename(path)} declares an account other than profile '${cfProfileName(profile)}'`,
+    );
+  }
+  if (unverified) {
+    throw new Error(
+      `cannot verify accountId in ${basename(path)}; use accountId: "<32-character ID>" or process.env.CLOUDFLARE_ACCOUNT_ID`,
     );
   }
   return path;
@@ -226,17 +242,43 @@ async function firstReadable(names) {
   return undefined;
 }
 
-function isCfConfigPath(path) {
-  return /^cloudflare\.config\.[cm]?[jt]s$/i.test(basename(path));
+const CF_SCRIPT_CONFIG = /\.[cm]?[jt]s$/i;
+const WRANGLER_CONFIG = /\.(?:toml|json|jsonc)$/i;
+
+// Every --config / -c is collected, because a CLI may honour any of them. An empty or
+// missing path is an error rather than "no config".
+function cfConfigsFromArgs(args) {
+  const paths = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const value = args[index];
+    let path;
+    if (value === "--config" || value === "-c") {
+      path = args[index + 1];
+      index += 1;
+    } else if (value.startsWith("--config=") || value.startsWith("-c=")) {
+      path = value.slice(value.indexOf("=") + 1);
+    } else {
+      continue;
+    }
+    if (!path) throw new Error(`${value.split("=")[0]} requires a path`);
+    paths.push(path);
+  }
+  return paths;
 }
 
 // cf reads cloudflare.config.* and still understands wrangler.* projects, so both
-// are checked. An explicit --config is checked with the rules for its file type.
-async function validateCfConfigs(profile, requestedPath) {
-  if (requestedPath) {
-    const path = resolve(requestedPath);
-    if (isCfConfigPath(path)) return [await validateCfConfigFile(profile, path)];
-    return [await validateConfig(profile, path)];
+// are checked. An explicit --config is checked by its extension; any other file type
+// cannot be verified and fails closed.
+async function validateCfConfigs(profile, requestedPaths) {
+  if (requestedPaths.length > 0) {
+    const checked = [];
+    for (const requestedPath of requestedPaths) {
+      const path = resolve(requestedPath);
+      if (CF_SCRIPT_CONFIG.test(path)) checked.push(await validateCfConfigFile(profile, path));
+      else if (WRANGLER_CONFIG.test(path)) checked.push(await validateConfig(profile, path));
+      else throw new Error(`cannot verify account in ${basename(path)}; unsupported config file type`);
+    }
+    return checked;
   }
   const checked = [];
   const wrangler = await validateConfig(profile, undefined);
@@ -281,8 +323,23 @@ function rejectCfProfileOverride(args) {
   }
 }
 
+// cf prints JSON when stdout is not a TTY and text otherwise; read the profile from
+// either. A reported value that is not a whole safe profile name counts as a mismatch.
+function reportedCfProfile(identity) {
+  try {
+    const parsed = JSON.parse(identity);
+    if (parsed && typeof parsed === "object" && "profile" in parsed) {
+      return typeof parsed.profile === "string" ? parsed.profile : "";
+    }
+  } catch {
+    // Not JSON; fall back to the text form.
+  }
+  const match = /(?:^|[{,])\s*["']?profile["']?\s*[:=]\s*["']?([^"',}\s]*)/im.exec(identity);
+  return match ? match[1] : undefined;
+}
+
 async function cfDoctor(alias, profile, args) {
-  const checked = await validateCfConfigs(profile, configFromArgs(args));
+  const checked = await validateCfConfigs(profile, cfConfigsFromArgs(args));
   const expectedProfile = cfProfileName(profile);
   const result = await runCf(profile, [`--profile=${expectedProfile}`, "auth", "whoami"], {
     capture: true,
@@ -292,8 +349,8 @@ async function cfDoctor(alias, profile, args) {
   if (!identity.toLowerCase().includes(profile.accountId.toLowerCase())) {
     throw new Error("authenticated cf profile cannot see the expected Cloudflare account");
   }
-  const reportedProfile = /^\s*profile\s*[:=]\s*["']?([a-z0-9][a-z0-9_-]{0,63})/im.exec(identity);
-  if (reportedProfile && reportedProfile[1] !== expectedProfile) {
+  const reportedProfile = reportedCfProfile(identity);
+  if (reportedProfile !== undefined && reportedProfile !== expectedProfile) {
     throw new Error("cf authenticated with a profile other than the expected one");
   }
   // Never echo cf output: it can contain email addresses and full Account IDs.
@@ -411,7 +468,7 @@ async function main() {
     if (separator !== "--") throw new Error("cf arguments must follow --");
     if (cfArgs.length === 0) throw new Error("cf arguments are required after --");
     rejectCfProfileOverride(cfArgs);
-    await validateCfConfigs(profile, configFromArgs(cfArgs));
+    await validateCfConfigs(profile, cfConfigsFromArgs(cfArgs));
     const result = await runCf(profile, [`--profile=${cfProfileName(profile)}`, ...cfArgs]);
     if (result.code !== 0) process.exitCode = result.code;
     return;

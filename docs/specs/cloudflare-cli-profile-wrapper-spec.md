@@ -37,6 +37,15 @@ targets another account.
   config paths, and authentication availability are printed.
 - C-8: `cloudflare-profile <alias> cf -- <cf arguments...>` runs
   `cf --profile=<cfProfile> <cf arguments...>`.
+- C-8a: `cf --` and `cf-doctor` check every `--config`, `--config=`, `-c`, and `-c=`
+  value; an empty value is an error. `.ts`/`.mts`/`.cts`/`.js`/`.mjs`/`.cjs` files use
+  the `cloudflare.config.*` rules whatever their name, `.toml`/`.json`/`.jsonc` use the
+  Wrangler rules, and any other type fails closed.
+- C-8b: In a `cloudflare.config.*` file every mention of `accountId` (any letter case)
+  must be `accountId: "<32-hex>"` (key optionally quoted) or
+  `accountId: process.env.CLOUDFLARE_ACCOUNT_ID` (or the bracket form), with nothing
+  after the value but an optional line comment and `,`, `;`, or `}`. Every other form
+  (shorthand, assignment, trailing expressions, comments) fails closed.
 - C-9: Every `cf` run removes `CLOUDFLARE_API_TOKEN`, `CF_API_TOKEN`,
   `CLOUDFLARE_API_KEY`, `CF_API_KEY`, `CLOUDFLARE_EMAIL`, `CF_EMAIL`, `CF_API_EMAIL`,
   and `CF_ACCOUNT_ID`, and sets `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_AUTH_PROFILE`.
@@ -54,6 +63,10 @@ targets another account.
   rejected without starting `cf`.
 - S-7: A mismatched `cloudflare.config.ts` or `wrangler.*` is rejected by `cf --` and
   `cf-doctor` without starting `cf`.
+- S-7a: Quoted keys, shorthand, assignment, and expressions after
+  `process.env.CLOUDFLARE_ACCOUNT_ID` are rejected; a non-default-named `.ts`/`.js`
+  config, a repeated `--config`, and an unsupported config type are all checked or
+  rejected before `cf` starts.
 - S-8: `cf-doctor` succeeds with a masked account even when `cf whoami` prints an email
   and token, and fails closed without echoing them.
 

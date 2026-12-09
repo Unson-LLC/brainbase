@@ -99,7 +99,12 @@ all of them. The wrapper therefore:
   `cf auth activate`, so no directory is bound to a profile behind its back;
 - refuses to start when `cloudflare.config.ts` declares a different literal
   `accountId` or `wrangler.*` declares a different `account_id`. Use a quoted literal
-  or `process.env.CLOUDFLARE_ACCOUNT_ID`; anything else cannot be verified.
+  or `process.env.CLOUDFLARE_ACCOUNT_ID` as the whole property value; anything else
+  (shorthand, `config.accountId = ...`, a fallback expression, even a comment that
+  mentions `accountId`) cannot be verified and stops the run;
+- checks every `--config` / `-c` it is given. `.ts`/`.js` files are checked as
+  `cloudflare.config.*` whatever their name, `.toml`/`.json`/`.jsonc` as Wrangler
+  configs, and any other file type is refused.
 
 `cf-doctor` prints the alias, the `cf` profile, the last six characters of the Account
 ID, the checked config paths, and whether authentication is available. It never prints

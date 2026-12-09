@@ -162,7 +162,13 @@ const secretToken = "tok_must_never_be_printed_0123456789";
 const secretEmail = "operator@example.invalid";
 
 async function cfFixture(
-  options: { whoamiAccount?: string; whoamiProfile?: string; cfProfile?: string; whoamiExit?: number } = {},
+  options: {
+    whoamiAccount?: string;
+    whoamiProfile?: string;
+    cfProfile?: string;
+    whoamiExit?: number;
+    whoamiJson?: boolean;
+  } = {},
 ) {
   const root = mkdtempSync(join(tmpdir(), "cloudflare-profile-cf-"));
   const profiles = join(root, "profiles");
@@ -190,6 +196,10 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args: process.argv.sli
   authProfile: process.env.CLOUDFLARE_AUTH_PROFILE ?? null,
   leaked: keys.filter((key) => process.env[key] !== undefined)
 } }) + "\\n");
+if (process.argv.includes("whoami") && ${JSON.stringify(options.whoamiJson ?? false)}) {
+  console.log(JSON.stringify({ profile: ${JSON.stringify(options.whoamiProfile ?? options.cfProfile ?? "org-a")}, email: "${secretEmail}", accounts: [{ id: "${options.whoamiAccount ?? accountId}" }] }));
+  process.exit(${options.whoamiExit ?? 0});
+}
 if (process.argv.includes("whoami")) {
   console.log("profile: ${options.whoamiProfile ?? options.cfProfile ?? "org-a"}");
   console.log("email: ${secretEmail}");
@@ -372,6 +382,8 @@ describe("cloudflare-profile cf 1.0", () => {
     [{ whoamiAccount: "33333333333333333333333333333333" }, "cannot see the expected Cloudflare account"],
     [{ whoamiProfile: "org-b" }, "profile other than the expected one"],
     [{ whoamiExit: 1 }, "cf named authentication is unavailable"],
+    [{ whoamiProfile: "org-b", whoamiJson: true }, "profile other than the expected one"],
+    [{ whoamiProfile: "org-a.other" }, "profile other than the expected one"],
   ])("cf-doctor fails closed without echoing cf output (%o)", async (options, message) => {
     const context = await cfFixture(options);
     const result = invokeIn(context.project, context.profiles, ["org-a", "cf-doctor"]);
@@ -380,10 +392,152 @@ describe("cloudflare-profile cf 1.0", () => {
     expect(result.stderr).toContain(message);
     for (const output of [result.stdout, result.stderr]) {
       expect(output).not.toContain(accountId);
+      expect(output).not.toContain(options.whoamiAccount ?? accountId);
       expect(output).not.toContain(secretToken);
       expect(output).not.toContain(secretEmail);
     }
   });
+
+  it("cf-doctor accepts the JSON whoami output for the expected profile", async () => {
+    const context = await cfFixture({ whoamiJson: true });
+    const result = invokeIn(context.project, context.profiles, ["org-a", "cf-doctor"]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("authentication: available");
+    expect(result.stdout).not.toContain(secretEmail);
+  });
+
+  // Negative model 7 (review P1-1): any accountId form that is not a whole literal or
+  // the wrapper-set environment variable fails closed before cf starts.
+  const otherAccount = "22222222222222222222222222222222";
+  it.each([
+    ["double-quoted key", `export default { "accountId": "${otherAccount}" };\n`, "account mismatch"],
+    ["single-quoted key", `export default { 'accountId': '${otherAccount}' };\n`, "account mismatch"],
+    ["shorthand property", `const accountId = "${otherAccount}";\nexport default { accountId };\n`, "cannot verify accountId"],
+    ["property assignment", `const config = {};\nconfig.accountId = "${otherAccount}";\nexport default config;\n`, "cannot verify accountId"],
+    [
+      "expression after the environment variable",
+      `export default { accountId: process.env.CLOUDFLARE_ACCOUNT_ID ? "${otherAccount}" : "${accountId}" };\n`,
+      "cannot verify accountId",
+    ],
+    [
+      "environment fallback",
+      `export default { accountId: process.env.CLOUDFLARE_ACCOUNT_ID || pickAccount() };\n`,
+      "cannot verify accountId",
+    ],
+    ["literal concatenation", `export default { accountId: "${accountId}" + suffix };\n`, "cannot verify accountId"],
+    [
+      "lower-case literal padding a later expression",
+      `// accountid: "${accountId}"\nexport default { accountId: pickAccount() };\n`,
+      "cannot verify accountId",
+    ],
+    ["computed key alias", `export default { [\`accountId\`]: pickAccount() };\n`, "cannot verify accountId"],
+  ])("rejects an unverifiable cloudflare.config.ts accountId (%s)", async (_name, source, message) => {
+    const context = await cfFixture();
+    await writeFile(join(context.project, "cloudflare.config.ts"), source);
+
+    for (const action of [["cf", "--", "deploy"], ["cf-doctor"]]) {
+      const result = invokeIn(context.project, context.profiles, ["org-a", ...action]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain(message);
+      expect(result.stderr).not.toContain(otherAccount);
+    }
+    await expect(readFile(context.calls, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("accepts quoted keys, trailing comments, and the bracket environment form when they match", async () => {
+    const context = await cfFixture();
+    await writeFile(
+      join(context.project, "cloudflare.config.mjs"),
+      `export const a = { "accountId": "${accountId.toUpperCase()}", name: "x" };\n` +
+        `export const b = {\n  accountId: process.env["CLOUDFLARE_ACCOUNT_ID"] // set by the wrapper\n};\n`,
+    );
+
+    const result = invokeIn(context.project, context.profiles, ["org-a", "cf", "--", "deploy"]);
+
+    expect(result.status).toBe(0);
+  });
+
+  // Negative model 8 (review P1-2): every explicit --config is checked by file type,
+  // and a type that cannot be checked stops before cf starts.
+  it.each([
+    ["staging.config.ts", `export default { accountId: "${otherAccount}" };\n`, "account mismatch"],
+    ["cloudflare.prod.config.cjs", `module.exports = { accountId: "${otherAccount}" };\n`, "account mismatch"],
+    ["deploy.config.mts", `export default { accountId: pickAccount() };\n`, "cannot verify accountId"],
+    ["deploy.yaml", `account_id: ${otherAccount}\n`, "unsupported config file type"],
+  ])("rejects an explicit non-default config %s", async (name, source, message) => {
+    const context = await cfFixture();
+    const config = join(context.root, name);
+    await writeFile(config, source);
+
+    for (const flag of [["--config", config], [`--config=${config}`], ["-c", config]]) {
+      for (const action of [["cf", "--", "deploy", ...flag], ["cf-doctor", ...flag]]) {
+        const result = invokeIn(context.project, context.profiles, ["org-a", ...action]);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain(message);
+      }
+    }
+    await expect(readFile(context.calls, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("checks every --config when several are passed", async () => {
+    const context = await cfFixture();
+    const good = join(context.root, "good.toml");
+    const bad = join(context.root, "bad.toml");
+    await writeFile(good, `account_id = "${accountId}"\n`);
+    await writeFile(bad, `account_id = "${otherAccount}"\n`);
+
+    for (const args of [
+      ["--config", good, "--config", bad],
+      ["--config", bad, "--config", good],
+      [`--config=${good}`, "-c", bad],
+    ]) {
+      const result = invokeIn(context.project, context.profiles, ["org-a", "cf", "--", "deploy", ...args]);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("account mismatch");
+    }
+    await expect(readFile(context.calls, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it.each([["--config="], ["--config"], ["-c"]])("rejects an empty config path (%s)", async (flag) => {
+    const context = await cfFixture();
+    const result = invokeIn(context.project, context.profiles, ["org-a", "cf", "--", "deploy", flag]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("requires a path");
+    await expect(readFile(context.calls, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("accepts several matching configs of different types", async () => {
+    const context = await cfFixture();
+    const toml = join(context.root, "a.toml");
+    const ts = join(context.root, "staging.config.ts");
+    await writeFile(toml, `account_id = "${accountId}"\n`);
+    await writeFile(ts, `export default { accountId: "${accountId}" };\n`);
+
+    const result = invokeIn(context.project, context.profiles, ["org-a", "cf", "--", "deploy", "--config", toml, "-c", ts]);
+
+    expect(result.status).toBe(0);
+    const [call] = await readCalls(context.calls);
+    expect(call.args).toEqual(["--profile=org-a", "deploy", "--config", toml, "-c", ts]);
+  });
+
+  it.each([["CF_API_TOKEN"], ["CF_API_KEY"], ["CF_EMAIL"], ["CF_API_EMAIL"]])(
+    "rejects the legacy credential key %s in a profile",
+    async (key) => {
+      const context = await cfFixture();
+      await writeFile(
+        join(context.profiles, "org-a.json"),
+        JSON.stringify({ wranglerProfile: "org-a", accountId, [key]: secretToken }),
+      );
+
+      const result = invokeIn(context.project, context.profiles, ["org-a", "cf-doctor"]);
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("credentials are not allowed");
+      expect(result.stderr).not.toContain(secretToken);
+    },
+  );
 
   it("rejects an unsafe cfProfile name", async () => {
     const context = await cfFixture();
