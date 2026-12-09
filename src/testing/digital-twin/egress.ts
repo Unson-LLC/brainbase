@@ -7,6 +7,8 @@ const routes = new Map([
   ['https://www.googleapis.com', '/google/www'],
   ['https://mcp.tactiq.io', '/tactiq'],
   ['https://mcp.plaud.ai', '/plaud'],
+  // WorkOS paths sit at the Twin root, so a client that builds URLs from the origin alone still reaches them.
+  ['https://api.workos.com', ''],
 ]);
 
 export class TwinEgressError extends Error {
@@ -21,7 +23,7 @@ export function createTwinFetch(origin: string): typeof fetch {
     const raw = input instanceof Request ? input.url : input;
     const source = new URL(raw);
     const prefix = routes.get(source.origin);
-    if (!prefix || source.username || source.password) throw new TwinEgressError(source.origin);
+    if (prefix === undefined || source.username || source.password) throw new TwinEgressError(source.origin);
     const meeting = prefix === '/tactiq' || prefix === '/plaud';
     const providerPath = meeting && source.pathname === '/' ? '/mcp' : source.pathname;
     const target = `${origin}${prefix}${providerPath}${source.search}`;
