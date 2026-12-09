@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.8（npm公開前）
+## Candidate — v0.52.9（npm公開前）
+
+テスト用の `@unson/brainbase-mcp/testing/digital-twin` が、WorkOS の認証（ログイン、トークン更新、Device Code）と、3つの組織×4つの役割の組み合わせを手元で再現できるようになります。本番の動作は変わりません。
+
+## Released — v0.52.8（npm公開済み）
 
 CLIは、コマンドを選んだ後に、その処理に必要なモジュールを読み込むようになります。
 
