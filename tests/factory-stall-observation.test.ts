@@ -461,4 +461,27 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     const unknown = tick(observation(at + 60), ['--dag', 'factory-stall-recovery']);
     expect(unknown.status).toBe(2);
   });
+
+  it('reloads an explicit scope with surrounding spaces and keeps it separate from the unpadded scope', () => {
+    const tick = (scopeId: string) => spawnSync(process.execPath,
+      [cli, 'judgment:dag:factory-tick', '--observation', 'stdin', '--artifact-root', root, '--scope-id', scopeId],
+      { encoding: 'utf8', input: JSON.stringify(observation(at)), timeout: 10000 });
+
+    const recorded = tick(' scope ');
+    expect(recorded.status, recorded.stderr).toBe(0);
+    const source = JSON.parse(recorded.stdout);
+    expect(source).toMatchObject({ status: 'source_recorded', scope_id: ' scope ' });
+
+    const repeated = tick(' scope ');
+    expect(repeated.status, repeated.stderr).toBe(0);
+    expect(JSON.parse(repeated.stdout)).toMatchObject({
+      status: 'stale_observation', scope_id: ' scope ', source_artifact_id: source.source_artifact_id,
+    });
+
+    const separate = tick('scope');
+    expect(separate.status, separate.stderr).toBe(0);
+    expect(JSON.parse(separate.stdout)).toMatchObject({
+      status: 'source_recorded', scope_id: 'scope', source_artifact_id_before: null,
+    });
+  });
 });
