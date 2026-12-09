@@ -1735,55 +1735,91 @@ describe('meeting minutes connections', () => {
 });
 
 describe('explicit creation project', () => {
-  it.each(['confirmed', 'rejected', 'detached'])('projects a creation until the host reports %s', async outcome => {
-    const root = new FakeElement('div');
-    const write = deferred();
-    const detail = meetingDetail();
-    let canonical = [];
-    let context;
-    const view = createMeetingMinutesUI({
-      root, document: new FakeDocument(),
-      runMinutesWrite: (intent, options) => {
-        expect(intent).toMatchObject({ kind: 'createMeeting', body: { title: '入力した会議', initial_body: '入力した本文' } });
-        context = options;
-        return write.promise;
-      },
-      fetcher: async path => path.includes('?')
-        ? jsonResponse(200, { absence_confirmed: true, meetings: canonical })
-        : jsonResponse(200, detail),
-    });
-    await flush();
-    findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0].listeners.get('click')();
-    const [form] = findAll(root, node => node.className === 'bb-minutes-create-form');
-    findAll(form, node => node.getAttribute?.('name') === 'title')[0].value = '入力した会議';
-    findAll(form, node => node.getAttribute?.('name') === 'initial_body')[0].value = '入力した本文';
-    const submitting = form.listeners.get('submit')({ preventDefault() {} });
-    expect(collectText(root)).toContain('入力した会議');
-    expect(collectText(root)).toContain('入力した本文');
-    expect(collectText(root)).toContain('保存しています。');
-    expect(view.state.meetings).toHaveLength(0);
-    if (outcome === 'detached') {
-      view.destroy();
-      expect(context.signal.aborted).toBe(true);
-    }
-    const created = { ...detail, meeting: { ...detail.meeting, title: '正本の会議名' } };
-    if (outcome === 'confirmed') canonical = [created];
-    write.resolve({ outcome: outcome === 'detached' ? 'confirmed' : outcome, detail: created, message: '会議を作成できませんでした。' });
-    await submitting;
-    if (outcome === 'confirmed') {
-      expect(view.state.meetingId).toBe(created.meeting.meeting_id);
-      expect(collectText(root)).toContain('正本の会議名');
-      expect(collectText(root)).not.toContain('入力した会議');
-    } else {
-      expect(view.state.meetingId).toBeNull();
-      expect(collectText(root)).not.toContain('正本の会議名');
-      if (outcome === 'rejected') {
-        expect(collectText(root)).toContain('会議を作成できませんでした。');
-        expect(findAll(root, node => node.getAttribute?.('name') === 'title')[0].value).toBe('入力した会議');
+  it.each(['confirmed-off-page', 'rejected', 'detached', 'unknown', 'wrong-id', 'wrong-key'])(
+    'keeps creation confirmed-only when the host reports %s', async outcome => {
+      const root = new FakeElement('div');
+      const write = deferred();
+      const detail = meetingDetail();
+      let key;
+      const scope = {
+        pending: () => key !== undefined,
+        begin: operationKey => {
+          if (key !== undefined) return false;
+          key = operationKey;
+          return true;
+        },
+        finish: operationKey => { if (key === operationKey) key = undefined; },
+      };
+      const attempts = [];
+      const config = {
+        createWriteScope: scope,
+        document: new FakeDocument(),
+        runMinutesWrite: (intent, context) => {
+          attempts.push({ intent, context });
+          return write.promise;
+        },
+        fetcher: async () => jsonResponse(200, { absence_confirmed: true, meetings: [], next_cursor: 'page-2' }),
+      };
+      const createButton = target => findAll(target, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0];
+      const createForm = target => findAll(target, node => node.className === 'bb-minutes-create-form')[0];
+      const view = createMeetingMinutesUI({ root, ...config });
+      await flush();
+      createButton(root).listeners.get('click')();
+      const form = createForm(root);
+      findAll(form, node => node.getAttribute?.('name') === 'title')[0].value = '入力した会議';
+      findAll(form, node => node.getAttribute?.('name') === 'initial_body')[0].value = '入力した本文';
+      const submit = () => form.listeners.get('submit')({ preventDefault() {} });
+      const submitting = submit();
+      const { intent, context } = attempts[0];
+      expect(intent).toMatchObject({
+        kind: 'createMeeting', operationKey: expect.any(String),
+        body: { title: '入力した会議', initial_body: '入力した本文' },
+      });
+      expect(createForm(root)).toBe(form);
+      expect(collectText(root)).toContain('保存しています。');
+      expect(view.state.meetings).toHaveLength(0);
+      if (outcome === 'detached') {
+        view.destroy();
+        expect(context.signal.aborted).toBe(true);
       }
-    }
-    view.destroy();
-  });
+      const created = { ...detail, meeting: { ...detail.meeting, title: '正本の会議名' } };
+      write.resolve({
+        outcome: ['rejected', 'unknown'].includes(outcome) ? outcome : 'confirmed',
+        operationKey: outcome === 'wrong-key' ? 'some-other-operation' : intent.operationKey,
+        meetingId: outcome === 'wrong-id' ? 'some-other-meeting' : created.meeting.meeting_id,
+        detail: created,
+        message: '会議を作成できませんでした。',
+      });
+      await submitting;
+      if (outcome === 'confirmed-off-page') {
+        expect(view.state.meetings).toHaveLength(0);
+        expect(view.state.meetingId).toBe(created.meeting.meeting_id);
+        expect(collectText(root)).toContain('正本の会議名');
+      } else {
+        expect(view.state.meetingId).toBeNull();
+        expect(collectText(root)).not.toContain('正本の会議名');
+        if (outcome === 'rejected') {
+          expect(collectText(root)).toContain('会議を作成できませんでした。');
+          expect(createForm(root)).toBe(form);
+        }
+      }
+      view.destroy();
+
+      const nextRoot = new FakeElement('div');
+      const reopened = createMeetingMinutesUI({ root: nextRoot, ...config });
+      await flush();
+      createButton(nextRoot).listeners.get('click')();
+      if (['unknown', 'wrong-id', 'wrong-key'].includes(outcome)) {
+        expect(createForm(nextRoot)).toBeUndefined();
+        expect(collectText(nextRoot)).toContain('前の作成結果を確認できるまで');
+        await submit();
+        expect(attempts).toHaveLength(1);
+      } else {
+        expect(createForm(nextRoot)).toBeTruthy();
+      }
+      reopened.destroy();
+    },
+  );
 
   it('validates the form scope and can keep an out-of-list creation from making a wrongly scoped detail request', async () => {
     const doc = new CompactDocument(); const root = doc.createElement('div');

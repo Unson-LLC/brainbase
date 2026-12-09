@@ -699,6 +699,10 @@ export function createMeetingMinutesUI({
   // with an optional read-only reconcile callback. Use the signal to detach the view,
   // not to cancel an in-flight mutation. A canceled result clears the old view.
   runMinutesWrite,
+  // Creation stays confirmed-only. Its positive result includes operationKey and
+  // meetingId from the matching write, and its definite rejection includes operationKey.
+  // The host keeps pending(), begin(key), and finish(key) scoped to the authenticated session.
+  createWriteScope,
   shouldOpenCreatedMeeting,
   createUnavailableReason,
   canEditMinutes,
@@ -1768,18 +1772,30 @@ export function createMeetingMinutesUI({
     return section;
   }
 
-  async function showMinutesWrite(intent, title, body, onConfirmed) {
+  async function showMinutesWrite(intent, title, body, onConfirmed, createSubmit) {
     if (pendingWrite) return;
+    const create = intent.kind === 'createMeeting';
+    if (create) {
+      if (!createWriteScope.begin(intent.operationKey)) {
+        setStatus('前の作成結果を確認できるまで、新しい会議は作成できません。', 'error');
+        return;
+      }
+      createSubmit.disabled = true;
+    }
     const controller = new AbortController();
     pendingWrite = controller;
     const generation = detailRequestGeneration;
     const current = () => !disposed && !controller.signal.aborted && generation === detailRequestGeneration;
     const original = [...detailPane.children].filter(child => child.className !== 'bb-minutes-warning bb-minutes-write-error');
     const notice = makeElement(doc, 'p', { textContent: '保存しています。', attrs: { role: 'status', tabindex: '-1' } });
-    const preview = makeElement(doc, 'section', { className: 'bb-minutes-detail-card' });
-    preview.append(makeElement(doc, 'h2', { textContent: title }), notice);
-    if (body) preview.append(versionContent(doc, { body }, { title }));
-    detailPane.replaceChildren(preview);
+    const preview = create ? detailPane : makeElement(doc, 'section', { className: 'bb-minutes-detail-card' });
+    if (create) {
+      preview.append(notice);
+    } else {
+      preview.append(makeElement(doc, 'h2', { textContent: title }), notice);
+      if (body) preview.append(versionContent(doc, { body }, { title }));
+      detailPane.replaceChildren(preview);
+    }
     notice.focus({ preventScroll: true });
 
     let execute = () => runMinutesWrite(intent, { signal: controller.signal });
@@ -1790,7 +1806,6 @@ export function createMeetingMinutesUI({
       } catch {
         result = { outcome: 'unknown' };
       }
-      if (!current()) return;
       const detail = result?.detail;
       const meetingId = detail?.meeting?.meeting_id;
       const sameMeeting = typeof meetingId === 'string' && Boolean(meetingId) && (intent.meetingId === undefined || intent.meetingId === meetingId);
@@ -1799,11 +1814,17 @@ export function createMeetingMinutesUI({
       const savedVersion = savedDocument?.current_version_id;
       const newerVersion = Number.isSafeInteger(savedDocument?.revision) && savedDocument.revision > intent.body.expected_revision
         && detail.versions.some(version => version?.minutes_id === intent.minutesId && version.version_id === savedVersion);
-      if (result?.outcome === 'confirmed' && hasDetail && (intent.kind === 'createMeeting' || newerVersion)) {
+      const confirmedCreate = create && result?.operationKey === intent.operationKey && result.meetingId === meetingId;
+      const confirmed = result?.outcome === 'confirmed' && hasDetail && (create ? confirmedCreate : newerVersion);
+      const rejected = result?.outcome === 'rejected' && (!create || result.operationKey === intent.operationKey);
+      if (create && (confirmed || rejected)) createWriteScope.finish(intent.operationKey);
+      if (!current()) return;
+      if (confirmed) {
         pendingWrite = null;
         await onConfirmed(detail);
-      } else if (result?.outcome === 'rejected') {
+      } else if (rejected) {
         pendingWrite = null;
+        if (create) createSubmit.disabled = false;
         detailPane.replaceChildren(...original);
         const message = result.message || '保存できませんでした。';
         const error = makeElement(doc, 'p', { className: 'bb-minutes-warning bb-minutes-write-error', textContent: message, attrs: { role: 'alert', tabindex: '-1' } });
@@ -1833,7 +1854,7 @@ export function createMeetingMinutesUI({
             void settle();
           });
           preview.append(retry);
-        } else {
+        } else if (!create) {
           preview.append(makeElement(doc, 'p', { textContent: 'ページを読み込み直して、保存した内容があるか確認してください。' }));
         }
       }
@@ -2022,6 +2043,13 @@ export function createMeetingMinutesUI({
     advanceDetailGeneration();
     detailDrawer?.open();
     clear(detailPane);
+    if (createWriteScope?.pending()) {
+      detailPane.append(makeElement(doc, 'p', {
+        textContent: '前の作成結果を確認できるまで、新しい会議は作成できません。',
+        attrs: { role: 'status' },
+      }));
+      return;
+    }
     if (!canCreate()) {
       renderCreateUnavailable();
       return;
@@ -2068,22 +2096,25 @@ export function createMeetingMinutesUI({
           ...(minutesTitle.input.value.trim() ? { minutes_title: minutesTitle.input.value } : {}),
           initial_body: body.input.value,
         };
-        if (typeof runMinutesWrite === 'function') {
-          save.disabled = false;
-          await showMinutesWrite({ kind: 'createMeeting', projectCode, body: payload }, payload.title, payload.initial_body, async (confirmed) => {
+        if (typeof runMinutesWrite === 'function' && createWriteScope) {
+          await showMinutesWrite({
+            kind: 'createMeeting', projectCode, body: payload, operationKey: idempotencyKey(),
+          }, payload.title, payload.initial_body, async (confirmed) => {
             const id = confirmed.meeting.meeting_id;
+            state.meetingId = null;
+            state.detail = null;
+            state.detailError = null;
+            const generation = detailRequestGeneration;
+            await loadMeetings();
+            if (disposed || generation !== detailRequestGeneration) return;
             if (typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(confirmed, projectCode) !== false) {
               await loadDetail(id, confirmed);
             } else {
               detailDrawer?.close();
               renderDetail(null);
             }
-            const generation = detailRequestGeneration;
-            await loadMeetings();
-            if (!disposed && generation === detailRequestGeneration && !state.listError && !state.detailError) {
-              setStatus('会議を保存しました。', 'success');
-            }
-          });
+            if (!disposed && !state.listError && !state.detailError) setStatus('会議を保存しました。', 'success');
+          }, save);
           return;
         }
         const created = typeof createMeeting === 'function' && Array.isArray(projectOptions) ? await createMeeting(payload, projectCode) : await mutate('', payload);
