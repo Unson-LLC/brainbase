@@ -9,7 +9,7 @@
     },
     {
       "path": "contracts/judgment-dag/schema.json",
-      "sha256": "af783617e76dc3cdc878210311821f9b0e982b31102ab6bf46ad726d5423745d"
+      "sha256": "84f0024d66b0f9a7ee0fb68a63fd5878997427ee387a29147570e196e87946ea"
     },
     {
       "path": "contracts/judgment-dag/source-lock.json",
@@ -28,5 +28,5 @@
       "sha256": "9423bd36c6c856a6a23187a44a8771e5f590dc7d76219fc9d7a3eb9e8e680ae2"
     }
   ],
-  "digest": "a7f19dd35f9d8eb0e22ba4ced79a2de63913f7edc2278ded05238bf00391e315"
+  "digest": "5c042e66b5031a402c91ef466aafe29d85399de1d0e13218f8b9d5dc3bd49e35"
 }
