@@ -266,6 +266,7 @@
       "judgment:claude-code-hook",
       "judgment:dag:attach-outcome",
       "judgment:dag:eval",
+      "judgment:dag:factory-tick",
       "judgment:dag:run",
       "judgment:hook",
       "judgment:install",
