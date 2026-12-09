@@ -161,7 +161,8 @@ export {
   FactoryStallOutcomeConflictError,
   reportFactoryStallOutcomes,
   replayFactoryStallEvaluation,
-  requireFactoryStallArtifactRoot
+  requireFactoryStallArtifactRoot,
+  type FactoryStallReportComparison
 } from './factory-stall-judgment-dag-eval.js';
 
 export {

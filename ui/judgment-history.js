@@ -20,6 +20,7 @@ const {
   workspaceDefinition,
   workspaceDetailEmpty,
   workspaceLedger,
+  workspaceNotice,
   workspacePageHeader,
   workspaceRailBlock,
   workspaceRailHead,
@@ -34,16 +35,21 @@ const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const PERIODS = Object.freeze({ week: 'week', past30days: 'past30days', all: 'all' });
 const PERIOD_LABELS = Object.freeze({ week: '今週', past30days: '過去30日', all: '全期間' });
 const SECTION_KEYS = Object.freeze(['needs_human', 'blocked', 'continued', 'other']);
-const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'mana', 'company_os', 'unknown']);
+const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'opencode', 'antigravity', 'mana', 'company_os', 'unknown']);
 // Where the judgment was made.  "company_os" is the organization server's own
 // runs, so it is named after what the person sees rather than the module.
 const NORMAL_ENTRYPOINT_LABELS = Object.freeze({
   codex: 'Codex',
   claude_code: 'Claude Code',
+  opencode: 'OpenCode',
+  antigravity: 'Antigravity',
   mana: 'Mana',
   company_os: '組織のBrainbase',
   unknown: '記録元が不明',
 });
+// Antigravity is named in rows, but the OSS reader cannot filter by it yet, so
+// the filter offers it only when the API reports it as a filter, source or row.
+const NORMAL_FILTER_DEFAULT_ENTRYPOINTS = Object.freeze(NORMAL_ENTRYPOINTS.filter((entrypoint) => entrypoint !== 'antigravity'));
 // The filter names the organization source a little more fully than a row.
 const NORMAL_ENTRYPOINT_FILTER_LABELS = Object.freeze({
   company_os: '組織のBrainbase（自動の判断）',
@@ -300,6 +306,7 @@ function normalizeNormalRecord(value) {
     record: value,
     recordId,
     entrypoint: normalEntrypoint(value.entrypoint),
+    actorSlug: text(value.actor_slug) || null,
     recordedAt,
     projectCode: value.project_code === null || value.project_code === undefined ? null : text(value.project_code) || null,
     turnRef: value.turn_ref === null || value.turn_ref === undefined ? null : text(value.turn_ref) || null,
@@ -345,7 +352,7 @@ function normalizePagination(pagination) {
     nextCursor,
     previousCursor,
     limit,
-    hasNext: pagination.has_next === true || pagination.hasNext === true || Boolean(nextCursor),
+    hasNext: pagination.has_next === true || pagination.hasNext === true || pagination.has_more === true || Boolean(nextCursor),
   };
 }
 
@@ -419,7 +426,7 @@ export function normalizeJudgmentHistoryHome(payload) {
     const records = payload.records.map(normalizeNormalRecord).filter(Boolean);
     const invalidRecordCount = records.filter((record) => record.invalidFields.length > 0).length;
     const invalidCount = payload.records.length - records.length + invalidRecordCount;
-    const sourceGaps = coverage.sources.filter((source) => ['partial', 'unavailable'].includes(source.status));
+    const sourceGaps = coverage.sources.filter((source) => source.status === 'partial' || sourceUnconnected(source));
     const status = rawStatus === 'partial' || payload.isComplete === false || coverage.complete === false || invalidCount > 0 || sourceGaps.length > 0 ? 'partial' : 'available';
     const reason = text(payload.reason ?? coverage.reason)
       || sourceGaps.find((source) => source.reason)?.reason
@@ -630,6 +637,7 @@ function normalRecordSearchText(record) {
   const references = Array.isArray(record.selectedReferences) ? record.selectedReferences : [];
   return [
     record.recordId,
+    record.actorSlug,
     record.entrypoint,
     NORMAL_ENTRYPOINT_LABELS[record.entrypoint],
     record.projectCode,
@@ -658,10 +666,56 @@ function outcomeConfirmed(record) {
   return events.some((event) => text(event?.content?.outcome_status).toLowerCase() === 'confirmed');
 }
 
+function judgmentActorLabel(row) {
+  return row.actorSlug || NORMAL_ENTRYPOINT_LABELS[row.entrypoint] || NORMAL_ENTRYPOINT_LABELS.unknown;
+}
+
+function judgmentPrinciples(references) {
+  const principles = new Map();
+  for (const reference of references ?? []) {
+    if (judgmentReferenceKind(reference) === 'philosophy' && !principles.has(reference.ref)) {
+      principles.set(reference.ref, reference);
+    }
+  }
+  return principles;
+}
+
+function normalValueMetrics(rows) {
+  const actors = new Map();
+  const principles = new Map();
+  let delegated = 0;
+  let directMemory = 0;
+  let ownerCards = 0;
+  for (const row of rows) {
+    if (!judgmentStatusLabel(row.judgment.status)) {
+      delegated++;
+      const key = row.actorSlug ? `actor:${row.actorSlug}` : `entrypoint:${row.entrypoint}`;
+      const actor = actors.get(key) ?? { label: judgmentActorLabel(row), count: 0 };
+      actor.count++;
+      actors.set(key, actor);
+    }
+    for (const [id, reference] of judgmentPrinciples(row.references)) {
+      const principle = principles.get(id) ?? { reference, count: 0 };
+      principle.count++;
+      principles.set(id, principle);
+    }
+    if (row.references?.some((ref) => ref.kind === 'personal_knowledge')) directMemory++;
+    if (row.references?.some((ref) => ref.kind === 'model' && /^fnd_model_owner_card_odc0[1-6]$/u.test(ref.ref))) ownerCards++;
+  }
+  return {
+    delegated,
+    actors: [...actors.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
+    principles: [...principles.values()].sort((a, b) => b.count - a.count || a.reference.ref.localeCompare(b.reference.ref)).slice(0, 3),
+    directMemory,
+    ownerCards,
+  };
+}
+
 function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIODS.past30days, query = '' } = {}) {
   const empty = {
     mode: 'normal',
     rows: [],
+    diagnosticRows: [],
     stats: {
       judgments: null,
       references: null,
@@ -689,19 +743,23 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
   const nowMs = normalizedNow(now);
   const start = periodStart(normalizedPeriod(period), nowMs);
   const needle = text(query).toLocaleLowerCase('ja-JP');
-  const rows = [];
+  const matchingRows = [];
+  const seen = new Set();
   for (const record of home.records ?? []) {
+    if (seen.has(record.recordId)) continue;
+    seen.add(record.recordId);
     const recorded = timestamp(record.recordedAt);
     if (recorded === null || recorded < start || recorded > nowMs) continue;
     const searchText = normalRecordSearchText(record);
     if (needle && !searchText.includes(needle)) continue;
-    rows.push({
+    matchingRows.push({
       mode: 'normal',
       key: record.recordId,
       recordId: record.recordId,
       recordedAt: record.recordedAt,
       record: record.record,
       entrypoint: record.entrypoint,
+      actorSlug: record.actorSlug,
       projectCode: record.projectCode,
       turnRef: record.turnRef,
       judgment: record.judgment,
@@ -713,10 +771,12 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
       searchText,
     });
   }
-  rows.sort((left, right) => {
+  matchingRows.sort((left, right) => {
     const date = timestamp(right.recordedAt) - timestamp(left.recordedAt);
     return date || right.recordId.localeCompare(left.recordId);
   });
+  const rows = matchingRows.filter((row) => text(row.judgment.summary));
+  const diagnosticRows = matchingRows.filter((row) => !text(row.judgment.summary));
   const references = new Map();
   let referencesUnconfirmed = false;
   for (const row of rows) {
@@ -730,10 +790,16 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
     }
   }
   const metricsUnconfirmed = home.status === 'partial' && rows.length === 0;
-  // A page length is a retrieved count, never proof of the whole range.
+  // API totals count all scoped records, including blank summaries. Count
+  // judgments only after verifying the loaded set covers the selected period.
+  const requestedPeriod = normalizedPeriod(period);
+  const sourcePeriod = home.filters?.period;
+  const periodCovered = sourcePeriod === PERIODS.all || sourcePeriod === requestedPeriod
+    || (sourcePeriod === PERIODS.past30days && requestedPeriod === PERIODS.week);
   const countComplete = home.status === 'available' && home.coverage?.complete === true
-    && nonNegativeInteger(home.coverage?.total) !== null && !needle;
-  const judgments = countComplete ? home.coverage.total : null;
+    && periodCovered && !home.pagination?.hasNext && home.coverage.total === seen.size;
+  const valueMetrics = normalValueMetrics(rows);
+  const judgments = countComplete ? valueMetrics.delegated : null;
   const referenceCount = metricsUnconfirmed || referencesUnconfirmed ? null : references.size;
   const confirmedOutcomes = metricsUnconfirmed
     ? null
@@ -741,19 +807,20 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
   return {
     ...empty,
     rows,
+    diagnosticRows,
     stats: {
+      ...valueMetrics,
       judgments,
       references: referenceCount,
       equivalent: judgments,
       outcomes: confirmedOutcomes,
-      delegated: judgments,
       judgmentCount: judgments,
       referenceCount,
       equivalentJudgments: judgments,
       confirmedOutcomes,
     },
     visibleCount: rows.length,
-    retrievedCount: rows.length,
+    retrievedCount: matchingRows.length,
     countComplete,
     totalCount: home.status === 'available' && home.coverage?.complete === true ? nonNegativeInteger(home.coverage?.total) : null,
   };
@@ -902,10 +969,14 @@ function referenceKindCounts(references) {
   return [...counts].map(([kind, count]) => `${kind} ${count}`).join('・');
 }
 
-function makeReferenceSummary(doc, references, labels = null) {
+function makeReferenceSummary(doc, references, labels = null, prioritizePrinciples = false) {
   if (references === null || references === undefined) return makeWorkspaceElement(doc, 'span', { className: 'bb-jh-unrecorded', text: '参照は記録されていません' });
   // Personal KG records are summarized by the owner badge only, never by name.
   const shown = references.filter((ref) => judgmentReferenceKind(ref) !== PERSONAL_KNOWLEDGE_KIND);
+  if (prioritizePrinciples) {
+    const principles = judgmentPrinciples(shown);
+    shown.splice(0, shown.length, ...principles.values(), ...shown.filter((ref) => judgmentReferenceKind(ref) !== 'philosophy'));
+  }
   if (!shown.length) {
     return makeWorkspaceElement(doc, 'span', {
       className: 'bb-jh-unrecorded',
@@ -1479,7 +1550,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   const homeRecord = row?.mode === 'normal' ? normalizeNormalRecord(row.record) : null;
   const record = detail ?? homeRecord ?? row;
   rail.append(workspaceRailHead(doc, {
-    kicker: `${NORMAL_ENTRYPOINT_LABELS[record.entrypoint] ?? NORMAL_ENTRYPOINT_LABELS.unknown}の判断`,
+    kicker: `${judgmentActorLabel(record)}の判断`,
     title: text(record.judgment?.summary) || '判断の内容は記録されていません',
     sub: formatDate(record.recordedAt),
   }));
@@ -1597,10 +1668,8 @@ function publicErrorText(error) {
   return '';
 }
 
-function sourceDetail(doc, home) {
-  const details = makeWorkspaceElement(doc, 'details', { className: 'bb-jh-source-detail' });
-  details.append(makeWorkspaceElement(doc, 'summary', { text: '取得元の詳細' }));
-  const body = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-source-detail-body' });
+function sourceDetailBody(doc, home, className) {
+  const body = makeWorkspaceElement(doc, 'div', { className });
   const storage = home?.coverage?.storage;
   if (storage) body.append(makeWorkspaceElement(doc, 'p', { text: `保存先: ${normalStorageLabel(storage)}` }));
   const sources = Array.isArray(home?.coverage?.sources) ? home.coverage.sources : [];
@@ -1608,8 +1677,9 @@ function sourceDetail(doc, home) {
     if (!source?.reason) continue;
     body.append(makeWorkspaceElement(doc, 'p', { text: `理由コード: ${source.reason}` }));
   }
-  if (home?.coverage?.reason && !sources.some((source) => source?.reason === home.coverage.reason)) {
-    body.append(makeWorkspaceElement(doc, 'p', { text: `理由コード: ${home.coverage.reason}` }));
+  const reason = home?.coverage?.reason ?? home?.reason;
+  if (reason && !sources.some((source) => source.reason === reason)) {
+    body.append(makeWorkspaceElement(doc, 'p', { text: `理由コード: ${reason}` }));
   }
   const rejected = home?.coverage?.rejected;
   if (Number.isInteger(rejected) && rejected > 0) {
@@ -1618,8 +1688,7 @@ function sourceDetail(doc, home) {
   if (text(home?.coverage?.reason) === 'journal_scan_capped') {
     body.append(makeWorkspaceElement(doc, 'p', { text: '記録が多いため、新しい順に上限まで読みました。古い判断が抜けている可能性があります。' }));
   }
-  details.append(body);
-  return details;
+  return body;
 }
 
 function sourceChips(doc, sources) {
@@ -1638,7 +1707,12 @@ function historyBanner(doc, { label, tone, role, sources, home, note, reload }) 
   banner.setAttribute('role', role ?? 'status');
   const details = findFirst(banner, node => node.tagName === 'DETAILS');
   if (sources?.length) details.append(sourceChips(doc, sources));
-  if (home) details.append(sourceDetail(doc, home));
+  if (home) {
+    const sourceDetails = makeWorkspaceElement(doc, 'details', { className: 'bb-jh-source-detail' });
+    sourceDetails.append(makeWorkspaceElement(doc, 'summary', { text: '取得元の詳細' }),
+      sourceDetailBody(doc, home, 'bb-jh-source-detail-body'));
+    details.append(sourceDetails);
+  }
   if (reload) banner.append(reload);
   return banner;
 }
@@ -1674,6 +1748,15 @@ function statusNotice(doc, phase, error, home, onRetry, { loading = false, slow 
     });
   }
   if (loading) return null;
+  if (home?.status === 'partial' && home.mode === 'normal') {
+    const connected = home.coverage?.sources?.filter((source) => ['available', 'partial'].includes(source.status) && !sourceUnconnected(source)) ?? [];
+    return workspaceNotice(doc, {
+      label: '接続中の記録元を表示中',
+      text: connected.length ? connected.map((source) => sourceChipText({ ...source, reason: null })).join('、') : '',
+      tone: 'info',
+      role: 'status',
+    });
+  }
   if (home?.status === 'partial') {
     return historyBanner(doc, {
       label: '一部の記録だけを表示中',
@@ -1749,6 +1832,11 @@ function normalSourceStatusLabel(status) {
   return labels[status] ?? '未確認';
 }
 
+function sourceUnconnected(source) {
+  return ['unavailable', 'unknown'].includes(source.status)
+    || ['source_not_connected', 'unconnected', 'mana_not_connected', 'company_os_native_source_not_connected'].includes(source.reason);
+}
+
 function sourceChipText(source) {
   const name = NORMAL_ENTRYPOINT_LABELS[normalEntrypoint(source.entrypoint)] ?? NORMAL_ENTRYPOINT_LABELS.unknown;
   if (source?.status === 'pending' || source?.status === 'loading') return `${name}：確認中…`;
@@ -1786,8 +1874,11 @@ function normalFilterControls(doc, home, state, onChange) {
   const sources = Array.isArray(home?.coverage?.sources) ? home.coverage.sources : [];
   const unconnected = new Set(sources.filter((source) => source.status === 'unavailable').map((source) => normalEntrypoint(source.entrypoint)));
   const entrypoints = [...(filters.entrypoints ?? [])];
-  const knownEntrypoints = (home?.records ?? []).map((record) => record.entrypoint).filter(Boolean);
-  for (const entrypoint of [...NORMAL_ENTRYPOINTS, ...knownEntrypoints]) {
+  const knownEntrypoints = [
+    ...(home?.records ?? []).map((record) => record.entrypoint),
+    ...sources.map((source) => normalEntrypoint(source.entrypoint)),
+  ].filter(Boolean);
+  for (const entrypoint of [...NORMAL_FILTER_DEFAULT_ENTRYPOINTS, ...knownEntrypoints]) {
     if (!entrypoints.some((option) => option.value === entrypoint)) {
       entrypoints.push({ value: entrypoint, label: NORMAL_ENTRYPOINT_LABELS[entrypoint] ?? entrypoint });
     }
@@ -1820,14 +1911,9 @@ function normalFilterControls(doc, home, state, onChange) {
 function paginationControls(doc, aggregate, onNext) {
   if (aggregate?.mode !== 'normal') return null;
   const pagination = aggregate?.pagination;
-  const total = aggregate?.totalCount;
-  if (!pagination?.hasNext && total === null) return null;
+  if (!pagination?.nextCursor) return null;
   const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-pagination' });
-  const count = total === null ? '同じ範囲の件数は未確認' : `${aggregate.query ? '検索前の全件数' : '同じ範囲の件数'}: ${total}件`;
-  wrap.append(makeWorkspaceElement(doc, 'span', { className: 'bb-jh-pagination-count', text: count }));
-  if (pagination?.hasNext) {
-    wrap.append(workspaceButton(doc, { text: '次のページ', variant: 'quiet', onClick: onNext, attrs: { 'data-action': 'next-page' } }));
-  }
+  wrap.append(workspaceButton(doc, { text: '次のページ', variant: 'quiet', onClick: onNext, attrs: { 'data-action': 'next-page' } }));
   return wrap;
 }
 
@@ -1837,9 +1923,14 @@ function makeEntrypointStatus(doc, row) {
     wrap.append(makeWorkspaceElement(doc, 'strong', { text: row.delegated ? 'Brainbase' : '本人' }));
     return wrap;
   }
-  wrap.append(makeWorkspaceElement(doc, 'strong', { text: NORMAL_ENTRYPOINT_LABELS[row.entrypoint] ?? NORMAL_ENTRYPOINT_LABELS.unknown }));
+  wrap.append(makeWorkspaceElement(doc, 'strong', { text: judgmentActorLabel(row) }));
   const status = judgmentStatusLabel(row.judgment?.status);
   if (status) wrap.append(makeWorkspaceElement(doc, 'small', { className: 'bb-jh-waiting', text: status }));
+  const confirmed = outcomeConfirmed(row);
+  wrap.append(makeWorkspaceElement(doc, 'small', {
+    className: `bb-jh-owner-badge${confirmed ? ' is-applied' : ''}`,
+    text: confirmed ? '結果確認済み' : '結果未確認',
+  }));
   return wrap;
 }
 
@@ -1857,6 +1948,49 @@ function loadingLine(doc) {
     text: '判断の履歴を読み込んでいます…',
     attrs: { role: 'status', 'aria-live': 'polite' },
   });
+}
+
+function judgmentValueSummary(doc, aggregate, labels) {
+  const { stats } = aggregate;
+  const count = (value) => Number.isInteger(value) ? `${value}件` : '未確認';
+  const scope = aggregate.countComplete
+    ? (aggregate.query ? '選択期間の検索結果' : '選択期間')
+    : '取得済みの範囲（期間全体は未確認）';
+  const actors = stats.actors?.map(({ label, count: value }) => `${label} ${count(value)}`).join('、');
+  const principles = stats.principles?.map(({ reference, count: value }) =>
+    `${referenceDisplayName(reference, labels).text} ${count(value)}`).join('、');
+  const displayCount = (value) => !aggregate.countComplete && !aggregate.rows.length ? '未確認' : count(value);
+  const summary = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-summary', attrs: { 'aria-live': 'polite' } });
+  summary.append(makeWorkspaceElement(doc, 'strong', { text: scope }));
+  summary.append(workspaceDefinition(doc, [
+    ['代理判断', actors ? `${count(stats.delegated)}（${actors}）` : displayCount(stats.delegated)],
+    ['判断原則 上位3', principles || (aggregate.countComplete ? '該当なし' : '未確認')],
+    ['マイメモリ直接参照', displayCount(stats.directMemory)],
+    ['オーナー判断カード適用', displayCount(stats.ownerCards)],
+    ['結果確認済み', displayCount(stats.confirmedOutcomes)],
+  ]));
+  return summary;
+}
+
+function judgmentDiagnostics(doc, home, rows, ledger, open) {
+  const missing = rows.length;
+  const coverage = home.coverage;
+  const unconnected = coverage.sources.filter(sourceUnconnected);
+  if (!missing && !unconnected.length && home.status !== 'partial') return null;
+  const details = makeWorkspaceElement(doc, 'details', {
+    className: 'bb-jh-record-details',
+    attrs: { 'data-judgment-diagnostics': '', ...(open ? { open: '' } : {}) },
+  });
+  details.append(makeWorkspaceElement(doc, 'summary', { text: '記録の診断' }));
+  if (home.status === 'partial' || unconnected.length) {
+    const body = sourceDetailBody(doc, home);
+    const incomplete = coverage.sources.filter((source) => sourceUnconnected(source) || source.status === 'partial');
+    if (incomplete.length) body.append(sourceChips(doc, incomplete));
+    details.append(body);
+  }
+  if (home.invalidCount > 0) details.append(makeWorkspaceElement(doc, 'p', { text: `形式を確認できなかった記録 ${home.invalidCount}件` }));
+  if (missing) details.append(makeWorkspaceElement(doc, 'p', { text: `判断の要約がない記録 ${missing}件` }), ledger);
+  return details;
 }
 
 function summaryLine(doc, aggregate, { loading = false, retrievedCount } = {}) {
@@ -1898,8 +2032,8 @@ function formatCheckedAt(value) {
   }
 }
 
-function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
-  return aggregate.rows.map((row) => ({
+function makeRows(doc, rows, selectedKey, onSelect, labels = null) {
+  return rows.map((row) => ({
     key: row.key,
     label: `${formatDate(row.recordedAt)} ${row.mode === 'normal' ? text(row.judgment?.summary) || '判断履歴' : text(row.proof?.decision?.summary) || '判断履歴'}`,
     selected: row.key === selectedKey,
@@ -1908,7 +2042,7 @@ function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
     cells: [
       makeWorkspaceElement(doc, 'span', { className: 'bb-jh-date', text: formatDate(row.recordedAt) }),
       makeDecisionSummary(doc, row),
-      makeReferenceSummary(doc, row.references, row.mode === 'normal' ? labels : null),
+      makeReferenceSummary(doc, row.references, row.mode === 'normal' ? labels : null, row.mode === 'normal'),
       makeEntrypointStatus(doc, row),
     ],
   }));
@@ -2622,6 +2756,8 @@ export function createJudgmentHistoryUI({
     filterComboboxes = [];
     const previousSearchInput = findFirst(root, isSearchInput);
     const focusedRowKey = attributeValue(doc.activeElement, 'data-key');
+    const previousDiagnostics = findFirst(root, (node) => attributeValue(node, 'data-judgment-diagnostics') !== null);
+    const diagnosticSummaryFocused = previousDiagnostics && previousDiagnostics.children[0] === doc.activeElement;
     const previousSearchSelection = previousSearchInput && Number.isInteger(previousSearchInput.selectionStart)
       ? { start: previousSearchInput.selectionStart, end: previousSearchInput.selectionEnd ?? previousSearchInput.selectionStart }
       : null;
@@ -2717,40 +2853,55 @@ export function createJudgmentHistoryUI({
     toolbarStatus.append(reloadButton);
     controls.append(toolbarStatus);
     wrapper.append(controls);
-    wrapper.append(summaryLine(doc, aggregate, {
-      loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
-    }));
+    if (loading || aggregate.mode !== 'normal') {
+      wrapper.append(summaryLine(doc, aggregate, {
+        loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
+      }));
+    } else {
+      wrapper.append(judgmentValueSummary(doc, aggregate, state.sourceReads));
+    }
     const emptyText = loading ? '' : state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete)
-      ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
-      : 'この期間の判断履歴はありません。';
+      ? '取得済みの範囲に表示できる判断履歴はありません。'
+      : aggregate.query ? 'この検索条件の判断履歴はありません。' : 'この期間の判断履歴はありません。';
+    const diagnosticRows = aggregate.diagnosticRows ?? [];
+    const rowsByKey = new Map([...aggregate.rows, ...diagnosticRows].map((row) => [row.key, row]));
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
-    const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
+    const onSelect = (key) => {
       if (!active(renderSignal)) return;
       if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
       state.selectedKey = key;
-      const selectedRow = aggregate.rows.find((row) => row.key === key);
+      const selectedRow = rowsByKey.get(key);
       state.selectedRow = selectedRow;
       if (selectedRow?.mode !== 'normal') render();
       if (selectedRow?.mode === 'normal') void loadDetail(selectedRow);
-    }, state.sourceReads);
-    const ledger = workspaceLedger(doc, {
-      className: 'bb-jh-ledger',
-      ariaLabel: '判断履歴',
-      columns: ['日時', '行った判断', '使った参照', '判断したAI'],
-      rows: dataRows,
-      empty: emptyText,
-    });
-    const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
+    };
     const onCandidate = (event) => {
       if (!active(renderSignal)) return;
       const key = event.target?.closest?.('[data-key]')?.getAttribute('data-key');
       prefetchDetail(rowsByKey.get(key));
     };
-    ledger.addEventListener('pointerover', onCandidate);
-    ledger.addEventListener('focusin', onCandidate);
-    wrapper.append(ledger);
+    const historyLedger = (rows, ariaLabel, empty) => {
+      const ledger = workspaceLedger(doc, {
+        className: 'bb-jh-ledger',
+        ariaLabel,
+        columns: ['日時', '行った判断', aggregate.mode === 'normal' ? '使った原則・参照' : '使った参照', '判断したAI'],
+        rows: makeRows(doc, rows, state.selectedKey, onSelect, state.sourceReads),
+        empty,
+      });
+      ledger.addEventListener('pointerover', onCandidate);
+      ledger.addEventListener('focusin', onCandidate);
+      return ledger;
+    };
+    wrapper.append(historyLedger(aggregate.rows, '判断履歴', emptyText));
+    const diagnosticsOpen = previousDiagnostics?.open || attributeValue(previousDiagnostics, 'open') !== null
+      || diagnosticRows.some((row) => row.key === state.selectedKey);
+    const diagnostics = !loading && sourceHome?.mode === 'normal'
+      ? judgmentDiagnostics(doc, sourceHome, diagnosticRows, diagnosticRows.length
+        ? historyLedger(diagnosticRows, '要約がない記録', '') : null, diagnosticsOpen)
+      : null;
+    if (diagnostics) wrapper.append(diagnostics);
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
       if (active(renderSignal) && aggregate.pagination?.nextCursor) {
@@ -2769,6 +2920,7 @@ export function createJudgmentHistoryUI({
       replaceNode(nextSearchInput, previousSearchInput);
     }
     root.replaceChildren(wrapper);
+    if (diagnosticSummaryFocused) diagnostics?.children[0]?.focus?.();
     if (filterFocus) {
       const field = findFirst(controls, node => (filterFocus.filter
         ? attributeValue(node, 'data-filter') === filterFocus.filter
@@ -2785,7 +2937,7 @@ export function createJudgmentHistoryUI({
       input?.setSelectionRange?.(start, end);
       state.focusSearch = false;
     }
-    const selected = aggregate.rows.find((row) => row.key === state.selectedKey) ?? state.selectedRow;
+    const selected = rowsByKey.get(state.selectedKey) ?? state.selectedRow;
     state.selectedRow = selected;
     const selectedDetail = selected ? state.details.get(selected.recordId) ?? null : null;
     const railOptions = selected?.mode === 'normal'
@@ -2933,7 +3085,18 @@ export function createJudgmentHistoryUI({
           knownRecordIds.add(record.recordId);
           records.push(record);
         }
-        state.home = { ...normalized, records, coverage: normalized.coverage ?? state.home.coverage };
+        const previous = state.home;
+        const sameScope = ['period', 'project', 'entrypoint'].every((field) => previous.filters?.[field] === normalized.filters?.[field]);
+        const complete = previous.coverage.complete && normalized.coverage.complete
+          && previous.coverage.total === normalized.coverage.total && sameScope;
+        state.home = {
+          ...normalized,
+          status: complete ? normalized.status : 'partial',
+          coverage: { ...normalized.coverage, complete },
+          invalidCount: previous.invalidCount + normalized.invalidCount,
+          reason: previous.reason ?? normalized.reason,
+          records,
+        };
       } else {
         state.home = normalized;
       }
@@ -2956,7 +3119,7 @@ export function createJudgmentHistoryUI({
       }
       state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
       if (state.pendingDecisionId) {
-        const pending = state.aggregate.rows.find((row) => row.decisionAttemptId === state.pendingDecisionId || row.recordId === state.pendingDecisionId);
+        const pending = [...state.aggregate.rows, ...(state.aggregate.diagnosticRows ?? [])].find((row) => row.decisionAttemptId === state.pendingDecisionId || row.recordId === state.pendingDecisionId);
         state.pendingDecisionId = null;
         if (pending) {
           state.selectedKey = pending.key;
@@ -2989,7 +3152,7 @@ export function createJudgmentHistoryUI({
       state.pendingDecisionId = id;
       return true;
     }
-    const row = state.aggregate?.rows?.find((candidate) => candidate.decisionAttemptId === id || candidate.recordId === id);
+    const row = [...state.aggregate.rows, ...(state.aggregate.diagnosticRows ?? [])].find((candidate) => candidate.decisionAttemptId === id || candidate.recordId === id);
     if (!row) return false;
     if (state.selectedKey !== row.key) clearSelection();
     state.selectedKey = row.key;
