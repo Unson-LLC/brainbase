@@ -97,6 +97,24 @@ const summary = z.strictObject({
   selected_branch: branch.nullable(),
   consecutive_by_blocker: z.record(text, consecutive),
 });
+// Provenance of the factory running count. Only the explicit factory
+// observation path writes it, so existing snapshots and their artifact IDs stay
+// unchanged. The count comes from the Flow-map observation source only.
+const flowMapProvenance = z.strictObject({
+  enabled_slots: count,
+  enabled_runner_digest: artifactId,
+  source_url: text,
+  collected_at_epoch: epoch,
+  age_sec: z.number().nonnegative(),
+});
+const factoryProvenance = z.strictObject({
+  factory_id: text,
+  producer: text,
+  collected_at_epoch: epoch,
+  maintenance_valid_until_epoch: epoch.nullable(),
+  dispatch_running_now: count.nullable(),
+  flow_map: flowMapProvenance.nullable(),
+});
 const snapshot = z.strictObject({
   schema_version: z.literal('factory.stall.raw_snapshot.v1'),
   observed_at: z.iso.datetime({ offset: true }),
@@ -106,7 +124,11 @@ const snapshot = z.strictObject({
   factory_metrics: factoryMetrics,
   entities: z.array(entity),
   source_errors: z.array(z.json()),
+  factory_observation: factoryProvenance.optional(),
 }).superRefine((value, ctx) => {
+  if (value.factory_observation && value.factory_observation.collected_at_epoch !== value.observed_at_epoch) {
+    ctx.addIssue({ code: 'custom', path: ['factory_observation', 'collected_at_epoch'], message: 'must match observed_at_epoch' });
+  }
   if (Date.parse(value.observed_at) / 1000 !== value.observed_at_epoch) {
     ctx.addIssue({ code: 'custom', path: ['observed_at_epoch'], message: 'must match observed_at' });
   }
@@ -271,8 +293,39 @@ function normalize(raw: Snapshot) {
   return { observed_at: raw.observed_at, observed_at_epoch: raw.observed_at_epoch, factory_metrics: factory, entities, errors };
 }
 
+/**
+ * A Flow-map runner count, an issue-states executing count and a dispatch count
+ * are different measurements. Running counts compare only when both ticks carry
+ * a fresh Flow-map observation (age and read time within 180 seconds of the
+ * tick) of the same factory, producer, source URL,
+ * enabled runner set and slot count. Snapshots without provenance keep the
+ * original behavior between themselves.
+ */
+const FLOW_MAP_FRESH_SEC = 180;
+
+/** A Flow-map count is usable only when it is young and was read near the tick it belongs to. */
+function freshFlowMap(snapshot: Snapshot): boolean {
+  const flow = snapshot.factory_observation?.flow_map;
+  return flow != null && flow.age_sec <= FLOW_MAP_FRESH_SEC &&
+    Math.abs(snapshot.observed_at_epoch - flow.collected_at_epoch) <= FLOW_MAP_FRESH_SEC;
+}
+
+function sameFactoryMethod(raw: Snapshot, prior: Snapshot | undefined): boolean {
+  const now = raw.factory_observation;
+  const before = prior?.factory_observation;
+  if (now === undefined) return before === undefined;
+  if (now.flow_map === null || !freshFlowMap(raw)) return false;
+  if (prior === undefined) return true;
+  return before?.flow_map != null && freshFlowMap(prior!) &&
+    before.factory_id === now.factory_id && before.producer === now.producer &&
+    before.flow_map.source_url === now.flow_map.source_url &&
+    before.flow_map.enabled_runner_digest === now.flow_map.enabled_runner_digest &&
+    before.flow_map.enabled_slots === now.flow_map.enabled_slots;
+}
+
 function measure(current: Entity, before: Entity | undefined, raw: Snapshot, prior: Snapshot | undefined): number | null {
   if (current.blocker_code === FACTORY || before?.blocker_code === FACTORY) {
+    if (!sameFactoryMethod(raw, prior)) return null;
     const running = raw.factory_metrics.running_now;
     if (running == null) return null;
     if (running > 0) return prior?.factory_metrics.running_now === 0 ? running : null;
