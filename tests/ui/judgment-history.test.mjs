@@ -319,18 +319,18 @@ describe('judgment history projection', () => {
       missing_fields: ['judgment.reason', 'judgment.selected_references'],
     });
     const normalized = normalizeJudgmentHistoryHome(normalHome([normalRecord(), missing]));
-    const result = aggregateJudgmentHistory(normalized, { now: OWNER_NOW, period: 'all' });
+    const result = aggregateJudgmentHistory(normalized, { now: OWNER_NOW });
 
     expect(normalized.mode).toBe('normal');
     expect(result.mode).toBe('normal');
-    expect(result.rows).toHaveLength(2);
+    expect(result.rows).toHaveLength(1);
     expect(result.rows[0].recordId).toBe('normal-record-1');
     expect(result.rows[0].record).toBeTruthy();
     expect(result.rows[0].proof).toBeUndefined();
     expect(result.rows[0].references[0]).toEqual(expect.objectContaining({ version: 'v2', digest: 'sha256:old', why: '当時の基準' }));
-    expect(result.rows[1].references).toBeNull();
-    expect(result.rows[1].alternatives).toBeNull();
-    expect(result.stats).toEqual(expect.objectContaining({ judgments: 2, references: null, confirmedOutcomes: 1 }));
+    expect(result.diagnosticRows[0].references).toBeNull();
+    expect(result.diagnosticRows[0].alternatives).toBeNull();
+    expect(result.stats).toEqual(expect.objectContaining({ judgments: 1, references: 1, confirmedOutcomes: 1 }));
   });
 
   it('keeps retrieved records separate from authoritative normal totals', () => {
@@ -345,9 +345,11 @@ describe('judgment history projection', () => {
       coverage: { complete: true, total: 20 },
       pagination: { next_cursor: 'next', has_next: true, limit: 5 },
     }), { now: OWNER_NOW });
-    expect(complete.stats.judgments).toBe(20);
+    expect(complete.totalCount).toBe(20);
+    expect(complete.stats.judgments).toBeNull();
+    expect(complete.stats.delegated).toBe(5);
     expect(complete.retrievedCount).toBe(5);
-    expect(complete.countComplete).toBe(true);
+    expect(complete.countComplete).toBe(false);
     const searched = aggregateJudgmentHistory(normalHome(records, {
       coverage: { complete: true, total: 20 },
     }), { now: OWNER_NOW, query: '既存' });
@@ -358,6 +360,90 @@ describe('judgment history projection', () => {
     }), { now: OWNER_NOW });
     expect(unknownEmpty.totalCount).toBeNull();
     expect(unknownEmpty.stats.judgments).toBeNull();
+  });
+
+  it('counts each judgment once per actor, principle and owner-reference axis in the selected period', () => {
+    const references = [
+      { ref: 'phi_a', kind: 'philosophy', label: '原則A' },
+      { ref: 'phi_a', kind: 'philosophy', version: 'previous' },
+      { ref: 'phi_b', kind: 'philosophy' },
+      { ref: 'phi_c', kind: 'philosophy' },
+      { ref: 'phi_d', kind: 'philosophy' },
+      { ref: 'memory-1', kind: 'personal_knowledge', usage: 'applied' },
+      { ref: 'memory-2', kind: 'personal_knowledge', usage: 'applied' },
+      { ref: 'fnd_model_owner_card_odc01', kind: 'model', usage: 'prediction:matched' },
+      { ref: 'fnd_model_owner_card_odc06', kind: 'model' },
+    ];
+    const first = normalRecord({ record_id: 'first', actor_slug: 'jin', entrypoint: 'antigravity',
+      judgment: { ...normalRecord().judgment, selected_references: references },
+    });
+    const second = normalRecord({ record_id: 'second', actor_slug: 'jin', entrypoint: 'codex', execution: {},
+      judgment: { ...normalRecord().judgment, selected_references: [
+        references[0], { ref: 'fnd_model_owner_card_odc07', kind: 'model' },
+        { ref: 'fnd_model_owner_card_odc02', kind: 'objective' },
+        { ref: 'fnd_model_owner_card_odc03' },
+      ] },
+    });
+    const third = normalRecord({ record_id: 'third', actor_slug: null, entrypoint: 'opencode', execution: {} });
+    const fourth = normalRecord({ record_id: 'fourth', entrypoint: 'claude_code', execution: {} });
+    const old = { ...first, record_id: 'old', recorded_at: '2026-08-01T00:00:00Z' };
+    const missing = { ...first, record_id: 'missing', judgment: { ...first.judgment, summary: '  ' } };
+    const home = normalHome([first, second, third, fourth, old, missing, first], {
+      filters: { period: 'all' },
+      coverage: { complete: true, total: 6 },
+    });
+    const result = aggregateJudgmentHistory(home, { now: OWNER_NOW });
+    expect(result.countComplete).toBe(true);
+    expect(result.rows).toHaveLength(4);
+    expect(result.diagnosticRows.map((row) => row.recordId)).toEqual(['missing']);
+    expect(result.stats).toMatchObject({ delegated: 4, directMemory: 1, ownerCards: 1, confirmedOutcomes: 1 });
+    expect(result.stats.actors).toEqual([
+      { label: 'jin', count: 2 }, { label: 'Claude Code', count: 1 }, { label: 'OpenCode', count: 1 },
+    ]);
+    expect(result.stats.principles.map(({ reference, count }) => [reference.ref, count])).toEqual([
+      ['phi_a', 2], ['phi_b', 1], ['phi_c', 1],
+    ]);
+    const searched = aggregateJudgmentHistory(home, { now: OWNER_NOW, query: 'jin' });
+    expect(searched.stats.judgments).toBe(2);
+    expect(aggregateJudgmentHistory({ ...home, filters: { period: 'week' } }, { now: OWNER_NOW }).countComplete).toBe(false);
+    expect(aggregateJudgmentHistory({ ...home, pagination: { has_more: true } }, { now: OWNER_NOW }).countComplete).toBe(false);
+  });
+
+  it('keeps blank judgments and unavailable sources inside one native disclosure', async () => {
+    const doc = new FakeDocument();
+    const root = doc.createElement('main');
+    const visible = normalRecord({ actor_slug: 'jin' });
+    const missing = normalRecord({ record_id: 'old-empty', judgment: { summary: '' }, execution: {} });
+    const view = createJudgmentHistoryUI({
+      root, document: doc, autoLoad: false, now: OWNER_NOW,
+      fetcher: async () => ({ ok: true, json: async () => normalHome([visible, missing], {
+        coverage: { complete: false, sources: [
+          { entrypoint: 'codex', status: 'available' }, { entrypoint: 'mana', status: 'unavailable' },
+        ] },
+      }) }),
+    });
+    await view.load();
+    const disclosure = () => findAll(root, (node) => node.attributes['data-judgment-diagnostics'] === '')[0];
+    const mainLedger = findAll(root, (node) => node.attributes['aria-label'] === '判断履歴')[0];
+    expect(collectText(mainLedger)).toContain('jin');
+    expect(collectText(mainLedger)).toContain('結果確認済み');
+    expect(collectText(mainLedger)).not.toContain('判断の内容は記録されていません');
+    expect(disclosure().tagName).toBe('DETAILS');
+    expect(disclosure().children[0].tagName).toBe('SUMMARY');
+    expect(disclosure().attributes.open).toBeUndefined();
+    expect(collectText(disclosure())).toContain('Mana：未接続');
+    expect(collectText(disclosure())).toContain('判断の要約がない記録 1件');
+    expect(collectText(disclosure())).toContain('結果未確認');
+    // Model native keyboard toggling in this DOM adapter. The browser exercises the default action.
+    disclosure().children[0].focus();
+    disclosure().setAttribute('open', '');
+    view.render();
+    expect(disclosure().attributes.open).toBe('');
+    expect(doc.activeElement).toBe(disclosure().children[0]);
+    disclosure().removeAttribute('open');
+    view.render();
+    expect(disclosure().attributes.open).toBeUndefined();
+    view.dispose();
   });
 
   it.each([0, 5])('labels a partial normal read of %i rows without claiming a total', async (count) => {
@@ -371,8 +457,8 @@ describe('judgment history projection', () => {
     });
     await view.load();
     expect(findAll(root, (node) => node.className === 'bb-ws-metric')).toHaveLength(0);
-    expect(collectText(root)).toContain('一部の記録だけを表示中');
-    if (count === 0) expect(collectText(root)).toContain('0件とは確認できません');
+    expect(collectText(root)).toContain('接続中の記録元を表示中');
+    if (count === 0) expect(collectText(root)).toContain('期間全体は未確認');
     view.dispose();
   });
 
@@ -385,7 +471,7 @@ describe('judgment history projection', () => {
       }) }),
     });
     await view.load();
-    expect(collectText(root)).toContain('0件とは確認できません');
+    expect(collectText(root)).toContain('期間全体は未確認');
     expect(collectText(root)).not.toContain('この期間の判断履歴はありません。');
     view.dispose();
   });
@@ -620,7 +706,7 @@ describe('judgment history UI', () => {
     expect(collectText(rail)).toContain('週次報告を既存の項目で進める');
   });
 
-  it('uses the normal history endpoint, keeps partial warning singular, and reads record details separately', async () => {
+  it('uses the normal history endpoint, shows one partial information notice, and reads record details separately', async () => {
     const root = new FakeElement('div');
     const rail = new FakeElement('aside');
     const doc = new FakeDocument();
@@ -666,12 +752,12 @@ describe('judgment history UI', () => {
 
     const text = collectText(root);
     expect(calls[0]).toMatch(/^\/api\/judgment-history\/home\?period=past30days&limit=50$/u);
-    expect((text.match(/一部の記録だけを表示中/gu) ?? [])).toHaveLength(1);
+    expect((text.match(/接続中の記録元を表示中/gu) ?? [])).toHaveLength(1);
     expect(text).toContain('Mana：未接続');
     expect(text).toContain('18:00');
     expect(text).not.toContain('18:00に確認');
     expect(text).toContain('既存の項目で進める');
-    const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
+    const banner = findAll(root, (node) => node.classList.contains('bb-ws-notice') && node.classList.contains('is-info'))[0];
     expect(findAll(banner, (node) => node.tagName === 'BUTTON' && node.textContent === '再読み込み')).toHaveLength(0);
     expect(findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes['aria-label'] === '判断履歴を再読み込み')).toHaveLength(1);
     const detail = findAll(root, (node) => node.tagName === 'DETAILS')[0];
@@ -937,7 +1023,7 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
-  it('requests the next normal page and appends records while preserving the reported total', async () => {
+  it.each([false, true])('appends the next normal page and preserves earlier partial coverage (%s)', async (firstPartial) => {
     const root = new FakeElement('div');
     const doc = new FakeDocument();
     const first = normalRecord({ record_id: 'normal-page-1' });
@@ -954,8 +1040,8 @@ describe('judgment history UI', () => {
           ok: true,
           status: 200,
           json: async () => normalHome(next ? [second, first] : [first], {
-            coverage: { complete: true, storage: 'local', total: 2 },
-            pagination: { next_cursor: next ? null : 'next-page', limit: 1, has_next: !next },
+            coverage: { complete: next || !firstPartial, storage: 'local', total: next || !firstPartial ? 2 : null },
+            pagination: { next_cursor: next ? null : 'next-page', limit: 1, has_more: !next },
           }),
         };
       },
@@ -963,14 +1049,16 @@ describe('judgment history UI', () => {
     });
     await view.load();
     expect(findAll(root, (node) => node.className === 'bb-ws-metric')).toHaveLength(0);
-    expect(collectText(root)).toContain('同じ範囲の件数: 2件');
+    expect(collectText(root)).toContain('期間全体は未確認');
     const nextButton = findAll(root, (node) => node.attributes['data-action'] === 'next-page')[0];
     expect(nextButton).toBeTruthy();
     nextButton.listeners.get('click')();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(calls[1]).toContain('cursor=next-page');
     expect(findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')).toHaveLength(2);
-    expect(collectText(root)).toContain('同じ範囲の件数: 2件');
+    expect(collectText(root)).toContain(firstPartial
+      ? '取得済みの範囲（期間全体は未確認）代理判断2件'
+      : '選択期間代理判断2件');
     view.dispose();
   });
 
@@ -1029,8 +1117,8 @@ describe('judgment history UI', () => {
       const row = findAll(root, (node) => node.className === 'bb-jh-entrypoint')[0];
       expect(collectText(row)).toContain(label);
       expect(collectText(row)).not.toContain('記録元が不明');
-      const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
-      expect(collectText(findAll(banner, (node) => node.className === 'bb-jh-banner-sources')[0])).toContain(`${label}：`);
+      const notice = findAll(root, (node) => node.classList.contains('bb-ws-notice') && node.classList.contains('is-info'))[0];
+      expect(collectText(notice)).toContain(`${label}：`);
 
       const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
       trigger.listeners.get('click')();
@@ -1083,8 +1171,8 @@ describe('judgment history UI', () => {
       now: OWNER_NOW,
     });
     await view.load();
-    const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
-    const chips = collectText(findAll(banner, (node) => node.className === 'bb-jh-banner-sources')[0]);
+    const diagnostics = findAll(root, (node) => node.tagName === 'DETAILS')[0];
+    const chips = collectText(findAll(diagnostics, (node) => node.className === 'bb-jh-banner-sources')[0]);
     expect(chips).toContain('Codex：一部（理由を確かめられません）');
     expect(chips).not.toContain('totally_unknown_code');
     expect(collectText(findAll(root, (node) => node.tagName === 'DETAILS')[0])).toContain('理由コード: totally_unknown_code');
@@ -1151,7 +1239,7 @@ describe('judgment history UI', () => {
     });
     await view.load();
     const summary = collectText(findAll(root, (node) => node.className === 'bb-jh-summary')[0]);
-    expect(summary).toContain('結果を確かめた判断 1件');
+    expect(summary).toContain('結果確認済み1件');
     // RQ-015: the small supplementary note is no longer shown in the normal view.
     expect(summary).not.toContain('判断を開いて「良かったか」を記録すると数えられます');
     expect(summary).not.toContain('結果は自動では記録されません');
@@ -1511,11 +1599,11 @@ describe('judgment history shared drawer and filter lifecycle', () => {
     const stack = findAll(page, node => node.classList?.contains('bb-jh-notifications'))[0];
     expect(stack.parentNode).toBe(page);
     expect(root.contains(stack)).toBe(false);
-    expect(findAll(stack, node => node.classList?.contains('bb-jh-banner'))).toHaveLength(1);
+    expect(findAll(stack, node => node.classList?.contains('bb-ws-notice'))).toHaveLength(1);
     view.dispose(); expect(page.contains(stack)).toBe(false);
   });
 
-  it('shows cached rows during retry and leaves one collapsed source warning', async () => {
+  it('shows cached rows during retry and leaves one information notice and collapsed diagnostics', async () => {
     vi.useFakeTimers();
     const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
     const pending = [];
@@ -1537,9 +1625,9 @@ describe('judgment history shared drawer and filter lifecycle', () => {
       vi.advanceTimersByTime(500);
       expect(findAll(root, node => node.classList?.contains('bb-ws-loading-card'))).toHaveLength(0);
       expect(findAll(root, node => node.classList?.contains('bb-ws-loading-stage'))).toHaveLength(0);
-      const cards = findAll(root, node => node.classList?.contains('bb-jh-banner'));
+      const cards = findAll(root, node => node.classList?.contains('bb-ws-notice'));
       expect(cards).toHaveLength(1);
-      const details = findAll(cards[0], node => node.tagName === 'DETAILS')[0];
+      const details = findAll(root, node => node.tagName === 'DETAILS')[0];
       expect(details.open).not.toBe(true);
       expect(collectText(details)).toContain('理由コード: mana_not_connected');
     } finally { view.dispose(); vi.useRealTimers(); }
@@ -1558,13 +1646,13 @@ describe('judgment history shared drawer and filter lifecycle', () => {
       });
       await view.load();
       const summary = () => collectText(findAll(root, node => node.className === 'bb-jh-summary')[0]);
-      expect(summary()).toContain('取得済み 1件 · 条件一致 1件 · 表示 1–1件');
-      expect(summary()).toContain(partial ? '総数 未確認' : '総数 24件');
+      expect(summary()).toContain('取得済みの範囲（期間全体は未確認）代理判断1件');
+      expect(summary()).not.toContain('24件');
       const search = findAll(root, node => node.tagName === 'INPUT')[0];
       search.value = 'no matching judgment'; search.listeners.get('input')({ target: search });
-      expect(summary()).toContain('取得済み 1件 · 条件一致 0件（取得済みの範囲） · 表示 0件');
-      expect(summary()).toContain(partial ? '総数 未確認' : '総数 24件（検索前）');
-      expect(collectText(root)).toContain('0件とは確認できません');
+      expect(summary()).toContain('取得済みの範囲（期間全体は未確認）代理判断未確認');
+      expect(summary()).not.toContain('24件');
+      expect(collectText(root)).toContain('期間全体は未確認');
       view.dispose();
     }
   });
