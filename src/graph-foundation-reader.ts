@@ -307,6 +307,8 @@ export interface GraphFoundationReaderOptions {
   readonly query: GraphFoundationQuery;
   /** Canonical project code selected by the organization boundary. */
   readonly selectedProjectCode?: string;
+  /** Set only by a host whose caller-bound transaction enforces actor, organization and project RLS. */
+  readonly trustedRlsVisibility?: boolean;
 }
 
 export interface FoundationObjectiveDetails {
@@ -354,6 +356,7 @@ export function createGraphFoundationReaders(options: GraphFoundationReaderOptio
   const context = cloneContext(options.context);
   const query = options.query;
   const selectedProjectCode = options.selectedProjectCode;
+  const trustedRlsVisibility = options.trustedRlsVisibility === true;
 
   const store: Pick<FoundationRevisionStore, 'read' | 'readLatest' | 'list'> = {
     async read(reference, suppliedContext): Promise<FoundationCatalogRecord | null> {
@@ -365,7 +368,7 @@ export function createGraphFoundationReaders(options: GraphFoundationReaderOptio
       if (rows.length !== 1) {
         throw corrupt('Graph foundation history returned multiple rows for one revision');
       }
-      return validateFoundationRecord(rows[0]!, reference, context, selectedProjectCode);
+      return validateFoundationRecord(rows[0]!, reference, context, selectedProjectCode, trustedRlsVisibility);
     },
 
     async readLatest(type, id, suppliedContext): Promise<FoundationCatalogRecord | null> {
@@ -383,7 +386,7 @@ export function createGraphFoundationReaders(options: GraphFoundationReaderOptio
       if (reference.id !== id || reference.type !== type) {
         throw corrupt('Graph foundation latest row identity does not match the request');
       }
-      return validateFoundationRecord(row, reference, context, selectedProjectCode, true);
+      return validateFoundationRecord(row, reference, context, selectedProjectCode, trustedRlsVisibility, true);
     },
 
     async list(type, suppliedContext): Promise<FoundationCatalogRecord[]> {
@@ -400,7 +403,7 @@ export function createGraphFoundationReaders(options: GraphFoundationReaderOptio
         const key = `${reference.type}:${reference.id}`;
         if (seen.has(key)) throw corrupt('Graph foundation list returned duplicate entity rows');
         seen.add(key);
-        return validateFoundationRecord(row, reference, context, selectedProjectCode, true);
+        return validateFoundationRecord(row, reference, context, selectedProjectCode, trustedRlsVisibility, true);
       });
     }
   };
@@ -785,6 +788,7 @@ function validateFoundationRecord(
   reference: FoundationRevision,
   context: FoundationStoreContext,
   selectedProjectCode: string | undefined,
+  trustedRlsVisibility: boolean,
   requireCurrentRevision = false
 ): FoundationOverviewObjectiveRecord {
   const history = validateHistoryRow(row, reference.id, reference.type, reference.revision);
@@ -792,7 +796,7 @@ function validateFoundationRecord(
   if (requireCurrentRevision && current.projectCode === undefined) {
     throw corrupt('Current Graph project code is missing');
   }
-  authorizeCurrentFoundation(current, context, selectedProjectCode);
+  authorizeCurrentFoundation(current, context, selectedProjectCode, trustedRlsVisibility);
 
   // Latest reads must prove that the current Graph payload points at the
   // revision returned by the history query. Otherwise a missing newer history
@@ -932,14 +936,17 @@ function validateCurrentRow(row: GraphFoundationHistoryRow, id: string, type: st
 function authorizeCurrentFoundation(
   current: ValidatedCurrentRow,
   context: FoundationStoreContext,
-  selectedProjectCode?: string
+  selectedProjectCode: string | undefined,
+  trustedRlsVisibility: boolean
 ): void {
   if (!current.foundation) throw corrupt('Current Graph foundation definition is missing');
   if (selectedProjectCode !== undefined && current.projectCode !== selectedProjectCode) {
     throw scopeViolation('The current Graph project is outside the selected project scope');
   }
   const definition = current.foundation;
-  if (!canRead(definition.acl, context.principal)) {
+  const visibleThroughRls = trustedRlsVisibility && current.projectCode !== undefined
+    && (definition.acl.visibility === 'organization' || definition.acl.visibility === 'project');
+  if (!visibleThroughRls && !canRead(definition.acl, context.principal)) {
     throw new FoundationStoreError('authorization_denied', 'The current foundation ACL does not permit this principal');
   }
   if (context.scope && !scopeAllowed(definition.scope, context.scope)) {
