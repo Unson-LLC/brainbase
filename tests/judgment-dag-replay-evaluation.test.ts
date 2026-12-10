@@ -449,3 +449,107 @@ describe('R1 replay and evaluation primitives', () => {
     expect(evaluateJudgmentDAGVersionsBatch).toBe(replayEvaluation.evaluateJudgmentDAGVersionsBatch);
   });
 });
+
+describe('ratio aggregation and node contracts', () => {
+  const criterion = {
+    criterion_id: 'rate',
+    goal: 'reduce the rate',
+    metric_id: 'count',
+    scoring: { kind: 'numeric', direction: 'lower_is_better', aggregator: 'ratio', denominator_metric_id: 'total' }
+  } as const satisfies JudgmentDAGEvaluationCriterion;
+
+  async function event(
+    id: string,
+    baseline: readonly [number, number | boolean | undefined],
+    candidate: readonly [number, number | boolean | undefined],
+    scope: 'run' | 'node' = 'run'
+  ) {
+    async function evaluationRun(side: 'baseline' | 'candidate', [count, total]: typeof baseline) {
+      const record = await runRecord(id + '-' + side, side, { prompt: id }, side === 'candidate');
+      const artifact_id = computeJudgmentDAGRunArtifactId(record);
+      const denominator = total === undefined ? [] : [{ metric_id: 'total', scope: 'run' as const, value: total }];
+      const observations = [
+        { metric_id: 'count', scope: 'run' as const, value: count },
+        ...(scope === 'run' ? denominator : [{ metric_id: 'total', scope: 'run' as const, value: 10 }]),
+        { metric_id: 'count', scope: 'node' as const, node_id: 'judgment', value: count },
+        ...denominator.map((observation) => ({ ...observation, scope: 'node' as const, node_id: 'judgment' }))
+      ];
+      return { artifact_id, record, outcome: createJudgmentDAGOutcomeAttachment({
+        run_artifact_id: artifact_id, record, observations
+      }) };
+    }
+    return {
+      event_id: id,
+      baseline: await evaluationRun('baseline', baseline),
+      candidate: await evaluationRun('candidate', candidate)
+    };
+  }
+
+  it('aggregates the sums at both scopes and preserves the legacy result shape', async () => {
+    const event_set = createJudgmentDAGEvaluationEventSet({
+      events: [await event('small', [1, 2], [0, 0]), await event('large', [2, 8], [2, 10])]
+    });
+    const result = evaluateJudgmentDAGVersions({ event_set, criterion });
+    expect(result.overall).toMatchObject({ baseline: 0.3, candidate: 0.2, event_count: 2 });
+    expect(result.node_calibration.find((node) => node.node_id === 'judgment')).toMatchObject({
+      baseline: 0.3, candidate: 0.2, event_count: 2
+    });
+    expect(result).not.toHaveProperty('node_contract_summary');
+    const { aggregator, denominator_metric_id, ...scoring } = criterion.scoring;
+    const legacy = evaluateJudgmentDAGVersionsBatch({ event_set, criteria: [{ ...criterion, scoring }] });
+    expect(legacy).not.toHaveProperty('node_contract_summary');
+    expect(legacy.comparisons[0]).not.toHaveProperty('node_contract_summary');
+    expect(legacy.comparisons[0]!.criterion.scoring).toStrictEqual(scoring);
+    expect(legacy.comparisons[0]!.overall.baseline).toBe(1.5);
+    const mean = evaluateJudgmentDAGVersions({
+      event_set, criterion: { ...criterion, scoring: { ...scoring, aggregator: 'mean' } }
+    });
+    expect(mean.overall).toEqual(legacy.comparisons[0]!.overall);
+    expect(mean.criterion.scoring).toHaveProperty('aggregator', 'mean');
+  });
+
+  it.each(['run', 'node'] as const)('validates %s denominators and applies the zero policy', async (scope) => {
+    for (const [total, code] of [
+      [undefined, 'outcome_mismatch'], [-1, 'invalid_score'], [true, 'invalid_score'], [0, 'invalid_score']
+    ] as const) {
+      const event_set = createJudgmentDAGEvaluationEventSet({ events: [await event('invalid', [1, total], [1, 5], scope)] });
+      expect(() => evaluateJudgmentDAGVersions({ event_set, criterion })).toThrow(expect.objectContaining({ code }));
+    }
+    const event_set = createJudgmentDAGEvaluationEventSet({ events: [await event('zero', [1, 0], [1, 5], scope)] });
+    const result = evaluateJudgmentDAGVersions({
+      event_set, criterion: { ...criterion, scoring: { ...criterion.scoring, zero_denominator_policy: 'zero' } }
+    });
+    expect(scope === 'run' ? result.overall.baseline : result.node_calibration.find(
+      (node) => node.node_id === 'judgment'
+    )!.baseline).toBe(0);
+  });
+
+  it('combines selectors, signs the delta, applies tolerances and reports missing observations in batch order', async () => {
+    const event_set = createJudgmentDAGEvaluationEventSet({ events: [await event('contracts', [1, 4], [2, 4])] });
+    const second = { ...criterion, criterion_id: 'higher', scoring: { ...criterion.scoring, direction: 'higher_is_better' as const } };
+    const match = { node_ids: ['context', 'judgment'], layers: ['judgment'], node_types: ['judgment'] } as const;
+    const node_contracts = [
+      { contract_id: 'higher', criterion_id: 'higher', match },
+      { contract_id: 'strict', criterion_id: 'rate', match },
+      { contract_id: 'tolerated', criterion_id: 'rate', match, max_regression: 0.25 },
+      { contract_id: 'missing', criterion_id: 'rate', match: { layers: ['context'] } },
+      { contract_id: 'skipped', criterion_id: 'rate', match: { layers: ['evaluation'] }, missing_observation_policy: 'skip' },
+      { contract_id: 'no-match', criterion_id: 'rate', match: { ...match, node_types: ['observation'] } }
+    ] as const;
+    const result = evaluateJudgmentDAGVersionsBatch({ event_set, criteria: [criterion, second], node_contracts });
+    expect(result.node_contract_summary).toMatchObject([
+      { contract_id: 'higher', status: 'pass', nodes: [{ node_id: 'judgment', signed_delta: 0.25 }] },
+      { contract_id: 'strict', status: 'fail', nodes: [{ node_id: 'judgment', signed_delta: -0.25 }] },
+      { contract_id: 'tolerated', status: 'pass', nodes: [{ node_id: 'judgment', signed_delta: -0.25 }] },
+      { contract_id: 'missing', status: 'fail', nodes: [{ node_id: 'context', signed_delta: null }] },
+      { contract_id: 'skipped', status: 'skip', nodes: [{ node_id: 'candidate-only', signed_delta: null }] },
+      { contract_id: 'no-match', status: 'fail', nodes: [] }
+    ]);
+    const single = evaluateJudgmentDAGVersions({ event_set, criterion, node_contracts: node_contracts.slice(1) });
+    expect(single).toStrictEqual(result.comparisons[0]);
+    expectDeeplyFrozen(result);
+    expect(() => evaluateJudgmentDAGVersions({ event_set, criterion, node_contracts })).toThrow(
+      expect.objectContaining({ code: 'invalid_request' })
+    );
+  });
+});
