@@ -204,6 +204,7 @@ export interface JudgmentOutboxDeliveryError extends Error {
 }
 
 export interface JudgmentQueuedEvent {
+  schema_version?: typeof JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION;
   event: JudgmentKnowledgeEvent;
   delivery: {
     attempt: number;
@@ -212,6 +213,8 @@ export interface JudgmentQueuedEvent {
     phase?: 'readback_pending';
     readback_attempt?: number;
     ack_saved_at?: string;
+    /** Set once when a legacy-format record is rewritten in canonical form. */
+    legacy_upgraded_at?: string;
     last_failed_at?: string;
     last_status?: number | null;
     last_error_code?: string;
@@ -234,6 +237,8 @@ export interface JudgmentOutboxDeliveryResult {
   pending: number;
   deferred?: number;
   out_of_scope?: number;
+  /** Legacy-format records rewritten in canonical form during this run. */
+  legacy_upgraded?: number;
   last_error_code?: string;
 }
 
@@ -310,10 +315,35 @@ function parseJson(path: string, storage: JudgmentOutboxStorage): unknown {
 
 const SAFE_EVENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u;
 
-function queuedEvent(value: unknown, expectedFile?: string): JudgmentQueuedEvent {
+/**
+ * Queue record states (pstack state chart; one record per `<event_id>.json`):
+ *
+ *   LEGACY_PENDING  -- record written by a pre-`judgment_event_outbox.v1`
+ *                      sender: `{ event, delivery }` without `schema_version`.
+ *   PENDING         -- canonical record, `delivery.post_ack` absent.
+ *   READBACK_PENDING-- canonical record with `delivery.post_ack` saved.
+ *   CONFIRMED       -- delivery receipt written; queue file removed.
+ *   DEAD_LETTER     -- moved to the dead-letter directory.
+ *
+ * LEGACY_PENDING is upgraded in place to the canonical shape (same event,
+ * same delivery counters, `schema_version` added) by the sender that holds the
+ * outbox lock, and is then delivered exactly like PENDING / READBACK_PENDING.
+ * The legacy shape itself is never a reason to dead-letter. Only content that
+ * neither format can carry (not JSON, no event object, unsafe event_id, or a
+ * filename that does not match the event) is dead-lettered, as before.
+ */
+export const JUDGMENT_EVENT_OUTBOX_LEGACY_FORMAT = 'judgment_event_outbox.legacy' as const;
+
+interface ParsedQueuedEvent {
+  queued: JudgmentQueuedEvent;
+  legacy: boolean;
+}
+
+function parseQueuedEvent(value: unknown, expectedFile?: string, fallbackQueuedAt?: () => string): ParsedQueuedEvent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('judgment_event_outbox_invalid');
   const candidate = value as Record<string, unknown>;
-  if (candidate.schema_version !== JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION) {
+  const legacy = !('schema_version' in candidate);
+  if (!legacy && candidate.schema_version !== JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION) {
     throw new Error('judgment_event_outbox_schema_invalid');
   }
   if (!candidate.event || typeof candidate.event !== 'object' || Array.isArray(candidate.event)) {
@@ -326,10 +356,36 @@ function queuedEvent(value: unknown, expectedFile?: string): JudgmentQueuedEvent
   if (expectedFile && expectedFile !== `${event.event_id}${JSON_SUFFIX}`) {
     throw new Error('judgment_event_outbox_filename_mismatch');
   }
-  if (!candidate.delivery || typeof candidate.delivery !== 'object' || Array.isArray(candidate.delivery)) {
+  const deliveryValue = candidate.delivery;
+  if (deliveryValue !== undefined
+    && (!deliveryValue || typeof deliveryValue !== 'object' || Array.isArray(deliveryValue))) {
     throw new Error('judgment_event_outbox_delivery_missing');
   }
-  return candidate as unknown as JudgmentQueuedEvent;
+  if (!legacy) {
+    if (deliveryValue === undefined) throw new Error('judgment_event_outbox_delivery_missing');
+    return { queued: candidate as unknown as JudgmentQueuedEvent, legacy };
+  }
+  // Legacy senders always wrote `delivery`; a missing block is treated as a
+  // first attempt instead of corruption so no legacy event is dead-lettered.
+  const delivery = (deliveryValue ?? {}) as Record<string, unknown>;
+  const attempt = typeof delivery.attempt === 'number' && Number.isSafeInteger(delivery.attempt) && delivery.attempt > 0
+    ? delivery.attempt
+    : 1;
+  const queuedAt = typeof delivery.queued_at === 'string'
+    ? delivery.queued_at
+    : (fallbackQueuedAt ?? (() => new Date().toISOString()))();
+  return {
+    queued: {
+      schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+      event: candidate.event as unknown as JudgmentKnowledgeEvent,
+      delivery: { ...delivery, attempt, queued_at: queuedAt }
+    } as JudgmentQueuedEvent,
+    legacy
+  };
+}
+
+function queuedEvent(value: unknown, expectedFile?: string): JudgmentQueuedEvent {
+  return parseQueuedEvent(value, expectedFile).queued;
 }
 
 /** Queue one event. Repeating the same event is idempotent; changing its body is a conflict. */
@@ -557,6 +613,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
   let deadLettered = 0;
   let deferred = 0;
   let outOfScope = 0;
+  let legacyUpgraded = 0;
   let processed = 0;
   let lastErrorCode: string | undefined;
 
@@ -565,14 +622,26 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       if (processed >= limit) break;
       const target = join(options.paths.outboxDir, file);
       let queued: JudgmentQueuedEvent;
+      let legacy: boolean;
       try {
-        queued = queuedEvent(parseJson(target, storage), file);
+        ({ queued, legacy } = parseQueuedEvent(parseJson(target, storage), file, () => now().toISOString()));
       } catch {
         processed += 1;
         failed += 1;
         moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);
         deadLettered += 1;
         continue;
+      }
+      if (legacy) {
+        // LEGACY_PENDING -> PENDING/READBACK_PENDING. Counters, post_ack and
+        // backoff fields are carried over unchanged, so an event that a legacy
+        // sender already posted is only read back, never posted again.
+        queued = {
+          ...queued,
+          delivery: { ...queued.delivery, legacy_upgraded_at: now().toISOString() }
+        };
+        atomicWrite(target, queued, storage);
+        legacyUpgraded += 1;
       }
       const dueAt = Date.parse(queued.delivery.next_attempt_at ?? '');
       if (backoff && Number.isFinite(dueAt) && dueAt > now().getTime()) {
@@ -736,6 +805,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       dead_lettered: deadLettered,
       deferred,
       ...(outOfScope > 0 ? { out_of_scope: outOfScope } : {}),
+      ...(legacyUpgraded > 0 ? { legacy_upgraded: legacyUpgraded } : {}),
       pending: jsonFiles(options.paths.outboxDir, storage).length,
       ...(lastErrorCode ? { last_error_code: lastErrorCode } : {})
     };

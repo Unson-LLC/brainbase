@@ -1,0 +1,46 @@
+# Legacy knowledge-event queue and Host compatibility port (ADR-003 D1 Phase 1)
+
+Unreleased; publish needs separate approval. Additive only: no existing export,
+default path, error code, or result field changes. No new entity kinds, and no
+auth, permission, DB, or workflow changes.
+
+## Legacy queue files (RQ-1)
+
+The public outbox now reads queue files written by the pre-`judgment_event_outbox.v1`
+sender (`{ event, delivery }` with no `schema_version`).
+
+| State | Meaning | Next |
+|---|---|---|
+| `LEGACY_PENDING` | legacy record | the sender holding the outbox lock rewrites it in canonical form (`schema_version` added, `delivery.legacy_upgraded_at` set, counters/`post_ack`/backoff unchanged) |
+| `PENDING` | canonical, no `post_ack` | POST, then save `post_ack` |
+| `READBACK_PENDING` | `post_ack` saved | readback only; never POSTs again |
+| `CONFIRMED` | receipt written, queue file removed | rerun finds no file; a stale file with a confirmed receipt is removed without network |
+| `DEAD_LETTER` | unchanged policy (409, attempt budgets) | — |
+
+- The legacy shape is never a reason to dead-letter. Content neither format can
+  carry (not JSON, no event object, unsafe `event_id`, filename mismatch, an
+  unknown `schema_version`) is dead-lettered as before.
+- `enqueueJudgmentKnowledgeEvent`, `summarizeJudgmentKnowledgeEventOutbox`,
+  `listJudgmentKnowledgeEventOutboxExceptions`, and `listKnowledgeEventDeadLetters`
+  read legacy records as queued instead of corrupt. Enqueueing the same event over
+  a legacy record returns `existing`; a different body is still a conflict.
+- Delivery results add `legacy_upgraded` when a run upgraded records.
+- Rollback-safe: canonical records keep every legacy field, and the shared
+  `<outboxDir>.sender.lock` keeps legacy and public senders exclusive.
+
+## Added public surface (RQ-2)
+
+| Kind | Name | Note |
+|---|---|---|
+| subpath | `@unson/brainbase-mcp/judgment-event-outbox-compat` | Legacy option shape over the common core: `deliverJudgmentKnowledgeEventOutbox({ outboxDir, endpoint, serviceToken, internalApiKey, organizationId, organizationFromCredential, fetchImpl, limit, backoff, ... })`, `summarizeJudgmentKnowledgeEventOutbox({ outboxDir })`, `resolveJudgmentKnowledgeEventOutboxPath`, `resolveJudgmentKnowledgeEventDeliveryReceiptPath`, plus re-exported enqueue/list functions. Credentials and organization ids are caller inputs only; nothing is read from env except the existing path variables. |
+| subpath | `@unson/brainbase-mcp/judgment-host-compat` | `createJudgmentHostCompatPort({ readEpisodeAudit, readEpisodeRepair, deliverQueuedJudgmentKnowledgeEvents })` and `runJudgmentHostCompatCommand(argv, { port })` keep the Host's `--read-audit <turn_ref>`, `--read-repair <turn_ref> <repair_id>`, and `--deliver-knowledge-events` process contract (one JSON line on stdout; `judgment_audit_read_failed` / `judgment_repair_read_failed` on stderr with exit 1; silent delivery, exit 1 only when the sender throws). Arguments and Host records are validated and fail loudly. |
+| constant | `JUDGMENT_EVENT_OUTBOX_LEGACY_FORMAT` | Name for the legacy record format in docs and diagnostics. |
+
+Journal readers, workspace layout, credentials, and organization context stay
+with the consumer Host; the port only fixes the call shape.
+
+## Evidence
+
+- AC-1: `tests/judgment-event-outbox-legacy-compat.test.ts`.
+- AC-2: `scripts/consumer-contract/judgment-legacy-host-compat-swap.mjs` and its
+  recorded result `tests/fixtures/consumer-contract/judgment-legacy-host-compat-swap.result.json`.

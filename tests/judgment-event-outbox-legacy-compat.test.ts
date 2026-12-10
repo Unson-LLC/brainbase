@@ -1,0 +1,250 @@
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import {
+  JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+  JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+  deliverJudgmentKnowledgeEventOutbox,
+  enqueueJudgmentKnowledgeEvent,
+  listJudgmentKnowledgeEventOutboxExceptions,
+  resolveJudgmentKnowledgeEventOutboxPaths,
+  summarizeJudgmentKnowledgeEventOutbox,
+  type JudgmentOutboxDeliveryPort,
+  type JudgmentOutboxPaths
+} from '../src/judgment-event-outbox.js';
+import {
+  deliverJudgmentKnowledgeEventOutbox as deliverLegacyShape,
+  resolveJudgmentKnowledgeEventDeliveryReceiptPath,
+  resolveJudgmentKnowledgeEventOutboxPath,
+  summarizeJudgmentKnowledgeEventOutbox as summarizeLegacyShape
+} from '../src/judgment-event-outbox-compat.js';
+import type { JudgmentKnowledgeEvent } from '../src/judgment-event-adapter.js';
+
+const roots: string[] = [];
+afterEach(async () => {
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+});
+
+async function tempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-outbox-legacy-'));
+  roots.push(root);
+  return root;
+}
+
+function event(eventId: string): JudgmentKnowledgeEvent {
+  return {
+    schema_version: 'knowledge_event.v1',
+    contract_version: 'knowledge_event.v1',
+    event_id: eventId,
+    occurred_at: '2026-12-01T00:00:00.000Z',
+    captured_at: '2026-12-01T00:00:00.000Z',
+    source: { type: 'codex_judgment', ref: `session-1:${eventId}` },
+    subject: { type: 'judgment_episode', id: `episode-${eventId}` },
+    decision_authority: { kind: 'judgment_receipt', authorized: false, graph_promotion_allowed: false },
+    applicability_scope: { scope: 'judgment_episode', project_code: 'brainbase' },
+    permission_snapshot: { knowledge_registration: true, external_action: false },
+    source_pointer: { uri: `codex://threads/session-1#turn=${eventId}` },
+    body_hash: `hash-${eventId}`,
+    parent_episode_id: `episode-${eventId}`,
+    payload: { summary: 'legacy queued judgment' }
+  } as JudgmentKnowledgeEvent;
+}
+
+/** Exactly what the pre-v1 sender wrote: no schema_version. */
+async function writeLegacy(paths: JudgmentOutboxPaths, eventId: string, delivery: Record<string, unknown>) {
+  await mkdir(paths.outboxDir, { recursive: true });
+  await writeFile(
+    join(paths.outboxDir, `${eventId}.json`),
+    `${JSON.stringify({ event: event(eventId), delivery }, null, 2)}\n`
+  );
+}
+
+/** A receiver that is idempotent per event_id, like the knowledge API. */
+function receiver() {
+  const posts: string[] = [];
+  const candidates = new Map<string, string>();
+  const port: JudgmentOutboxDeliveryPort = {
+    async post(value) {
+      posts.push(value.event_id);
+      if (!candidates.has(value.event_id)) candidates.set(value.event_id, `cand-${value.event_id}`);
+      return {
+        event_id: value.event_id,
+        candidate_id: candidates.get(value.event_id) as string,
+        http_status: 201,
+        received_at: '2026-12-01T00:00:01.000Z'
+      };
+    },
+    async readback({ event: value, post }) {
+      return {
+        schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+        event_id: value.event_id,
+        candidate_id: post.candidate_id,
+        processing_stage: 'retrievable',
+        semantic_state: 'active',
+        readback_at: '2026-12-01T00:00:02.000Z'
+      };
+    }
+  };
+  return { port, posts, candidates };
+}
+
+describe('legacy queue compatibility (AC-1)', () => {
+  it('delivers legacy-format queue files, dead-letters none, and never delivers twice on rerun', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    // LEGACY_PENDING (never tried), LEGACY_PENDING (failed earlier, attempt 3),
+    // and LEGACY READBACK_PENDING (legacy sender already posted).
+    await writeLegacy(paths, 'legacy-new', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    await writeLegacy(paths, 'legacy-retry', {
+      attempt: 3,
+      queued_at: '2026-12-01T00:00:00.000Z',
+      last_failed_at: '2026-12-01T00:05:00.000Z',
+      last_status: 503,
+      last_error_code: 'knowledge_event_delivery_http_error'
+    });
+    await writeLegacy(paths, 'legacy-acked', {
+      attempt: 1,
+      queued_at: '2026-12-01T00:00:00.000Z',
+      phase: 'readback_pending',
+      readback_attempt: 2,
+      post_ack: {
+        event_id: 'legacy-acked',
+        candidate_id: 'cand-legacy-acked',
+        http_status: 201,
+        received_at: '2026-12-01T00:00:01.000Z'
+      }
+    });
+    const { port, posts, candidates } = receiver();
+    candidates.set('legacy-acked', 'cand-legacy-acked');
+
+    // Diagnostics read legacy files as queued, not corrupt.
+    expect((await listJudgmentKnowledgeEventOutboxExceptions({ directory: paths.outboxDir })).map((item) => item.code))
+      .toEqual(['knowledge_event_outbox', 'knowledge_event_outbox', 'knowledge_event_outbox']);
+
+    const first = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(first).toMatchObject({
+      status: 'processed', delivered: 3, failed: 0, dead_lettered: 0, pending: 0, legacy_upgraded: 3
+    });
+    // Already-posted legacy event is only read back, not re-posted.
+    expect(posts.sort()).toEqual(['legacy-new', 'legacy-retry']);
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+
+    const receipts = (await readdir(paths.deliveryReceiptDir)).sort();
+    expect(receipts).toEqual(['legacy-acked.json', 'legacy-new.json', 'legacy-retry.json']);
+    for (const file of receipts) {
+      const receipt = JSON.parse(await readFile(join(paths.deliveryReceiptDir, file), 'utf8'));
+      expect(receipt).toMatchObject({ schema_version: 'knowledge_event_delivery_receipt.v1', status: 'confirmed' });
+    }
+
+    // Rerun: nothing left, nothing posted again.
+    const second = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(second).toMatchObject({ delivered: 0, failed: 0, dead_lettered: 0, pending: 0 });
+    expect(posts).toHaveLength(2);
+
+    // Retrying the same event (legacy sender re-enqueues it) is still delivered once per POST
+    // and lands on the same candidate; the receiver never sees a second candidate.
+    await writeLegacy(paths, 'legacy-new', { attempt: 1, queued_at: '2026-12-01T00:10:00.000Z' });
+    const third = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(third).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(new Set(candidates.values()).size).toBe(3);
+  });
+
+  it('upgrades a legacy file to canonical form when delivery fails, keeping counters, and is readable by enqueue', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await writeLegacy(paths, 'legacy-down', { attempt: 2, queued_at: '2026-12-01T00:00:00.000Z' });
+    const transportDown: JudgmentOutboxDeliveryPort = {
+      async post() {
+        const error = Object.assign(new Error('offline'), { code: 'knowledge_event_delivery_transport_failed', transport: true });
+        throw error;
+      },
+      async readback() { throw new Error('unreachable'); }
+    };
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: transportDown });
+    expect(result).toMatchObject({ delivered: 0, retryable: 1, dead_lettered: 0, pending: 1, legacy_upgraded: 1 });
+    const stored = JSON.parse(await readFile(join(paths.outboxDir, 'legacy-down.json'), 'utf8'));
+    expect(stored.schema_version).toBe(JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION);
+    expect(stored.delivery).toMatchObject({ attempt: 2, queued_at: '2026-12-01T00:00:00.000Z' });
+    expect(typeof stored.delivery.legacy_upgraded_at).toBe('string');
+    // Same event body is idempotent against both shapes.
+    expect(enqueueJudgmentKnowledgeEvent(event('legacy-down'), { directory: paths.outboxDir }).status).toBe('existing');
+  });
+
+  it('accepts a legacy file as existing on enqueue and in the summary', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await writeLegacy(paths, 'legacy-only', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    expect(enqueueJudgmentKnowledgeEvent(event('legacy-only'), { directory: paths.outboxDir }).status).toBe('existing');
+    expect(() => enqueueJudgmentKnowledgeEvent({ ...event('legacy-only'), body_hash: 'changed' } as JudgmentKnowledgeEvent, {
+      directory: paths.outboxDir
+    })).toThrow('knowledge_event_outbox_conflict');
+    expect(summarizeJudgmentKnowledgeEventOutbox({
+      paths,
+      now: () => new Date('2026-12-01T00:01:00.000Z')
+    })).toEqual({ pending: 1, failing: 0, dead_lettered: 0, last_error_code: null });
+  });
+
+  it('still dead-letters content neither format can carry', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await mkdir(paths.outboxDir, { recursive: true });
+    await writeFile(join(paths.outboxDir, 'broken.json'), '{not json');
+    await writeFile(join(paths.outboxDir, 'no-event.json'), JSON.stringify({ delivery: { attempt: 1 } }));
+    await writeFile(join(paths.outboxDir, 'future.json'), JSON.stringify({
+      schema_version: 'judgment_event_outbox.v9', event: event('future'), delivery: { attempt: 1 }
+    }));
+    const { port, posts } = receiver();
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(result).toMatchObject({ delivered: 0, dead_lettered: 3 });
+    expect(posts).toEqual([]);
+  });
+});
+
+describe('legacy call shape (judgment-event-outbox-compat)', () => {
+  it('delivers through the HTTP port with { outboxDir, endpoint, serviceToken } and summarizes with { outboxDir }', async () => {
+    const root = await tempRoot();
+    const varDir = join(root, 'var');
+    const outboxDir = resolveJudgmentKnowledgeEventOutboxPath({ env: {}, varDir });
+    expect(outboxDir).toBe(join(varDir, 'knowledge-event-outbox', 'codex-judgment'));
+    expect(resolveJudgmentKnowledgeEventDeliveryReceiptPath({ env: {}, outboxDir }))
+      .toBe(join(varDir, 'knowledge-event-delivery-receipt', 'codex-judgment'));
+    expect(resolveJudgmentKnowledgeEventOutboxPath({ env: { BRAINBASE_KNOWLEDGE_EVENT_OUTBOX_DIR: '/custom/q' } }))
+      .toBe('/custom/q');
+
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ outboxDir });
+    await writeLegacy(paths, 'legacy-http', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    const calls: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      calls.push({ url: String(url), method: String(init.method), headers: init.headers as Record<string, string> });
+      const body = init.method === 'POST'
+        ? { event_id: 'legacy-http', candidate_id: 'cand-1' }
+        : {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+          event_id: 'legacy-http',
+          candidate_id: 'cand-1',
+          processing_stage: 'retrievable',
+          semantic_state: 'active'
+        };
+      return { ok: true, status: init.method === 'POST' ? 201 : 200, json: async () => body };
+    }) as unknown as typeof fetch;
+
+    expect(summarizeLegacyShape({ outboxDir, now: () => new Date('2026-12-01T00:01:00.000Z') }).pending).toBe(1);
+    const result = await deliverLegacyShape({
+      outboxDir,
+      endpoint: 'http://127.0.0.1:31013/host/knowledge/events',
+      serviceToken: 'token-1',
+      organizationFromCredential: true,
+      fetchImpl,
+      env: {}
+    });
+    expect(result).toMatchObject({ status: 'processed', delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(calls.map((call) => call.method)).toEqual(['POST', 'GET']);
+    expect(calls[0].headers.Authorization).toBe('Bearer token-1');
+    expect(calls[1].url).toBe('http://127.0.0.1:31013/host/knowledge/cycles/legacy-http?project_code=brainbase');
+
+    const unavailable = await deliverLegacyShape({ outboxDir, endpoint: null, env: {} });
+    expect(unavailable).toMatchObject({ status: 'unavailable', pending: 0 });
+  });
+});
