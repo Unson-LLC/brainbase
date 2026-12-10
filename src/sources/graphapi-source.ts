@@ -70,6 +70,8 @@ export interface GraphPersonMembership {
   org_ids: string[];
   /** Display names of `org_ids`, same order. */
   org_names: string[];
+  /** Current company membership roles, in organization display order. */
+  roles?: Person['membership_roles'];
 }
 
 export interface GraphEdgeRecord {
@@ -82,23 +84,23 @@ export interface GraphEdgeRecord {
   payload?: Record<string, unknown>;
 }
 
-/** Same end-date keys the Graph store honours for edges (`valid_to` from update_edge). */
-const EDGE_END_KEYS = ['valid_to', 'valid_until', 'expires_at'] as const;
+/** Recorded validity keys used by the organization Web. */
+const EDGE_START_KEYS = ['valid_from', 'validFrom', 'effective_at', 'started_at'] as const;
+const EDGE_END_KEYS = ['valid_to', 'validTo', 'valid_until', 'expires_at', 'ended_at', 'retired_at', 'superseded_at'] as const;
 /** The Graph edge list endpoint returns at most this many rows when no limit is sent. */
 export const GRAPH_EDGE_PAGE_LIMIT = 200;
 const MEMBERSHIP_BATCH_SIZE = 50;
 
 export function isActiveGraphEdge(edge: GraphEdgeRecord, now = Date.now()): boolean {
   if (!isActiveLifecycle(edge)) return false;
-  for (const key of EDGE_END_KEYS) {
+  const withinBoundary = (key: string, containsNow: (time: number) => boolean) => {
     const value = edge.payload?.[key];
-    if (value === undefined || value === null || value === '') continue;
+    if (value === undefined || value === null || value === '') return true;
     if (typeof value !== 'string') return false;
-    const end = Date.parse(value);
-    // An end date that cannot be read cannot prove the edge is current.
-    if (Number.isNaN(end) || end <= now) return false;
-  }
-  return true;
+    return containsNow(Date.parse(value));
+  };
+  return EDGE_START_KEYS.every(key => withinBoundary(key, time => time <= now))
+    && EDGE_END_KEYS.every(key => withinBoundary(key, time => time > now));
 }
 
 /**
@@ -124,15 +126,29 @@ export function applyPersonMembership(
       person.membership = { status: 'unavailable', org_ids: [], org_names: [] };
       continue;
     }
-    const orgIds = [...new Set(edges
-      .filter(edge => edge.rel_type === 'member_of' && edge.from_id === person.entity_id && isActiveGraphEdge(edge, now))
-      .map(edge => edge.to_id)
-      .filter(id => {
-        const org = byId.get(id);
-        return org?.entity_type === 'org' && isActiveLifecycle(org);
-      }))]
+    const rolesByOrg = new Map<string, Set<string>>();
+    for (const edge of edges) {
+      if (edge.rel_type !== 'member_of' || edge.from_id !== person.entity_id || !isActiveGraphEdge(edge, now)) continue;
+      const org = byId.get(edge.to_id);
+      if (org?.entity_type !== 'org' || !isActiveLifecycle(org)) continue;
+      const roles = rolesByOrg.get(edge.to_id) ?? new Set<string>();
+      rolesByOrg.set(edge.to_id, roles);
+      const role = [edge.payload?.role, edge.payload?.role_code]
+        .map(value => typeof value === 'string' ? value.trim() : '')
+        .find(Boolean);
+      if (role) roles.add(role.length > 200 ? `${role.slice(0, 199)}…` : role);
+    }
+    const orgIds = [...rolesByOrg.keys()]
       .sort((left, right) => orgName(left).localeCompare(orgName(right), 'ja') || left.localeCompare(right, 'en'));
-    person.membership = { status: orgIds.length > 0 ? 'resolved' : 'none', org_ids: orgIds, org_names: orgIds.map(orgName) };
+    const roles = orgIds.flatMap(org_id => Array.from(rolesByOrg.get(org_id)!, role => ({
+      org_id, org_name: orgName(org_id), role,
+    })));
+    person.membership = {
+      status: orgIds.length > 0 ? 'resolved' : 'none',
+      org_ids: orgIds,
+      org_names: orgIds.map(orgName),
+      ...(roles.length ? { roles } : {}),
+    };
   }
   return entities;
 }
@@ -1116,6 +1132,8 @@ export class GraphAPISource implements EntitySource {
       org_source: orgNames.length > 0 ? 'member_of' : recordedOrg ? 'payload' : 'none',
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
+      ...(membership?.status === 'resolved' && membership.roles?.length
+        ? { membership_roles: membership.roles.map(role => ({ ...role })) } : {}),
       ...(orgNote ? { org_note: orgNote } : {}),
       org_tags: this.ensureArray(payload.org_tags),
       projects: this.ensureArray(payload.projects),

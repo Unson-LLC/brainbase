@@ -123,6 +123,42 @@ test('exact person read resolves company edges using the same authorized request
   }
 });
 
+test.each(['', '  ', null])('exact person read uses role_code when role is %j', async role => {
+  const deps = membershipFixture([{ ...membership, payload: { role, role_code: ' engineer ' } }]);
+  const result = await retrieveGraphEntityWithMembership(personArgs, deps);
+  assert.equal(result.status, 'ok');
+  const entity = (result.data as { entity: GraphEntity }).entity;
+  assert.deepEqual(entity.membership?.roles, [{ org_id: org.id, org_name: 'Canonical Org', role: 'engineer' }]);
+});
+
+test('exact person read projects only current visible company roles and preserves profile fields', async () => {
+  const deps = membershipFixture([
+    { ...membership, payload: { role: ' Director ', role_code: 'director_code' } },
+    { ...membership, payload: { role: 'Expired', valid_to: '2000-01-01' } },
+    { ...membership, payload: { role: 'Future', valid_from: '2999-01-01' } },
+    { ...membership, to_id: 'org_inaccessible', payload: { role: 'Private' } },
+    { ...membership, to_id: 'prj_visible', payload: { role_code: 'project_lead' } },
+    { ...membership, rel_type: 'related_to', payload: { role: 'Unrelated', role_code: 'unrelated_code' } },
+  ]);
+  const result = await retrieveGraphEntityWithMembership(personArgs, deps);
+  assert.equal(result.status, 'ok');
+  const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
+  const roles = [{ org_id: org.id, org_name: 'Canonical Org', role: 'Director' }];
+  assert.deepEqual(entity.membership, {
+    status: 'resolved', org_ids: [org.id], org_names: ['Canonical Org'], roles,
+  });
+  assert.deepEqual(entity.payload, person.payload);
+  const profile = new GraphAPISource(deps.apiUrl, deps.tokenManager).convertEntity({ ...entity, entity_id: entity.id });
+  assert.ok(profile?.type === 'person');
+  assert.deepEqual(profile.membership_roles, roles);
+  assert.deepEqual(formatGraphProfileLines({ ...profile }), [
+    '- **Role**: Maintainer',
+    '- **Organization**: Canonical Org',
+    '- **Title**: Staff Engineer',
+    '- **Membership Role (Canonical Org)**: Director',
+  ]);
+});
+
 for (const status of [200, 403, 404]) {
   test(`exact person read keeps recorded organization for unmatched membership or HTTP ${status}`, async () => {
     const deps = membershipFixture([{ ...membership, payload: { valid_to: '2000-01-01' } }], status);

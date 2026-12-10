@@ -281,6 +281,13 @@ export function formatGraphProfileLines(entity: Record<string, unknown>): string
   if (entity.role) lines.push(`- **Role**: ${entity.role}`);
   if (entity.org) lines.push(`- **Organization**: ${entity.org}`);
   if (entity.type === 'person' && text(entity.title)) lines.push(`- **Title**: ${entity.title.trim()}`);
+  if (entity.type === 'person' && Array.isArray(entity.membership_roles)) {
+    for (const membership of entity.membership_roles) {
+      if (isRecord(membership) && typeof membership.org_name === 'string' && text(membership.role)) {
+        lines.push(`- **Membership Role (${membership.org_name})**: ${membership.role}`);
+      }
+    }
+  }
   return lines;
 }
 
