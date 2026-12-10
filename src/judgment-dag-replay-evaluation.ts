@@ -511,8 +511,25 @@ function validateOutcome(
   outcome: JudgmentDAGOutcomeAttachment,
   artifactId: JudgmentDAGRunArtifactId,
   record: JudgmentDAGRunRecord,
-  label: string
+  label: string,
+  denominatorMetrics?: ReadonlySet<string>
 ): JudgmentDAGOutcomeAttachment {
+  // Event sets rebuilt from caller data still need to classify malformed ratio
+  // denominators before JSON validation rejects non-finite observation values.
+  if (denominatorMetrics?.size && isPlainObject(outcome)) {
+    const observations = Object.getOwnPropertyDescriptor(outcome, 'observations')?.value;
+    if (Array.isArray(observations)) {
+      for (let index = 0; index < observations.length; index += 1) {
+        const observation = Object.getOwnPropertyDescriptor(observations, index)?.value;
+        if (!isPlainObject(observation)) continue;
+        const metric = Object.getOwnPropertyDescriptor(observation, 'metric_id')?.value;
+        const value = Object.getOwnPropertyDescriptor(observation, 'value')?.value;
+        if (denominatorMetrics.has(metric) && typeof value === 'number' && !Number.isFinite(value)) {
+          fail('invalid_score', `${label} denominator must be a finite non-negative number`);
+        }
+      }
+    }
+  }
   const snapshot = detached(outcome, label);
   if (!isPlainObject(snapshot)) fail('invalid_request', `${label} must be a plain object`);
   if (snapshot.attachment_version !== JUDGMENT_DAG_OUTCOME_ATTACHMENT_VERSION ||
@@ -526,15 +543,26 @@ function validateOutcome(
   return normalized;
 }
 
-function normalizedEvaluationRun(value: JudgmentDAGEvaluationRun, label: string): JudgmentDAGEvaluationRun {
+function normalizedEvaluationRun(
+  value: JudgmentDAGEvaluationRun,
+  label: string,
+  denominatorMetrics?: ReadonlySet<string>
+): JudgmentDAGEvaluationRun {
   if (!isPlainObject(value)) fail('invalid_request', `${label} must be a plain object`);
   const { artifactId, record } = verifiedArtifactRecord(value.artifact_id, value.record, label);
-  const outcome = validateOutcome(value.outcome, artifactId, record, `${label}.outcome`);
+  const outcome = validateOutcome(value.outcome, artifactId, record, `${label}.outcome`, denominatorMetrics);
   return { artifact_id: artifactId, record, outcome };
 }
 
 export function createJudgmentDAGEvaluationEventSet(
   request: CreateJudgmentDAGEvaluationEventSetRequest
+): JudgmentDAGEvaluationEventSet {
+  return buildEventSet(request);
+}
+
+function buildEventSet(
+  request: CreateJudgmentDAGEvaluationEventSetRequest,
+  denominatorMetrics?: ReadonlySet<string>
 ): JudgmentDAGEvaluationEventSet {
   if (!isPlainObject(request)) fail('invalid_request', 'event set request must be a plain object');
   const sourceEvents = request.events;
@@ -549,8 +577,8 @@ export function createJudgmentDAGEvaluationEventSet(
     const eventId = requireNonEmptyString(typedEvent.event_id, `events[${index}].event_id`);
     if (eventIds.has(eventId)) fail('invalid_request', `duplicate event_id ${eventId}`);
     eventIds.add(eventId);
-    const baseline = normalizedEvaluationRun(typedEvent.baseline, `events[${index}].baseline`);
-    const candidate = normalizedEvaluationRun(typedEvent.candidate, `events[${index}].candidate`);
+    const baseline = normalizedEvaluationRun(typedEvent.baseline, `events[${index}].baseline`, denominatorMetrics);
+    const candidate = normalizedEvaluationRun(typedEvent.candidate, `events[${index}].candidate`, denominatorMetrics);
     if (canonicalJSON(baseline.record.input, 'baseline input') !==
         canonicalJSON(candidate.record.input, 'candidate input')) {
       fail('context_mismatch', `event ${eventId} does not compare the same recorded context`);
@@ -586,10 +614,19 @@ export function createJudgmentDAGEvaluationEventSet(
   return eventSet;
 }
 
-function validateEventSet(eventSet: JudgmentDAGEvaluationEventSet): JudgmentDAGEvaluationEventSet {
+function validateEventSet(
+  eventSet: JudgmentDAGEvaluationEventSet,
+  criteria: readonly JudgmentDAGEvaluationCriterion[]
+): JudgmentDAGEvaluationEventSet {
   if (!isPlainObject(eventSet)) fail('invalid_request', 'evaluation event set must be a plain object');
   if (evaluationIndexes.has(eventSet)) return eventSet;
-  const rebuilt = createJudgmentDAGEvaluationEventSet({ events: eventSet.events });
+  const denominators = new Set<string>();
+  for (const { scoring } of criteria) {
+    if (scoring.kind === 'numeric' && scoring.aggregator === 'ratio') {
+      denominators.add(scoring.denominator_metric_id);
+    }
+  }
+  const rebuilt = buildEventSet({ events: eventSet.events }, denominators);
   if (eventSet.event_set_version !== JUDGMENT_DAG_EVALUATION_EVENT_SET_VERSION ||
       eventSet.event_set_id !== rebuilt.event_set_id ||
       canonicalJSON(eventSet.event_ids, 'event_ids') !== canonicalJSON(rebuilt.event_ids, 'event_ids')) {
@@ -795,8 +832,8 @@ export function evaluateJudgmentDAGVersions(
   request: EvaluateJudgmentDAGVersionsRequest
 ): JudgmentDAGVersionComparison {
   if (!isPlainObject(request)) fail('invalid_request', 'evaluation request must be a plain object');
-  const eventSet = validateEventSet(request.event_set);
   const criterion = validateCriterion(request.criterion);
+  const eventSet = validateEventSet(request.event_set, [criterion]);
   const contracts = validateNodeContracts(request.node_contracts, new Set([criterion.criterion_id]));
   return compareVersions(eventSet, criterion, contracts);
 }
@@ -809,7 +846,6 @@ export function evaluateJudgmentDAGVersionsBatch(
   if (!Array.isArray(sourceCriteria) || sourceCriteria.length === 0) {
     fail('invalid_request', 'batch evaluation requires a non-empty criteria array');
   }
-  const eventSet = validateEventSet(request.event_set);
   const criterionIds = new Set<string>();
   const criteria = Array.from({ length: sourceCriteria.length }, (_, index) => {
     const criterion = validateCriterion(sourceCriteria[index]);
@@ -817,6 +853,7 @@ export function evaluateJudgmentDAGVersionsBatch(
     criterionIds.add(criterion.criterion_id);
     return criterion;
   });
+  const eventSet = validateEventSet(request.event_set, criteria);
   const contracts = validateNodeContracts(request.node_contracts, criterionIds);
   const comparisons = criteria.map((criterion) => compareVersions(
     eventSet, criterion, contracts?.filter((contract) => contract.criterion_id === criterion.criterion_id)

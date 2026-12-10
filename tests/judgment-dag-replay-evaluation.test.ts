@@ -524,6 +524,19 @@ describe('ratio aggregation and node contracts', () => {
     )!.baseline).toBe(0);
   });
 
+  it.each(['run', 'node'] as const)('classifies non-finite %s denominators on rebuilt event sets', async (scope) => {
+    const event_set = createJudgmentDAGEvaluationEventSet({ events: [await event('finite', [1, 5], [1, 5])] });
+    const supplied = structuredClone(event_set);
+    const denominator = supplied.events[0]!.baseline.outcome.observations.find(
+      (item) => item.metric_id === 'total' && item.scope === scope
+    )!;
+    Object.assign(denominator, { value: Number.POSITIVE_INFINITY });
+    Object.freeze(supplied);
+    expect(() => evaluateJudgmentDAGVersions({ event_set: supplied, criterion })).toThrow(
+      expect.objectContaining({ code: 'invalid_score' })
+    );
+  });
+
   it('combines selectors, signs the delta, applies tolerances and reports missing observations in batch order', async () => {
     const event_set = createJudgmentDAGEvaluationEventSet({ events: [await event('contracts', [1, 4], [2, 4])] });
     const second = { ...criterion, criterion_id: 'higher', scoring: { ...criterion.scoring, direction: 'higher_is_better' as const } };
