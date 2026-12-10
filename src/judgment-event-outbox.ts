@@ -191,10 +191,17 @@ export function isValidJudgmentOutboxCandidateIdPair(
  */
 export interface JudgmentOutboxDeliveryPort {
   /**
-   * Organization this port delivers to when an event carries none. Used only
-   * to scope delivery receipts; a port without it scopes by the event alone.
+   * Organization this port delivers to explicitly. An event naming a
+   * different organization is never delivered through this port
+   * (knowledge_event_organization_context_conflict). Also scopes receipts.
    */
   readonly organizationId?: string | null;
+  /**
+   * Opaque identity of the destination (endpoint and credential digest). A
+   * receipt is reused only by a port with the same key. A port that declares
+   * neither organizationId nor destinationKey is one fixed destination.
+   */
+  readonly destinationKey?: string | null;
   post(event: JudgmentKnowledgeEvent): Promise<JudgmentOutboxPostAck>;
   readback(input: {
     event: JudgmentKnowledgeEvent;
@@ -573,67 +580,65 @@ function eventProjectCodes(event: JudgmentKnowledgeEvent): {
 
 export interface JudgmentOutboxDeliveryScope {
   organization_id: string | null;
+  destination_key: string | null;
   event_digest: string;
 }
 
-interface ResolvedDeliveryScope extends JudgmentOutboxDeliveryScope {
-  /**
-   * Event and delivery port both name an organization and they differ. The
-   * destination is undetermined: never short-circuit; normal delivery raises
-   * knowledge_event_organization_context_conflict.
-   */
-  conflict: boolean;
-}
+export const KNOWLEDGE_EVENT_ORGANIZATION_CONTEXT_CONFLICT = 'knowledge_event_organization_context_conflict' as const;
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-function deliveryScope(
-  event: JudgmentKnowledgeEvent,
-  delivery: JudgmentOutboxDeliveryPort
-): ResolvedDeliveryScope {
+function eventOrganization(event: JudgmentKnowledgeEvent): string | null {
   const candidate = event as unknown as Record<string, unknown>;
   const applicability = candidate.applicability_scope && typeof candidate.applicability_scope === 'object'
     ? candidate.applicability_scope as Record<string, unknown>
     : {};
-  const eventOrganization = nonEmptyString(candidate.organization_id)
-    ?? nonEmptyString(applicability.organization_id);
-  const portOrganization = nonEmptyString(delivery.organizationId);
-  const conflict = Boolean(eventOrganization && portOrganization && eventOrganization !== portOrganization);
+  return nonEmptyString(candidate.organization_id) ?? nonEmptyString(applicability.organization_id);
+}
+
+/** [G1] The event and the port name different organizations. */
+function organizationConflict(event: JudgmentKnowledgeEvent, delivery: JudgmentOutboxDeliveryPort): boolean {
+  const fromEvent = eventOrganization(event);
+  const fromPort = nonEmptyString(delivery.organizationId);
+  return Boolean(fromEvent && fromPort && fromEvent !== fromPort);
+}
+
+/** Only called when there is no organization conflict. */
+function deliveryScope(
+  event: JudgmentKnowledgeEvent,
+  delivery: JudgmentOutboxDeliveryPort
+): JudgmentOutboxDeliveryScope {
   return {
-    organization_id: conflict ? null : eventOrganization ?? portOrganization,
-    event_digest: createHash('sha256').update(JSON.stringify(event)).digest('hex'),
-    conflict
+    organization_id: eventOrganization(event) ?? nonEmptyString(delivery.organizationId),
+    destination_key: nonEmptyString(delivery.destinationKey),
+    event_digest: createHash('sha256').update(JSON.stringify(event)).digest('hex')
   };
 }
 
-/** Persisted form: the conflict flag is a run-time decision, never stored. */
-function persistedDeliveryScope(scope: ResolvedDeliveryScope): JudgmentOutboxDeliveryScope {
-  return { organization_id: scope.organization_id, event_digest: scope.event_digest };
-}
-
-/** Strict scope equality: same organization (null only equals null) and same event body. */
-function sameDeliveryScope(value: unknown, scope: ResolvedDeliveryScope): boolean {
+/** Strict equality of organization, destination and event body (null equals only null). */
+function sameDeliveryScope(value: unknown, scope: JudgmentOutboxDeliveryScope): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const recorded = value as Record<string, unknown>;
-  return !scope.conflict
-    && (recorded.organization_id === null || typeof recorded.organization_id === 'string')
+  const recordedDestination = recorded.destination_key === undefined ? null : recorded.destination_key;
+  return (recorded.organization_id === null || typeof recorded.organization_id === 'string')
     && recorded.organization_id === scope.organization_id
+    && (recordedDestination === null || typeof recordedDestination === 'string')
+    && recordedDestination === scope.destination_key
     && recorded.event_digest === scope.event_digest;
 }
 
 /**
- * [1] Receipt match. One rule for every record:
- *  - organization conflict: never matches.
- *  - receipt carries delivery_scope: scope must match (organization + digest),
- *    with or without the record's own post_ack.
- *  - without the record's own post_ack the organization must also be proven
- *    (non-null): an unproven destination (e.g. organizationFromCredential)
- *    never short-circuits. With its own post_ack, the record itself was
- *    posted and its candidate is re-checked against the receipt.
- *  - receipt without delivery_scope (written before scopes existed): matches
- *    only through the record's own valid post_ack (backward compatibility).
+ * [G3] Receipt match, canonical-origin records only. All must hold:
+ *  - the record carries its own post_ack, for this event_id, with a valid
+ *    candidate for the subject type;
+ *  - the receipt is confirmed for the same event, candidate and project;
+ *  - the receipt's delivery_scope, when present, equals the current scope
+ *    exactly. A receipt with no delivery_scope (written before scopes
+ *    existed) is accepted only through that same own post_ack.
+ * Records without their own post_ack and legacy-origin records never match:
+ * they are confirmed only by a GET readback.
  */
 function receiptConfirmsQueued(
   path: string,
@@ -641,24 +646,16 @@ function receiptConfirmsQueued(
   postAck: JudgmentOutboxPostAck | undefined,
   code: string | null,
   subjectType: string | null,
-  scope: ResolvedDeliveryScope,
+  scope: JudgmentOutboxDeliveryScope,
   storage: JudgmentOutboxStorage
 ): boolean {
-  if (scope.conflict) return false;
+  if (!postAck || postAck.event_id !== eventId || !isValidPostAckCandidateId(subjectType, postAck)) return false;
   let receipt: unknown;
   try { receipt = parseJson(path, storage); } catch { return false; }
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return false;
   const record = receipt as Record<string, unknown>;
-  const scoped = record.delivery_scope !== undefined;
-  if (scoped && !sameDeliveryScope(record.delivery_scope, scope)) return false;
-  if (postAck) {
-    return isValidPostAckCandidateId(subjectType, postAck)
-      && confirmedReceipt(receipt, eventId, postAck.candidate_id, code, subjectType);
-  }
-  if (!scoped || scope.organization_id === null) return false;
-  const candidateId = record.candidate_id;
-  if (candidateId !== null && typeof candidateId !== 'string') return false;
-  return confirmedReceipt(receipt, eventId, candidateId, code, subjectType);
+  if (record.delivery_scope !== undefined && !sameDeliveryScope(record.delivery_scope, scope)) return false;
+  return confirmedReceipt(receipt, eventId, postAck.candidate_id, code, subjectType);
 }
 
 function moveToDeadLetter(
@@ -719,9 +716,11 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
 
   /**
    * CONFIRMED -> (unlink ok) DELIVERED | (unlink fails) CLEANUP_PENDING.
-   * CLEANUP_PENDING keeps the file pending with no write, no attempt or
-   * readback budget change and no dead-letter; the next run matches the
-   * persisted receipt (the record carries its post_ack) and only unlinks.
+   * CLEANUP_PENDING keeps the file as it is (it already carries its
+   * post_ack): no write, no attempt or readback budget change, no
+   * dead-letter. The next run takes the READBACK_PENDING path again: a
+   * canonical-origin record may match its receipt [G3]; a legacy-origin one
+   * is re-confirmed by GET readback. Neither posts again.
    */
   const finishConfirmed = (target: string): void => {
     try {
@@ -739,6 +738,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const target = join(options.paths.outboxDir, file);
       let queued: JudgmentQueuedEvent;
       let legacy: boolean;
+      // try/parse: [G0] unreadable -> DEAD_LETTER.
       try {
         ({ queued, legacy } = parseQueuedEvent(parseJson(target, storage), file));
       } catch {
@@ -781,16 +781,32 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const postAck = queued.delivery.post_ack;
       const attempt = queued.delivery.attempt || 1;
       const readbackAttempt = queued.delivery.readback_attempt || 1;
-      // CONFIRMED check comes before any POST or attempt-budget decision: a
-      // confirmed receipt for this event identity (event_id, project_code,
-      // subject type, and the saved post_ack's candidate when present) means
-      // the event is already delivered, e.g. a producer re-queued it.
+      // [G1] Organization conflict, decided before any receipt, budget,
+      // POST or dead-letter decision and for every port. The record stays
+      // exactly as it is; fixing the port configuration resumes it.
+      if (organizationConflict(queued.event, delivery)) {
+        failed += 1;
+        retryable += 1;
+        lastErrorCode = KNOWLEDGE_EVENT_ORGANIZATION_CONTEXT_CONFLICT;
+        continue;
+      }
+      // [G2] Legacy-origin records (read in the legacy shape now or earlier)
+      // are never confirmed by a receipt alone: only a GET readback to the
+      // current destination confirms them.
+      const legacyOrigin = legacy || queued.delivery.legacy_upgraded_at !== undefined;
       const receiptPath = join(options.paths.deliveryReceiptDir, `${eventId}.json`);
       const scope = deliveryScope(queued.event, delivery);
-      if (receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, scope, storage)) {
+      // [G3] The record's own post_ack and an exact-scope confirmed receipt
+      // (crash recovery after the receipt was written, or CLEANUP_PENDING).
+      // Canonical origin: the receipt confirms. Legacy origin: it does not;
+      // the GET readback below must confirm again, and a failed re-check is
+      // only retried (no budget charge, no dead-letter of a confirmed event).
+      const ownReceipt = receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, scope, storage);
+      if (ownReceipt && !legacyOrigin) {
         finishConfirmed(target);
         continue;
       }
+      // [G4] POST budget, only for records that were never acknowledged.
       if (!postAck && attempt > maxAttempts) {
         failed += 1;
         moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);
@@ -860,7 +876,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
           event_id: eventId,
           candidate_id: confirmedPost.candidate_id,
           project_code: code,
-          delivery_scope: persistedDeliveryScope(scope),
+          delivery_scope: scope,
           post: confirmedPost,
           readback,
           confirmed_at: now().toISOString()
@@ -874,7 +890,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         const phase = errorPhase(error, failureKind);
         const transport = isTransportError(error);
         const nextAttempt = attempt + (phase === 'readback' || transport ? 0 : 1);
-        const nextReadbackAttempt = readbackAttempt + (phase === 'readback' && !transport ? 1 : 0);
+        const nextReadbackAttempt = readbackAttempt + (phase === 'readback' && !transport && !ownReceipt ? 1 : 0);
         const consecutiveFailures = (queued.delivery.consecutive_failures ?? 0) + 1;
         const failedAt = now();
         const next: JudgmentQueuedEvent = {
@@ -895,10 +911,12 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
             } : {})
           }
         };
-        const shouldDeadLetter = (!phase || phase === 'post')
-          && (errorStatus(error) === 409 || next.delivery.attempt > maxAttempts)
+        // [G5] Budgets. Never for a record whose own receipt already
+        // confirms it (legacy-origin re-check after CLEANUP_PENDING).
+        const shouldDeadLetter = !ownReceipt && (
+          ((!phase || phase === 'post') && (errorStatus(error) === 409 || next.delivery.attempt > maxAttempts))
           || (phase === 'readback' && next.delivery.readback_attempt !== undefined
-            && next.delivery.readback_attempt > maxAttempts);
+            && next.delivery.readback_attempt > maxAttempts));
         atomicWrite(target, next, storage);
         if (shouldDeadLetter) {
           moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);

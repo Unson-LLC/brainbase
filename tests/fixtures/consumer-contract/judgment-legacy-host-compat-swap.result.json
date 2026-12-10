@@ -3,7 +3,7 @@
   "consumer_head": "be15ab85bcc6076db385ea0559645bb8220be8c0",
   "tarball": {
     "file": "unson-brainbase-mcp-0.52.12.tgz",
-    "sha256": "1cd62c079f7f3f66cbe9749e728a3ea3c31f6adc08a3dd906e49cf87fedc9261"
+    "sha256": "1f2f6c5a1d47c911100827992ee2d350dbde12df891ebc7ab82e40ec659222ee"
   },
   "swapped_files": [
     "server/services/routine-runtime/judgment-event-outbox.js",

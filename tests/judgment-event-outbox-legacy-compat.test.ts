@@ -96,6 +96,27 @@ function receiver() {
   return { port, posts, candidates };
 }
 
+/** Node fs storage whose unlink of `target` fails with EIO while `failing()` is true. */
+function eioStorage(target: string, failing: () => boolean): JudgmentOutboxStorage {
+  return {
+    mkdir: (path, options) => { mkdirSync(path, options); },
+    readFile: (path) => readFileSync(path, 'utf8'),
+    readdir: (path) => readdirSync(path),
+    rename: (from, to) => renameSync(from, to),
+    unlink: (path) => {
+      if (path === target && failing()) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
+      unlinkSync(path);
+    },
+    writeFile: (path, value, options) => writeFileSync(path, value, options),
+    writeExclusive: (path, value, mode) => {
+      const fd = openSync(path, 'wx', mode);
+      try { writeFileSync(fd, value); } finally { closeSync(fd); }
+    },
+    link: (from, to) => linkSync(from, to),
+    stat: (path) => statSync(path)
+  };
+}
+
 describe('legacy queue compatibility (AC-1)', () => {
   it('delivers legacy-format queue files, dead-letters none, and never delivers twice on rerun', async () => {
     const root = await tempRoot();
@@ -149,8 +170,10 @@ describe('legacy queue compatibility (AC-1)', () => {
     expect(second).toMatchObject({ delivered: 0, failed: 0, dead_lettered: 0, pending: 0 });
     expect(posts).toHaveLength(2);
 
-    // A legacy producer re-queues an already confirmed event without post_ack:
-    // the confirmed receipt settles it with no network call at all.
+    // A legacy producer re-queues already confirmed events. A receipt alone
+    // never settles a legacy record: it is confirmed by GET readback to the
+    // destination and only then removed. The receiver is idempotent per
+    // event_id, so no second candidate is created.
     let reads = 0;
     const counting: JudgmentOutboxDeliveryPort = {
       organizationId: port.organizationId,
@@ -158,20 +181,42 @@ describe('legacy queue compatibility (AC-1)', () => {
       readback: (input) => { reads += 1; return port.readback(input); }
     };
     await writeLegacy(paths, 'legacy-new', { attempt: 1, queued_at: '2026-12-01T00:10:00.000Z' });
+    await writeLegacy(paths, 'legacy-acked', {
+      attempt: 1,
+      queued_at: '2026-12-01T00:10:00.000Z',
+      phase: 'readback_pending',
+      readback_attempt: 1,
+      post_ack: {
+        event_id: 'legacy-acked',
+        candidate_id: 'cand-legacy-acked',
+        http_status: 201,
+        received_at: '2026-12-01T00:00:01.000Z'
+      }
+    });
     const third = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting });
-    expect(third).toMatchObject({ delivered: 1, failed: 0, dead_lettered: 0, pending: 0 });
-    expect(posts).toHaveLength(2);
-    expect(reads).toBe(0);
+    expect(third).toMatchObject({ delivered: 2, failed: 0, dead_lettered: 0, pending: 0 });
+    // Without post_ack: POST (idempotent) + GET. With post_ack: GET only.
+    expect(posts).toHaveLength(3);
+    expect(posts.filter((id) => id === 'legacy-acked')).toEqual([]);
+    expect(reads).toBe(2);
     expect(new Set(candidates.values()).size).toBe(3);
-
-    // Same, but the re-queued record has exhausted its attempt budget: the
-    // receipt is checked before the budget, so it is not dead-lettered.
-    await writeLegacy(paths, 'legacy-retry', { attempt: 99, queued_at: '2026-12-01T00:10:00.000Z' });
-    const fourth = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting });
-    expect(fourth).toMatchObject({ delivered: 1, failed: 0, dead_lettered: 0, pending: 0 });
-    expect(posts).toHaveLength(2);
-    expect(reads).toBe(0);
     expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+  });
+
+  it('a re-queued legacy record without post_ack and past its POST budget is dead-lettered by the budget, never by its format', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const { port, posts } = receiver();
+    await writeLegacy(paths, 'legacy-budget', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port })).toMatchObject({ delivered: 1 });
+    // A receipt exists, but a legacy record is never settled by a receipt.
+    await writeLegacy(paths, 'legacy-budget', { attempt: 99, queued_at: '2026-12-01T00:10:00.000Z' });
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(result).toMatchObject({ delivered: 0, failed: 1, dead_lettered: 1, pending: 0, legacy_upgraded: 1 });
+    expect(posts).toEqual(['legacy-budget']);
+    const stored = JSON.parse(await readFile(join(paths.deadLetterDir, 'legacy-budget.json'), 'utf8'));
+    expect(stored.schema_version).toBe(JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION);
+    expect(stored.delivery.attempt).toBe(99);
   });
 
   it('does not treat a receipt for a different project as confirmation', async () => {
@@ -369,69 +414,71 @@ describe('review R2 regressions', () => {
       .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
     expect(calls.slice(2)).toEqual([{ method: 'POST', organization: 'org_b' }, { method: 'GET', organization: 'org_b' }]);
 
-    // Same event re-queued for B again: B's own receipt settles it with no network call.
+    // Same event re-queued for B again without post_ack: a receipt never
+    // settles a record without its own post_ack, so B is asked again.
     enqueueJudgmentKnowledgeEvent(event('shared-event'), { directory: paths.outboxDir });
     expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('org_b') }))
       .toMatchObject({ delivered: 1, pending: 0 });
-    expect(calls).toHaveLength(4);
+    expect(calls.slice(4)).toEqual([{ method: 'POST', organization: 'org_b' }, { method: 'GET', organization: 'org_b' }]);
 
-    // An event that names its own organization is scoped by it, too.
+    // An event that names its own organization is delivered to it.
     enqueueJudgmentKnowledgeEvent({ ...event('shared-event'), organization_id: 'org_c' } as JudgmentKnowledgeEvent, {
       directory: paths.outboxDir
     });
     expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('org_c') }))
       .toMatchObject({ delivered: 1, pending: 0 });
-    expect(calls).toHaveLength(6);
+    expect(calls.slice(6)).toEqual([{ method: 'POST', organization: 'org_c' }, { method: 'GET', organization: 'org_c' }]);
   });
 
-  it('a failed cleanup of a confirmed record is only retried: no network, no dead-letter at any attempt', async () => {
-    const root = await tempRoot();
-    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
-    const { port, posts } = receiver();
-    let reads = 0;
-    const counting: JudgmentOutboxDeliveryPort = {
-      organizationId: port.organizationId,
-      post: (value) => port.post(value),
-      readback: (input) => { reads += 1; return port.readback(input); }
-    };
-    await writeLegacy(paths, 'cleanup-1', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
-    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting })).toMatchObject({ delivered: 1 });
-    expect(posts).toEqual(['cleanup-1']);
-
-    let failUnlinkOf: string | null = null;
-    const storage: JudgmentOutboxStorage = {
-      mkdir: (path, options) => { mkdirSync(path, options); },
-      readFile: (path) => readFileSync(path, 'utf8'),
-      readdir: (path) => readdirSync(path),
-      rename: (from, to) => renameSync(from, to),
-      unlink: (path) => {
-        if (path === failUnlinkOf) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
-        unlinkSync(path);
-      },
-      writeFile: (path, value, options) => writeFileSync(path, value, options),
-      writeExclusive: (path, value, mode) => {
-        const fd = openSync(path, 'wx', mode);
-        try { writeFileSync(fd, value); } finally { closeSync(fd); }
-      },
-      link: (from, to) => linkSync(from, to),
-      stat: (path) => statSync(path)
-    };
-    for (const attempt of [1, 6]) {
-      await writeLegacy(paths, 'cleanup-1', { attempt, queued_at: '2026-12-01T00:10:00.000Z' });
-      // First run upgrades the legacy file; inject EIO on the queue file's removal.
-      failUnlinkOf = join(paths.outboxDir, 'cleanup-1.json');
-      const failed = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage });
+  it('a failed cleanup of a confirmed record is only retried: no POST, no budget change, no dead-letter (attempt 6)', async () => {
+    for (const origin of ['legacy', 'canonical'] as const) {
+      const root = await tempRoot();
+      const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+      const { port, posts, candidates } = receiver();
+      candidates.set('cleanup-1', 'cand-cleanup-1');
+      let reads = 0;
+      const counting: JudgmentOutboxDeliveryPort = {
+        organizationId: port.organizationId,
+        post: (value) => port.post(value),
+        readback: (input) => { reads += 1; return port.readback(input); }
+      };
+      // POST budget already past maxAttempts (attempt 6), last readback allowed.
+      const delivery = {
+        attempt: 6,
+        queued_at: '2026-12-01T00:00:00.000Z',
+        phase: 'readback_pending',
+        readback_attempt: 5,
+        post_ack: { event_id: 'cleanup-1', candidate_id: 'cand-cleanup-1', http_status: 201, received_at: '2026-12-01T00:00:01.000Z' }
+      };
+      if (origin === 'legacy') await writeLegacy(paths, 'cleanup-1', delivery);
+      else {
+        await mkdir(paths.outboxDir, { recursive: true });
+        await writeFile(join(paths.outboxDir, 'cleanup-1.json'), JSON.stringify({
+          schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION, event: event('cleanup-1'), delivery
+        }));
+      }
+      const target = join(paths.outboxDir, 'cleanup-1.json');
+      let failUnlink = true;
+      const storage = eioStorage(target, () => failUnlink);
+      const failed = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage, maxAttempts: 5 });
       expect(failed).toMatchObject({
         delivered: 0, failed: 0, retryable: 1, dead_lettered: 0, pending: 1,
         last_error_code: 'knowledge_event_outbox_cleanup_failed'
       });
-      failUnlinkOf = null;
-      const retried = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage });
+      expect(reads).toBe(1);
+      const kept = JSON.parse(await readFile(target, 'utf8'));
+      expect(kept.delivery).toMatchObject({ attempt: 6, readback_attempt: 5 });
+      expect(kept.delivery.last_error_code).toBeUndefined();
+
+      failUnlink = false;
+      const retried = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage, maxAttempts: 5 });
       expect(retried).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+      expect(posts).toEqual([]);
+      // Canonical origin: own post_ack + exact scope reuse the receipt.
+      // Legacy origin: confirmed again by GET readback before removal.
+      expect(reads).toBe(origin === 'legacy' ? 2 : 1);
+      expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
     }
-    expect(posts).toEqual(['cleanup-1']);
-    expect(reads).toBe(1);
-    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
   });
 
   it('a legacy record in readback_pending without post_ack is corrupt and never sent', async () => {
@@ -501,7 +548,7 @@ describe('review R3: fail-closed receipt scope and a single cleanup state', () =
     expect(receipt.delivery_scope.organization_id).toBeNull();
   });
 
-  it('unlink EIO right after a new receipt at readback_attempt=5: kept pending, no dead-letter, next run removes it with no network', async () => {
+  it('unlink EIO right after a new receipt at readback_attempt=5: kept pending, no dead-letter, next run re-reads and removes it', async () => {
     const root = await tempRoot();
     const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
     await writeLegacy(paths, 'last-readback', {
@@ -558,8 +605,42 @@ describe('review R3: fail-closed receipt scope and a single cleanup state', () =
     failUnlink = false;
     const second = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage, maxAttempts: 5 });
     expect(second).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    // Legacy origin: confirmed once more by GET readback, never posted.
     expect(posts).toEqual([]);
-    expect(reads).toBe(1);
+    expect(reads).toBe(2);
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+  });
+
+  it('legacy CLEANUP_PENDING whose re-check GET fails at readback_attempt=5 is only retried, never dead-lettered', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await writeLegacy(paths, 'recheck', {
+      attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', readback_attempt: 5,
+      post_ack: { event_id: 'recheck', candidate_id: 'cand-recheck', http_status: 201, received_at: '2026-12-01T00:00:01.000Z' }
+    });
+    const { port, candidates } = receiver();
+    candidates.set('recheck', 'cand-recheck');
+    const target = join(paths.outboxDir, 'recheck.json');
+    let failUnlink = true;
+    const storage = eioStorage(target, () => failUnlink);
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port, storage, maxAttempts: 5 }))
+      .toMatchObject({ delivered: 0, retryable: 1, dead_lettered: 0, pending: 1 });
+    failUnlink = false;
+    let posts = 0;
+    const down: JudgmentOutboxDeliveryPort = {
+      organizationId: port.organizationId,
+      async post() { posts += 1; throw new Error('must not post'); },
+      async readback() {
+        throw Object.assign(new Error('readback 503'), { code: 'knowledge_event_readback_http_error', phase: 'readback', status: 503 });
+      }
+    };
+    const recheck = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: down, storage, maxAttempts: 5 });
+    expect(recheck).toMatchObject({ delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1 });
+    expect(posts).toBe(0);
+    expect(JSON.parse(await readFile(target, 'utf8')).delivery.readback_attempt).toBe(5);
+    // The destination answers again: GET confirms, then the file is removed.
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port, storage, maxAttempts: 5 }))
+      .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
     expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
   });
 
@@ -668,5 +749,161 @@ describe('review R4: uniform scoped-receipt match and fail-closed organization c
       expect(calls).toEqual([]);
       await rm(join(paths.outboxDir, 'org-conflict.json'));
     }
+  });
+});
+
+describe('review R5: receipts need the record\'s own ACK and the same destination; conflict stops first', () => {
+  const ENDPOINT = 'https://brainbase.example/api/knowledge/events';
+  function bearerSpy() {
+    const calls: Array<{ method: string; authorization: string | undefined }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      calls.push({ method: String(init.method), authorization: headers.Authorization });
+      const id = init.method === 'POST'
+        ? JSON.parse(String(init.body)).event_id
+        : decodeURIComponent(new URL(String(url)).pathname.split('/').pop() as string);
+      if (headers.Authorization === 'Bearer token-org-b' && init.method === 'GET') {
+        return { ok: false, status: 404, json: async () => ({ error: 'not_found' }) };
+      }
+      const body = init.method === 'POST'
+        ? { event_id: id, candidate_id: `cand-${id}` }
+        : {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+          event_id: id,
+          candidate_id: `cand-${id}`,
+          processing_stage: 'retrievable',
+          semantic_state: 'active'
+        };
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  }
+
+  async function requeueCanonical(paths: JudgmentOutboxPaths, value: JudgmentKnowledgeEvent, delivery: Record<string, unknown>) {
+    await mkdir(paths.outboxDir, { recursive: true });
+    await writeFile(join(paths.outboxDir, `${value.event_id}.json`), JSON.stringify({
+      schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION, event: value, delivery
+    }));
+  }
+
+  it('P1-1: null organization + own ACK + receipt from Bearer A; Bearer B still gets the GET readback', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const value = event('bearer-switch');
+    const { calls, fetchImpl } = bearerSpy();
+    const portFor = (token: string) => createJudgmentKnowledgeEventOssDeliveryPort({
+      endpoint: ENDPOINT, serviceToken: token, organizationFromCredential: true, fetchImpl
+    });
+    enqueueJudgmentKnowledgeEvent(value, { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a') }))
+      .toMatchObject({ delivered: 1 });
+    const receipt = JSON.parse(await readFile(join(paths.deliveryReceiptDir, 'bearer-switch.json'), 'utf8'));
+    expect(receipt.delivery_scope.organization_id).toBeNull();
+    expect(receipt.delivery_scope.destination_key).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(receipt)).not.toContain('token-org-a');
+    const ackDelivery = { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', post_ack: receipt.post, phase: 'readback_pending' };
+
+    // Same Bearer: the same destination, own ACK, exact scope -> receipt reused, no network.
+    await requeueCanonical(paths, value, ackDelivery);
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a') }))
+      .toMatchObject({ delivered: 1, pending: 0 });
+    expect(calls).toHaveLength(2);
+
+    // Bearer B: a different destination. GET readback to B decides; B answers 404.
+    await requeueCanonical(paths, value, ackDelivery);
+    const switched = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-b') });
+    expect(switched).toMatchObject({ delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1 });
+    expect(calls.slice(2)).toEqual([{ method: 'GET', authorization: 'Bearer token-org-b' }]);
+  });
+
+  it('P1-2: event organization A × injected port organization B stops before POST, receipt and budget (any attempt)', async () => {
+    for (const delivery of [
+      { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' },
+      { attempt: 6, queued_at: '2026-12-01T00:00:00.000Z' },
+      {
+        attempt: 6, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', readback_attempt: 6,
+        post_ack: { event_id: 'inj-conflict', candidate_id: 'cand-inj-conflict', received_at: '2026-12-01T00:00:01.000Z' }
+      }
+    ]) {
+      for (const legacy of [false, true]) {
+        const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+        const value = { ...event('inj-conflict'), organization_id: 'org_a' } as JudgmentKnowledgeEvent;
+        if (legacy) {
+          await mkdir(paths.outboxDir, { recursive: true });
+          await writeFile(join(paths.outboxDir, 'inj-conflict.json'), JSON.stringify({ event: value, delivery }));
+        } else {
+          await requeueCanonical(paths, value, delivery);
+        }
+        let calls = 0;
+        const port: JudgmentOutboxDeliveryPort = {
+          organizationId: 'org_b',
+          async post() { calls += 1; throw new Error('must not post'); },
+          async readback() { calls += 1; throw new Error('must not read back'); }
+        };
+        const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port, maxAttempts: 5 });
+        expect(result).toMatchObject({
+          delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1,
+          last_error_code: 'knowledge_event_organization_context_conflict'
+        });
+        expect(calls).toBe(0);
+        expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+        const kept = JSON.parse(await readFile(join(paths.outboxDir, 'inj-conflict.json'), 'utf8'));
+        expect(kept.delivery.attempt).toBe(delivery.attempt);
+        expect(kept.delivery.last_error_code).toBeUndefined();
+      }
+    }
+  });
+
+  it('P1-3: a post_ack for a different event never lets an unscoped receipt confirm the record', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const value = event('foreign-ack');
+    await mkdir(paths.deliveryReceiptDir, { recursive: true });
+    const post = { event_id: 'foreign-ack', candidate_id: 'cand-x', received_at: '2026-12-01T00:00:01.000Z' };
+    await writeFile(join(paths.deliveryReceiptDir, 'foreign-ack.json'), JSON.stringify({
+      schema_version: 'knowledge_event_delivery_receipt.v1',
+      status: 'confirmed',
+      event_id: 'foreign-ack',
+      candidate_id: 'cand-x',
+      project_code: 'brainbase',
+      post,
+      readback: {
+        schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+        event_id: 'foreign-ack',
+        candidate_id: 'cand-x',
+        processing_stage: 'retrievable',
+        semantic_state: 'active',
+        readback_at: '2026-12-01T00:00:02.000Z'
+      }
+    }));
+    let calls = 0;
+    const port: JudgmentOutboxDeliveryPort = {
+      async post() { calls += 1; throw new Error('must not post'); },
+      async readback() { calls += 1; throw new Error('must not read back'); }
+    };
+    await requeueCanonical(paths, value, {
+      attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending',
+      post_ack: { ...post, event_id: 'someone-else' }
+    });
+    const foreign = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(foreign).toMatchObject({
+      delivered: 0, failed: 1, pending: 1, last_error_code: 'knowledge_event_delivery_ack_identity_mismatch'
+    });
+    expect(calls).toBe(0);
+
+    // Backward compatibility: the record's own valid ACK + a receipt written
+    // before scopes existed still confirms with no network.
+    await requeueCanonical(paths, value, {
+      attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', post_ack: post
+    });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port }))
+      .toMatchObject({ delivered: 1, failed: 0, pending: 0 });
+    expect(calls).toBe(0);
+
+    // A legacy-origin record with the same ACK and receipt is still read back.
+    await writeLegacy(paths, 'foreign-ack', {
+      attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', post_ack: post
+    });
+    const legacy = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(legacy).toMatchObject({ delivered: 0, failed: 1, pending: 1, dead_lettered: 0 });
+    expect(calls).toBe(1);
   });
 });

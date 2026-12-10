@@ -9,14 +9,19 @@ auth, permission, DB, or workflow changes.
 The public outbox now reads queue files written by the pre-`judgment_event_outbox.v1`
 sender (`{ event, delivery }` with no `schema_version`).
 
-| State | Meaning | Next |
-|---|---|---|
-| `LEGACY_PENDING` | legacy record with a valid delivery state (`delivery.attempt` ≥ 1, parseable `delivery.queued_at`, any `post_ack` naming the same event, and no `phase: readback_pending` without `post_ack`) | the sender holding the outbox lock rewrites it in canonical form (`schema_version` added, `delivery.legacy_upgraded_at` set, counters/`post_ack`/backoff unchanged) |
-| `PENDING` | canonical, no `post_ack` | confirmed-receipt check, then attempt budget, then POST and save `post_ack` |
-| `READBACK_PENDING` | `post_ack` saved | confirmed-receipt check, then readback only; never POSTs again |
-| `CONFIRMED` | receipt persisted (just written, or an existing receipt matched) | checked first for every record, before any POST and before the attempt-budget dead-letter, with one rule. (a) If the event and the delivery port both name an organization and they differ, the destination is a **conflict**: never matched; normal delivery fails with `knowledge_event_organization_context_conflict`. (b) A receipt that records `delivery_scope` must match it strictly (`organization_id` and event-body SHA-256), with or without the record's own `post_ack`. (c) Without its own `post_ack`, the record also needs a proven (non-null) organization, so `organizationFromCredential` without an id never short-circuits. (d) A receipt without `delivery_scope` (written before scopes existed) matches only through the record's own valid `post_ack`. In every case `event_id`, `project_code`, subject type and candidate must match too. Then: unlink ok means delivered; unlink fails means `CLEANUP_PENDING`. |
-| `CLEANUP_PENDING` | receipt persisted, queue file removal failed (both after a new receipt and after a match) | file kept as is (no write, no attempt or readback budget change, never dead-lettered), reported as `retryable` with `last_error_code: knowledge_event_outbox_cleanup_failed`; the next run matches the receipt through the saved `post_ack` and only unlinks, with no network call. |
-| `DEAD_LETTER` | unchanged policy (409, attempt budgets) | — |
+Each run takes every record through these guards, in this order. The
+state chart and its TLA+ model are in
+[`docs/specs/statecharts/judgment-event-outbox/`](../specs/statecharts/judgment-event-outbox/).
+
+| Guard | Rule |
+|---|---|
+| G0 parse | Unreadable content, or a legacy record without a valid delivery state, goes to `DEAD_LETTER` and is never sent. A valid legacy record is rewritten in canonical form (`schema_version`, `delivery.legacy_upgraded_at`; counters, `post_ack` and backoff unchanged). From then on it is **legacy-origin**. |
+| G1 organization | If the event and the delivery port both name an organization and they differ, the record is held with `knowledge_event_organization_context_conflict`: before any receipt, budget, POST, GET or dead-letter decision, for every port and every attempt count. The file is not changed. |
+| G2/G3 receipt | A receipt confirms a record only when all of these hold: the record is canonical-origin; it carries its own `post_ack` whose `event_id` is this event and whose candidate is valid for the subject type; the receipt is `confirmed` for the same event, candidate and project; and its `delivery_scope`, when present, equals the current scope exactly (`organization_id`, `destination_key`, event-body SHA-256; `null` equals only `null`). A receipt written before scopes existed is accepted only through that same own `post_ack`. Records without their own `post_ack` and legacy-origin records are never confirmed by a receipt. |
+| G4 POST budget | A record without `post_ack` past `maxAttempts` goes to `DEAD_LETTER`. |
+| POST / GET | No `post_ack`: POST, save `post_ack` (`READBACK_PENDING`), then GET readback. With `post_ack`: GET readback only, never POST again. A confirming GET writes the receipt (`CONFIRMED`). |
+| G5 budgets | Failures charge the POST or readback budget as before, except for a record whose own receipt already confirms it (a legacy-origin re-check): that is only retried and never dead-lettered. |
+| Cleanup | `CONFIRMED`: unlink ok means delivered; unlink fails means `CLEANUP_PENDING`: the file is kept as is (no write, no budget change, never dead-lettered), reported as `retryable` with `knowledge_event_outbox_cleanup_failed`. The next run takes the `READBACK_PENDING` path: a canonical-origin record matches its receipt and is removed with no network call; a legacy-origin record is confirmed again by GET and then removed. Neither posts again. |
 
 - The legacy shape is never a reason to dead-letter. A legacy record without a
   valid delivery state cannot say whether it was already posted, so it is
@@ -27,9 +32,10 @@ sender (`{ event, delivery }` with no `schema_version`).
   `listJudgmentKnowledgeEventOutboxExceptions`, and `listKnowledgeEventDeadLetters`
   read legacy records as queued instead of corrupt. Enqueueing the same event over
   a legacy record returns `existing`; a different body is still a conflict.
-- A producer that re-queues an already confirmed event (with or without
-  `post_ack`) now settles it from the receipt instead of posting again. This
-  also applies to canonical records.
+- A producer that re-queues an already confirmed event without `post_ack` gets
+  a normal POST and GET; the receiver is idempotent per `event_id`, so no
+  second candidate is created. A re-queued record that is already past its
+  POST budget is dead-lettered by the budget, as for any canonical record.
 - Delivery results add `legacy_upgraded` when a run upgraded records.
 - Rollback-safe: canonical records keep every legacy field, and the shared
   `<outboxDir>.sender.lock` keeps legacy and public senders exclusive.
@@ -40,8 +46,10 @@ sender (`{ event, delivery }` with no `schema_version`).
 |---|---|---|
 | subpath | `@unson/brainbase-mcp/judgment-event-outbox-compat` | Legacy option shape over the common core: `deliverJudgmentKnowledgeEventOutbox({ outboxDir, endpoint, serviceToken, internalApiKey, organizationId, organizationFromCredential, fetchImpl, limit, backoff, ... })`, `summarizeJudgmentKnowledgeEventOutbox({ outboxDir })`, `resolveJudgmentKnowledgeEventOutboxPath`, `resolveJudgmentKnowledgeEventDeliveryReceiptPath`, plus re-exported enqueue/list functions. Credentials and organization ids are caller inputs only; nothing is read from env except the existing path variables. Delivery keeps the legacy default `acquireLock: false` because existing Hosts already hold `<outboxDir>.sender.lock`; a caller that does not hold it must pass `acquireLock: true`. |
 | subpath | `@unson/brainbase-mcp/judgment-host-compat` | `createJudgmentHostCompatPort({ readEpisodeAudit, readEpisodeRepair, deliverQueuedJudgmentKnowledgeEvents })` and `runJudgmentHostCompatCommand(argv, { port })` keep the Host's `--read-audit <turn_ref>`, `--read-repair <turn_ref> <repair_id>`, and `--deliver-knowledge-events` process contract (one JSON line on stdout; `judgment_audit_read_failed` / `judgment_repair_read_failed` on stderr with exit 1; silent delivery, exit 1 only when the sender throws). Arguments and Host records are validated and fail loudly; only the contract fields are printed. |
-| field | receipt `delivery_scope` | New receipts record `{ organization_id, event_digest }`. Additive; older receipts stay valid for records that carry their own `post_ack`. |
-| port | `JudgmentOutboxDeliveryPort.organizationId` (optional) | The destination organization used to scope receipts; `createJudgmentKnowledgeEventOssDeliveryPort` sets it from its `organizationId` option. |
+| field | receipt `delivery_scope` | New receipts record `{ organization_id, destination_key, event_digest }`. Additive; older receipts stay valid for canonical records that carry their own `post_ack`. |
+| port | `JudgmentOutboxDeliveryPort.organizationId` (optional) | The organization the port delivers to explicitly. An event naming another organization is held (G1). `createJudgmentKnowledgeEventOssDeliveryPort` sets it from its `organizationId` option. |
+| port | `JudgmentOutboxDeliveryPort.destinationKey` (optional) | Opaque destination identity. `createJudgmentKnowledgeEventOssDeliveryPort` sets it to a SHA-256 of endpoint, credential and organization options, so a receipt never stores a credential and a different Bearer token is a different destination. A port that declares neither field is one fixed destination. |
+| constant | `KNOWLEDGE_EVENT_ORGANIZATION_CONTEXT_CONFLICT` | The existing error code, exported by name. |
 | constant | `JUDGMENT_EVENT_OUTBOX_LEGACY_FORMAT` | Name for the legacy record format in docs and diagnostics. |
 
 Journal readers, workspace layout, credentials, and organization context stay

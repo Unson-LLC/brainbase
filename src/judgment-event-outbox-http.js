@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { JUDGMENT_EVENT_READBACK_SCHEMA_VERSION as READBACK_SCHEMA_VERSION } from './judgment-event-outbox.js';
 
 const TRANSPORT_FAILURE_CODE = 'knowledge_event_delivery_transport_failed';
@@ -183,8 +184,24 @@ export function createJudgmentKnowledgeEventOssDeliveryPort({
         };
     };
 
+    // Opaque destination identity: endpoint, credential and explicit
+    // organization. A one-way digest, so a receipt never stores a credential,
+    // yet a different Bearer token (e.g. organizationFromCredential) is a
+    // different destination and its receipt is never reused.
+    const destinationKey = createHash('sha256')
+        .update(JSON.stringify([
+            'brainbase.knowledge_event_destination.v1',
+            endpoint ?? null,
+            internalApiKey ? 'internal_api_key' : serviceToken ? 'service_token' : 'none',
+            internalApiKey || serviceToken || null,
+            organizationId ?? null,
+            Boolean(organizationFromCredential)
+        ]))
+        .digest('hex');
+
     return {
         organizationId: organizationId ?? null,
+        destinationKey,
         async post(event) {
             const context = headersFor(event, 'post');
             const response = await requestOrTransportFailure(fetchImpl, endpoint, {
