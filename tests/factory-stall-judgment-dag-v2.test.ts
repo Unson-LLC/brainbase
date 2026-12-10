@@ -53,7 +53,7 @@ function row(entity_id: string, blocker_code: string, blocker_stage: number, age
   };
 }
 
-function capabilities(lane?: string, target?: string, targetRepo = 'Unson-LLC/harness'): NonNullable<Row['capabilities']> {
+function capabilities(lane?: string, target?: string, targetRepo = 'example-org/repo-a'): NonNullable<Row['capabilities']> {
   return {
     lv0_bypass_lanes: lane ? [{ lane_id: lane, reversible: true, capacity: 1 }] : [],
     lv0_constraint_break: target ? { available: true, target_id: target, target_repo: targetRepo } : { available: false },
@@ -71,18 +71,18 @@ const verified = (value: Row): Row => ({
 });
 
 const staging = [
-  'pr:Unson-LLC/brainbase-organization#1796', 'item:1725', 'track:growin-3c',
+  'pr:example-org/repo-b#101', 'item:201', 'track:project-a',
 ].map((id, index) => ({
   ...row(id, 'STAGING_AUTH_403_401', 4, 48 * 3600, index === 0 ? countMetric('pr_merge_or_verify') : null, legacyAt),
-  capabilities: capabilities(undefined, 'digital_twin_default_verify', 'Unson-LLC/brainbase'),
+  capabilities: capabilities(undefined, 'digital_twin_default_verify', 'example-org/repo-d'),
 }));
 const review = [
-  [3218, 'b54b2b35f8fa057e965e054dd6347c9962e51869'],
-  [3215, 'fc833d0a7e8369866d71e6eaa07b519bd01873cb'],
-  [3205, 'b7ce3dce997a1fac8218c7fb460ca3f1a372d10f'],
-  [3229, '52d33c7031a5017e2ee5d592a0be8c8ef1f7d142'],
+  [301, '1111111111111111111111111111111111111111'],
+  [302, '2222222222222222222222222222222222222222'],
+  [303, '3333333333333333333333333333333333333333'],
+  [304, '4444444444444444444444444444444444444444'],
 ].map(([number, head]) => ({
-  ...row(`pr:Unson-LLC/brainbase-unson#${number}`, 'SHARED_BOX_REVIEW_GATE_BLOCKED', 5, 7800,
+  ...row(`pr:example-org/repo-c#${number}`, 'SHARED_BOX_REVIEW_GATE_BLOCKED', 5, 7800,
     { metric_kind: 'remaining_files', remaining_files_count: 69 }, legacyAt),
   capabilities: {
     ...capabilities(),
@@ -121,19 +121,19 @@ const cases: Case[] = [
     branch: A, target: { target_lane: 'non_shared_box_reversible_lane' }, recover: verified,
   },
   immediate('golden_20261209_case4_watchdog_orphan_rate_limited_chat',
-    { ...row('item:1729', 'WATCHDOG_ORPHAN_OR_RATE_LIMITED_CHAT', 6, 1800, countMetric('recovery_guard_count')), owner_bot: 'factory-owner' },
-    'orca:new-chat-redispatch:factory-owner', 'harness:watchdog-zero-invariant'),
+    { ...row('item:202', 'WATCHDOG_ORPHAN_OR_RATE_LIMITED_CHAT', 6, 1800, countMetric('recovery_guard_count')), owner_bot: 'factory-owner' },
+    'queue:a:new-chat-redispatch', 'queue:b:watchdog-zero-invariant'),
   immediate('golden_20261209_case5_shared_box_load67_unable',
-    row('pr:Unson-LLC/brainbase-organization#1921', 'SHARED_BOX_LOAD_OVERLOAD_UNABLE', 4, 0, countMetric('verify_pass_count')),
-    'runner:low-load-verify:uns-mini-s2', 'harness:verify-dispatch-load-gate'),
+    row('pr:example-org/repo-b#102', 'SHARED_BOX_LOAD_OVERLOAD_UNABLE', 4, 0, countMetric('verify_pass_count')),
+    'runner:low-load-verify:host-b', 'queue:b:verify-dispatch-load-gate'),
   immediate('golden_20261209_case6_github_api_403_quota_skew',
-    row('host:orca-k8-01', 'GITHUB_API_QUOTA_SKEW_403', 3, 0, countMetric('healthy_quota_hosts')),
-    'github-read:shared-box-graphql-cache', 'harness:github-graphql-batch-budget', verified,
+    row('host:host-a', 'GITHUB_API_QUOTA_SKEW_403', 3, 0, countMetric('healthy_quota_hosts')),
+    'github-read:shared-box-graphql-cache', 'queue:b:github-graphql-batch-budget', verified,
     { available: true, category: '5. 本番鍵・権限受渡' }),
   immediate('golden_20261209_case7_duplicate_pin_pr_4x',
-    row('pin_family:brainbase-unson:develop:org-pin', 'DUPLICATE_PIN_PR_PROLIFERATION', 5, 0,
+    row('pin_family:repo-c:develop:org-pin', 'DUPLICATE_PIN_PR_PROLIFERATION', 5, 0,
       { metric_kind: 'duplicate_pin_pr_excess', remaining_files_count: 3 }),
-    'github:supersede-duplicate-pin-prs', 'harness:api-pin-gate-single-open-invariant',
+    'github:supersede-duplicate-pin-prs', 'queue:b:api-pin-gate-single-open-invariant',
     value => ({ ...value, blocker_code: null,
       outcome_metric: { metric_kind: 'duplicate_pin_pr_excess', remaining_files_count: 0 } })),
 ];
@@ -322,10 +322,10 @@ it.each(cases.slice(3))('changes to the constraint break on measured recurrence 
 
 it('selects the constraint break for two concurrent watchdog orphans', async () => {
   const first = cases[3].input.entities[0];
-  const plan = factoryStallCliResult(await run(snapshot([first, { ...first, entity_id: 'item:1725' }])));
+  const plan = factoryStallCliResult(await run(snapshot([first, { ...first, entity_id: 'item:201' }])));
   expect(plan).toMatchObject({
     selected_branch: B, top_bottleneck: { affected_entity_count: 2 },
-    autonomous_action: { dispatch: { target_id: 'harness:watchdog-zero-invariant' } },
+    autonomous_action: { dispatch: { target_id: 'queue:b:watchdog-zero-invariant' } },
   });
 });
 
