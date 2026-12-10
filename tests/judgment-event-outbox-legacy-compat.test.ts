@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
@@ -34,7 +34,7 @@ async function tempRoot(): Promise<string> {
   return root;
 }
 
-function event(eventId: string): JudgmentKnowledgeEvent {
+function event(eventId: string, subjectType = 'judgment_episode'): JudgmentKnowledgeEvent {
   return {
     schema_version: 'knowledge_event.v1',
     contract_version: 'knowledge_event.v1',
@@ -42,7 +42,7 @@ function event(eventId: string): JudgmentKnowledgeEvent {
     occurred_at: '2026-12-01T00:00:00.000Z',
     captured_at: '2026-12-01T00:00:00.000Z',
     source: { type: 'codex_judgment', ref: `session-1:${eventId}` },
-    subject: { type: 'judgment_episode', id: `episode-${eventId}` },
+    subject: { type: subjectType, id: `episode-${eventId}` },
     decision_authority: { kind: 'judgment_receipt', authorized: false, graph_promotion_allowed: false },
     applicability_scope: { scope: 'judgment_episode', project_code: 'brainbase' },
     permission_snapshot: { knowledge_registration: true, external_action: false },
@@ -54,11 +54,12 @@ function event(eventId: string): JudgmentKnowledgeEvent {
 }
 
 /** Exactly what the pre-v1 sender wrote: no schema_version. */
-async function writeLegacy(paths: JudgmentOutboxPaths, eventId: string, delivery: unknown) {
+async function writeLegacy(paths: JudgmentOutboxPaths, eventId: string, delivery: unknown, subjectType?: string) {
   await mkdir(paths.outboxDir, { recursive: true });
+  const value = event(eventId, subjectType);
   await writeFile(
     join(paths.outboxDir, `${eventId}.json`),
-    `${JSON.stringify(delivery === undefined ? { event: event(eventId) } : { event: event(eventId), delivery }, null, 2)}\n`
+    `${JSON.stringify(delivery === undefined ? { event: value } : { event: value, delivery }, null, 2)}\n`
   );
 }
 
@@ -221,6 +222,74 @@ describe('legacy queue files (AC-1)', () => {
     expect(JSON.parse(await readFile(join(paths.deadLetterDir, 'lost-ack.json'), 'utf8')).schema_version).toBeUndefined();
   });
 
+  it('quarantines a legacy record whose sent-markers survive without the ACK, unsent and byte-identical', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const base = { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' };
+    const invalid: Record<string, unknown> = {
+      'ack-saved-only': { ...base, ack_saved_at: '2026-12-01T00:00:01.000Z' },
+      'readback-attempt-only': { ...base, readback_attempt: 1 },
+      'markers-without-ack': { ...base, ack_saved_at: '2026-12-01T00:00:01.000Z', readback_attempt: 3 }
+    };
+    for (const [id, delivery] of Object.entries(invalid)) await writeLegacy(paths, id, delivery);
+    const originals = Object.fromEntries(await Promise.all(Object.keys(invalid).map(async (id) =>
+      [id, await readFile(join(paths.outboxDir, `${id}.json`), 'utf8')] as const)));
+    const spy = receiver();
+    const fetchImpl = vi.fn(fetchFor(spy));
+    const result = await deliverCompat({ outboxDir: paths.outboxDir, endpoint: ENDPOINT, serviceToken: 't', organizationFromCredential: true, fetchImpl: fetchImpl as unknown as typeof fetch, env: {} });
+    expect(result).toMatchObject({ delivered: 0, failed: 3, dead_lettered: 3, pending: 0 });
+    expect(result.legacy_upgraded).toBeUndefined();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await readdir(paths.outboxDir)).toEqual([]);
+    for (const [id, original] of Object.entries(originals)) {
+      expect(await readFile(join(paths.deadLetterDir, `${id}.json`), 'utf8')).toBe(original);
+    }
+  });
+
+  it('quarantines a legacy ACK whose candidate the common core would reject, unsent and byte-identical', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const acked = (id: string, ack: Record<string, unknown>) => ({
+      attempt: 1,
+      queued_at: '2026-12-01T00:00:00.000Z',
+      phase: 'readback_pending',
+      readback_attempt: 1,
+      ack_saved_at: '2026-12-01T00:00:01.000Z',
+      post_ack: { event_id: id, http_status: 201, received_at: '2026-12-01T00:00:01.000Z', ...ack }
+    });
+    const invalid: Array<[string, Record<string, unknown>, string]> = [
+      ['empty-candidate', { candidate_id: '' }, 'episode'],
+      ['blank-candidate', { candidate_id: '   ' }, 'episode'],
+      ['decision-null-candidate', { candidate_id: null }, 'decision'],
+      ['non-episode-null-candidate', { candidate_id: null }, 'judgment_episode'],
+      ['episode-null-created', { candidate_id: null, candidate_created: true }, 'episode'],
+      ['episode-null-tier', { candidate_id: null, candidate_created: false, target_tier: 'semantic' }, 'episode']
+    ];
+    for (const [id, ack, subjectType] of invalid) await writeLegacy(paths, id, acked(id, ack), subjectType);
+    // Control: a consistent episode null-candidate ACK is valid and only read back.
+    await writeLegacy(paths, 'episode-null-ok', acked('episode-null-ok', { candidate_id: null, candidate_created: false, target_tier: 'episode' }), 'episode');
+    const originals = Object.fromEntries(await Promise.all(invalid.map(async ([id]) =>
+      [id, await readFile(join(paths.outboxDir, `${id}.json`), 'utf8')] as const)));
+
+    expect(upgradeLegacyJudgmentKnowledgeEventOutbox({ paths })).toEqual({ upgraded: 1, quarantined: invalid.length });
+    expect(await readdir(paths.outboxDir)).toEqual(['episode-null-ok.json']);
+    expect(JSON.parse(await readFile(join(paths.outboxDir, 'episode-null-ok.json'), 'utf8')).schema_version)
+      .toBe(JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION);
+    for (const [id, original] of Object.entries(originals)) {
+      expect(await readFile(join(paths.deadLetterDir, `${id}.json`), 'utf8')).toBe(original);
+    }
+
+    // Through the deliver entry point as well: zero network for the quarantined ACKs.
+    const root2 = await tempRoot();
+    const paths2 = resolveJudgmentKnowledgeEventOutboxPaths({ root: root2 });
+    for (const [id, ack, subjectType] of invalid) await writeLegacy(paths2, id, acked(id, ack), subjectType);
+    const spy = receiver();
+    const fetchImpl = vi.fn(fetchFor(spy));
+    const result = await deliverCompat({ outboxDir: paths2.outboxDir, endpoint: ENDPOINT, serviceToken: 't', organizationFromCredential: true, fetchImpl: fetchImpl as unknown as typeof fetch, env: {} });
+    expect(result).toMatchObject({ delivered: 0, failed: invalid.length, dead_lettered: invalid.length, pending: 0 });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
   it('leaves canonical, unreadable and unknown-schema files to the common core', async () => {
     const root = await tempRoot();
     const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
@@ -248,6 +317,26 @@ describe('legacy queue files (AC-1)', () => {
     expect(await deliverCompat({ outboxDir: paths.outboxDir, endpoint: null, env: {} }))
       .toMatchObject({ status: 'unavailable', pending: 1 });
     expect(await readFile(join(paths.outboxDir, 'idle.json'), 'utf8')).toBe(before);
+  });
+
+  it('with an explicit fetchImpl: null, is unavailable with zero network and the file unchanged', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await writeLegacy(paths, 'no-fetch', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    const before = await readFile(join(paths.outboxDir, 'no-fetch.json'), 'utf8');
+    const globalFetch = vi.fn(async () => { throw new Error('global fetch must not be called'); });
+    vi.stubGlobal('fetch', globalFetch);
+    try {
+      expect(await deliverCompat({
+        outboxDir: paths.outboxDir, endpoint: ENDPOINT, serviceToken: 't', organizationFromCredential: true, fetchImpl: null, env: {}
+      })).toMatchObject({ status: 'unavailable', delivered: 0, failed: 0, dead_lettered: 0, pending: 1 });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(globalFetch).not.toHaveBeenCalled();
+    expect(await readdir(paths.outboxDir)).toEqual(['no-fetch.json']);
+    expect(await readFile(join(paths.outboxDir, 'no-fetch.json'), 'utf8')).toBe(before);
+    expect(await readdir(paths.deliveryReceiptDir).catch(() => [])).toEqual([]);
   });
 
   it('reads legacy files as queued in enqueue, summary and diagnostics (read only)', async () => {

@@ -32,6 +32,7 @@ import {
   JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
   deliverJudgmentKnowledgeEventOutbox as deliverCanonical,
   enqueueJudgmentKnowledgeEvent as enqueueCanonical,
+  isValidJudgmentOutboxCandidateIdPair,
   listJudgmentKnowledgeEventOutboxExceptions as listExceptionsCanonical,
   listKnowledgeEventDeadLetters,
   resolveJudgmentKnowledgeEventOutboxPaths,
@@ -99,15 +100,40 @@ type LegacyRead =
   | { kind: 'legacy_corrupt'; code: string };
 
 /**
+ * The common core's ACK candidate rule, applied to the single saved ACK:
+ * a non-blank string, or `null` only for an `episode` subject whose explicit
+ * `candidate_created` / `target_tier` flags are `false` / `'episode'`.
+ */
+function isValidLegacyPostAckCandidate(event: Record<string, unknown>, postAck: Record<string, unknown>): boolean {
+  const candidateId = postAck.candidate_id as string | null;
+  if (typeof candidateId === 'string' && candidateId.trim().length === 0) return false;
+  const subject = event.subject;
+  const subjectType = isRecord(subject) && typeof subject.type === 'string' && subject.type.length > 0
+    ? subject.type
+    : null;
+  return isValidJudgmentOutboxCandidateIdPair({
+    subjectType,
+    postCandidateId: candidateId,
+    readbackCandidateId: candidateId,
+    postCandidateCreated: postAck.candidate_created,
+    postTargetTier: postAck.target_tier,
+    readbackCandidateCreated: postAck.candidate_created,
+    readbackTargetTier: postAck.target_tier
+  });
+}
+
+/**
  * Read one queue file as a legacy record. A legacy record is an object with
  * an `event` (safe `event_id` matching the file name) and no
  * `schema_version`. It is valid only with a delivery state that says whether
  * it was already posted:
  *  - `delivery` is an object with `attempt` >= 1 and a parseable `queued_at`;
- *  - `post_ack`, when present, names this event (`event_id`) and has a
- *    string or null `candidate_id`;
- *  - `phase: 'readback_pending'` requires `post_ack` (a legacy sender saved
- *    both together; the phase alone means the ACK was lost);
+ *  - `post_ack`, when present, names this event (`event_id`) and carries a
+ *    candidate the common core accepts (non-blank string, or `null` only
+ *    for a consistent `episode` subject);
+ *  - `phase`, `readback_attempt` and `ack_saved_at` are sent-markers: a
+ *    legacy sender saved them together with `post_ack`, so any of them
+ *    without `post_ack` means the ACK was lost and the record is corrupt;
  *  - `readback_attempt`, when present, is >= 1.
  */
 function readLegacy(value: unknown, file: string): LegacyRead {
@@ -127,10 +153,15 @@ function readLegacy(value: unknown, file: string): LegacyRead {
   }
   const postAck = delivery.post_ack;
   if (postAck !== undefined && (!isRecord(postAck) || postAck.event_id !== event.event_id
-    || !(postAck.candidate_id === null || typeof postAck.candidate_id === 'string'))) {
+    || !(postAck.candidate_id === null || typeof postAck.candidate_id === 'string')
+    || !isValidLegacyPostAckCandidate(event, postAck))) {
     return { kind: 'legacy_corrupt', code: 'judgment_event_outbox_legacy_post_ack_invalid' };
   }
-  if (delivery.phase === 'readback_pending' && postAck === undefined) {
+  // The legacy sender wrote post_ack, phase, readback_attempt and ack_saved_at
+  // together on POST success. Any of those sent-markers without the ACK means
+  // the event was already posted and the ACK was lost: never re-POST it.
+  if (postAck === undefined && (delivery.phase !== undefined
+    || delivery.readback_attempt !== undefined || delivery.ack_saved_at !== undefined)) {
     return { kind: 'legacy_corrupt', code: 'judgment_event_outbox_legacy_post_ack_missing' };
   }
   return {
@@ -293,7 +324,8 @@ export interface LegacyJudgmentOutboxDeliveryOptions {
   serviceToken?: string | null;
   organizationId?: string | null;
   organizationFromCredential?: boolean;
-  fetchImpl?: typeof fetch;
+  /** `null` disables delivery (no network, nothing rewritten); undefined uses `globalThis.fetch`. */
+  fetchImpl?: typeof fetch | null;
   maxAttempts?: number;
   limit?: number;
   backoff?: { baseMs: number; maxMs: number } | null;
@@ -330,7 +362,7 @@ export async function deliverJudgmentKnowledgeEventOutbox(
       repoDir: options.repoDir
     })
   });
-  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const fetchImpl = options.fetchImpl === null ? null : (options.fetchImpl ?? globalThis.fetch);
   const delivery = options.endpoint && typeof fetchImpl === 'function'
     ? createJudgmentKnowledgeEventOssDeliveryPort({
       endpoint: options.endpoint,

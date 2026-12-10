@@ -15,8 +15,8 @@ existing, unchanged delivery, idempotency, receipt, budget and limit rules.
 
 | State | Meaning | Next |
 |---|---|---|
-| `LEGACY_PENDING` | legacy record with a valid delivery state: `delivery.attempt` >= 1, parseable `delivery.queued_at`, `post_ack` (if any) naming the same event with a string or null `candidate_id`, `phase` (if any) `readback_pending` together with `post_ack`, `readback_attempt` (if any) >= 1 | rewritten in canonical form: `schema_version` added, `delivery.legacy_upgraded_at` set, every other field kept |
-| `LEGACY_CORRUPT` | legacy record whose delivery state cannot say whether it was already posted (missing `delivery`, invalid counters or time, `post_ack` for another event, `readback_pending` without `post_ack`) | moved to dead-letter unchanged, with no network call |
+| `LEGACY_PENDING` | legacy record with a valid delivery state: `delivery.attempt` >= 1, parseable `delivery.queued_at`, `readback_attempt` (if any) >= 1, and either no sent-marker at all (never posted) or a `post_ack` naming the same event with a candidate the common core accepts (a non-blank string, or `null` only for an `episode` subject whose `candidate_created` / `target_tier`, when present, are `false` / `'episode'`) | rewritten in canonical form: `schema_version` added, `delivery.legacy_upgraded_at` set, every other field kept |
+| `LEGACY_CORRUPT` | legacy record whose delivery state cannot say whether it was already posted, or says so untrustworthily: missing `delivery`, invalid counters or time, `post_ack` for another event, a sent-marker (`phase`, `readback_attempt` or `ack_saved_at`, which the legacy sender saved together with `post_ack`) without `post_ack`, or a `post_ack` candidate the common core would reject (empty or blank string, `null` for a non-`episode` subject, `null` with inconsistent `candidate_created` / `target_tier`) | moved to dead-letter byte-identical, with no network call; never posted again |
 | canonical `PENDING` / `READBACK_PENDING` | upgraded record | the common core's delivery, unchanged: an event with a saved `post_ack` is only read back, never posted again |
 
 - The legacy shape itself is never a reason to dead-letter.
@@ -26,7 +26,9 @@ existing, unchanged delivery, idempotency, receipt, budget and limit rules.
   common core's delivery under one sender lock: the caller's lock by default
   (`acquireLock: false`, as the legacy Host already holds
   `<outboxDir>.sender.lock`), or `<outboxDir>.sender.lock` with
-  `acquireLock: true`. Without a delivery endpoint nothing is rewritten.
+  `acquireLock: true`. Without a delivery port (no `endpoint`, or an
+  explicit `fetchImpl: null`) the result is `unavailable`, with no network
+  call and nothing rewritten; an omitted `fetchImpl` uses `globalThis.fetch`.
   Quarantined legacy records count as `failed` and `dead_lettered`;
   `legacy_upgraded` is added when records were upgraded.
 - `upgradeLegacyJudgmentKnowledgeEventOutbox({ paths })` is exported for
