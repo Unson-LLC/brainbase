@@ -516,9 +516,7 @@ function configuredPersonalKnowledgeMode(): 'local' | 'managed_cloud' {
 }
 
 const knowledgeToolNames = new Set(knowledgeResolutionTools.map((tool) => tool.name));
-const localKnowledgeCompatibilityTools = knowledgeResolutionTools.filter(({ name }) =>
-  name === 'brainbase_knowledge_retrieve' || name === 'brainbase_knowledge_event_record'
-);
+const compatibilityKnowledgeToolNames = new Set(['brainbase_knowledge_retrieve', 'brainbase_knowledge_event_record']);
 const listMyTasksTool = agentQueueTools.find(({ name }) => name === 'list_my_tasks')!;
 
 export interface BrainbaseToolOptions {
@@ -527,6 +525,8 @@ export interface BrainbaseToolOptions {
   knowledgeResolution?: KnowledgeResolutionToolDependencies;
   taskReadback?: TaskToolDependencies;
   legacyPersonalKnowledge?: LegacyPersonalKnowledgeReadback;
+  /** Advertise the stdio compatibility surface even when its connections are unavailable. */
+  advertiseCompatibilityTools?: boolean;
   schemaProfile?: McpToolSchemaProfile;
   toolProfile?: McpToolProfile;
 }
@@ -538,8 +538,12 @@ function configuredToolDefinitions(options: BrainbaseToolOptions) {
   return [
     ...toolDefinitions,
     ...(options.foundation ? foundationPublicToolDefinitions : []),
-    ...(options.knowledgeResolution ? knowledgeResolutionTools : localKnowledgeCompatibilityTools),
-    listMyTasksTool,
+    ...knowledgeResolutionTools.filter(({ name }) =>
+      options.knowledgeResolution
+      || (name === 'brainbase_knowledge_event_record' && options.knowledgeEvents)
+      || (options.advertiseCompatibilityTools && compatibilityKnowledgeToolNames.has(name))
+    ),
+    ...(options.taskReadback || options.advertiseCompatibilityTools ? [listMyTasksTool] : []),
   ];
 }
 
@@ -646,14 +650,16 @@ export async function callBrainbaseTool(name: string, rawArgs: unknown = {}, opt
   if (knowledgeToolNames.has(name)) {
     const dependencies = (name === 'brainbase_knowledge_event_record' ? options.knowledgeEvents : undefined)
       ?? options.knowledgeResolution;
-    if (!dependencies) {
+    if (dependencies) {
+      return handleKnowledgeResolutionToolCall(name, z.record(z.string(), z.unknown()).parse(rawArgs), dependencies);
+    }
+    if (options.advertiseCompatibilityTools && compatibilityKnowledgeToolNames.has(name)) {
       return { status: 'unavailable', scope: { project_codes: [] }, error: {
         code: 'knowledge_connection_unavailable', message: 'A verified knowledge connection is required.',
       } };
     }
-    return handleKnowledgeResolutionToolCall(name, z.record(z.string(), z.unknown()).parse(rawArgs), dependencies);
   }
-  if (name === 'list_my_tasks') {
+  if (name === 'list_my_tasks' && (options.taskReadback || options.advertiseCompatibilityTools)) {
     const args = z.record(z.string(), z.unknown()).parse(rawArgs);
     return handleTaskToolCall(name, args, options.taskReadback ?? { apiUrl: '' });
   }
@@ -1291,7 +1297,7 @@ export async function startMcpHttpServer<Auth>(options: McpHttpStartupOptions<Au
 export async function runMcpServer(options: BrainbaseToolOptions = {}): Promise<void> {
   const configured = process.env.BRAINBASE_MCP_SCHEMA_PROFILE;
   const schemaProfile = configured?.trim() ? resolveMcpToolSchemaProfile() : undefined;
-  const server = createServer({ schemaProfile, ...options });
+  const server = createServer({ schemaProfile, advertiseCompatibilityTools: true, ...options });
   await server.connect(new StdioServerTransport());
 }
 
