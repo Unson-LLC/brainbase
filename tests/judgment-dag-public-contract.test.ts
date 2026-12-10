@@ -95,6 +95,15 @@ describe('public Judgment DAG machine contract', () => {
     const validate = ajv.compile(schema);
 
     expect(validate(fixture)).toBe(true);
+    for (const params of [{ nested: { values: [1, true, 'value', null] } }, [false], 42, true, 'value', null]) {
+      const candidate = {
+        ...fixture,
+        nodes: [{ ...fixture.nodes[0], params }, ...fixture.nodes.slice(1)]
+      };
+      expect(validate(candidate)).toBe(true);
+      expect(validateJudgmentDAG(candidate).valid).toBe(true);
+    }
+
     expect(validate({ ...fixture, unexpected: true })).toBe(false);
   });
 

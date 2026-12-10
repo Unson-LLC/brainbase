@@ -157,8 +157,13 @@ export {
   attachFactoryStallOutcome,
   evaluateFactoryStallJudgmentDAG,
   factoryStallCandidateReplayId,
+  FACTORY_STALL_ATTACHED_INITIAL_SEC,
+  FACTORY_STALL_ATTACHED_SETTLE_SEC,
   factoryStallSince,
   FactoryStallOutcomeConflictError,
+  reportFactoryStallAttachedFailures,
+  sealFactoryStallAttachedWindow,
+  FactoryStallSealError,
   reportFactoryStallOutcomes,
   replayFactoryStallEvaluation,
   requireFactoryStallArtifactRoot,
@@ -175,3 +180,9 @@ export {
   type FactoryObservation,
   type FactoryTickStatus
 } from './factory-stall-observation.js';
+
+export { evaluateJudgmentDAGVersionsBatch } from './judgment-dag-replay-evaluation.js';
+export type {
+  EvaluateJudgmentDAGVersionsBatchRequest,
+  JudgmentDAGBatchVersionComparison
+} from './judgment-dag-replay-evaluation.js';
