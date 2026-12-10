@@ -19,7 +19,7 @@
  * with its own copy instead of four.
  */
 
-import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { workspaceActions, workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 
 export const WORLD_MODEL_VIEW_CONTRACT_VERSION = 'brainbase.world-model-view.v1';
 
@@ -556,6 +556,306 @@ function emptyRegistrationEntry(doc, state, callbacks, registration = {}) {
   return guidance;
 }
 
+// --- Resource domains (brainbase.world-model-resources.v1, ADR-029) -------------------------------
+
+/** The resource-domain choices, `all` first.  Anything outside the three domains is 資源外 and is only shown under `all`. */
+export const RESOURCE_DOMAIN_FILTERS = Object.freeze(['all', 'human_cognitive', 'ai_token', 'resource_allocation']);
+const RESOURCE_DOMAINS = RESOURCE_DOMAIN_FILTERS.slice(1);
+export const RESOURCE_DOMAIN_LABELS = Object.freeze({
+  all: '全て',
+  human_cognitive: '人の認知資源',
+  ai_token: 'AI のトークン資源',
+  resource_allocation: '資源配分',
+});
+export const COGNITIVE_LOAD_STATE_LABELS = Object.freeze({
+  healthy: '正常',
+  strained: '注意',
+  overloaded: '逼迫',
+  unconfirmed: '未確認',
+});
+/** Existing token-backed badge tones (graph-view-shared.css); unconfirmed stays the muted default. */
+const LOAD_STATE_TONES = Object.freeze({ healthy: 'success', strained: 'warning', overloaded: 'danger', unconfirmed: null });
+const RESOURCE_PREFIXES = Object.freeze([
+  ['var.resource.human.', 'human_cognitive'],
+  ['var.resource.ai.', 'ai_token'],
+  ['var.allocation.', 'resource_allocation'],
+  // Compatibility with the brief's earlier spelling; the catalog itself uses var.allocation.*.
+  ['var.resource.allocation.', 'resource_allocation'],
+]);
+const COGNITIVE_LOAD_VARIABLE = 'var.resource.human.cognitive_load_state';
+const AI_WASTE_VARIABLE = 'var.resource.ai.waste_ratio';
+const READABLE_SECTION_STATES = new Set(['ready', 'partial', 'empty']);
+
+/**
+ * The shared resource contract (brainbase.world-model-resources.v1), read on demand so the view's
+ * own module graph is unchanged for hosts and cached tabs that do not serve it.
+ */
+export function loadWorldModelResourceContract() {
+  return import('./world-model-resources.js');
+}
+
+function freshnessMaxMs(contract) {
+  return contract.COGNITIVE_LOAD_THRESHOLDS.freshnessMaxHours * 60 * 60 * 1000;
+}
+
+/**
+ * The resource domain of a Variable ID: the standard catalog's `resourceDomain` (from `contract`,
+ * the brainbase.world-model-resources.v1 module) first, then the ID prefix (`var.resource.human.*`,
+ * `var.resource.ai.*`, `var.allocation.*`).  Null is 資源外.
+ */
+export function resourceDomainOfVariable(variableId, contract = null) {
+  if (typeof variableId !== 'string') return null;
+  const spec = contract?.getStandardResourceVariableSpec(variableId);
+  if (spec) return spec.resourceDomain;
+  for (const [prefix, domain] of RESOURCE_PREFIXES) {
+    if (variableId.startsWith(prefix) && variableId.length > prefix.length) return domain;
+  }
+  return null;
+}
+
+function refDomains(refs, contract) {
+  return Array.isArray(refs) ? refs.filter(isRevisionRef).map((ref) => resourceDomainOfVariable(ref.id, contract)).filter(Boolean) : [];
+}
+
+/** A model's domains are those of the variables it reads and writes (the standard spec when the record carries none). */
+function modelDomains(definition, contract) {
+  const standard = contract?.STANDARD_RESOURCE_MODELS.find((model) => model.id === definition?.id);
+  const domains = [
+    ...refDomains(definition?.inputVariableRefs, contract), ...refDomains(definition?.outputVariableRefs, contract),
+    ...(standard ? [...refDomains(standard.inputVariableRefs, contract), ...refDomains(standard.outputVariableRefs, contract)] : []),
+  ];
+  return new Set(domains);
+}
+
+function normalizeResourceDomain(value) {
+  return RESOURCE_DOMAIN_FILTERS.includes(value) ? value : 'all';
+}
+
+/** Whether a loaded section holds any record in a resource domain (the resource block is drawn only then). */
+function hasResourceRecords(state, contract) {
+  const items = (section) => (Array.isArray(state[section]?.items) ? state[section].items : []);
+  return items('variables').some((record) => resourceDomainOfVariable(record.definition.id, contract))
+    || items('observations').some((observation) => resourceDomainOfVariable(observation.variableRef.id, contract))
+    || items('models').some((record) => modelDomains(record.definition, contract).size > 0);
+}
+
+function nowMillis(now) {
+  const value = typeof now === 'function' ? now() : now;
+  const time = value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value : Date.now();
+  return Number.isFinite(time) ? time : Date.now();
+}
+
+/** The newest observation per variable, skipping the ones a later observation corrected. */
+function latestObservations(observations) {
+  const corrected = new Set(observations.filter((item) => typeof item.supersedes === 'string').map((item) => item.supersedes));
+  const latest = new Map();
+  for (const observation of observations) {
+    if (corrected.has(observation.id)) continue;
+    const time = Date.parse(observation.occurredAt);
+    const id = observation.variableRef.id;
+    const previous = latest.get(id);
+    if (!previous || (Number.isFinite(time) && !(Date.parse(previous.occurredAt) >= time))) latest.set(id, observation);
+  }
+  return latest;
+}
+
+function isFresh(observation, now, contract) {
+  const time = Date.parse(observation.occurredAt);
+  return Number.isFinite(time) && time <= now && now - time <= freshnessMaxMs(contract);
+}
+
+function hasUsableValue(observation) {
+  const { value } = observation;
+  if (value === null || value === undefined) return false;
+  if (typeof value === 'number') return Number.isFinite(value);
+  return typeof value === 'string' || typeof value === 'boolean' || isRecord(value);
+}
+
+/**
+ * Where one domain stands: how many of its variables have a fresh observation, how many are
+ * unconfirmed (registered but missing, stale over 24h, unreadable) and how many are not connected.
+ * A count is null (未確認) when the section it depends on could not be read; it is never rounded to 0.
+ */
+export function summarizeResourceDomain(state, domain, now, contract) {
+  if (!contract) throw new TypeError('contract is required');
+  const at = nowMillis(now);
+  const variablesReadable = READABLE_SECTION_STATES.has(state.variables?.state);
+  const observationsReadable = READABLE_SECTION_STATES.has(state.observations?.state);
+  const observationsComplete = ['ready', 'empty'].includes(state.observations?.state);
+  const variables = variablesReadable ? state.variables.items ?? [] : [];
+  const observations = observationsReadable ? state.observations.items ?? [] : [];
+  const domainOf = (id) => resourceDomainOfVariable(id, contract);
+  const unconnectedUntilReady = (id) => contract.getStandardResourceVariableSpec(id)?.unconnectedUntilSourceReady === true;
+  const registered = new Set(variables.map((record) => record.definition.id).filter((id) => domainOf(id) === domain));
+  const ids = new Set([
+    ...contract.STANDARD_RESOURCE_VARIABLES.filter((spec) => spec.resourceDomain === domain).map((spec) => spec.id),
+    ...registered,
+    ...observations.map((item) => item.variableRef.id).filter((id) => domainOf(id) === domain),
+  ]);
+  const latest = latestObservations(observations.filter((item) => domainOf(item.variableRef.id) === domain));
+  const counts = { observed: 0, unconfirmed: 0, notConnected: 0 };
+  for (const id of ids) {
+    const observation = latest.get(id);
+    if (observation) {
+      if (isFresh(observation, at, contract) && hasUsableValue(observation)) counts.observed += 1;
+      else counts.unconfirmed += 1;
+    } else if (!observationsComplete || (!variablesReadable && !unconnectedUntilReady(id))) {
+      counts.unconfirmed += 1;
+    } else if (registered.has(id) && !unconnectedUntilReady(id)) {
+      counts.unconfirmed += 1;
+    } else {
+      counts.notConnected += 1;
+    }
+  }
+  return {
+    domain,
+    total: ids.size,
+    observed: observationsReadable ? counts.observed : null,
+    unconfirmed: counts.unconfirmed,
+    notConnected: observationsComplete ? counts.notConnected : null,
+    evaluation: domainEvaluation(domain, latest, at, observationsReadable, contract),
+  };
+}
+
+function iso(time) {
+  return new Date(time).toISOString();
+}
+
+/** The cognitive-load evaluator's latest state: a recorded state, or the evaluator run on recorded inputs. */
+function cognitiveLoadEvaluation(observation, now, contract) {
+  if (!observation) return { label: '未確認', state: 'unconfirmed', note: '観測なし' };
+  if (!isFresh(observation, now, contract)) return { label: '未確認', state: 'unconfirmed', note: '鮮度24時間超' };
+  const { value } = observation;
+  if (typeof value === 'string' && contract.COGNITIVE_LOAD_STATES.includes(value)) {
+    return { label: COGNITIVE_LOAD_STATE_LABELS[value], state: value, note: observation.subjectId };
+  }
+  if (isRecord(value) && typeof value.granularity === 'string') {
+    const evaluation = contract.evaluateCognitiveLoadState({ readStatus: 'ok', observedAt: observation.occurredAt, ...value, subjectId: value.subjectId ?? observation.subjectId, asOf: iso(now) });
+    return {
+      label: COGNITIVE_LOAD_STATE_LABELS[evaluation.state],
+      state: evaluation.state,
+      note: evaluation.state === 'unconfirmed' ? `理由: ${evaluation.reason}` : observation.subjectId,
+    };
+  }
+  return { label: '未確認', state: 'unconfirmed', note: '値の形式が不正' };
+}
+
+function percent(value) {
+  return `${(value * 100).toFixed(1)}%`;
+}
+
+/** The waste-ratio evaluator's latest state.  `partial` (numerator not fully connected) is said out loud. */
+function aiWasteEvaluation(observation, now, contract) {
+  if (!observation) return { label: '未確認', state: 'unconfirmed', note: '観測なし' };
+  if (!isFresh(observation, now, contract)) return { label: '未確認', state: 'unconfirmed', note: '鮮度24時間超' };
+  const { value } = observation;
+  let evaluation = null;
+  if (isRecord(value) && 'tauTotal' in value) {
+    evaluation = contract.evaluateAiWasteRatio({ ...value, subjectId: value.subjectId ?? observation.subjectId });
+  } else if (isRecord(value) && ['complete', 'partial', 'unconfirmed'].includes(value.status)) {
+    const ratio = typeof value.value === 'number' && Number.isFinite(value.value) && value.value >= 0 && value.value <= 1 ? value.value : null;
+    evaluation = value.status !== 'unconfirmed' && ratio === null
+      ? { status: 'unconfirmed', value: null, reason: 'invalid_value' }
+      : { status: value.status, value: value.status === 'unconfirmed' ? null : ratio, reason: value.reason ?? null };
+  } else if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1) {
+    return { label: `空振り率 ${percent(value)}（下界）`, state: 'recorded', note: '分子の接続範囲は記録なし' };
+  } else {
+    return { label: '未確認', state: 'unconfirmed', note: '値の形式が不正' };
+  }
+  if (evaluation.status === 'unconfirmed') return { label: '未確認', state: 'unconfirmed', note: `理由: ${evaluation.reason ?? '不明'}` };
+  if (evaluation.status === 'partial') return { label: `空振り率 ${percent(evaluation.value)}（下界・一部未接続）`, state: 'partial', note: '一部未接続：重複検証・空回りの分子が未接続' };
+  return { label: `空振り率 ${percent(evaluation.value)}（下界）`, state: 'complete', note: observation.subjectId };
+}
+
+function domainEvaluation(domain, latest, now, readable, contract) {
+  if (domain === 'resource_allocation') return { label: '評価器なし', state: 'none', note: null };
+  if (!readable) return { label: '未確認', state: 'unconfirmed', note: '観測を読めない' };
+  return domain === 'human_cognitive'
+    ? cognitiveLoadEvaluation(latest.get(COGNITIVE_LOAD_VARIABLE), now, contract)
+    : aiWasteEvaluation(latest.get(AI_WASTE_VARIABLE), now, contract);
+}
+
+const EVALUATION_TONES = Object.freeze({ ...LOAD_STATE_TONES, complete: 'accent', recorded: 'accent', partial: 'warning', none: null });
+
+function badge(doc, label, tone) {
+  return makeElement(doc, 'span', { className: `bb-graph-badge${tone ? ` is-${tone}` : ''}`, text: label });
+}
+
+function countText(value) {
+  return value === null || value === undefined ? '未確認' : `${value}件`;
+}
+
+/** The resource block: the domain choice and one ledger saying where each domain stands now. */
+function resourceBlock(doc, state, callbacks, { resourceDomain = 'all', now, contract } = {}) {
+  const section = block(doc, '資源ドメイン', '資源：人の認知とAIのトークン', '変数を資源ドメインで絞り込み、ドメインごとの現在地を示します。欠測・未接続・24時間より古い観測は 0 ではなく未確認です。');
+  section.setAttribute('data-resource-domain', resourceDomain);
+  const choices = workspaceActions(doc, RESOURCE_DOMAIN_FILTERS.map((domain) => workspaceButton(doc, {
+    text: domain === 'all' ? RESOURCE_DOMAIN_LABELS.all : `${RESOURCE_DOMAIN_LABELS[domain]}（${domain}）`,
+    variant: domain === resourceDomain ? 'primary' : 'quiet',
+    attrs: { 'aria-pressed': String(domain === resourceDomain), 'data-resource-domain': domain },
+    onClick: () => void callbacks.onResourceDomain?.(domain),
+  })));
+  choices.setAttribute('role', 'group');
+  choices.setAttribute('aria-label', '資源ドメインで絞り込む');
+  section.append(choices);
+  const rows = RESOURCE_DOMAINS.map((domain) => {
+    const summary = summarizeResourceDomain(state, domain, now, contract);
+    const evaluation = summary.evaluation;
+    const evaluationCell = makeElement(doc, 'span', { className: 'bb-wm-cell' });
+    evaluationCell.append(badge(doc, evaluation.label, EVALUATION_TONES[evaluation.state]));
+    if (evaluation.note) evaluationCell.append(makeElement(doc, 'small', { text: evaluation.note }));
+    return {
+      key: `resource:${domain}`,
+      cells: [
+        stack(doc, RESOURCE_DOMAIN_LABELS[domain], [domain]),
+        { text: countText(summary.observed) },
+        { text: countText(summary.unconfirmed) },
+        { text: countText(summary.notConnected) },
+        evaluationCell,
+      ],
+    };
+  });
+  section.append(workspaceLedger(doc, {
+    ariaLabel: '資源の現在地',
+    columns: ['資源ドメイン', '最新観測あり', '未確認', '未接続', '評価器の最新状態'],
+    rows,
+  }));
+  return section;
+}
+
+/**
+ * The sections with only the chosen domain's records; `hidden` counts what was left out so the
+ * view can say so (a filtered-out record is never presented as absent).  `all` changes nothing.
+ */
+function filterResourceState(state, domain, contract) {
+  const hidden = { variables: 0, models: 0, observations: 0, adoptions: 0 };
+  if (domain === 'all') return { state, hidden };
+  const modelById = new Map((Array.isArray(state.models?.items) ? state.models.items : []).map((record) => [record.definition.id, record.definition]));
+  const tests = {
+    variables: (record) => resourceDomainOfVariable(record.definition.id, contract) === domain,
+    models: (record) => modelDomains(record.definition, contract).has(domain),
+    observations: (observation) => resourceDomainOfVariable(observation.variableRef.id, contract) === domain,
+    adoptions: (adoption) => modelDomains(modelById.get(adoption.modelRef.id) ?? { id: adoption.modelRef.id }, contract).has(domain),
+  };
+  const filtered = { ...state };
+  for (const section of WORLD_MODEL_SECTIONS) {
+    const items = state[section]?.items;
+    if (!Array.isArray(items)) continue;
+    const kept = items.filter(tests[section]);
+    hidden[section] = items.length - kept.length;
+    filtered[section] = { ...state[section], items: kept };
+  }
+  return { state: filtered, hidden };
+}
+
+function filterNotice(doc, label, domain, hidden, shown) {
+  if (domain === 'all' || hidden === 0) return null;
+  const message = shown === 0
+    ? `${RESOURCE_DOMAIN_LABELS[domain]}で絞り込み中です。読めた範囲に該当する${label}はありません（ほかの${hidden}件を隠しています）。`
+    : `${RESOURCE_DOMAIN_LABELS[domain]}で絞り込み中です。ほかの${hidden}件を隠しています。`;
+  return workspaceNotice(doc, { label: '絞り込み', text: message });
+}
+
 /**
  * Render the whole view into a host-owned root: a section title, optional first-registration form,
  * and ledgers.
@@ -584,9 +884,24 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
       text: options.registration.message,
     }));
   }
-
   const variables = namesOf(state.variables);
   const models = namesOf(state.models);
+
+  // Resource domains (ADR-029): drawn only when a loaded record is in one, so a World Model without
+  // resource records looks exactly as before.  Records outside the three domains are 資源外 and stay
+  // in the ledgers under 全て.
+  // The block needs the shared contract (`options.resourceContract`); a host that could not read it is told so.
+  const contract = isRecord(options.resourceContract) && typeof options.resourceContract.getStandardResourceVariableSpec === 'function'
+    ? options.resourceContract
+    : null;
+  const showResources = hasResourceRecords(state, contract);
+  const resourceDomain = showResources && contract ? normalizeResourceDomain(options.resourceDomain) : 'all';
+  const shown = filterResourceState(state, resourceDomain, contract);
+  if (showResources && contract) {
+    surface.append(resourceBlock(doc, state, callbacks, { resourceDomain, now: options.now, contract }));
+  } else if (showResources && options.resourceContractState === 'failed') {
+    surface.append(workspaceNotice(doc, { label: '資源', tone: 'warning', text: '資源ドメインの判定に必要な契約を読めません。資源の現在地は未確認です（0 とは確認できません）。' }));
+  }
 
   const view = block(doc, '変数とモデル', '見方：変数とモデル', '何を測り、どう関係すると考えているか。認識の状態は、確かめた度合いです。観測ではありません。');
   const registrationGuidance = emptyRegistrationEntry(doc, state, callbacks, options.registration);
@@ -596,7 +911,9 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
     models: sectionStatus(doc, 'モデル', 'models', state.models, callbacks, 'モデルはまだ登録がありません。'),
   };
   for (const status of Object.values(statuses)) if (status.notice) view.append(status.notice);
-  const rows = viewRows(doc, state, statuses, variables.names, callbacks);
+  const rows = viewRows(doc, shown.state, statuses, variables.names, callbacks);
+  const viewFilter = filterNotice(doc, '変数とモデル', resourceDomain, shown.hidden.variables + shown.hidden.models, rows.length);
+  if (viewFilter) view.append(viewFilter);
   if (rows.length > 0) {
     view.append(workspaceLedger(doc, { className: 'bb-wm-view-ledger', ariaLabel: '変数とモデル', columns: ['名前', '種類', '認識の状態', '版'], rows }));
   }
@@ -606,12 +923,17 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
   const observedStatus = sectionStatus(doc, '観測', 'observations', state.observations, callbacks, '観測はまだ記録がありません。');
   if (observedStatus.notice) observed.append(observedStatus.notice);
   if (observedStatus.rows) {
-    observed.append(workspaceLedger(doc, {
-      className: 'bb-wm-observation-ledger',
-      ariaLabel: '観測',
-      columns: ['対象', '値', '期間', '記録', '出典'],
-      rows: observationRows(doc, state, variables.names, variables.units),
-    }));
+    const observedRows = observationRows(doc, shown.state, variables.names, variables.units);
+    const observedFilter = filterNotice(doc, '観測', resourceDomain, shown.hidden.observations, observedRows.length);
+    if (observedFilter) observed.append(observedFilter);
+    if (resourceDomain === 'all' || observedRows.length > 0) {
+      observed.append(workspaceLedger(doc, {
+        className: 'bb-wm-observation-ledger',
+        ariaLabel: '観測',
+        columns: ['対象', '値', '期間', '記録', '出典'],
+        rows: observedRows,
+      }));
+    }
   }
   surface.append(observed);
 
@@ -619,12 +941,17 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
   const adoptedStatus = sectionStatus(doc, '採用', 'adoptions', state.adoptions, callbacks, 'モデルの採用はまだありません。');
   if (adoptedStatus.notice) adopted.append(adoptedStatus.notice);
   if (adoptedStatus.rows) {
-    adopted.append(workspaceLedger(doc, {
-      className: 'bb-wm-adoption-ledger',
-      ariaLabel: 'モデルの採用',
-      columns: ['モデル', '状態', '根拠', '用途', '承認', '日時'],
-      rows: adoptionRows(doc, state, models.names),
-    }));
+    const adoptedRows = adoptionRows(doc, shown.state, models.names);
+    const adoptedFilter = filterNotice(doc, 'モデルの採用', resourceDomain, shown.hidden.adoptions, adoptedRows.length);
+    if (adoptedFilter) adopted.append(adoptedFilter);
+    if (resourceDomain === 'all' || adoptedRows.length > 0) {
+      adopted.append(workspaceLedger(doc, {
+        className: 'bb-wm-adoption-ledger',
+        ariaLabel: 'モデルの採用',
+        columns: ['モデル', '状態', '根拠', '用途', '承認', '日時'],
+        rows: adoptedRows,
+      }));
+    }
   }
   surface.append(adopted);
 
@@ -657,7 +984,14 @@ async function readError(response) {
  *   with this title (the notice's short label) and guidance, plus the reasons, replaces the blocks.
  *   `reasonLabels` says a reason code in the host's words.  Without it each block reports its own
  *   state, as by default.
- * @returns The controller: `state`, `render()`, `load()`, `loadSection(section)`.
+ * @param {'all'|'human_cognitive'|'ai_token'|'resource_allocation'} [options.resourceDomain='all'] The resource domain
+ *   the ledgers start filtered to (ADR-029).  The choice is shown only when a loaded record is in a resource domain;
+ *   without resource records the view is drawn exactly as before.
+ * @param {() => (Date|string|number)} [options.now] The clock the resource summary judges freshness (24h) against.
+ * @param {() => Promise<object>} [options.loadResourceContract] Reads brainbase.world-model-resources.v1 (default:
+ *   `./world-model-resources.js`).  When it fails, resource records are kept in the ledgers and the summary says 未確認.
+ * @returns The controller: `state`, `resourceDomain`, `render()`, `load()`, `loadSection(section)`,
+ *   `setResourceDomain(domain)`.
  */
 export function createWorldModelView({
   root,
@@ -671,6 +1005,9 @@ export function createWorldModelView({
   unavailableNotice,
   canRetire,
   onRetire,
+  resourceDomain: initialResourceDomain = 'all',
+  now = () => new Date(),
+  loadResourceContract = loadWorldModelResourceContract,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
@@ -681,19 +1018,30 @@ export function createWorldModelView({
   const state = Object.fromEntries(WORLD_MODEL_SECTIONS.map((section) => [section, { state: 'loading', items: null }]));
 
   const registration = { state: 'idle', message: null };
+  let resourceDomain = normalizeResourceDomain(initialResourceDomain);
+  const resources = { state: 'loading', contract: null };
   const callbacks = {
     canRetire,
     onRetire,
     load: () => controller.loadSection('models'),
     onRetry: (section) => controller.loadSection(section),
     onRegister: (payload) => controller.register(payload),
+    onResourceDomain: (domain) => controller.setResourceDomain(domain),
   };
 
   const controller = {
     get state() { return state; },
+    get resourceDomain() { return resourceDomain; },
     render() {
-      renderWorldModelView(root, state, callbacks, { document: doc, unavailableNotice, registration });
+      renderWorldModelView(root, state, callbacks, {
+        document: doc, unavailableNotice, registration, resourceDomain, now,
+        resourceContract: resources.contract, resourceContractState: resources.state,
+      });
       return controller;
+    },
+    setResourceDomain(domain) {
+      resourceDomain = normalizeResourceDomain(domain);
+      return controller.render();
     },
     async loadSection(section) {
       const previous = state[section];
@@ -783,6 +1131,15 @@ export function createWorldModelView({
     },
   };
   controller.render();
+  // The resource contract arrives on its own; the view is redrawn only when it changes what is shown.
+  void loadResourceContract().then((contract) => {
+    resources.state = 'ready';
+    resources.contract = contract;
+  }, () => {
+    resources.state = 'failed';
+  }).then(() => {
+    if (hasResourceRecords(state, resources.contract)) controller.render();
+  });
   if (autoLoad) void controller.load();
   return controller;
 }
