@@ -635,7 +635,12 @@ function sameDeliveryScope(value: unknown, scope: JudgmentOutboxDeliveryScope): 
 }
 
 interface OwnReceipt {
-  /** A confirmed receipt exists for this event and the record's own post_ack (any destination). */
+  /**
+   * A confirmed receipt exists for this event, the record's own post_ack and
+   * this exact event body (its delivery_scope.event_digest equals the body's
+   * digest), for any destination. A receipt without delivery_scope cannot
+   * prove the body and never counts.
+   */
   confirmed: boolean;
   /** The receipt's delivery_scope equals the current scope exactly. */
   sameScope: boolean;
@@ -662,7 +667,29 @@ function ownReceipt(
   let receipt: unknown;
   try { receipt = parseJson(path, storage); } catch { return none; }
   if (!confirmedReceipt(receipt, eventId, postAck.candidate_id, code, subjectType)) return none;
-  return { confirmed: true, sameScope: sameDeliveryScope((receipt as Record<string, unknown>).delivery_scope, scope) };
+  const recordedScope = (receipt as Record<string, unknown>).delivery_scope;
+  if (receiptEventDigest(recordedScope) !== scope.event_digest) return none;
+  return { confirmed: true, sameScope: sameDeliveryScope(recordedScope, scope) };
+}
+
+function receiptEventDigest(value: unknown): string | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const digest = (value as Record<string, unknown>).event_digest;
+  return typeof digest === 'string' ? digest : null;
+}
+
+/**
+ * A confirmed receipt for this event already records a different event body.
+ * Such a receipt is never replaced: the queued body was not the one confirmed.
+ */
+function receiptForOtherBody(path: string, eventId: string, eventDigest: string, storage: JudgmentOutboxStorage): boolean {
+  let receipt: unknown;
+  try { receipt = parseJson(path, storage); } catch { return false; }
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return false;
+  const record = receipt as Record<string, unknown>;
+  if (record.status !== 'confirmed' || record.event_id !== eventId) return false;
+  const recorded = receiptEventDigest(record.delivery_scope);
+  return recorded !== null && recorded !== eventDigest;
 }
 
 function moveToDeadLetter(
@@ -739,9 +766,13 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
     }
   };
 
-  const process = async (): Promise<JudgmentOutboxDeliveryResult> => {
-    for (const file of allFiles) {
-      if (processed >= limit) break;
+  /**
+   * One record. Returns 'next', 'stop' (transport failure: end the run), or
+   * 'recheck' (first pass only: an already confirmed record whose re-check
+   * needs a GET; it waits for the second pass).
+   */
+  const handle = async (file: string, recheckPass: boolean): Promise<'next' | 'stop' | 'recheck'> => {
+    {
       const target = join(options.paths.outboxDir, file);
       let queued: JudgmentQueuedEvent;
       let legacy: boolean;
@@ -753,7 +784,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         failed += 1;
         moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);
         deadLettered += 1;
-        continue;
+        return 'next';
       }
       if (legacy) {
         // LEGACY_PENDING -> PENDING/READBACK_PENDING. Counters, post_ack and
@@ -769,20 +800,19 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const dueAt = Date.parse(queued.delivery.next_attempt_at ?? '');
       if (backoff && Number.isFinite(dueAt) && dueAt > now().getTime()) {
         deferred += 1;
-        continue;
+        return 'next';
       }
       const { effective: code, conflict: projectCodeConflict, invalid: projectCodeInvalid } = eventProjectCodes(queued.event);
       if (projectCodeInvalid || projectCodeConflict) {
         deferred += 1;
         outOfScope += 1;
-        continue;
+        return 'next';
       }
       if (options.allowedProjectCodes !== undefined && !isProjectCodeAllowed(code, options.allowedProjectCodes)) {
         deferred += 1;
         outOfScope += 1;
-        continue;
+        return 'next';
       }
-      processed += 1;
       const eventId = queued.event.event_id;
       const subjectType = eventSubjectType(queued.event);
       const postAck = queued.delivery.post_ack;
@@ -795,7 +825,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         failed += 1;
         retryable += 1;
         lastErrorCode = KNOWLEDGE_EVENT_ORGANIZATION_CONTEXT_CONFLICT;
-        continue;
+        return 'next';
       }
       // [G2] Legacy-origin records (read in the legacy shape now or earlier)
       // are never confirmed by a receipt alone: only a GET readback to the
@@ -810,14 +840,16 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const own = ownReceipt(receiptPath, eventId, postAck, code, subjectType, scope, storage);
       if (own.confirmed && own.sameScope && !legacyOrigin) {
         finishConfirmed(target);
-        continue;
+        return 'next';
       }
+      if (own.confirmed && !recheckPass) return 'recheck';
+      processed += 1;
       // [G4] POST budget, only for records that were never acknowledged.
       if (!postAck && attempt > maxAttempts) {
         failed += 1;
         moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);
         deadLettered += 1;
-        continue;
+        return 'next';
       }
 
       let failureKind: 'post' | 'readback' = postAck ? 'readback' : 'post';
@@ -876,6 +908,17 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
           error.phase = 'readback';
           throw error;
         }
+        if (postAck && receiptForOtherBody(receiptPath, eventId, scope.event_digest, storage)) {
+          // The ACK was carried over from the queue file, and a confirmed
+          // receipt records another body for this event: the ACK and the GET
+          // concern that body, not this one. Never confirm this body or
+          // replace that receipt; the readback budget applies as usual. (A
+          // body POSTed in this run has its own ACK and may be confirmed.)
+          const error = new Error('knowledge_event_receipt_body_mismatch') as JudgmentOutboxDeliveryError;
+          error.code = 'knowledge_event_receipt_body_mismatch';
+          error.phase = 'readback';
+          throw error;
+        }
         const receipt = {
           schema_version: JUDGMENT_EVENT_DELIVERY_RECEIPT_SCHEMA_VERSION,
           status: 'confirmed' as const,
@@ -924,8 +967,8 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         if (own.confirmed) {
           retryable += 1;
           lastErrorCode = codeForError;
-          if (transport) break;
-          continue;
+          if (transport) return 'stop';
+          return 'next';
         }
         const shouldDeadLetter = (
           ((!phase || phase === 'post') && (errorStatus(error) === 409 || next.delivery.attempt > maxAttempts))
@@ -939,11 +982,33 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
           retryable += 1;
         }
         lastErrorCode = codeForError;
-        if (transport) break;
+        if (transport) return 'stop';
       }
       // Invariant 2: once the receipt is persisted, delivery is decided.
       // Removing the queue file is cleanup only (same path as an existing match).
       if (receiptPersisted) finishConfirmed(target);
+      return 'next';
+    }
+  };
+
+  const process = async (): Promise<JudgmentOutboxDeliveryResult> => {
+    // [G6] Fairness. The delivery limit counts only records that make a
+    // network attempt which changes their state (POST/GET with a budget, or
+    // success). Held conflicts and receipt cleanups use no network and no
+    // slot. Re-checks of already confirmed records never change state on
+    // failure, so they run only in a second pass, with the slots that
+    // unconfirmed records left: they can never starve an unsent event.
+    const recheck: string[] = [];
+    let stopped = false;
+    for (const file of allFiles) {
+      if (processed >= limit) break;
+      const outcome = await handle(file, false);
+      if (outcome === 'stop') { stopped = true; break; }
+      if (outcome === 'recheck') recheck.push(file);
+    }
+    for (const file of stopped ? [] : recheck) {
+      if (processed >= limit) break;
+      if (await handle(file, true) === 'stop') break;
     }
     return {
       status: 'processed',

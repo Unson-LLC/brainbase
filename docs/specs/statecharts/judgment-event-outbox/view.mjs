@@ -31,7 +31,9 @@ export function step(action, from, to) {
     case 'PostOk': return 'POST is acknowledged';
     case 'PostFail': return 'POST fails';
     case 'ReadbackOk': return 'GET read-back confirms';
-    case 'ReadbackFail': return to.st === 'DeadLetter' ? 'GET fails and the read-back budget is spent [never confirmed]' : 'GET fails';
+    case 'ReadbackFail': return to.st === 'DeadLetter'
+      ? 'GET fails or the receipt is for another body, and the read-back budget is spent [not confirmed for this body]'
+      : 'GET fails or the receipt is for another body';
     case 'UnlinkOk': return 'the queue file is removed';
     case 'UnlinkFail': return 'removing the queue file fails';
     case 'Done': return null;

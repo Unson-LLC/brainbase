@@ -10,7 +10,7 @@ The public outbox now reads queue files written by the pre-`judgment_event_outbo
 sender (`{ event, delivery }` with no `schema_version`).
 
 Each run takes every record through these guards, in this order. The
-state chart and its TLA+ model are in
+state charts and their TLA+ models are in
 [`docs/specs/statecharts/judgment-event-outbox/`](../specs/statecharts/judgment-event-outbox/).
 
 | Guard | Rule |
@@ -20,7 +20,8 @@ state chart and its TLA+ model are in
 | G2/G3 receipt | A receipt confirms a record without a GET (short-circuit) only when all of these hold: the record is canonical-origin; it carries its own `post_ack` whose `event_id` is this event and whose candidate is valid for the subject type; the receipt is `confirmed` for the same event, candidate and project; and its `delivery_scope` has all three fields and each equals the current scope (`organization_id`, `destination_key`, event-body SHA-256; `null` equals only `null`). A receipt with no or a partial `delivery_scope` (for example one written before scopes existed, or for another destination) never short-circuits: GET readback confirms. Records without their own `post_ack` and legacy-origin records are never confirmed by a receipt. |
 | G4 POST budget | A record without `post_ack` past `maxAttempts` goes to `DEAD_LETTER`. |
 | POST / GET | No `post_ack`: POST, save `post_ack` (`READBACK_PENDING`), then GET readback. With `post_ack`: GET readback only, never POST again. A confirming GET writes the receipt (`CONFIRMED`). |
-| G5 budgets | Failures charge the POST or readback budget as before, except for a record that was already confirmed once: its own `post_ack` has a confirmed receipt, for **any** destination or scope. Whatever its re-check GET returns (another destination, 404, mismatch), the file is left as it is, no budget is charged, it is never dead-lettered, and it is reported as `retryable`; only the confirmation and cleanup are retried. |
+| G5 budgets | Failures charge the POST or readback budget as before, except for a record that was already confirmed once for **this body**: its own `post_ack` has a confirmed receipt whose `delivery_scope.event_digest` equals the queued body's digest, for any destination. Whatever its re-check GET returns, the file is left as it is, no budget is charged, it is never dead-lettered, and it is reported as `retryable`. A receipt for another body, or one without scope, gives no exemption. With an ACK carried over from the queue file, a confirmed receipt for another body is never replaced: a GET that answers is reported as `knowledge_event_receipt_body_mismatch` on the readback budget. |
+| G6 fairness | The delivery `limit` counts only records whose attempt changes their state (POST/GET with a budget, or success) and unreadable files. Held organization conflicts and no-network receipt cleanups take no slot. Re-checks of already confirmed records run in a second pass with only the slots left, so they never starve an unsent event. |
 | Cleanup | `CONFIRMED`: unlink ok means delivered; unlink fails means `CLEANUP_PENDING`: the file is kept as is (no write, no budget change, never dead-lettered), reported as `retryable` with `knowledge_event_outbox_cleanup_failed`. The next run takes the `READBACK_PENDING` path: a canonical-origin record whose receipt scope still equals the current destination is removed with no network call; otherwise (legacy origin, or the destination changed) GET readback confirms and then the file is removed. A failing re-check is covered by G5. Neither path posts again. |
 
 - The legacy shape is never a reason to dead-letter. A legacy record without a

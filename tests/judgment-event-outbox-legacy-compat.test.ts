@@ -714,7 +714,7 @@ describe('review R4: uniform scoped-receipt match and fail-closed organization c
     expect(calls).toEqual([{ method: 'GET', organization: 'org_b' }]);
   });
 
-  it('① with post_ack, a scoped receipt whose event digest differs does not short-circuit', async () => {
+  it('① with post_ack, a scoped receipt whose event digest differs does not short-circuit and is never replaced', async () => {
     const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
     const value = event('ack-digest');
     const { receipt, receiptPath } = await confirmedFor(paths, value, 'org_a');
@@ -726,8 +726,16 @@ describe('review R4: uniform scoped-receipt match and fail-closed organization c
     const result = await deliverJudgmentKnowledgeEventOutbox({
       paths, delivery: createJudgmentKnowledgeEventOssDeliveryPort({ endpoint: ENDPOINT, organizationId: 'org_a', fetchImpl })
     });
-    expect(result).toMatchObject({ delivered: 1, dead_lettered: 0 });
+    // GET goes to the real destination, but a receipt for another body is
+    // never replaced: not confirmed, normal readback budget, file kept.
+    expect(result).toMatchObject({
+      delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1,
+      last_error_code: 'knowledge_event_receipt_body_mismatch'
+    });
     expect(calls).toEqual([{ method: 'GET', organization: 'org_a' }]);
+    const kept = JSON.parse(await readFile(join(paths.outboxDir, 'ack-digest.json'), 'utf8'));
+    expect(kept.delivery.readback_attempt).toBe(2);
+    expect(JSON.parse(await readFile(receiptPath, 'utf8')).delivery_scope.event_digest).toBe('f'.repeat(64));
   });
 
   it('② event organization A × port organization B with an existing receipt: never delivered, conflict (with and without post_ack)', async () => {
@@ -1036,5 +1044,138 @@ describe('review (b) R1: exact scope only; a confirmed record is never dead-lett
     expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a'), storage, maxAttempts: 5 }))
       .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
     expect(calls.filter((call) => call.method === 'POST')).toEqual([]);
+  });
+});
+
+describe('review (b) R2: protection needs the same body; confirmed re-checks never starve unsent events', () => {
+  function readbackOk(value: JudgmentKnowledgeEvent, candidateId: string | null) {
+    return {
+      schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+      event_id: value.event_id,
+      candidate_id: candidateId,
+      processing_stage: 'retrievable' as const,
+      semantic_state: 'active' as const,
+      readback_at: '2026-12-01T00:00:02.000Z'
+    };
+  }
+
+  async function confirmBodyA(paths: JudgmentOutboxPaths, id: string) {
+    const { port } = receiver();
+    enqueueJudgmentKnowledgeEvent(event(id), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port })).toMatchObject({ delivered: 1 });
+    const receiptPath = join(paths.deliveryReceiptDir, `${id}.json`);
+    return { receiptPath, receipt: JSON.parse(await readFile(receiptPath, 'utf8')) };
+  }
+
+  async function queueBodyBWithAckOfA(paths: JudgmentOutboxPaths, id: string, post: unknown, readbackAttempt: number) {
+    const bodyB = { ...event(id), body_hash: `hash-${id}-B`, payload: { summary: 'body B, never posted' } } as JudgmentKnowledgeEvent;
+    await writeFile(join(paths.outboxDir, `${id}.json`), JSON.stringify({
+      schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+      event: bodyB,
+      delivery: { attempt: 5, queued_at: '2026-12-01T00:00:00.000Z', post_ack: post, phase: 'readback_pending', readback_attempt: readbackAttempt }
+    }));
+  }
+
+  it('P1-1: a receipt for body A gives body B no budget exemption: GET 404 charges the budget and dead-letters at the limit', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const { receipt, receiptPath } = await confirmBodyA(paths, 'body-swap');
+    await queueBodyBWithAckOfA(paths, 'body-swap', receipt.post, 5);
+    let posts = 0;
+    const notFound: JudgmentOutboxDeliveryPort = {
+      organizationId: 'org_test',
+      async post() { posts += 1; throw new Error('must not post'); },
+      async readback() {
+        throw Object.assign(new Error('not found'), { code: 'knowledge_event_readback_http_error', phase: 'readback', status: 404 });
+      }
+    };
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: notFound, maxAttempts: 5 });
+    expect(result).toMatchObject({ delivered: 0, failed: 1, dead_lettered: 1, pending: 0 });
+    expect(posts).toBe(0);
+    expect(JSON.parse(await readFile(join(paths.deadLetterDir, 'body-swap.json'), 'utf8')).delivery.readback_attempt).toBe(6);
+    expect(JSON.parse(await readFile(receiptPath, 'utf8'))).toEqual(receipt);
+  });
+
+  it('P1-1: GET 200 for the candidate of body A never confirms body B nor replaces the receipt', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const { receipt, receiptPath } = await confirmBodyA(paths, 'body-swap-ok');
+    await queueBodyBWithAckOfA(paths, 'body-swap-ok', receipt.post, 1);
+    let posts = 0;
+    let reads = 0;
+    const answering: JudgmentOutboxDeliveryPort = {
+      organizationId: 'org_test',
+      async post() { posts += 1; throw new Error('must not post'); },
+      async readback({ event: value, post }) { reads += 1; return readbackOk(value, post.candidate_id); }
+    };
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: answering, maxAttempts: 5 });
+    expect(result).toMatchObject({
+      delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1,
+      last_error_code: 'knowledge_event_receipt_body_mismatch'
+    });
+    expect(posts).toBe(0);
+    expect(reads).toBe(1);
+    expect(JSON.parse(await readFile(receiptPath, 'utf8'))).toEqual(receipt);
+    const kept = JSON.parse(await readFile(join(paths.outboxDir, 'body-swap-ok.json'), 'utf8'));
+    expect(kept.event.body_hash).toBe('hash-body-swap-ok-B');
+    expect(kept.delivery.readback_attempt).toBe(2);
+  });
+
+  it('P1-2: 20 confirmed records failing their re-check never use the 20 delivery slots ahead of an unsent event (3 runs)', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const { port } = receiver();
+    const confirmedIds = Array.from({ length: 20 }, (_, index) => `a-${String(index).padStart(2, '0')}`);
+    for (const id of confirmedIds) enqueueJudgmentKnowledgeEvent(event(id), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port, limit: 20 })).toMatchObject({ delivered: 20 });
+    // Back as cleanup-pending legacy-origin records: own ACK, receipt, GET needed.
+    for (const id of confirmedIds) {
+      const receipt = JSON.parse(await readFile(join(paths.deliveryReceiptDir, `${id}.json`), 'utf8'));
+      await writeFile(join(paths.outboxDir, `${id}.json`), JSON.stringify({
+        schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+        event: event(id),
+        delivery: {
+          attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', post_ack: receipt.post, phase: 'readback_pending',
+          readback_attempt: 5, legacy_upgraded_at: '2026-12-01T00:00:00.000Z'
+        }
+      }));
+    }
+    const before = new Map<string, string>();
+    for (const id of confirmedIds) before.set(id, await readFile(join(paths.outboxDir, `${id}.json`), 'utf8'));
+    let gets = 0;
+    const posted: string[] = [];
+    const switched: JudgmentOutboxDeliveryPort = {
+      organizationId: 'org_test',
+      async post(value) { posted.push(value.event_id); return port.post(value); },
+      async readback(input) {
+        gets += 1;
+        if (input.event.event_id.startsWith('a-')) {
+          throw Object.assign(new Error('not found'), { code: 'knowledge_event_readback_http_error', phase: 'readback', status: 404 });
+        }
+        return port.readback(input);
+      }
+    };
+    const fresh = ['z-new-1', 'z-new-2', 'z-new-3'];
+    for (const [run, id] of fresh.entries()) {
+      enqueueJudgmentKnowledgeEvent(event(id), { directory: paths.outboxDir });
+      const getsBefore = gets;
+      const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: switched, limit: 20, maxAttempts: 5 });
+      // The unsent event goes first (1 POST + 1 GET), the re-checks use the 19 slots left.
+      expect(result).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 20 });
+      expect(posted).toEqual(fresh.slice(0, run + 1));
+      expect(gets - getsBefore).toBe(20);
+    }
+    for (const id of confirmedIds) expect(await readFile(join(paths.outboxDir, `${id}.json`), 'utf8')).toBe(before.get(id));
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+  });
+
+  it('P1-2: held organization conflicts and receipt cleanups use no delivery slot', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const { port, posts } = receiver();
+    await mkdir(paths.outboxDir, { recursive: true });
+    for (const id of ['a-held-1', 'a-held-2', 'a-held-3']) {
+      enqueueJudgmentKnowledgeEvent({ ...event(id), organization_id: 'org_other' } as JudgmentKnowledgeEvent, { directory: paths.outboxDir });
+    }
+    enqueueJudgmentKnowledgeEvent(event('z-unsent'), { directory: paths.outboxDir });
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port, limit: 1 });
+    expect(result).toMatchObject({ delivered: 1, retryable: 3, pending: 3, last_error_code: 'knowledge_event_organization_context_conflict' });
+    expect(posts).toEqual(['z-unsent']);
   });
 });

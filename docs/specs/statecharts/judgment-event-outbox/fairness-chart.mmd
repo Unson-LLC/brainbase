@@ -1,0 +1,27 @@
+---
+title: "Records competing for the delivery limit (3 records, limit 2)"
+---
+stateDiagram-v2
+  state "Legend" as legend {
+    lg0: sending
+    lg1: settled
+  }
+  class lg0 blue
+  class lg1 teal
+  s0: Only held or nothing queued
+  s1: Unsent records queued
+  s2: Only confirmed re-checks queued
+  s3: Unsent and confirmed records queued
+  [*] --> s0
+  [*] --> s1
+  [*] --> s2
+  [*] --> s3
+  s1 --> s0: a run delivers or dead-letters an unsent record
+  s2 --> s0: a run re-checks confirmed records
+  s3 --> s1: a run charges an unsent record and settles a re-check
+  s3 --> s2: a run delivers or dead-letters an unsent record
+  s3 --> s0: a run delivers or dead-letters an unsent record
+  class s0 teal
+  class s1 blue
+  class s2 teal
+  class s3 blue
