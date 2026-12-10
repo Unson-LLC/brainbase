@@ -1,0 +1,104 @@
+{
+  "schema_version": "brainbase-legacy-host-compat-swap.v1",
+  "consumer_head": "be15ab85bcc6076db385ea0559645bb8220be8c0",
+  "tarball": {
+    "file": "unson-brainbase-mcp-0.52.12.tgz",
+    "sha256": "56734ea2993f231e33b518a11ba1f8f6e5315eee03d10c2ada69a94ea7e97dd3"
+  },
+  "swapped_files": [
+    "server/services/routine-runtime/judgment-event-outbox.js",
+    "scripts/codex-hooks/judgment-resolver-host.mjs"
+  ],
+  "tests": [
+    "tests/unit/judgment-knowledge-event-outbox.test.js",
+    "tests/unit/judgment-outbox-delivery-context.test.js",
+    "tests/unit/judgment-knowledge-direct-delivery.test.js",
+    "tests/unit/judgment-resolver-host.test.js",
+    "tests/unit/judgment-resolver-host-native-mcp-failure.test.js",
+    "tests/integration/judgment-resolver-host-entrypoint.test.js",
+    "tests/integration/judgment-history-antigravity-host-wiring.test.js"
+  ],
+  "baseline": {
+    "exit_code": 1,
+    "total": 417,
+    "passed": 409,
+    "failed": 8,
+    "skipped": 0,
+    "cli": {
+      "read_audit_unknown_turn": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_audit_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_audit_invalid_ref": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_audit_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_audit_extra_argument": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_audit_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_repair_unknown_turn": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_repair_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_repair_missing_argument": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_repair_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "deliver_knowledge_events_disabled": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      }
+    }
+  },
+  "swapped": {
+    "exit_code": 1,
+    "total": 417,
+    "passed": 409,
+    "failed": 8,
+    "skipped": 0,
+    "cli": {
+      "read_audit_unknown_turn": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_audit_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_audit_invalid_ref": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_audit_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_audit_extra_argument": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_audit_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_repair_unknown_turn": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_repair_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "read_repair_missing_argument": {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "judgment_repair_read_failed\n(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      },
+      "deliver_knowledge_events_disabled": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "(node:<pid>) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n"
+      }
+    }
+  },
+  "differing_tests": [],
+  "differing_cli": [],
+  "differing_exit_code": false,
+  "identical": true,
+  "environment_note": "8 identical failures in both copies come from the throwaway consumer install (npm ci --ignore-scripts leaves the better-sqlite3 native binding unbuilt) and from the copy excluding .git (Host repo lookup cannot bind AGENTS.md); both are outside the swapped files. Each copy runs with its own TMPDIR because consumer tests write receipts to the parent of os.tmpdir()."
+}
