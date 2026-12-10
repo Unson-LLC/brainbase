@@ -183,3 +183,66 @@ describe('meeting page project selection', () => {
     expect(h.box().selectionLabel).toBe('自分の2つ');
   });
 });
+
+describe('meeting page tab counts', () => {
+  const tabCounts = () => Object.fromEntries(['おすすめ', '自分が出た会議', '確認待ち', 'すべて'].map(label => {
+    const badge = controls.buttons.find(button => button.textContent === label).querySelector('b');
+    return [label, [badge.textContent, badge.attributes['aria-label']]];
+  }));
+
+  it('shows the loaded counts as exact when every page has been read', () => {
+    const h = pageHarness();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2', '2件'], 自分が出た会議: ['2', '2件'], 確認待ち: ['1', '1件'], すべて: ['3', '3件'],
+    });
+    expect(h.visible).toHaveLength(2);
+  });
+
+  it('marks every tab count as a lower bound while older pages remain unread', () => {
+    const h = pageHarness();
+    h.state.nextCursor = 'older'; h.render();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2+', '2件以上'], 自分が出た会議: ['2+', '2件以上'], 確認待ち: ['1+', '1件以上'], すべて: ['3+', '3件以上'],
+    });
+    h.state.nextCursor = null; h.render();
+    expect(tabCounts()['すべて']).toEqual(['3', '3件']);
+  });
+});
+
+describe('meeting page waiting tab across pages', () => {
+  const tab = label => controls.buttons.find(button => button.textContent === label);
+  const unstated = id => ({ meeting: { meeting_id: id, title: id, project_codes: ['alpha'], participant_ids: ['self'] }, minutes: [] });
+
+  it('keeps "確認待ち 0+" selectable while older pages remain, then settles every count after the last page', () => {
+    const h = pageHarness(); const later = h.entries;
+    h.entries = [unstated('x'), unstated('y')];
+    h.state.nextCursor = 'older'; h.render();
+    const waiting = tab('確認待ち');
+    expect(waiting.querySelector('b').textContent).toBe('0+');
+    expect(waiting.querySelector('b').attributes['aria-label']).toBe('0件以上');
+    expect(waiting.disabled).toBe(false);
+    waiting.click();
+    expect(waiting.attributes['aria-selected']).toBe('true');
+    expect(h.state.filters.status).toBe('pending');
+    expect(h.visible).toHaveLength(0);
+
+    // The next page arrives and it is the last one: the pending row appears on the chosen tab.
+    h.entries = [...h.entries, ...later]; h.state.nextCursor = null; h.render();
+    expect(tab('確認待ち').attributes['aria-selected']).toBe('true');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a']);
+    const counts = Object.fromEntries(['おすすめ', '自分が出た会議', '確認待ち', 'すべて'].map(label => {
+      const badge = tab(label).querySelector('b'); return [label, [badge.textContent, badge.attributes['aria-label']]];
+    }));
+    expect(counts).toEqual({
+      おすすめ: ['4', '4件'], 自分が出た会議: ['4', '4件'], 確認待ち: ['1', '1件'], すべて: ['5', '5件'],
+    });
+    for (const [text] of Object.values(counts)) expect(text).not.toContain('+');
+  });
+
+  it('keeps the waiting tab disabled when no row has a state and no page remains', () => {
+    const h = pageHarness();
+    h.entries = [unstated('x')]; h.state.nextCursor = null; h.render();
+    expect(tab('確認待ち').disabled).toBe(true);
+    expect(tab('確認待ち').querySelector('b').textContent).toBe('0');
+  });
+});
