@@ -615,7 +615,12 @@ function deliveryScope(
 function sameDeliveryScope(value: unknown, scope: JudgmentOutboxDeliveryScope): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const recorded = value as Record<string, unknown>;
-  return recorded.organization_id === scope.organization_id && recorded.event_digest === scope.event_digest;
+  // Invariant 1 (fail-closed): only a proven destination organization can
+  // match. A null organization (e.g. one implied by a Bearer credential that
+  // the core cannot see) never matches, even against another null.
+  return typeof scope.organization_id === 'string' && scope.organization_id.length > 0
+    && recorded.organization_id === scope.organization_id
+    && recorded.event_digest === scope.event_digest;
 }
 
 function receiptConfirmsQueued(
@@ -704,6 +709,22 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
   let processed = 0;
   let lastErrorCode: string | undefined;
 
+  /**
+   * CONFIRMED -> (unlink ok) DELIVERED | (unlink fails) CLEANUP_PENDING.
+   * CLEANUP_PENDING keeps the file pending with no write, no attempt or
+   * readback budget change and no dead-letter; the next run matches the
+   * persisted receipt (the record carries its post_ack) and only unlinks.
+   */
+  const finishConfirmed = (target: string): void => {
+    try {
+      storage.unlink(target);
+      delivered += 1;
+    } catch {
+      retryable += 1;
+      lastErrorCode = 'knowledge_event_outbox_cleanup_failed';
+    }
+  };
+
   const process = async (): Promise<JudgmentOutboxDeliveryResult> => {
     for (const file of allFiles) {
       if (processed >= limit) break;
@@ -759,15 +780,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const receiptPath = join(options.paths.deliveryReceiptDir, `${eventId}.json`);
       const scope = deliveryScope(queued.event, delivery);
       if (receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, scope, storage)) {
-        // CONFIRMED: the delivery decision is final. A failed local cleanup is
-        // retried on the next run; it never reaches POST, readback or dead-letter.
-        try {
-          storage.unlink(target);
-          delivered += 1;
-        } catch {
-          retryable += 1;
-          lastErrorCode = 'knowledge_event_outbox_cleanup_failed';
-        }
+        finishConfirmed(target);
         continue;
       }
       if (!postAck && attempt > maxAttempts) {
@@ -780,6 +793,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       let failureKind: 'post' | 'readback' = postAck ? 'readback' : 'post';
       let lastStatus: number | null = null;
       let codeForError = 'knowledge_event_delivery_unknown_error';
+      let receiptPersisted = false;
       try {
         let confirmedPost = postAck;
         if (!confirmedPost) {
@@ -845,8 +859,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         };
         storage.mkdir(options.paths.deliveryReceiptDir, { recursive: true, mode: 0o700 });
         atomicWrite(receiptPath, receipt, storage);
-        storage.unlink(target);
-        delivered += 1;
+        receiptPersisted = true;
       } catch (error) {
         failed += 1;
         codeForError = normalizeErrorCode(error, codeForError);
@@ -888,6 +901,9 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         lastErrorCode = codeForError;
         if (transport) break;
       }
+      // Invariant 2: once the receipt is persisted, delivery is decided.
+      // Removing the queue file is cleanup only (same path as an existing match).
+      if (receiptPersisted) finishConfirmed(target);
     }
     return {
       status: 'processed',

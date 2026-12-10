@@ -71,6 +71,7 @@ function receiver() {
   const posts: string[] = [];
   const candidates = new Map<string, string>();
   const port: JudgmentOutboxDeliveryPort = {
+    organizationId: 'org_test',
     async post(value) {
       posts.push(value.event_id);
       if (!candidates.has(value.event_id)) candidates.set(value.event_id, `cand-${value.event_id}`);
@@ -152,6 +153,7 @@ describe('legacy queue compatibility (AC-1)', () => {
     // the confirmed receipt settles it with no network call at all.
     let reads = 0;
     const counting: JudgmentOutboxDeliveryPort = {
+      organizationId: port.organizationId,
       post: (value) => port.post(value),
       readback: (input) => { reads += 1; return port.readback(input); }
     };
@@ -388,6 +390,7 @@ describe('review R2 regressions', () => {
     const { port, posts } = receiver();
     let reads = 0;
     const counting: JudgmentOutboxDeliveryPort = {
+      organizationId: port.organizationId,
       post: (value) => port.post(value),
       readback: (input) => { reads += 1; return port.readback(input); }
     };
@@ -449,5 +452,126 @@ describe('review R2 regressions', () => {
     expect(result).toMatchObject({ delivered: 0, dead_lettered: 1, pending: 0 });
     expect(calls).toBe(0);
     expect(await readdir(paths.deadLetterDir)).toEqual(['lost-ack.json']);
+  });
+});
+
+describe('review R3: fail-closed receipt scope and a single cleanup state', () => {
+  function bearerFetch() {
+    const calls: Array<{ method: string; authorization: string | undefined }> = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      calls.push({ method: String(init.method), authorization: headers.Authorization });
+      const body = init.method === 'POST'
+        ? { event_id: 'cred-event', candidate_id: 'cand-cred' }
+        : {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+          event_id: 'cred-event',
+          candidate_id: 'cand-cred',
+          processing_stage: 'retrievable',
+          semantic_state: 'active'
+        };
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  }
+
+  it('organizationFromCredential A then B: B still gets POST and GET (unproven organization never short-circuits)', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const { calls, fetchImpl } = bearerFetch();
+    const portFor = (token: string) => createJudgmentKnowledgeEventOssDeliveryPort({
+      endpoint: 'https://brainbase.example/api/knowledge/events',
+      serviceToken: token,
+      organizationFromCredential: true,
+      fetchImpl
+    });
+    enqueueJudgmentKnowledgeEvent(event('cred-event'), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a') }))
+      .toMatchObject({ delivered: 1, pending: 0 });
+    enqueueJudgmentKnowledgeEvent(event('cred-event'), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-b') }))
+      .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(calls).toEqual([
+      { method: 'POST', authorization: 'Bearer token-org-a' },
+      { method: 'GET', authorization: 'Bearer token-org-a' },
+      { method: 'POST', authorization: 'Bearer token-org-b' },
+      { method: 'GET', authorization: 'Bearer token-org-b' }
+    ]);
+    const receipt = JSON.parse(await readFile(join(paths.deliveryReceiptDir, 'cred-event.json'), 'utf8'));
+    expect(receipt.delivery_scope.organization_id).toBeNull();
+  });
+
+  it('unlink EIO right after a new receipt at readback_attempt=5: kept pending, no dead-letter, next run removes it with no network', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await writeLegacy(paths, 'last-readback', {
+      attempt: 1,
+      queued_at: '2026-12-01T00:00:00.000Z',
+      phase: 'readback_pending',
+      readback_attempt: 5,
+      post_ack: {
+        event_id: 'last-readback',
+        candidate_id: 'cand-last-readback',
+        http_status: 201,
+        received_at: '2026-12-01T00:00:01.000Z'
+      }
+    });
+    const { port, posts, candidates } = receiver();
+    candidates.set('last-readback', 'cand-last-readback');
+    let reads = 0;
+    const counting: JudgmentOutboxDeliveryPort = {
+      organizationId: port.organizationId,
+      post: (value) => port.post(value),
+      readback: (input) => { reads += 1; return port.readback(input); }
+    };
+    const target = join(paths.outboxDir, 'last-readback.json');
+    let failUnlink = true;
+    const storage: JudgmentOutboxStorage = {
+      mkdir: (path, options) => { mkdirSync(path, options); },
+      readFile: (path) => readFileSync(path, 'utf8'),
+      readdir: (path) => readdirSync(path),
+      rename: (from, to) => renameSync(from, to),
+      unlink: (path) => {
+        if (path === target && failUnlink) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
+        unlinkSync(path);
+      },
+      writeFile: (path, value, options) => writeFileSync(path, value, options),
+      writeExclusive: (path, value, mode) => {
+        const fd = openSync(path, 'wx', mode);
+        try { writeFileSync(fd, value); } finally { closeSync(fd); }
+      },
+      link: (from, to) => linkSync(from, to),
+      stat: (path) => statSync(path)
+    };
+    const first = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage, maxAttempts: 5 });
+    expect(first).toMatchObject({
+      delivered: 0, failed: 0, retryable: 1, dead_lettered: 0, pending: 1,
+      last_error_code: 'knowledge_event_outbox_cleanup_failed'
+    });
+    expect(posts).toEqual([]);
+    expect(reads).toBe(1);
+    const kept = JSON.parse(await readFile(target, 'utf8'));
+    expect(kept.delivery.readback_attempt).toBe(5);
+    expect(kept.delivery.last_error_code).toBeUndefined();
+    expect(JSON.parse(await readFile(join(paths.deliveryReceiptDir, 'last-readback.json'), 'utf8')).status).toBe('confirmed');
+
+    failUnlink = false;
+    const second = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage, maxAttempts: 5 });
+    expect(second).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(posts).toEqual([]);
+    expect(reads).toBe(1);
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+  });
+
+  it('without a proven organization a re-queued event is delivered normally, never short-circuited', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const { port, posts } = receiver();
+    const unscoped: JudgmentOutboxDeliveryPort = { post: (v) => port.post(v), readback: (i) => port.readback(i) };
+    await writeLegacy(paths, 'no-org', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: unscoped })).toMatchObject({ delivered: 1 });
+    await writeLegacy(paths, 'no-org', { attempt: 1, queued_at: '2026-12-01T00:10:00.000Z' });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: unscoped })).toMatchObject({ delivered: 1 });
+    expect(posts).toEqual(['no-org', 'no-org']);
   });
 });
