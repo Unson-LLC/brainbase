@@ -253,4 +253,18 @@ describe('workspaceTabStrip', () => {
     expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.bb-ws-tabs\.is-indicator-ready::after\s*\{\s*transition:\s*none/);
     expect(css).not.toMatch(/(^|\n)\[role="?tablist"?\]/);
   });
+
+  it('keeps prominent tabs at least 43px tall but lets them grow with enlarged text', () => {
+    const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+    const tabRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+      .filter(([, selector]) => selector.trim() === '.bb-ws-tabs--prominent > :is([role="tab"], a, button)');
+    expect(tabRules.length).toBeGreaterThan(0);
+    const sizing = tabRules.find(([, , declarations]) => /min-height\s*:/u.test(declarations))[2];
+    expect(sizing).toMatch(/(?:^|;)\s*min-height\s*:\s*43px\b/u);
+    expect(sizing).toMatch(/(?:^|;)\s*height\s*:\s*auto\b/u);
+    expect(sizing).toMatch(/(?:^|;)\s*line-height\s*:\s*normal\b/u);
+    for (const [, selector, declarations] of tabRules) {
+      expect(declarations, selector.trim()).not.toMatch(/(?:^|;)\s*(?:height|line-height)\s*:\s*\d[\d.]*px\b/u);
+    }
+  });
 });

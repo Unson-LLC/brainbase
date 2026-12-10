@@ -4,14 +4,18 @@ import path from 'node:path';
 import { mkdtemp } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  computeJudgmentDAGRunArtifactId,
   createJudgmentDAGEvaluationEventSet,
   createJudgmentDAGOutcomeAttachment,
   evaluateJudgmentDAGVersions,
+  evaluateJudgmentDAGVersionsBatch,
   executeJudgmentDAG,
   loadJudgmentDAGRunArtifact,
   replayJudgmentDAGRun,
   saveJudgmentDAGRunArtifact,
   type JudgmentDAG,
+  type JudgmentDAGEvaluationCriterion,
+  type JudgmentDAGEvaluationEventSet,
   type JudgmentDAGRunRecord
 } from '../src/judgment-dag.js';
 import * as replayEvaluation from '../src/judgment-dag-replay-evaluation.js';
@@ -383,10 +387,65 @@ describe('R1 replay and evaluation primitives', () => {
     expect(runner).not.toHaveBeenCalled();
   });
 
+  it('scores a batch in criterion order and validates event sets outside the cache', async () => {
+    const record = await runRecord('batch-run', 'v1', { prompt: 'same context' }, true);
+    const artifactId = computeJudgmentDAGRunArtifactId(record);
+    const outcome = createJudgmentDAGOutcomeAttachment({
+      record,
+      run_artifact_id: artifactId,
+      observations: [
+        { metric_id: 'quality', scope: 'run', value: 8 },
+        { metric_id: 'quality', scope: 'node', node_id: 'judgment', value: 7 },
+        { metric_id: 'accepted', scope: 'run', value: true }
+      ]
+    });
+    const run = { record, artifact_id: artifactId, outcome };
+    const eventSet = createJudgmentDAGEvaluationEventSet({
+      events: [{ event_id: 'batch-event', baseline: run, candidate: run }]
+    });
+    const criteria: readonly JudgmentDAGEvaluationCriterion[] = [
+      { criterion_id: 'numeric', goal: 'quality', metric_id: 'quality',
+        scoring: { kind: 'numeric', direction: 'higher_is_better' } },
+      { criterion_id: 'boolean', goal: 'acceptance', metric_id: 'accepted',
+        scoring: { kind: 'pass_fail', operator: 'eq', target: true } }
+    ];
+    const expected = criteria.map((criterion) => evaluateJudgmentDAGVersions({ event_set: eventSet, criterion }));
+    const comparison = evaluateJudgmentDAGVersionsBatch({ event_set: eventSet, criteria });
+    expect(comparison.comparisons).toStrictEqual(expected);
+    expect(comparison.event_ids).toEqual(['batch-event']);
+    expect(comparison.event_set_id).toBe(eventSet.event_set_id);
+    expectDeeplyFrozen(comparison);
+    const normalized = eventSet.events[0]!.baseline.record;
+    expect(normalized.nodes[1]!.input).toBe(normalized.input);
+    expect(normalized.nodes[1]!.dependency_outputs[0]!.output).toBe(normalized.nodes[0]!.output);
+
+    const detached: JudgmentDAGEvaluationEventSet = JSON.parse(JSON.stringify(eventSet));
+    expect(() => evaluateJudgmentDAGVersionsBatch({ event_set: detached, criteria }))
+      .toThrow(expect.objectContaining({ code: 'invalid_request' }));
+    expect(evaluateJudgmentDAGVersionsBatch({ event_set: Object.freeze(detached), criteria }))
+      .toStrictEqual(comparison);
+
+    const tampered = JSON.parse(JSON.stringify(eventSet));
+    tampered.events[0].baseline.outcome.observations[0].value = 0;
+    for (const event_set of [tampered, Object.freeze(tampered)]) {
+      expect(() => evaluateJudgmentDAGVersions({ event_set, criterion: criteria[0]! }))
+        .toThrow(expect.objectContaining({ code: 'outcome_mismatch' }));
+      expect(() => evaluateJudgmentDAGVersionsBatch({ event_set, criteria }))
+        .toThrow(expect.objectContaining({ code: 'outcome_mismatch' }));
+    }
+    for (const invalid of [[], [criteria[0]!, criteria[0]!], new Array(1), null]) {
+      expect(() => evaluateJudgmentDAGVersionsBatch({
+        event_set: eventSet,
+        criteria: invalid as readonly JudgmentDAGEvaluationCriterion[]
+      })).toThrow(expect.objectContaining({ code: 'invalid_request' }));
+    }
+  });
+
   it('exports the R1 implementation from the public judgment-dag subpath', () => {
     expect(replayJudgmentDAGRun).toBe(replayEvaluation.replayJudgmentDAGRun);
     expect(createJudgmentDAGOutcomeAttachment).toBe(replayEvaluation.createJudgmentDAGOutcomeAttachment);
     expect(createJudgmentDAGEvaluationEventSet).toBe(replayEvaluation.createJudgmentDAGEvaluationEventSet);
     expect(evaluateJudgmentDAGVersions).toBe(replayEvaluation.evaluateJudgmentDAGVersions);
+    expect(evaluateJudgmentDAGVersionsBatch).toBe(replayEvaluation.evaluateJudgmentDAGVersionsBatch);
   });
 });
