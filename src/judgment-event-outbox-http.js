@@ -184,6 +184,7 @@ export function createJudgmentKnowledgeEventOssDeliveryPort({
     };
 
     return {
+        organizationId: organizationId ?? null,
         async post(event) {
             const context = headersFor(event, 'post');
             const response = await requestOrTransportFailure(fetchImpl, endpoint, {

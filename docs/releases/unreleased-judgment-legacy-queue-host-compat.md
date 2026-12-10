@@ -11,10 +11,10 @@ sender (`{ event, delivery }` with no `schema_version`).
 
 | State | Meaning | Next |
 |---|---|---|
-| `LEGACY_PENDING` | legacy record with a valid delivery state (`delivery.attempt` ≥ 1, parseable `delivery.queued_at`, any `post_ack` naming the same event) | the sender holding the outbox lock rewrites it in canonical form (`schema_version` added, `delivery.legacy_upgraded_at` set, counters/`post_ack`/backoff unchanged) |
+| `LEGACY_PENDING` | legacy record with a valid delivery state (`delivery.attempt` ≥ 1, parseable `delivery.queued_at`, any `post_ack` naming the same event, and no `phase: readback_pending` without `post_ack`) | the sender holding the outbox lock rewrites it in canonical form (`schema_version` added, `delivery.legacy_upgraded_at` set, counters/`post_ack`/backoff unchanged) |
 | `PENDING` | canonical, no `post_ack` | confirmed-receipt check, then attempt budget, then POST and save `post_ack` |
 | `READBACK_PENDING` | `post_ack` saved | confirmed-receipt check, then readback only; never POSTs again |
-| `CONFIRMED` | receipt written, queue file removed | checked first for every record: a confirmed receipt for the same `event_id`, `project_code`, subject type (and the saved `post_ack` candidate when present) removes the queue file with no network call and before any attempt-budget dead-letter |
+| `CONFIRMED` | receipt written, queue file removed | checked first for every record, before any POST and before the attempt-budget dead-letter. With a saved `post_ack`: the receipt must match `event_id`, `project_code`, subject type and that candidate. Without one: the receipt must also carry the same `delivery_scope` (`organization_id` from the event or the delivery port, and a SHA-256 of the exact event body); receipts without a scope never settle such a record. A failed queue-file removal after a match is retried on the next run only (`retryable`, `last_error_code: knowledge_event_outbox_cleanup_failed`): no network call, no dead-letter. |
 | `DEAD_LETTER` | unchanged policy (409, attempt budgets) | — |
 
 - The legacy shape is never a reason to dead-letter. A legacy record without a
@@ -39,6 +39,8 @@ sender (`{ event, delivery }` with no `schema_version`).
 |---|---|---|
 | subpath | `@unson/brainbase-mcp/judgment-event-outbox-compat` | Legacy option shape over the common core: `deliverJudgmentKnowledgeEventOutbox({ outboxDir, endpoint, serviceToken, internalApiKey, organizationId, organizationFromCredential, fetchImpl, limit, backoff, ... })`, `summarizeJudgmentKnowledgeEventOutbox({ outboxDir })`, `resolveJudgmentKnowledgeEventOutboxPath`, `resolveJudgmentKnowledgeEventDeliveryReceiptPath`, plus re-exported enqueue/list functions. Credentials and organization ids are caller inputs only; nothing is read from env except the existing path variables. Delivery keeps the legacy default `acquireLock: false` because existing Hosts already hold `<outboxDir>.sender.lock`; a caller that does not hold it must pass `acquireLock: true`. |
 | subpath | `@unson/brainbase-mcp/judgment-host-compat` | `createJudgmentHostCompatPort({ readEpisodeAudit, readEpisodeRepair, deliverQueuedJudgmentKnowledgeEvents })` and `runJudgmentHostCompatCommand(argv, { port })` keep the Host's `--read-audit <turn_ref>`, `--read-repair <turn_ref> <repair_id>`, and `--deliver-knowledge-events` process contract (one JSON line on stdout; `judgment_audit_read_failed` / `judgment_repair_read_failed` on stderr with exit 1; silent delivery, exit 1 only when the sender throws). Arguments and Host records are validated and fail loudly; only the contract fields are printed. |
+| field | receipt `delivery_scope` | New receipts record `{ organization_id, event_digest }`. Additive; older receipts stay valid for records that carry their own `post_ack`. |
+| port | `JudgmentOutboxDeliveryPort.organizationId` (optional) | The destination organization used to scope receipts; `createJudgmentKnowledgeEventOssDeliveryPort` sets it from its `organizationId` option. |
 | constant | `JUDGMENT_EVENT_OUTBOX_LEGACY_FORMAT` | Name for the legacy record format in docs and diagnostics. |
 
 Journal readers, workspace layout, credentials, and organization context stay

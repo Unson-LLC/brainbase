@@ -10,6 +10,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 
 import {
@@ -189,6 +190,11 @@ export function isValidJudgmentOutboxCandidateIdPair(
  * asks an adapter to post and to perform the canonical readback.
  */
 export interface JudgmentOutboxDeliveryPort {
+  /**
+   * Organization this port delivers to when an event carries none. Used only
+   * to scope delivery receipts; a port without it scopes by the event alone.
+   */
+  readonly organizationId?: string | null;
   post(event: JudgmentKnowledgeEvent): Promise<JudgmentOutboxPostAck>;
   readback(input: {
     event: JudgmentKnowledgeEvent;
@@ -373,6 +379,11 @@ function parseQueuedEvent(value: unknown, expectedFile?: string): ParsedQueuedEv
   if (typeof delivery.attempt !== 'number' || !Number.isSafeInteger(delivery.attempt) || delivery.attempt < 1
     || typeof delivery.queued_at !== 'string' || !Number.isFinite(Date.parse(delivery.queued_at))) {
     throw new Error('judgment_event_outbox_legacy_delivery_invalid');
+  }
+  if (delivery.phase === 'readback_pending' && delivery.post_ack === undefined) {
+    // A legacy writer saves post_ack and this phase together; the phase alone
+    // means the record lost its ACK and may already have been posted.
+    throw new Error('judgment_event_outbox_legacy_post_ack_missing');
   }
   if (delivery.post_ack !== undefined) {
     const ack = delivery.post_ack;
@@ -575,12 +586,45 @@ function readConfirmedReceipt(
   }
 }
 
+export interface JudgmentOutboxDeliveryScope {
+  organization_id: string | null;
+  event_digest: string;
+}
+
+function deliveryScope(
+  event: JudgmentKnowledgeEvent,
+  delivery: JudgmentOutboxDeliveryPort
+): JudgmentOutboxDeliveryScope {
+  const candidate = event as unknown as Record<string, unknown>;
+  const applicability = candidate.applicability_scope && typeof candidate.applicability_scope === 'object'
+    ? candidate.applicability_scope as Record<string, unknown>
+    : {};
+  const eventOrganization = typeof candidate.organization_id === 'string' && candidate.organization_id
+    ? candidate.organization_id
+    : typeof applicability.organization_id === 'string' && applicability.organization_id
+      ? applicability.organization_id
+      : null;
+  return {
+    organization_id: eventOrganization ?? (typeof delivery.organizationId === 'string' && delivery.organizationId
+      ? delivery.organizationId
+      : null),
+    event_digest: createHash('sha256').update(JSON.stringify(event)).digest('hex')
+  };
+}
+
+function sameDeliveryScope(value: unknown, scope: JudgmentOutboxDeliveryScope): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const recorded = value as Record<string, unknown>;
+  return recorded.organization_id === scope.organization_id && recorded.event_digest === scope.event_digest;
+}
+
 function receiptConfirmsQueued(
   path: string,
   eventId: string,
   postAck: JudgmentOutboxPostAck | undefined,
   code: string | null,
   subjectType: string | null,
+  scope: JudgmentOutboxDeliveryScope,
   storage: JudgmentOutboxStorage
 ): boolean {
   if (postAck) {
@@ -589,6 +633,14 @@ function receiptConfirmsQueued(
   }
   let receipt: unknown;
   try { receipt = parseJson(path, storage); } catch { return false; }
+  // Without a post_ack of its own, the record may be the same event_id sent to
+  // another destination. Only a receipt written for the same delivery scope
+  // (organization and exact event body) settles it; older receipts without a
+  // scope never do, so the event is delivered normally (receiver is idempotent).
+  const recorded = receipt && typeof receipt === 'object' && !Array.isArray(receipt)
+    ? (receipt as Record<string, unknown>).delivery_scope
+    : undefined;
+  if (!sameDeliveryScope(recorded, scope)) return false;
   const candidateId = receipt && typeof receipt === 'object' && !Array.isArray(receipt)
     ? (receipt as Record<string, unknown>).candidate_id
     : undefined;
@@ -705,14 +757,18 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       // subject type, and the saved post_ack's candidate when present) means
       // the event is already delivered, e.g. a producer re-queued it.
       const receiptPath = join(options.paths.deliveryReceiptDir, `${eventId}.json`);
-      if (receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, storage)) {
+      const scope = deliveryScope(queued.event, delivery);
+      if (receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, scope, storage)) {
+        // CONFIRMED: the delivery decision is final. A failed local cleanup is
+        // retried on the next run; it never reaches POST, readback or dead-letter.
         try {
           storage.unlink(target);
           delivered += 1;
-          continue;
         } catch {
-          // The confirmed receipt remains authoritative; retain the queue for retry.
+          retryable += 1;
+          lastErrorCode = 'knowledge_event_outbox_cleanup_failed';
         }
+        continue;
       }
       if (!postAck && attempt > maxAttempts) {
         failed += 1;
@@ -782,6 +838,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
           event_id: eventId,
           candidate_id: confirmedPost.candidate_id,
           project_code: code,
+          delivery_scope: scope,
           post: confirmedPost,
           readback,
           confirmed_at: now().toISOString()

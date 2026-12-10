@@ -1,3 +1,6 @@
+import {
+  closeSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync
+} from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +15,7 @@ import {
   resolveJudgmentKnowledgeEventOutboxPaths,
   summarizeJudgmentKnowledgeEventOutbox,
   type JudgmentOutboxDeliveryPort,
+  type JudgmentOutboxStorage,
   type JudgmentOutboxPaths
 } from '../src/judgment-event-outbox.js';
 import {
@@ -21,6 +25,7 @@ import {
   summarizeJudgmentKnowledgeEventOutbox as summarizeLegacyShape
 } from '../src/judgment-event-outbox-compat.js';
 import type { JudgmentKnowledgeEvent } from '../src/judgment-event-adapter.js';
+import { createJudgmentKnowledgeEventOssDeliveryPort } from '../src/judgment-event-outbox-http.js';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -319,5 +324,130 @@ describe('legacy call shape (judgment-event-outbox-compat)', () => {
 
     const unavailable = await deliverLegacyShape({ outboxDir, endpoint: null, env: {} });
     expect(unavailable).toMatchObject({ status: 'unavailable', pending: 0 });
+  });
+});
+
+describe('review R2 regressions', () => {
+  function fetchSpy() {
+    const calls: Array<{ method: string; organization: string | undefined }> = [];
+    const fetchImpl = (async (_url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      calls.push({ method: String(init.method), organization: headers['x-brainbase-organization-id'] });
+      const id = 'shared-event';
+      const body = init.method === 'POST'
+        ? { event_id: id, candidate_id: 'cand-shared' }
+        : {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+          event_id: id,
+          candidate_id: 'cand-shared',
+          processing_stage: 'retrievable',
+          semantic_state: 'active'
+        };
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  }
+
+  it('a receipt confirmed for organization A never settles the same event_id queued for organization B', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const { calls, fetchImpl } = fetchSpy();
+    const portFor = (organizationId: string) => createJudgmentKnowledgeEventOssDeliveryPort({
+      endpoint: 'https://brainbase.example/api/knowledge/events', organizationId, fetchImpl
+    });
+
+    enqueueJudgmentKnowledgeEvent(event('shared-event'), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('org_a') }))
+      .toMatchObject({ delivered: 1, dead_lettered: 0 });
+    expect(calls).toEqual([{ method: 'POST', organization: 'org_a' }, { method: 'GET', organization: 'org_a' }]);
+
+    // Same event_id and project_code, now queued for organization B.
+    enqueueJudgmentKnowledgeEvent(event('shared-event'), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('org_b') }))
+      .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(calls.slice(2)).toEqual([{ method: 'POST', organization: 'org_b' }, { method: 'GET', organization: 'org_b' }]);
+
+    // Same event re-queued for B again: B's own receipt settles it with no network call.
+    enqueueJudgmentKnowledgeEvent(event('shared-event'), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('org_b') }))
+      .toMatchObject({ delivered: 1, pending: 0 });
+    expect(calls).toHaveLength(4);
+
+    // An event that names its own organization is scoped by it, too.
+    enqueueJudgmentKnowledgeEvent({ ...event('shared-event'), organization_id: 'org_c' } as JudgmentKnowledgeEvent, {
+      directory: paths.outboxDir
+    });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('org_c') }))
+      .toMatchObject({ delivered: 1, pending: 0 });
+    expect(calls).toHaveLength(6);
+  });
+
+  it('a failed cleanup of a confirmed record is only retried: no network, no dead-letter at any attempt', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    const { port, posts } = receiver();
+    let reads = 0;
+    const counting: JudgmentOutboxDeliveryPort = {
+      post: (value) => port.post(value),
+      readback: (input) => { reads += 1; return port.readback(input); }
+    };
+    await writeLegacy(paths, 'cleanup-1', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting })).toMatchObject({ delivered: 1 });
+    expect(posts).toEqual(['cleanup-1']);
+
+    let failUnlinkOf: string | null = null;
+    const storage: JudgmentOutboxStorage = {
+      mkdir: (path, options) => { mkdirSync(path, options); },
+      readFile: (path) => readFileSync(path, 'utf8'),
+      readdir: (path) => readdirSync(path),
+      rename: (from, to) => renameSync(from, to),
+      unlink: (path) => {
+        if (path === failUnlinkOf) throw Object.assign(new Error('EIO: injected'), { code: 'EIO' });
+        unlinkSync(path);
+      },
+      writeFile: (path, value, options) => writeFileSync(path, value, options),
+      writeExclusive: (path, value, mode) => {
+        const fd = openSync(path, 'wx', mode);
+        try { writeFileSync(fd, value); } finally { closeSync(fd); }
+      },
+      link: (from, to) => linkSync(from, to),
+      stat: (path) => statSync(path)
+    };
+    for (const attempt of [1, 6]) {
+      await writeLegacy(paths, 'cleanup-1', { attempt, queued_at: '2026-12-01T00:10:00.000Z' });
+      // First run upgrades the legacy file; inject EIO on the queue file's removal.
+      failUnlinkOf = join(paths.outboxDir, 'cleanup-1.json');
+      const failed = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage });
+      expect(failed).toMatchObject({
+        delivered: 0, failed: 0, retryable: 1, dead_lettered: 0, pending: 1,
+        last_error_code: 'knowledge_event_outbox_cleanup_failed'
+      });
+      failUnlinkOf = null;
+      const retried = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting, storage });
+      expect(retried).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    }
+    expect(posts).toEqual(['cleanup-1']);
+    expect(reads).toBe(1);
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+  });
+
+  it('a legacy record in readback_pending without post_ack is corrupt and never sent', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await writeLegacy(paths, 'lost-ack', {
+      attempt: 1,
+      queued_at: '2026-12-01T00:00:00.000Z',
+      phase: 'readback_pending',
+      readback_attempt: 2
+    });
+    let calls = 0;
+    const spy: JudgmentOutboxDeliveryPort = {
+      async post() { calls += 1; throw new Error('must not post'); },
+      async readback() { calls += 1; throw new Error('must not read back'); }
+    };
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: spy });
+    expect(result).toMatchObject({ delivered: 0, dead_lettered: 1, pending: 0 });
+    expect(calls).toBe(0);
+    expect(await readdir(paths.deadLetterDir)).toEqual(['lost-ack.json']);
   });
 });
