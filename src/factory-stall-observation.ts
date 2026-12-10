@@ -271,7 +271,8 @@ const referenceSchema = z.strictObject({
   schema_version: z.literal(REFERENCE),
   reference_key: sha256,
   dag_id: z.literal(DAG_ID),
-  scope_id: text,
+  // The stored ID must match the exact value used to derive the reference key.
+  scope_id: z.string().refine(id => id.trim().length > 0),
   factory_id: text,
   source_artifact_id: sha256.nullable(),
   high_water_epoch: epoch,
