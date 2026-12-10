@@ -672,9 +672,24 @@ function hasUsableValue(observation) {
 }
 
 /**
+ * Whether a fresh, usable observation is a confirmed current value.  An evaluator variable counts
+ * only when its evaluator does not answer 未確認; a record that says `status: 'unconfirmed'` never counts.
+ */
+function isConfirmedObservation(id, observation, now, contract) {
+  if (!isFresh(observation, now, contract) || !hasUsableValue(observation)) return false;
+  if (id === COGNITIVE_LOAD_VARIABLE) return cognitiveLoadEvaluation(observation, now, contract).state !== 'unconfirmed';
+  if (id === AI_WASTE_VARIABLE) return aiWasteEvaluation(observation, now, contract).state !== 'unconfirmed';
+  return !(isRecord(observation.value) && observation.value.status === 'unconfirmed');
+}
+
+const PARTIAL_OBSERVATIONS_NOTE = '一部未接続：読めない観測があるため、件数と最新状態を確定できません';
+
+/**
  * Where one domain stands: how many of its variables have a fresh observation, how many are
  * unconfirmed (registered but missing, stale over 24h, unreadable) and how many are not connected.
  * A count is null (未確認) when the section it depends on could not be read; it is never rounded to 0.
+ * When the observations are only partly readable (`partial`), an unreadable record may be a newer
+ * value or a correction, so every count and the evaluator state are 未確認 (一部未接続).
  */
 export function summarizeResourceDomain(state, domain, now, contract) {
   if (!contract) throw new TypeError('contract is required');
@@ -697,7 +712,7 @@ export function summarizeResourceDomain(state, domain, now, contract) {
   for (const id of ids) {
     const observation = latest.get(id);
     if (observation) {
-      if (isFresh(observation, at, contract) && hasUsableValue(observation)) counts.observed += 1;
+      if (isConfirmedObservation(id, observation, at, contract)) counts.observed += 1;
       else counts.unconfirmed += 1;
     } else if (!observationsComplete || (!variablesReadable && !unconnectedUntilReady(id))) {
       counts.unconfirmed += 1;
@@ -707,9 +722,23 @@ export function summarizeResourceDomain(state, domain, now, contract) {
       counts.notConnected += 1;
     }
   }
+  if (state.observations?.state === 'partial') {
+    return {
+      domain,
+      total: ids.size,
+      partial: true,
+      observed: null,
+      unconfirmed: null,
+      notConnected: null,
+      evaluation: domain === 'resource_allocation'
+        ? domainEvaluation(domain, latest, at, observationsReadable, contract)
+        : { label: '未確認（一部未接続）', state: 'unconfirmed', note: PARTIAL_OBSERVATIONS_NOTE },
+    };
+  }
   return {
     domain,
     total: ids.size,
+    partial: false,
     observed: observationsReadable ? counts.observed : null,
     unconfirmed: counts.unconfirmed,
     notConnected: observationsComplete ? counts.notConnected : null,
@@ -740,8 +769,10 @@ function cognitiveLoadEvaluation(observation, now, contract) {
   return { label: '未確認', state: 'unconfirmed', note: '値の形式が不正' };
 }
 
+/** One decimal place; a positive value below that precision says so instead of reading as a measured 0. */
 function percent(value) {
-  return `${(value * 100).toFixed(1)}%`;
+  const text = (value * 100).toFixed(1);
+  return value > 0 && Number(text) === 0 ? '0.1%未満' : `${text}%`;
 }
 
 /** The waste-ratio evaluator's latest state.  `partial` (numerator not fully connected) is said out loud. */
@@ -815,6 +846,9 @@ function resourceBlock(doc, state, callbacks, { resourceDomain = 'all', now, con
       ],
     };
   });
+  if (state.observations?.state === 'partial') {
+    section.append(workspaceNotice(doc, { label: '一部未接続', tone: 'warning', text: `${PARTIAL_OBSERVATIONS_NOTE}。下の件数と評価器の状態は未確認です。` }));
+  }
   section.append(workspaceLedger(doc, {
     ariaLabel: '資源の現在地',
     columns: ['資源ドメイン', '最新観測あり', '未確認', '未接続', '評価器の最新状態'],

@@ -212,3 +212,26 @@ describe('the shared contract the world reads', () => {
     expect(block.textContent).toContain('資源の契約を読めない');
   });
 });
+
+describe('R1 regressions (#1284)', () => {
+  it('P1-2: shows a positive value below display precision as 未満, never as a measured 0', async () => {
+    const app = mount({ businessResources: () => ({
+      contract: 'world-resource-load.v1',
+      status: 'complete',
+      human_cognitive: { state: 'healthy', decision_queue_depth: 0, override_ratio: 0.0004, fragmentation_hours: 0.04 },
+      ai_token: { state: 'healthy', token_consumed: 1000, shadow_compute_usd: 0.004, waste_ratio: 0.0004, input_output_ratio: 2 },
+    }) });
+    await openCity(app);
+    await waitFor(() => line(app.details(), 'shadow_compute_usd'));
+    const block = resourceBlock(app.details());
+    const human = line(block, 'human_cognitive');
+    expect(human.textContent).toContain('判断待ち 0件');
+    expect(human.textContent).toContain('覆し率 0.1%未満');
+    expect(human.textContent).toContain('判断の散らばり 0.1未満時間/日');
+    expect(human.textContent).not.toContain('0.0%');
+    expect(line(block, 'ai_token').textContent).toContain('空振り率 0.1%未満（下界）');
+    const shadow = line(block, 'shadow_compute_usd');
+    expect(shadow.textContent).toContain('$0.01未満');
+    expect(shadow.textContent).not.toContain('$0.00');
+  });
+});

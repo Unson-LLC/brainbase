@@ -257,3 +257,58 @@ describe('compatibility', () => {
     expect(findAll(root, (node) => node.getAttribute?.('data-contract-version'))[0].getAttribute('data-contract-version')).toBe('brainbase.world-model-view.v1');
   });
 });
+
+describe('R1 regressions (#1284)', () => {
+  it('P1-1: counts a fresh evaluator observation that evaluates to 未確認 as 未確認, not as 最新観測あり', () => {
+    const raw = payloads();
+    raw.observations.observations = [
+      observation('o-waste', 'var.resource.ai.waste_ratio', { status: 'unconfirmed', value: null }, '2026-12-10T11:00:00Z'),
+      observation('o-load', 'var.resource.human.cognitive_load_state', { granularity: 'project', needsYou: 30, doneItems: 10, readStatus: 'failed' }, '2026-12-10T11:00:00Z'),
+      observation('o-tokens', 'var.resource.ai.token_consumed', { status: 'unconfirmed', value: null }, '2026-12-10T11:00:00Z'),
+    ];
+    const ai = summarizeResourceDomain(stateOf(raw), 'ai_token', NOW, contract);
+    expect(ai.evaluation.label).toBe('未確認');
+    expect(ai).toMatchObject({ observed: 0, unconfirmed: 2 });
+    // An evaluator that fails closed (attribution below threshold) is 未確認 in the counts too.
+    raw.observations.observations = [observation('o-waste', 'var.resource.ai.waste_ratio', { tauTotal: 1000, tauLowOutputNoOutcome: 128, attributionRatio: 0.9, exitLogConnected: true }, '2026-12-10T11:00:00Z')];
+    expect(summarizeResourceDomain(stateOf(raw), 'ai_token', NOW, contract)).toMatchObject({ observed: 0, unconfirmed: 2 }); // + registered token_consumed without observation
+    // A numeric partial and a measured 0 still count as 最新観測あり.
+    raw.observations.observations = [
+      observation('o-waste', 'var.resource.ai.waste_ratio', { status: 'partial', value: 0.128 }, '2026-12-10T11:00:00Z'),
+      observation('o-tokens', 'var.resource.ai.token_consumed', 0, '2026-12-10T11:00:00Z'),
+    ];
+    expect(summarizeResourceDomain(stateOf(raw), 'ai_token', NOW, contract)).toMatchObject({ observed: 2, unconfirmed: 0 });
+  });
+
+  it('P1-2: keeps a positive waste ratio below display precision apart from a measured 0', () => {
+    const raw = payloads();
+    raw.observations.observations = [observation('o-waste', 'var.resource.ai.waste_ratio', 0.0004, '2026-12-10T11:00:00Z')];
+    const label = summarizeResourceDomain(stateOf(raw), 'ai_token', NOW, contract).evaluation.label;
+    expect(label).toBe('空振り率 0.1%未満（下界）');
+    expect(label).not.toContain('0.0%');
+    raw.observations.observations = [observation('o-waste', 'var.resource.ai.waste_ratio', { status: 'partial', value: 0.0004 }, '2026-12-10T11:00:00Z')];
+    expect(summarizeResourceDomain(stateOf(raw), 'ai_token', NOW, contract).evaluation.label).toBe('空振り率 0.1%未満（下界・一部未接続）');
+  });
+
+  it('P1-3: says 未確認 / 一部未接続 for counts and the latest state when observations are partly unreadable', () => {
+    const raw = payloads({ observations: { state: 'partial', observations: [observation('o-tokens', 'var.resource.ai.token_consumed', 0, '2026-12-10T06:00:00Z')], absence_confirmed: false, unreadable: { count: 1, codes: ['authorization_denied'] } } });
+    const state = stateOf(raw);
+    expect(state.observations.state).toBe('partial');
+    for (const domain of ['human_cognitive', 'ai_token', 'resource_allocation']) {
+      const summary = summarizeResourceDomain(state, domain, NOW, contract);
+      expect(summary).toMatchObject({ partial: true, observed: null, unconfirmed: null, notConnected: null });
+      if (domain !== 'resource_allocation') expect(summary.evaluation).toMatchObject({ state: 'unconfirmed', label: '未確認（一部未接続）' });
+    }
+    // Even with a fresh, readable waste ratio the evaluator state is not presented as the latest.
+    raw.observations.observations.push(observation('o-waste', 'var.resource.ai.waste_ratio', 0.2, '2026-12-10T11:00:00Z'));
+    expect(summarizeResourceDomain(stateOf(raw), 'ai_token', NOW, contract).evaluation.label).toBe('未確認（一部未接続）');
+    const root = render(state);
+    const block = sectionOf(root, '資源ドメイン');
+    expect(block.textContent).toContain('一部未接続');
+    for (const domain of ['human_cognitive', 'ai_token', 'resource_allocation']) {
+      const row = summaryRow(root, domain);
+      expect(row.textContent).toContain('未確認');
+      expect(row.textContent).not.toMatch(/\d+件/u);
+    }
+  });
+});

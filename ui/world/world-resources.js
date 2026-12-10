@@ -111,10 +111,12 @@ function measured(value, format) {
   return value === null || value === undefined ? '未確認' : format(value);
 }
 
-const integer = (value) => Number(value).toLocaleString('ja-JP', { maximumFractionDigits: 0 });
-const decimal = (value) => Number(value).toLocaleString('ja-JP', { maximumFractionDigits: 1 });
-const ratio = (value) => `${(value * 100).toFixed(1)}%`;
-const usd = (value) => `$${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+/** A positive value that rounds to 0 at the shown precision says "未満" so it never reads as a measured 0. */
+const belowPrecision = (value, rounded, smallest) => (Number(value) > 0 && rounded === 0 ? smallest : null);
+const integer = (value) => belowPrecision(value, Math.round(Number(value)), '1未満') ?? Number(value).toLocaleString('ja-JP', { maximumFractionDigits: 0 });
+const decimal = (value) => belowPrecision(value, Math.round(Number(value) * 10), '0.1未満') ?? Number(value).toLocaleString('ja-JP', { maximumFractionDigits: 1 });
+const ratio = (value) => belowPrecision(value, Number((value * 100).toFixed(1)), '0.1%未満') ?? `${(value * 100).toFixed(1)}%`;
+const usd = (value) => belowPrecision(value, Number(Number(value).toFixed(2)), '$0.01未満') ?? `$${Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 /** One resource row: its state, then its main values ("未確認" where a value is missing, 0 where 0 was measured). */
 function resourceLine(doc, block, parts) {
