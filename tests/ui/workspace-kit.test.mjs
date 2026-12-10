@@ -196,6 +196,13 @@ describe('readable colors', () => {
     expect(readFileSync(new URL('../../ui/people-and-companies-view.css', import.meta.url), 'utf8')).not.toContain('.bb-ws-button.is-primary');
   });
 
+  it('keeps [hidden] shared buttons and dialog contents hidden despite shared display rules', () => {
+    const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+    const block = css.match(/\.bb-ws-button\[hidden\],\s*\.bb-ws-dialog \[hidden\]\s*\{([^}]*)\}/u);
+    expect(block).not.toBeNull();
+    expect(block[1]).toMatch(/display:\s*none/);
+  });
+
   it('keeps small breadcrumb and expired-due text at 4.5:1 or more by choosing darker existing tokens', () => {
     expect(rule('workspace-kit.css', '.bb-ws-breadcrumb')).toMatch(/color:\s*var\(--bb-color-muted\)/);
     expect(rule('inbox.css', '.bb-inbox-due.is-expired')).toMatch(/color:\s*var\(--bb-color-inline-error\)/);

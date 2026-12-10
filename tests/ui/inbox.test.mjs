@@ -1058,6 +1058,18 @@ describe('opt-in compact inbox cards', () => {
     }
   });
 
+  it('lets the card tab count grow with its text instead of fixing its height', () => {
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//gu, '');
+    const countRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+      .filter(([, selector, declarations]) => selector.trim() === '.bb-inbox.is-cards .bb-inbox-count' && /display\s*:/u.test(declarations));
+    expect(countRules).toHaveLength(1);
+    const declarations = countRules[0][2];
+    expect(declarations).toMatch(/(?:^|;)\s*min-height\s*:\s*var\(--inbox-card-count-size\)/u);
+    expect(declarations).toMatch(/(?:^|;)\s*height\s*:\s*auto\b/u);
+    expect(declarations).toMatch(/(?:^|;)\s*line-height\s*:\s*normal\b/u);
+  });
+
   it('maps four tabs to existing routes without fabricating notices', async () => {
     const { root, routes } = await mount({ layout: 'cards' });
     const tabs = () => findAll(root, n => n.attributes?.role === 'tab');

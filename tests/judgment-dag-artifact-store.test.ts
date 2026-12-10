@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   JUDGMENT_DAG_RUN_ARTIFACT_VERSION,
   JudgmentDAGArtifactError,
+  computeJudgmentDAGRunArtifactId,
   executeJudgmentDAG,
   loadJudgmentDAGRunArtifact,
   saveJudgmentDAGRunArtifact,
@@ -118,6 +119,41 @@ describe('J0 durable run artifact contract', () => {
     const bytes = await readFile(artifactPath(root, first.artifact_id), 'utf8');
     expect(bytes.endsWith('\n')).toBe(true);
     expect(bytes.indexOf('"\uE000"')).toBeLessThan(bytes.indexOf('"\u{10000}"'));
+  });
+
+  it('preserves code-point order and shares frozen snapshots without changing bytes or IDs', async () => {
+    const root = await temporaryRoot();
+    const keys = ['😀', 'a😀', 'a\uE000', '\u{10FFFF}', '\uD800', '\uDFFF', '\uD7FF',
+      '\uE000', '\uFFFF', '\u{10000}', 'aa', 'a', ''];
+    const expected = [...keys].sort((left, right) => {
+      const a = Array.from(left, (character) => character.codePointAt(0)!);
+      const b = Array.from(right, (character) => character.codePointAt(0)!);
+      for (let index = 0; index < Math.min(a.length, b.length); index += 1) {
+        if (a[index] !== b[index]) return a[index]! - b[index]!;
+      }
+      return a.length - b.length;
+    });
+    const input = Object.fromEntries(keys.map((key, index) => [key, index]));
+    const original = await record(input);
+    const { artifact_id } = await saveJudgmentDAGRunArtifact({ root, record: original });
+    const loaded = await loadJudgmentDAGRunArtifact({ root, artifact_id });
+    const bytes = await readFile(artifactPath(root, artifact_id), 'utf8');
+    const detached = JSON.parse(JSON.stringify(loaded)) as JudgmentDAGRunRecord;
+    expect(JSON.parse(bytes).record).toEqual(detached);
+
+    expect(Object.keys(loaded.input!)).toEqual(expected);
+    expect(loaded.nodes[0]!.input).toBe(loaded.input);
+    expect(loaded.nodes[1]!.input).toBe(loaded.input);
+    expect(loaded.nodes[1]!.dependency_outputs[0]!.output).toBe(loaded.nodes[0]!.output);
+    expect(loaded.nodes[1]!.dependency_outputs[0]!.output).not.toBe(detached.nodes[0]!.output);
+    expect(JSON.stringify(loaded)).toBe(JSON.stringify(detached));
+    expect(computeJudgmentDAGRunArtifactId(loaded)).toBe(artifact_id);
+    expect(computeJudgmentDAGRunArtifactId(detached)).toBe(artifact_id);
+
+    Object.freeze(detached);
+    (detached.nodes[1]!.dependency_outputs[0]!.output as { node_id: string }).node_id = 'tampered';
+    expect(() => computeJudgmentDAGRunArtifactId(detached))
+      .toThrow(expect.objectContaining({ code: 'invalid_request' }));
   });
 
   it('rejects tampered and truncated stored bytes without returning a record', async () => {

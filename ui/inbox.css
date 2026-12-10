@@ -356,7 +356,7 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-card .bb-inbox-fact[data-fact-label="対象"] dd { padding: var(--inbox-card-context-padding-block) var(--inbox-card-chip-padding-inline); border-radius: var(--inbox-card-context-radius); font-size: 11px; background: var(--bb-inbox-context-surface); color: var(--bb-color-accent); }
 .bb-inbox-card .bb-ws-button.is-primary { box-shadow: var(--bb-inbox-action-shadow); }
 .bb-inbox-card .bb-ws-button.is-danger { background: var(--bb-color-panel); color: var(--bb-inbox-urgent-ink); border-color: var(--bb-inbox-urgent-border); }
-.bb-inbox.is-cards .bb-inbox-count { display: inline-flex; align-items: center; justify-content: center; min-width: var(--inbox-card-count-size); height: var(--inbox-card-count-size); padding: 0 var(--inbox-card-compact-space); border-radius: var(--bb-radius-pill); line-height: var(--inbox-card-count-size); font-size: 11px; font-weight: 600; background: var(--bb-color-border); }
+.bb-inbox.is-cards .bb-inbox-count { display: inline-flex; align-items: center; justify-content: center; min-width: var(--inbox-card-count-size); height: auto; min-height: var(--inbox-card-count-size); padding: 0 var(--inbox-card-compact-space); border-radius: var(--bb-radius-pill); line-height: normal; font-size: 11px; font-weight: 600; background: var(--bb-color-border); }
 .bb-inbox.is-cards .bb-inbox-tab.is-selected .bb-inbox-count { background: var(--bb-color-mint); color: var(--bb-color-accent); }
 
 /* The approved inline preview shares its container with the summary. */
