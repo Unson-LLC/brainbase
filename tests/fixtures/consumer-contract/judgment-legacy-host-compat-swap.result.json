@@ -3,7 +3,7 @@
   "consumer_head": "be15ab85bcc6076db385ea0559645bb8220be8c0",
   "tarball": {
     "file": "unson-brainbase-mcp-0.52.12.tgz",
-    "sha256": "f2ef337254d2b57464600367ef3bf55a44516a5b460e4899c73b1742365a4588"
+    "sha256": "a596ce4ff256f94eecf9e679fd72d3da9f898a37940cfa8e2e3bf3a34eceae09"
   },
   "swapped_files": [
     "server/services/routine-runtime/judgment-event-outbox.js",
@@ -98,6 +98,7 @@
   },
   "differing_tests": [],
   "differing_cli": [],
+  "differing_exit_code": false,
   "identical": true,
-  "environment_note": "8 identical failures in both copies come from the throwaway consumer install (npm ci --ignore-scripts leaves the better-sqlite3 native binding unbuilt, and one transcript fixture depends on it); they are outside the swapped files."
+  "environment_note": "8 identical failures in both copies come from the throwaway consumer install (npm ci --ignore-scripts leaves the better-sqlite3 native binding unbuilt) and from the copy excluding .git (Host repo lookup cannot bind AGENTS.md); both are outside the swapped files. Each copy runs with its own TMPDIR because consumer tests write receipts to the parent of os.tmpdir()."
 }

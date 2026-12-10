@@ -339,7 +339,7 @@ interface ParsedQueuedEvent {
   legacy: boolean;
 }
 
-function parseQueuedEvent(value: unknown, expectedFile?: string, fallbackQueuedAt?: () => string): ParsedQueuedEvent {
+function parseQueuedEvent(value: unknown, expectedFile?: string): ParsedQueuedEvent {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('judgment_event_outbox_invalid');
   const candidate = value as Record<string, unknown>;
   const legacy = !('schema_version' in candidate);
@@ -365,15 +365,29 @@ function parseQueuedEvent(value: unknown, expectedFile?: string, fallbackQueuedA
     if (deliveryValue === undefined) throw new Error('judgment_event_outbox_delivery_missing');
     return { queued: candidate as unknown as JudgmentQueuedEvent, legacy };
   }
-  // Legacy senders always wrote `delivery`; a missing block is treated as a
-  // first attempt instead of corruption so no legacy event is dead-lettered.
-  const delivery = (deliveryValue ?? {}) as Record<string, unknown>;
-  const attempt = typeof delivery.attempt === 'number' && Number.isSafeInteger(delivery.attempt) && delivery.attempt > 0
-    ? delivery.attempt
-    : 1;
-  const queuedAt = typeof delivery.queued_at === 'string'
-    ? delivery.queued_at
-    : (fallbackQueuedAt ?? (() => new Date().toISOString()))();
+  // Legacy writers always wrote `{ event, delivery }`. Without a valid
+  // delivery state the record cannot say whether it was already posted, so it
+  // is corrupt (dead-letter, never sent) rather than a fresh first attempt.
+  if (deliveryValue === undefined) throw new Error('judgment_event_outbox_delivery_missing');
+  const delivery = deliveryValue as Record<string, unknown>;
+  if (typeof delivery.attempt !== 'number' || !Number.isSafeInteger(delivery.attempt) || delivery.attempt < 1
+    || typeof delivery.queued_at !== 'string' || !Number.isFinite(Date.parse(delivery.queued_at))) {
+    throw new Error('judgment_event_outbox_legacy_delivery_invalid');
+  }
+  if (delivery.post_ack !== undefined) {
+    const ack = delivery.post_ack;
+    if (!ack || typeof ack !== 'object' || Array.isArray(ack)
+      || (ack as Record<string, unknown>).event_id !== event.event_id) {
+      throw new Error('judgment_event_outbox_legacy_post_ack_invalid');
+    }
+  }
+  if (delivery.readback_attempt !== undefined
+    && (typeof delivery.readback_attempt !== 'number' || !Number.isSafeInteger(delivery.readback_attempt)
+      || delivery.readback_attempt < 1)) {
+    throw new Error('judgment_event_outbox_legacy_delivery_invalid');
+  }
+  const attempt = delivery.attempt;
+  const queuedAt = delivery.queued_at;
   return {
     queued: {
       schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
@@ -561,6 +575,27 @@ function readConfirmedReceipt(
   }
 }
 
+function receiptConfirmsQueued(
+  path: string,
+  eventId: string,
+  postAck: JudgmentOutboxPostAck | undefined,
+  code: string | null,
+  subjectType: string | null,
+  storage: JudgmentOutboxStorage
+): boolean {
+  if (postAck) {
+    return isValidPostAckCandidateId(subjectType, postAck)
+      && readConfirmedReceipt(path, eventId, postAck.candidate_id, code, subjectType, storage);
+  }
+  let receipt: unknown;
+  try { receipt = parseJson(path, storage); } catch { return false; }
+  const candidateId = receipt && typeof receipt === 'object' && !Array.isArray(receipt)
+    ? (receipt as Record<string, unknown>).candidate_id
+    : undefined;
+  if (candidateId !== null && typeof candidateId !== 'string') return false;
+  return confirmedReceipt(receipt, eventId, candidateId, code, subjectType);
+}
+
 function moveToDeadLetter(
   target: string,
   file: string,
@@ -624,7 +659,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       let queued: JudgmentQueuedEvent;
       let legacy: boolean;
       try {
-        ({ queued, legacy } = parseQueuedEvent(parseJson(target, storage), file, () => now().toISOString()));
+        ({ queued, legacy } = parseQueuedEvent(parseJson(target, storage), file));
       } catch {
         processed += 1;
         failed += 1;
@@ -665,18 +700,12 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const postAck = queued.delivery.post_ack;
       const attempt = queued.delivery.attempt || 1;
       const readbackAttempt = queued.delivery.readback_attempt || 1;
-      if (!postAck && attempt > maxAttempts) {
-        failed += 1;
-        moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);
-        deadLettered += 1;
-        continue;
-      }
+      // CONFIRMED check comes before any POST or attempt-budget decision: a
+      // confirmed receipt for this event identity (event_id, project_code,
+      // subject type, and the saved post_ack's candidate when present) means
+      // the event is already delivered, e.g. a producer re-queued it.
       const receiptPath = join(options.paths.deliveryReceiptDir, `${eventId}.json`);
-      if (
-        postAck
-        && isValidPostAckCandidateId(subjectType, postAck)
-        && readConfirmedReceipt(receiptPath, eventId, postAck.candidate_id, code, subjectType, storage)
-      ) {
+      if (receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, storage)) {
         try {
           storage.unlink(target);
           delivered += 1;
@@ -684,6 +713,12 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         } catch {
           // The confirmed receipt remains authoritative; retain the queue for retry.
         }
+      }
+      if (!postAck && attempt > maxAttempts) {
+        failed += 1;
+        moveToDeadLetter(target, file, options.paths.deadLetterDir, storage);
+        deadLettered += 1;
+        continue;
       }
 
       let failureKind: 'post' | 'readback' = postAck ? 'readback' : 'post';

@@ -11,19 +11,24 @@ sender (`{ event, delivery }` with no `schema_version`).
 
 | State | Meaning | Next |
 |---|---|---|
-| `LEGACY_PENDING` | legacy record | the sender holding the outbox lock rewrites it in canonical form (`schema_version` added, `delivery.legacy_upgraded_at` set, counters/`post_ack`/backoff unchanged) |
-| `PENDING` | canonical, no `post_ack` | POST, then save `post_ack` |
-| `READBACK_PENDING` | `post_ack` saved | readback only; never POSTs again |
-| `CONFIRMED` | receipt written, queue file removed | rerun finds no file; a stale file with a confirmed receipt is removed without network |
+| `LEGACY_PENDING` | legacy record with a valid delivery state (`delivery.attempt` ≥ 1, parseable `delivery.queued_at`, any `post_ack` naming the same event) | the sender holding the outbox lock rewrites it in canonical form (`schema_version` added, `delivery.legacy_upgraded_at` set, counters/`post_ack`/backoff unchanged) |
+| `PENDING` | canonical, no `post_ack` | confirmed-receipt check, then attempt budget, then POST and save `post_ack` |
+| `READBACK_PENDING` | `post_ack` saved | confirmed-receipt check, then readback only; never POSTs again |
+| `CONFIRMED` | receipt written, queue file removed | checked first for every record: a confirmed receipt for the same `event_id`, `project_code`, subject type (and the saved `post_ack` candidate when present) removes the queue file with no network call and before any attempt-budget dead-letter |
 | `DEAD_LETTER` | unchanged policy (409, attempt budgets) | — |
 
-- The legacy shape is never a reason to dead-letter. Content neither format can
-  carry (not JSON, no event object, unsafe `event_id`, filename mismatch, an
-  unknown `schema_version`) is dead-lettered as before.
+- The legacy shape is never a reason to dead-letter. A legacy record without a
+  valid delivery state cannot say whether it was already posted, so it is
+  corrupt: dead-lettered, never sent. Content neither format can carry (not
+  JSON, no event object, unsafe `event_id`, filename mismatch, an unknown
+  `schema_version`) is dead-lettered as before.
 - `enqueueJudgmentKnowledgeEvent`, `summarizeJudgmentKnowledgeEventOutbox`,
   `listJudgmentKnowledgeEventOutboxExceptions`, and `listKnowledgeEventDeadLetters`
   read legacy records as queued instead of corrupt. Enqueueing the same event over
   a legacy record returns `existing`; a different body is still a conflict.
+- A producer that re-queues an already confirmed event (with or without
+  `post_ack`) now settles it from the receipt instead of posting again. This
+  also applies to canonical records.
 - Delivery results add `legacy_upgraded` when a run upgraded records.
 - Rollback-safe: canonical records keep every legacy field, and the shared
   `<outboxDir>.sender.lock` keeps legacy and public senders exclusive.
@@ -32,8 +37,8 @@ sender (`{ event, delivery }` with no `schema_version`).
 
 | Kind | Name | Note |
 |---|---|---|
-| subpath | `@unson/brainbase-mcp/judgment-event-outbox-compat` | Legacy option shape over the common core: `deliverJudgmentKnowledgeEventOutbox({ outboxDir, endpoint, serviceToken, internalApiKey, organizationId, organizationFromCredential, fetchImpl, limit, backoff, ... })`, `summarizeJudgmentKnowledgeEventOutbox({ outboxDir })`, `resolveJudgmentKnowledgeEventOutboxPath`, `resolveJudgmentKnowledgeEventDeliveryReceiptPath`, plus re-exported enqueue/list functions. Credentials and organization ids are caller inputs only; nothing is read from env except the existing path variables. |
-| subpath | `@unson/brainbase-mcp/judgment-host-compat` | `createJudgmentHostCompatPort({ readEpisodeAudit, readEpisodeRepair, deliverQueuedJudgmentKnowledgeEvents })` and `runJudgmentHostCompatCommand(argv, { port })` keep the Host's `--read-audit <turn_ref>`, `--read-repair <turn_ref> <repair_id>`, and `--deliver-knowledge-events` process contract (one JSON line on stdout; `judgment_audit_read_failed` / `judgment_repair_read_failed` on stderr with exit 1; silent delivery, exit 1 only when the sender throws). Arguments and Host records are validated and fail loudly. |
+| subpath | `@unson/brainbase-mcp/judgment-event-outbox-compat` | Legacy option shape over the common core: `deliverJudgmentKnowledgeEventOutbox({ outboxDir, endpoint, serviceToken, internalApiKey, organizationId, organizationFromCredential, fetchImpl, limit, backoff, ... })`, `summarizeJudgmentKnowledgeEventOutbox({ outboxDir })`, `resolveJudgmentKnowledgeEventOutboxPath`, `resolveJudgmentKnowledgeEventDeliveryReceiptPath`, plus re-exported enqueue/list functions. Credentials and organization ids are caller inputs only; nothing is read from env except the existing path variables. Delivery keeps the legacy default `acquireLock: false` because existing Hosts already hold `<outboxDir>.sender.lock`; a caller that does not hold it must pass `acquireLock: true`. |
+| subpath | `@unson/brainbase-mcp/judgment-host-compat` | `createJudgmentHostCompatPort({ readEpisodeAudit, readEpisodeRepair, deliverQueuedJudgmentKnowledgeEvents })` and `runJudgmentHostCompatCommand(argv, { port })` keep the Host's `--read-audit <turn_ref>`, `--read-repair <turn_ref> <repair_id>`, and `--deliver-knowledge-events` process contract (one JSON line on stdout; `judgment_audit_read_failed` / `judgment_repair_read_failed` on stderr with exit 1; silent delivery, exit 1 only when the sender throws). Arguments and Host records are validated and fail loudly; only the contract fields are printed. |
 | constant | `JUDGMENT_EVENT_OUTBOX_LEGACY_FORMAT` | Name for the legacy record format in docs and diagnostics. |
 
 Journal readers, workspace layout, credentials, and organization context stay

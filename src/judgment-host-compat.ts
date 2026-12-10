@@ -96,7 +96,13 @@ export function verifyJudgmentHostCompatAuditRead(value: unknown, turnRef: strin
     || audit.prefix !== (audit.lines as string[]).join('\n')) {
     fail('judgment_host_compat_audit_invalid');
   }
-  return audit as unknown as JudgmentHostCompatAuditRead;
+  // Return only the contract fields so extra Host fields never reach the CLI.
+  return {
+    schema_version: 'brainbase-owner-audit-v1',
+    turn_ref: turnRef,
+    lines: [...(audit.lines as string[])],
+    prefix: audit.prefix as string
+  };
 }
 
 /** Validate a repair readback; returns exactly the Host's fields. */
@@ -115,7 +121,13 @@ export function verifyJudgmentHostCompatRepairRead(
     || typeof repair.instruction !== 'string') {
     fail('judgment_host_compat_repair_invalid');
   }
-  return repair as unknown as JudgmentHostCompatRepairRead;
+  return {
+    schema_version: 'brainbase-judgment-repair-v1',
+    turn_ref: turnRef,
+    repair_id: repairId,
+    stop_attempt: repair.stop_attempt as number,
+    instruction: repair.instruction as string
+  };
 }
 
 /** Bind a Host's journal readers and sender behind the legacy call shape. */

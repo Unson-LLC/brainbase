@@ -143,12 +143,85 @@ describe('legacy queue compatibility (AC-1)', () => {
     expect(second).toMatchObject({ delivered: 0, failed: 0, dead_lettered: 0, pending: 0 });
     expect(posts).toHaveLength(2);
 
-    // Retrying the same event (legacy sender re-enqueues it) is still delivered once per POST
-    // and lands on the same candidate; the receiver never sees a second candidate.
+    // A legacy producer re-queues an already confirmed event without post_ack:
+    // the confirmed receipt settles it with no network call at all.
+    let reads = 0;
+    const counting: JudgmentOutboxDeliveryPort = {
+      post: (value) => port.post(value),
+      readback: (input) => { reads += 1; return port.readback(input); }
+    };
     await writeLegacy(paths, 'legacy-new', { attempt: 1, queued_at: '2026-12-01T00:10:00.000Z' });
-    const third = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
-    expect(third).toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    const third = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting });
+    expect(third).toMatchObject({ delivered: 1, failed: 0, dead_lettered: 0, pending: 0 });
+    expect(posts).toHaveLength(2);
+    expect(reads).toBe(0);
     expect(new Set(candidates.values()).size).toBe(3);
+
+    // Same, but the re-queued record has exhausted its attempt budget: the
+    // receipt is checked before the budget, so it is not dead-lettered.
+    await writeLegacy(paths, 'legacy-retry', { attempt: 99, queued_at: '2026-12-01T00:10:00.000Z' });
+    const fourth = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: counting });
+    expect(fourth).toMatchObject({ delivered: 1, failed: 0, dead_lettered: 0, pending: 0 });
+    expect(posts).toHaveLength(2);
+    expect(reads).toBe(0);
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+  });
+
+  it('does not treat a receipt for a different project as confirmation', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await mkdir(paths.deliveryReceiptDir, { recursive: true });
+    await writeFile(join(paths.deliveryReceiptDir, 'legacy-other.json'), JSON.stringify({
+      schema_version: 'knowledge_event_delivery_receipt.v1',
+      status: 'confirmed',
+      event_id: 'legacy-other',
+      candidate_id: 'cand-x',
+      project_code: 'other-project',
+      post: { event_id: 'legacy-other', candidate_id: 'cand-x', received_at: '2026-12-01T00:00:01.000Z' },
+      readback: {
+        schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+        event_id: 'legacy-other',
+        candidate_id: 'cand-x',
+        processing_stage: 'retrievable',
+        semantic_state: 'active',
+        readback_at: '2026-12-01T00:00:02.000Z'
+      }
+    }));
+    await writeLegacy(paths, 'legacy-other', { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z' });
+    const { port, posts } = receiver();
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
+    expect(result).toMatchObject({ delivered: 1, dead_lettered: 0 });
+    expect(posts).toEqual(['legacy-other']);
+  });
+
+  it('treats a legacy record without a valid delivery state as corrupt and never sends it', async () => {
+    const root = await tempRoot();
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+    await mkdir(paths.outboxDir, { recursive: true });
+    const invalid: Record<string, unknown> = {
+      'no-delivery': { event: event('no-delivery') },
+      'no-attempt': { event: event('no-attempt'), delivery: { queued_at: '2026-12-01T00:00:00.000Z' } },
+      'zero-attempt': { event: event('zero-attempt'), delivery: { attempt: 0, queued_at: '2026-12-01T00:00:00.000Z' } },
+      'no-queued-at': { event: event('no-queued-at'), delivery: { attempt: 1 } },
+      'bad-ack': {
+        event: event('bad-ack'),
+        delivery: { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', post_ack: { event_id: 'someone-else', candidate_id: 'c' } }
+      }
+    };
+    for (const [id, value] of Object.entries(invalid)) {
+      await writeFile(join(paths.outboxDir, `${id}.json`), JSON.stringify(value));
+    }
+    let calls = 0;
+    const spy: JudgmentOutboxDeliveryPort = {
+      async post() { calls += 1; throw new Error('must not post'); },
+      async readback() { calls += 1; throw new Error('must not read back'); }
+    };
+    const result = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: spy });
+    expect(result).toMatchObject({ delivered: 0, dead_lettered: 5, pending: 0 });
+    expect(result.legacy_upgraded).toBeUndefined();
+    expect(calls).toBe(0);
+    expect((await listJudgmentKnowledgeEventOutboxExceptions({ directory: paths.outboxDir }))).toEqual([]);
+    expect((await readdir(paths.deadLetterDir)).sort()).toEqual(Object.keys(invalid).map((id) => `${id}.json`).sort());
   });
 
   it('upgrades a legacy file to canonical form when delivery fails, keeping counters, and is readable by enqueue', async () => {

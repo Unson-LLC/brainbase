@@ -63,7 +63,13 @@ function prepare(name) {
   mkdirSync(work, { recursive: true });
   // Copy sources; hard-link node_modules (rm below only removes links).
   execFileSync('rsync', ['-a', '--exclude', 'node_modules', '--exclude', '.git', `${consumer}/`, `${root}/`]);
-  execFileSync('cp', ['-al', join(consumer, 'node_modules'), join(root, 'node_modules')]);
+  try {
+    execFileSync('cp', ['-al', join(consumer, 'node_modules'), join(root, 'node_modules')], { stdio: 'pipe' });
+  } catch {
+    // Hard links fail across filesystems (EXDEV, e.g. a /dev/shm work dir); copy instead.
+    rmSync(join(root, 'node_modules'), { recursive: true, force: true });
+    execFileSync('cp', ['-a', join(consumer, 'node_modules'), join(root, 'node_modules')]);
+  }
   const packageDirectory = join(root, 'node_modules/@unson/brainbase-mcp');
   rmSync(packageDirectory, { recursive: true, force: true });
   mkdirSync(packageDirectory, { recursive: true });
@@ -142,11 +148,17 @@ ${host.slice(hookStart)}`;
 }
 
 function runTests(root, name) {
+  // Consumer tests derive the receipt directory from dirname(dirname(outboxDir)),
+  // i.e. the parent of os.tmpdir(). Give each copy a fresh TMPDIR so receipts
+  // from one run never confirm events in the other.
+  const isolatedTmp = join(work, `${name}-tmp`);
+  rmSync(isolatedTmp, { recursive: true, force: true });
+  mkdirSync(join(isolatedTmp, 'tmp'), { recursive: true });
   const report = join(work, `${name}.vitest.json`);
   const result = spawnSync(process.execPath, [
     join(root, 'node_modules/vitest/vitest.mjs'), 'run', '--maxWorkers=1',
     '--reporter=json', `--outputFile=${report}`, ...TESTS
-  ], { cwd: root, encoding: 'utf8', env: { ...process.env, CI: 'true' }, maxBuffer: 64 * 1024 * 1024 });
+  ], { cwd: root, encoding: 'utf8', env: { ...process.env, CI: 'true', TMPDIR: join(isolatedTmp, 'tmp') }, maxBuffer: 64 * 1024 * 1024 });
   if (!existsSync(report)) throw new Error(`${name}: vitest produced no report\n${result.stderr.slice(-4000)}`);
   const json = JSON.parse(readFileSync(report, 'utf8'));
   const tests = {};
@@ -213,7 +225,10 @@ const summary = {
   swapped: { ...swapped.tests, tests: undefined, cli: swapped.cli },
   differing_tests: differingTests,
   differing_cli: differingCli,
+  differing_exit_code: baseline.tests.exit_code !== swapped.tests.exit_code,
   identical: differingTests.length === 0 && differingCli.length === 0
+    && baseline.tests.exit_code === swapped.tests.exit_code
+    && baseline.tests.failed === swapped.tests.failed
     && baseline.tests.total === swapped.tests.total && baseline.tests.total > 0
 };
 const text = `${JSON.stringify(summary, null, 2)}\n`;

@@ -93,6 +93,16 @@ describe('judgment Host compatibility port', () => {
     expect(failing).toMatchObject({ handled: true, exitCode: 1, stdout: '', stderr: '' });
   });
 
+  it('prints only the contract fields of a Host record', async () => {
+    const extra = implementation({
+      readEpisodeAudit: vi.fn((turnRef: string) => ({
+        schema_version: 'brainbase-owner-audit-v1', turn_ref: turnRef, lines: ['x'], prefix: 'x', secret_path: '/journal'
+      }))
+    });
+    const result = await run([JUDGMENT_HOST_COMPAT_ARGUMENTS.readAudit, TURN_REF], extra);
+    expect(Object.keys(JSON.parse(result.stdout))).toEqual(['schema_version', 'turn_ref', 'lines', 'prefix']);
+  });
+
   it('leaves hook invocations to the Host', async () => {
     expect(await run([])).toMatchObject({ handled: false, exitCode: 0, stdout: '', stderr: '' });
     expect(() => createJudgmentHostCompatPort({} as never)).toThrow('judgment_host_compat_implementation_invalid');
