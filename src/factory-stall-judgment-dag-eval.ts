@@ -19,11 +19,14 @@ import {
 } from './judgment-dag-replay-evaluation.js';
 import {
   createFactoryStallJudgmentDAGRunners, factoryStallPreviousArtifactId, factoryStallCliResult,
+  isFactoryStallHistoryDAG,
 } from './factory-stall-judgment-dag.js';
 
-
-const standardSuite = createRequire(import.meta.url)('../contracts/judgment-dag/criteria/factory-stall-v1.json') as
+const require = createRequire(import.meta.url);
+const standardSuite = require('../contracts/judgment-dag/criteria/factory-stall-v1.json') as
   typeof import('../contracts/judgment-dag/criteria/factory-stall-v1.json');
+const goldenSuiteV2 = require('../contracts/judgment-dag/criteria/factory-stall-v2.json') as
+  typeof import('../contracts/judgment-dag/criteria/factory-stall-v2.json');
 
 const CUT = 'resource.authority_and_branch_cut';
 const TOP = 'decision.select_top_bottleneck';
@@ -256,7 +259,7 @@ function deriveOutcome(previous: JudgmentDAGRunArtifactReference, current: Judgm
   const elapsed = (after.observed_at_epoch - before.observed_at_epoch) / 60;
   if (current.artifact_id === previous.artifact_id || elapsed < 0 ||
       (after.previous_run_artifact_id && after.previous_run_artifact_id !== previous.artifact_id) ||
-      !isDeepStrictEqual(current.record.dag, previous.record.dag)) {
+      !isFactoryStallHistoryDAG(previous.record.dag, current.record.dag)) {
     contract('current run must follow the previous artifact in the same DAG scope');
   }
   if (incomparableFactoryObservation(previous, current)) return undefined;
@@ -766,7 +769,7 @@ const eventSetSchema = z.object({
 const EPSILON = 1e-12;
 const suiteSchema = z.strictObject({
   schema_version: z.literal('factory-stall-dag.criterion-suite.v1'),
-  suite_id: z.literal(standardSuite.suite_id),
+  suite_id: z.enum([standardSuite.suite_id, goldenSuiteV2.suite_id]),
   weights: z.object({
     [OWNER]: z.literal(standardSuite.weights[OWNER]), [RESOLVED]: z.literal(standardSuite.weights[RESOLVED]),
     [FALSE_ESC]: z.literal(standardSuite.weights[FALSE_ESC]), [TIME]: z.literal(standardSuite.weights[TIME]),
@@ -784,6 +787,9 @@ const suiteSchema = z.strictObject({
       new Set(bindings.map(([, id]) => id)).size !== bindings.length ||
       bindings.some(([eventId]) => !ids.has(eventId))) {
     ctx.addIssue({ code: 'custom', message: 'golden event IDs and artifact bindings must be unique and declared' });
+  }
+  if (suite.suite_id === goldenSuiteV2.suite_id && goldenSuiteV2.mandatory_golden_event_ids.some(id => !ids.has(id))) {
+    ctx.addIssue({ code: 'custom', message: 'v2 criterion suite must require every v2 golden event' });
   }
 });
 

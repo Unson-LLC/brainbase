@@ -252,6 +252,24 @@ const lexical = (left: string, right: string): number => left < right ? -1 : lef
 const readOutput = (record: JudgmentDAGRunArtifactReference['record'], id: string): unknown =>
   record.nodes.find(node => node.node_id === id)?.output;
 
+/** Accept the exact predecessor for the threshold rollout, including its scope. */
+export function isFactoryStallHistoryDAG(previous: JudgmentDAG, current: JudgmentDAG): boolean {
+  if (digest(previous) === digest(current)) return true;
+  if (previous.version !== '2026-12-08.1' || current.version !== '2026-12-09.1') return false;
+  const canonical = buildFactoryStallJudgmentDAG(current.nodes[0].scope.id);
+  if (digest(current) !== digest(canonical)) return false;
+  const predecessor = {
+    ...canonical, version: '2026-12-08.1',
+    nodes: canonical.nodes.map(node => {
+      if (node.id !== STALL && node.id !== CUT) return node;
+      const evaluation = Object.fromEntries(Object.entries(node.evaluation ?? {})
+        .filter(([key]) => key !== 'stall_thresholds_by_blocker' && key !== 'staged_recovery_for'));
+      return { ...node, evaluation };
+    }),
+  };
+  return digest(previous) === digest(predecessor);
+}
+
 function hasMetric(metric: Metric | null | undefined): boolean {
   return metric != null && (
     metric.merged_sha != null || metric.verify_passed_count != null ||
@@ -390,7 +408,7 @@ function resolveHistory(raw: Snapshot, dag: JudgmentDAG, previous?: JudgmentDAGR
     return undefined;
   }
   if (computeJudgmentDAGRunArtifactId(previous.record) !== previous.artifact_id ||
-      digest(previous.record.dag) !== digest(dag)) {
+      !isFactoryStallHistoryDAG(previous.record.dag, dag)) {
     invalidHistory('previous artifact identity or DAG scope/version does not match');
   }
   const input = readSnapshot(previous.record.input);
@@ -413,16 +431,22 @@ function resolveHistory(raw: Snapshot, dag: JudgmentDAG, previous?: JudgmentDAGR
 
 type History = ReturnType<typeof resolveHistory>;
 
-const thresholdsSchema = z.strictObject({
-  ticks: count.positive().default(2),
-  seconds: z.number().positive().max(8.64e12).default(7200),
+const ticks = count.positive();
+const seconds = z.number().positive().max(8.64e12);
+const thresholdsSchema = z.strictObject({ ticks, seconds });
+const thresholdSettings = z.object({
+  stall_thresholds: z.strictObject({ ticks: ticks.default(2), seconds: seconds.default(7200) }).default({ ticks: 2, seconds: 7200 }),
+  stall_thresholds_by_blocker: z.record(text, thresholdsSchema).optional(),
 });
 
 function thresholds(dag: JudgmentDAG) {
   const metadata = dag.nodes.find(node => node.id === STALL)?.evaluation;
-  const settings = z.object({ stall_thresholds: thresholdsSchema.optional() }).safeParse(metadata ?? {});
+  const settings = thresholdSettings.safeParse(metadata ?? {});
   if (!settings.success) invalidHistory('invalid stall detection thresholds');
-  return settings.data.stall_thresholds ?? thresholdsSchema.parse({});
+  return {
+    default: settings.data.stall_thresholds,
+    by_blocker: new Map(Object.entries(settings.data.stall_thresholds_by_blocker ?? {})),
+  };
 }
 
 function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thresholds>): Detection {
@@ -441,6 +465,7 @@ function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thres
   });
   const tripped = new Set<string>();
   const entries = [...groups].map(([code, rows]) => {
+    const limit = limits.by_blocker.get(code) ?? limits.default;
     const previous = Object.hasOwn(history?.detection.consecutive_by_blocker ?? {}, code)
       ? history?.detection.consecutive_by_blocker[code] : undefined;
     const priorObservations = history?.detection.observations ?? [];
@@ -449,7 +474,7 @@ function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thres
       row.stalled_since_epoch! <= history!.input.observed_at_epoch));
     const ticks = continuous && previous ? previous.ticks + 1 : 1;
     for (const row of rows) {
-      if (ticks >= limits.ticks || raw.observed_at_epoch - row.stalled_since_epoch! >= limits.seconds) tripped.add(row.entity_id);
+      if (ticks >= limit.ticks || raw.observed_at_epoch - row.stalled_since_epoch! >= limit.seconds) tripped.add(row.entity_id);
     }
     const first_seen_epoch = continuous && previous ? previous.first_seen_epoch : raw.observed_at_epoch;
     const last_outcome_digest = digest(rows.slice().sort((a, b) => lexical(a.entity_id, b.entity_id))
@@ -533,7 +558,16 @@ function affectedRows(raw: Snapshot, top: Top): Entity[] {
   return raw.entities.filter(row => ids.has(row.entity_id)).sort((a, b) => lexical(a.entity_id, b.entity_id));
 }
 
-function choose(raw: Snapshot, top: Top, stall: Detection, history: History) {
+const escalationSettings = z.object({ staged_recovery_for: z.array(text).optional() });
+
+function escalationPolicy(dag: JudgmentDAG): readonly string[] {
+  const metadata = dag.nodes.find(node => node.id === CUT)?.evaluation;
+  const settings = escalationSettings.safeParse(metadata ?? {});
+  if (!settings.success) invalidHistory('invalid Branch Cut escalation policy');
+  return settings.data.staged_recovery_for ?? [];
+}
+
+function choose(raw: Snapshot, top: Top, stall: Detection, history: History, dag: JudgmentDAG) {
   const sameBlocker = top !== null && history?.evaluation.blocker_code === top.blocker_code;
   const result = sameBlocker ? priorResult(stall, history) : 'none';
   if (result === 'insufficient_evidence') {
@@ -543,8 +577,15 @@ function choose(raw: Snapshot, top: Top, stall: Detection, history: History) {
   const targets = availableTargets(affectedRows(raw, top), attempts);
   const bypass = targets.find(target => target.branch === A);
   const change = targets.find(target => target.branch === B);
-  const target = top && top.affected_entity_count >= 2 && change ? change : bypass ?? change ?? null;
+  const stagedRecovery = top !== null && escalationPolicy(dag).includes(top.blocker_code);
+  const failedBypass = attempts.some(attempt => attempt.branch === A);
+  const failedChange = attempts.some(attempt => attempt.branch === B);
+  const preferChange = top && (top.affected_entity_count >= 2 || (stagedRecovery && failedBypass));
+  const target = preferChange && change ? change : bypass ?? change ?? null;
   const selected = top ? target?.branch ?? C : null;
+  if (selected === C && stagedRecovery && !(failedBypass && failedChange)) {
+    throw new JudgmentDAGExecutionError('runner_failed', 'Lv.3 card requires measured failure of both Lv.0 branches');
+  }
   const allowed: Branch[] = [];
   if (bypass) allowed.push(A);
   if (change) allowed.push(B);
@@ -565,7 +606,7 @@ function isNight(observedAt: string): boolean {
   return minute >= 21 * 60 || minute < 8 * 60 + 30;
 }
 
-function issueCard(raw: Snapshot, choice: ReturnType<typeof choose>): JudgmentDAGJSONValue {
+function issueCard(raw: Snapshot, choice: ReturnType<typeof choose>, previousCard?: unknown): JudgmentDAGJSONValue {
   if (choice.selected_branch === null) return { status: 'skipped_no_trip' };
   if (choice.selected_branch !== C) return { status: 'skipped_handled_at_lv0' };
   const top = topBottleneck.parse(choice.top_bottleneck);
@@ -613,7 +654,16 @@ function issueCard(raw: Snapshot, choice: ReturnType<typeof choose>): JudgmentDA
     },
     night_push_guard: { suppress_external_push: isNight(raw.observed_at), orca_needs_you: true },
   };
-  return cardSchema.parse({ status: 'card_issued', card_count: 1, card_id: digest(body), ...body });
+  const prior = cardSchema.safeParse(previousCard);
+  // Keep the delivery identity for the same decision while refreshing the
+  // evidence timestamp and the guard for the current tick.
+  const sameDecision = prior.success &&
+    prior.data.lv3_header === body.lv3_header &&
+    isDeepStrictEqual(prior.data.decision_ask, body.decision_ask) &&
+    isDeepStrictEqual(prior.data.primary_evidence.entity_ids, body.primary_evidence.entity_ids) &&
+    isDeepStrictEqual(prior.data.primary_evidence.fixed_shas, body.primary_evidence.fixed_shas);
+  const card_id = sameDecision ? prior.data.card_id : digest(body);
+  return cardSchema.parse({ status: 'card_issued', card_count: 1, card_id, ...body });
 }
 
 const choiceSchema = cutSchema.safeExtend({
@@ -626,7 +676,9 @@ const choiceSchema = cutSchema.safeExtend({
   const expected = value.top_bottleneck === null ? null :
     value.top_bottleneck.affected_entity_count >= 2 && value.allowed_branches.includes(B) ? B :
     value.allowed_branches.includes(A) ? A : value.allowed_branches.includes(B) ? B : C;
-  if (selected !== expected || (autonomous ? value.target?.branch !== selected : value.target !== null)) {
+  const changeAfterBypass = expected === A && selected === B && value.allowed_branches.includes(B) &&
+    value.attempted_targets.some(target => target.branch === A);
+  if ((selected !== expected && !changeAfterBypass) || (autonomous ? value.target?.branch !== selected : value.target !== null)) {
     ctx.addIssue({ code: 'custom', message: 'Branch Cut plan disagrees with its selection' });
   }
 });
@@ -705,6 +757,7 @@ export function createFactoryStallJudgmentDAGRunners(
     switch (input.node.id) {
       case CONTEXT:
         thresholds(input.dag);
+        escalationPolicy(input.dag);
         resolveHistory(raw, historyDAG ?? input.dag, historyArtifact);
         return normalize(raw);
       case STALL: {
@@ -716,12 +769,20 @@ export function createFactoryStallJudgmentDAGRunners(
       case CUT: {
         const top = z.strictObject({ top_bottleneck: topBottleneck.nullable() }).parse(dependency(input, TOP));
         const history = resolveHistory(raw, historyDAG ?? input.dag, historyArtifact);
-        return choiceSchema.parse(choose(raw, top.top_bottleneck, detect(raw, history, thresholds(input.dag)), history));
+        return choiceSchema.parse(choose(raw, top.top_bottleneck, detect(raw, history, thresholds(input.dag)), history, input.dag));
       }
       case ACTION:
         return buildAction(raw, input.node.scope.id, choiceSchema.parse(dependency(input, CUT)));
-      case CARD:
-        return issueCard(raw, choiceSchema.parse(dependency(input, CUT)));
+      case CARD: {
+        const choice = choiceSchema.parse(dependency(input, CUT));
+        const code = choice.top_bottleneck?.blocker_code;
+        if (!historyArtifact || choice.selected_branch !== C || !code || !escalationPolicy(input.dag).includes(code)) {
+          return issueCard(raw, choice);
+        }
+        const history = resolveHistory(raw, historyDAG ?? input.dag, historyArtifact);
+        const continuing = history?.decision.top_bottleneck?.blocker_code === code;
+        return issueCard(raw, choice, continuing ? readOutput(historyArtifact.record, CARD) : undefined);
+      }
       case OUTCOME: {
         const action = dependency(input, ACTION);
         const card = dependency(input, CARD);
@@ -737,7 +798,7 @@ export function createFactoryStallJudgmentDAGRunners(
         // Feedback uses the observed tick, not the plan's issued status.
         const history = resolveHistory(raw, historyDAG ?? input.dag, historyArtifact);
         const stall = detect(raw, history, thresholds(input.dag));
-        return evaluate(raw, stall, choose(raw, selectTop(raw, stall, history).top_bottleneck, stall, history), history);
+        return evaluate(raw, stall, choose(raw, selectTop(raw, stall, history).top_bottleneck, stall, history, input.dag), history);
       }
       default:
         throw new JudgmentDAGExecutionError('runner_failed', `unexpected factory DAG node: ${input.node.id}`);
