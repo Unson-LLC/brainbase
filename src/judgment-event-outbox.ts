@@ -617,30 +617,38 @@ function deliveryScope(
   };
 }
 
-/** Strict equality of organization, destination and event body (null equals only null). */
+/**
+ * Exact scope equality: all three fields present, each equal
+ * (`null` equals only `null`). A missing field never matches.
+ */
 function sameDeliveryScope(value: unknown, scope: JudgmentOutboxDeliveryScope): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const recorded = value as Record<string, unknown>;
-  const recordedDestination = recorded.destination_key === undefined ? null : recorded.destination_key;
-  return (recorded.organization_id === null || typeof recorded.organization_id === 'string')
+  const nullableString = (field: unknown): boolean => field === null || typeof field === 'string';
+  return 'organization_id' in recorded && 'destination_key' in recorded && 'event_digest' in recorded
+    && nullableString(recorded.organization_id)
     && recorded.organization_id === scope.organization_id
-    && (recordedDestination === null || typeof recordedDestination === 'string')
-    && recordedDestination === scope.destination_key
+    && nullableString(recorded.destination_key)
+    && recorded.destination_key === scope.destination_key
+    && typeof recorded.event_digest === 'string'
     && recorded.event_digest === scope.event_digest;
 }
 
+interface OwnReceipt {
+  /** A confirmed receipt exists for this event and the record's own post_ack (any destination). */
+  confirmed: boolean;
+  /** The receipt's delivery_scope equals the current scope exactly. */
+  sameScope: boolean;
+}
+
 /**
- * [G3] Receipt match, canonical-origin records only. All must hold:
- *  - the record carries its own post_ack, for this event_id, with a valid
- *    candidate for the subject type;
- *  - the receipt is confirmed for the same event, candidate and project;
- *  - the receipt's delivery_scope, when present, equals the current scope
- *    exactly. A receipt with no delivery_scope (written before scopes
- *    existed) is accepted only through that same own post_ack.
- * Records without their own post_ack and legacy-origin records never match:
- * they are confirmed only by a GET readback.
+ * [G3] The record's own receipt. `confirmed` needs the record's own
+ * post_ack for this event_id with a valid candidate, and a receipt
+ * confirmed for the same event, candidate and project. `sameScope` further
+ * needs the receipt's delivery_scope to equal the current scope exactly; a
+ * receipt without delivery_scope never has it.
  */
-function receiptConfirmsQueued(
+function ownReceipt(
   path: string,
   eventId: string,
   postAck: JudgmentOutboxPostAck | undefined,
@@ -648,14 +656,13 @@ function receiptConfirmsQueued(
   subjectType: string | null,
   scope: JudgmentOutboxDeliveryScope,
   storage: JudgmentOutboxStorage
-): boolean {
-  if (!postAck || postAck.event_id !== eventId || !isValidPostAckCandidateId(subjectType, postAck)) return false;
+): OwnReceipt {
+  const none = { confirmed: false, sameScope: false };
+  if (!postAck || postAck.event_id !== eventId || !isValidPostAckCandidateId(subjectType, postAck)) return none;
   let receipt: unknown;
-  try { receipt = parseJson(path, storage); } catch { return false; }
-  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return false;
-  const record = receipt as Record<string, unknown>;
-  if (record.delivery_scope !== undefined && !sameDeliveryScope(record.delivery_scope, scope)) return false;
-  return confirmedReceipt(receipt, eventId, postAck.candidate_id, code, subjectType);
+  try { receipt = parseJson(path, storage); } catch { return none; }
+  if (!confirmedReceipt(receipt, eventId, postAck.candidate_id, code, subjectType)) return none;
+  return { confirmed: true, sameScope: sameDeliveryScope((receipt as Record<string, unknown>).delivery_scope, scope) };
 }
 
 function moveToDeadLetter(
@@ -796,13 +803,12 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
       const legacyOrigin = legacy || queued.delivery.legacy_upgraded_at !== undefined;
       const receiptPath = join(options.paths.deliveryReceiptDir, `${eventId}.json`);
       const scope = deliveryScope(queued.event, delivery);
-      // [G3] The record's own post_ack and an exact-scope confirmed receipt
-      // (crash recovery after the receipt was written, or CLEANUP_PENDING).
-      // Canonical origin: the receipt confirms. Legacy origin: it does not;
-      // the GET readback below must confirm again, and a failed re-check is
-      // only retried (no budget charge, no dead-letter of a confirmed event).
-      const ownReceipt = receiptConfirmsQueued(receiptPath, eventId, postAck, code, subjectType, scope, storage);
-      if (ownReceipt && !legacyOrigin) {
+      // [G3] Receipt short-circuit: canonical-origin record, its own
+      // post_ack, and a receipt whose delivery_scope equals the current scope
+      // exactly. Anything else (legacy origin, no scope, another destination)
+      // is confirmed by GET readback.
+      const own = ownReceipt(receiptPath, eventId, postAck, code, subjectType, scope, storage);
+      if (own.confirmed && own.sameScope && !legacyOrigin) {
         finishConfirmed(target);
         continue;
       }
@@ -890,7 +896,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
         const phase = errorPhase(error, failureKind);
         const transport = isTransportError(error);
         const nextAttempt = attempt + (phase === 'readback' || transport ? 0 : 1);
-        const nextReadbackAttempt = readbackAttempt + (phase === 'readback' && !transport && !ownReceipt ? 1 : 0);
+        const nextReadbackAttempt = readbackAttempt + (phase === 'readback' && !transport ? 1 : 0);
         const consecutiveFailures = (queued.delivery.consecutive_failures ?? 0) + 1;
         const failedAt = now();
         const next: JudgmentQueuedEvent = {
@@ -911,9 +917,17 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
             } : {})
           }
         };
-        // [G5] Budgets. Never for a record whose own receipt already
-        // confirms it (legacy-origin re-check after CLEANUP_PENDING).
-        const shouldDeadLetter = !ownReceipt && (
+        // [G5] A record already confirmed once (its own receipt exists, for
+        // any destination) is never charged or dead-lettered, whatever the
+        // re-check GET returns: the file is left as it is and only the
+        // confirmation and cleanup are retried.
+        if (own.confirmed) {
+          retryable += 1;
+          lastErrorCode = codeForError;
+          if (transport) break;
+          continue;
+        }
+        const shouldDeadLetter = (
           ((!phase || phase === 'post') && (errorStatus(error) === 409 || next.delivery.attempt > maxAttempts))
           || (phase === 'readback' && next.delivery.readback_attempt !== undefined
             && next.delivery.readback_attempt > maxAttempts));

@@ -889,21 +889,152 @@ describe('review R5: receipts need the record\'s own ACK and the same destinatio
     });
     expect(calls).toBe(0);
 
-    // Backward compatibility: the record's own valid ACK + a receipt written
-    // before scopes existed still confirms with no network.
+    // The record's own valid ACK + a receipt written before scopes existed:
+    // no short-circuit. GET readback confirms, then the file is removed.
+    let reads = 0;
+    const answering: JudgmentOutboxDeliveryPort = {
+      async post() { calls += 1; throw new Error('must not post'); },
+      async readback({ event: e, post: p }) {
+        reads += 1;
+        return {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION, event_id: e.event_id, candidate_id: p.candidate_id,
+          processing_stage: 'retrievable', semantic_state: 'active', readback_at: '2026-12-01T00:00:02.000Z'
+        };
+      }
+    };
     await requeueCanonical(paths, value, {
       attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', post_ack: post
     });
-    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port }))
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: answering }))
       .toMatchObject({ delivered: 1, failed: 0, pending: 0 });
     expect(calls).toBe(0);
+    expect(reads).toBe(1);
 
-    // A legacy-origin record with the same ACK and receipt is still read back.
+    // A legacy-origin record with the same ACK and receipt is read back too.
     await writeLegacy(paths, 'foreign-ack', {
       attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', post_ack: post
     });
-    const legacy = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port });
-    expect(legacy).toMatchObject({ delivered: 0, failed: 1, pending: 1, dead_lettered: 0 });
-    expect(calls).toBe(1);
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: answering }))
+      .toMatchObject({ delivered: 1, failed: 0, pending: 0, dead_lettered: 0 });
+    expect(calls).toBe(0);
+    expect(reads).toBe(2);
+  });
+});
+
+describe('review (b) R1: exact scope only; a confirmed record is never dead-lettered across a destination change', () => {
+  const ENDPOINT = 'https://brainbase.example/api/knowledge/events';
+  function bearerSpy() {
+    const calls: Array<{ method: string; authorization: string | undefined }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      calls.push({ method: String(init.method), authorization: headers.Authorization });
+      const id = init.method === 'POST'
+        ? JSON.parse(String(init.body)).event_id
+        : decodeURIComponent(new URL(String(url)).pathname.split('/').pop() as string);
+      if (headers.Authorization === 'Bearer token-org-b') {
+        return { ok: false, status: 404, json: async () => ({ error: 'not_found' }) };
+      }
+      const body = init.method === 'POST'
+        ? { event_id: id, candidate_id: `cand-${id}` }
+        : {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+          event_id: id,
+          candidate_id: `cand-${id}`,
+          processing_stage: 'retrievable',
+          semantic_state: 'active'
+        };
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    const portFor = (token: string) => createJudgmentKnowledgeEventOssDeliveryPort({
+      endpoint: ENDPOINT, serviceToken: token, organizationFromCredential: true, fetchImpl
+    });
+    return { calls, portFor };
+  }
+
+  it('P1-1: a receipt without delivery_scope (Bearer A) never deletes a canonical record for Bearer B with no network', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const value = event('unscoped-switch');
+    const { calls, portFor } = bearerSpy();
+    enqueueJudgmentKnowledgeEvent(value, { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a') }))
+      .toMatchObject({ delivered: 1 });
+    const receiptPath = join(paths.deliveryReceiptDir, 'unscoped-switch.json');
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    const { delivery_scope: _scope, ...unscoped } = receipt;
+    await writeFile(receiptPath, JSON.stringify(unscoped));
+    await writeFile(join(paths.outboxDir, 'unscoped-switch.json'), JSON.stringify({
+      schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+      event: value,
+      delivery: { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', post_ack: receipt.post, phase: 'readback_pending' }
+    }));
+    const switched = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-b') });
+    expect(switched).toMatchObject({ delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1 });
+    expect(calls.slice(2)).toEqual([{ method: 'GET', authorization: 'Bearer token-org-b' }]);
+    // Same Bearer A, still unscoped: GET confirms, then delete (no POST).
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a') }))
+      .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(calls.slice(3)).toEqual([{ method: 'GET', authorization: 'Bearer token-org-a' }]);
+  });
+
+  it('P1-1: a partial scope without destination_key never matches, even for a port without a key', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const { port, candidates } = receiver();
+    let reads = 0;
+    const keyless: JudgmentOutboxDeliveryPort = {
+      organizationId: port.organizationId,
+      post: async () => { throw new Error('must not post'); },
+      readback: (input) => { reads += 1; return port.readback(input); }
+    };
+    candidates.set('partial-scope', 'cand-partial-scope');
+    enqueueJudgmentKnowledgeEvent(event('partial-scope'), { directory: paths.outboxDir });
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: port })).toMatchObject({ delivered: 1 });
+    const receiptPath = join(paths.deliveryReceiptDir, 'partial-scope.json');
+    const receipt = JSON.parse(await readFile(receiptPath, 'utf8'));
+    expect(receipt.delivery_scope).toEqual({
+      organization_id: 'org_test', destination_key: null, event_digest: expect.stringMatching(/^[0-9a-f]{64}$/)
+    });
+    const ackRecord = JSON.stringify({
+      schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+      event: event('partial-scope'),
+      delivery: { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', post_ack: receipt.post, phase: 'readback_pending' }
+    });
+    // Exact three-field scope: receipt reused, 0 network.
+    await writeFile(join(paths.outboxDir, 'partial-scope.json'), ackRecord);
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: keyless })).toMatchObject({ delivered: 1 });
+    expect(reads).toBe(0);
+    // destination_key missing: not an exact match -> GET readback.
+    const { destination_key: _key, ...partial } = receipt.delivery_scope;
+    await writeFile(receiptPath, JSON.stringify({ ...receipt, delivery_scope: partial }));
+    await writeFile(join(paths.outboxDir, 'partial-scope.json'), ackRecord);
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: keyless })).toMatchObject({ delivered: 1 });
+    expect(reads).toBe(1);
+  });
+
+  it('P1-2: confirmed legacy record, unlink EIO, then Bearer B GET 404 at readback_attempt=5: no budget, no dead-letter, only retried', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const { calls, portFor } = bearerSpy();
+    await writeLegacy(paths, 'confirmed-switch', {
+      attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', phase: 'readback_pending', readback_attempt: 5,
+      post_ack: { event_id: 'confirmed-switch', candidate_id: 'cand-confirmed-switch', http_status: 201, received_at: '2026-12-01T00:00:01.000Z' }
+    });
+    const target = join(paths.outboxDir, 'confirmed-switch.json');
+    let failUnlink = true;
+    const storage = eioStorage(target, () => failUnlink);
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a'), storage, maxAttempts: 5 }))
+      .toMatchObject({ delivered: 0, retryable: 1, dead_lettered: 0, pending: 1, last_error_code: 'knowledge_event_outbox_cleanup_failed' });
+    const before = await readFile(target, 'utf8');
+    failUnlink = false;
+    for (let run = 0; run < 3; run += 1) {
+      const switched = await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-b'), storage, maxAttempts: 5 });
+      expect(switched).toMatchObject({ delivered: 0, failed: 1, retryable: 1, dead_lettered: 0, pending: 1 });
+      expect(await readFile(target, 'utf8')).toBe(before);
+    }
+    expect(calls.map((call) => call.method)).toEqual(['GET', 'GET', 'GET', 'GET']);
+    expect(calls.slice(1).every((call) => call.authorization === 'Bearer token-org-b')).toBe(true);
+    expect(await readdir(paths.deadLetterDir).catch(() => [])).toEqual([]);
+    // Back on Bearer A: GET confirms, then the file is removed. Never POSTed.
+    expect(await deliverJudgmentKnowledgeEventOutbox({ paths, delivery: portFor('token-org-a'), storage, maxAttempts: 5 }))
+      .toMatchObject({ delivered: 1, dead_lettered: 0, pending: 0 });
+    expect(calls.filter((call) => call.method === 'POST')).toEqual([]);
   });
 });
