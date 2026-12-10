@@ -346,3 +346,41 @@ describe('negative: fail-closed (never 0 / healthy)', () => {
     expect(findMissingRequiredResourceConstraints([...STANDARD_RESOURCE_REQUIRED_CONSTRAINT_IDS])).toEqual([]);
   });
 });
+
+describe('negative: RFC3339 calendar validity (no silent rollover)', () => {
+  it.each([
+    '2026-02-30T00:00:00Z',
+    '2026-04-31T00:00:00Z',
+    '2025-02-29T00:00:00Z',
+    '2026-13-01T00:00:00Z',
+    '2026-12-09T24:00:00Z',
+    '2026-02-30T00:00:00+09:00'
+  ])('rejects non-existent timestamp %s as invalid_timestamp', (observedAt) => {
+    const result = evaluateCognitiveLoadState(person({ observedAt }));
+    expect(result.state).toBe('unconfirmed');
+    expect(result.reason).toBe('invalid_timestamp');
+    expect(result.ratio).toBeNull();
+  });
+
+  it('rejects a non-existent asOf as invalid_timestamp', () => {
+    const result = evaluateCognitiveLoadState(person({ asOf: '2026-02-30T00:00:00Z', observedAt: '2026-02-28T00:00:00Z' }));
+    expect(result.reason).toBe('invalid_timestamp');
+  });
+
+  it('accepts the leap day 2024-02-29', () => {
+    const result = evaluateCognitiveLoadState(
+      person({ asOf: '2024-02-29T01:00:00Z', observedAt: '2024-02-29T00:00:00Z' })
+    );
+    expect(result.reason).not.toBe('invalid_timestamp');
+    expect(result.state).not.toBe('unconfirmed');
+  });
+
+  it('judges calendar validity on as-written fields, then applies the offset', () => {
+    // 2026-02-28T23:30:00-01:00 is 2026-03-01T00:30:00Z; the written date is valid.
+    const result = evaluateCognitiveLoadState(
+      person({ asOf: '2026-03-01T01:00:00Z', observedAt: '2026-02-28T23:30:00-01:00' })
+    );
+    expect(result.reason).not.toBe('invalid_timestamp');
+    expect(result.state).not.toBe('unconfirmed');
+  });
+});

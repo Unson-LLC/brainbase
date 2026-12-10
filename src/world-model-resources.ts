@@ -1107,7 +1107,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function parseRfc3339(value: string): number | undefined {
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)) return undefined;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value);
+  if (!match) return undefined;
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  // Judge calendar validity on the as-written (pre-offset) fields; Date.parse silently
+  // rolls over non-existent dates such as 2026-02-30 or T24:00:00.
+  const written = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    written.getUTCFullYear() !== year ||
+    written.getUTCMonth() !== month - 1 ||
+    written.getUTCDate() !== day ||
+    written.getUTCHours() !== hour ||
+    written.getUTCMinutes() !== minute ||
+    written.getUTCSeconds() !== second
+  ) {
+    return undefined;
+  }
+  if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return undefined;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
