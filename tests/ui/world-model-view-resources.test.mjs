@@ -311,4 +311,20 @@ describe('R1 regressions (#1284)', () => {
       expect(row.textContent).not.toMatch(/\d+件/u);
     }
   });
+  it('R2: a recorded status 未確認 wins over the evaluator re-run on the same record', () => {
+    const raw = payloads();
+    raw.observations.observations = [
+      observation('o-waste', 'var.resource.ai.waste_ratio', { status: 'unconfirmed', tauTotal: 1000, tauLowOutputNoOutcome: 128, attributionRatio: 0.99, exitLogConnected: true }, '2026-12-10T11:00:00Z'),
+      observation('o-load', 'var.resource.human.cognitive_load_state', { status: 'unconfirmed', granularity: 'project', needsYou: 30, doneItems: 10 }, '2026-12-10T11:00:00Z'),
+    ];
+    const state = stateOf(raw);
+    expect(state.observations.state).toBe('ready');
+    const ai = summarizeResourceDomain(state, 'ai_token', NOW, contract);
+    expect(ai.observed).toBe(0);
+    expect(ai.evaluation).toMatchObject({ label: '未確認', state: 'unconfirmed' });
+    expect(ai.evaluation.label).not.toContain('空振り率');
+    const human = summarizeResourceDomain(state, 'human_cognitive', NOW, contract);
+    expect(human.observed).toBe(0);
+    expect(human.evaluation).toMatchObject({ label: '未確認', state: 'unconfirmed' });
+  });
 });

@@ -750,11 +750,17 @@ function iso(time) {
   return new Date(time).toISOString();
 }
 
+/** A record that itself says 未確認 is 未確認; an evaluator never re-computes over the recorded status. */
+function recordedUnconfirmed(value) {
+  return isRecord(value) && (value.status === 'unconfirmed' || value.state === 'unconfirmed');
+}
+
 /** The cognitive-load evaluator's latest state: a recorded state, or the evaluator run on recorded inputs. */
 function cognitiveLoadEvaluation(observation, now, contract) {
   if (!observation) return { label: '未確認', state: 'unconfirmed', note: '観測なし' };
   if (!isFresh(observation, now, contract)) return { label: '未確認', state: 'unconfirmed', note: '鮮度24時間超' };
   const { value } = observation;
+  if (recordedUnconfirmed(value)) return { label: '未確認', state: 'unconfirmed', note: `理由: ${value.reason ?? '記録が未確認'}` };
   if (typeof value === 'string' && contract.COGNITIVE_LOAD_STATES.includes(value)) {
     return { label: COGNITIVE_LOAD_STATE_LABELS[value], state: value, note: observation.subjectId };
   }
@@ -781,7 +787,9 @@ function aiWasteEvaluation(observation, now, contract) {
   if (!isFresh(observation, now, contract)) return { label: '未確認', state: 'unconfirmed', note: '鮮度24時間超' };
   const { value } = observation;
   let evaluation = null;
-  if (isRecord(value) && 'tauTotal' in value) {
+  if (recordedUnconfirmed(value)) {
+    evaluation = { status: 'unconfirmed', value: null, reason: value.reason ?? null };
+  } else if (isRecord(value) && 'tauTotal' in value) {
     evaluation = contract.evaluateAiWasteRatio({ ...value, subjectId: value.subjectId ?? observation.subjectId });
   } else if (isRecord(value) && ['complete', 'partial', 'unconfirmed'].includes(value.status)) {
     const ratio = typeof value.value === 'number' && Number.isFinite(value.value) && value.value >= 0 && value.value <= 1 ? value.value : null;
