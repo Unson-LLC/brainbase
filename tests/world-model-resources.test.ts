@@ -384,3 +384,140 @@ describe('negative: RFC3339 calendar validity (no silent rollover)', () => {
     expect(result.state).not.toBe('unconfirmed');
   });
 });
+
+describe('definition builders do not freeze or alias caller input', () => {
+  function freshContext() {
+    const callerAcl: FoundationAcl = {
+      ownerId: 'org:example',
+      visibility: 'organization',
+      readerIds: ['org:example'],
+      writerIds: ['person:owner']
+    };
+    const callerScope: FoundationScope = { subjectIds: ['person:owner'], validFrom: '2026-12-01T00:00:00Z' };
+    const callerProvenance = [{ sourceId: 'doc:resource-spec', sourceKind: 'document' as const, evidenceIds: ['ev:1'] }];
+    return { callerAcl, callerScope, callerProvenance };
+  }
+
+  function expectCallerInputMutable(
+    callerAcl: FoundationAcl,
+    callerScope: FoundationScope,
+    callerProvenance: Array<{ evidenceIds: string[] }>
+  ): void {
+    expect(Object.isFrozen(callerAcl)).toBe(false);
+    expect(Object.isFrozen(callerAcl.readerIds)).toBe(false);
+    expect(Object.isFrozen(callerScope)).toBe(false);
+    expect(Object.isFrozen(callerScope.subjectIds)).toBe(false);
+    expect(Object.isFrozen(callerProvenance[0])).toBe(false);
+    expect(() => {
+      callerScope.validUntil = '2027-01-01T00:00:00Z';
+      (callerAcl.readerIds as string[]).push('person:late-reader');
+      (callerScope.subjectIds as string[]).push('person:late-subject');
+      callerProvenance[0].evidenceIds.push('ev:late');
+    }).not.toThrow();
+  }
+
+  it('Variable: returns a frozen definition and leaves acl/scope/provenance mutable and unaliased', () => {
+    const { callerAcl, callerScope, callerProvenance } = freshContext();
+    const definition = createStandardResourceVariableDefinition('var.resource.human.decision_queue_depth', {
+      acl: callerAcl,
+      scope: callerScope,
+      provenance: callerProvenance
+    });
+    expect(Object.isFrozen(definition)).toBe(true);
+    expect(Object.isFrozen(definition.acl)).toBe(true);
+    expect(Object.isFrozen(definition.scope.subjectIds)).toBe(true);
+    expect(Object.isFrozen(definition.provenance[0])).toBe(true);
+    expectCallerInputMutable(callerAcl, callerScope, callerProvenance);
+    expect(definition.scope.validUntil).toBeUndefined();
+    expect(definition.scope.subjectIds).toEqual(['person:owner']);
+    expect(definition.acl.readerIds).toEqual(['org:example']);
+    expect(definition.provenance[0].evidenceIds).toEqual(['ev:1']);
+  });
+
+  it('Model: returns a frozen definition and leaves acl/scope/applicability/provenance mutable', () => {
+    const { callerAcl, callerScope, callerProvenance } = freshContext();
+    callerScope.subjectIds = ['org:example'];
+    const callerApplicability: FoundationScope = { subjectIds: ['org:example'], validFrom: '2026-12-01T00:00:00Z' };
+    const definition = createStandardResourceModelDefinition('model.resource.cognitive_bottleneck_amplification', {
+      acl: callerAcl,
+      scope: callerScope,
+      provenance: callerProvenance,
+      applicability: callerApplicability
+    });
+    expect(Object.isFrozen(definition)).toBe(true);
+    expect(Object.isFrozen(definition.applicability)).toBe(true);
+    expectCallerInputMutable(callerAcl, callerScope, callerProvenance);
+    expect(Object.isFrozen(callerApplicability)).toBe(false);
+    expect(Object.isFrozen(callerApplicability.subjectIds)).toBe(false);
+    (callerApplicability.subjectIds as string[]).push('org:other');
+    expect(definition.applicability.subjectIds).toEqual(['org:example']);
+
+    // Without explicit applicability, the scope fallback is also copied, not aliased.
+    const fallback = freshContext();
+    fallback.callerScope.subjectIds = ['org:example'];
+    const fallbackDefinition = createStandardResourceModelDefinition('model.resource.cognitive_bottleneck_amplification', {
+      acl: fallback.callerAcl,
+      scope: fallback.callerScope
+    });
+    expect(Object.isFrozen(fallback.callerScope)).toBe(false);
+    expect(fallbackDefinition.applicability).not.toBe(fallback.callerScope);
+  });
+
+  it('Constraint: returns a frozen definition and leaves acl/scope/provenance/adoptionBasis mutable', () => {
+    const { callerAcl, callerScope, callerProvenance } = freshContext();
+    callerScope.subjectIds = ['org:example'];
+    const callerBasis = [{ id: 'decision:resource-guard', type: 'decision' as const, revision: '1' }];
+    const definition = createStandardResourceConstraintDefinition('constraint.resource.human_overload_guard', {
+      acl: callerAcl,
+      scope: callerScope,
+      provenance: callerProvenance,
+      appliesTo: ['org:example'],
+      adoptionBasis: callerBasis
+    });
+    expect(Object.isFrozen(definition)).toBe(true);
+    expect(Object.isFrozen(definition.adoptionBasis[0])).toBe(true);
+    expectCallerInputMutable(callerAcl, callerScope, callerProvenance);
+    expect(Object.isFrozen(callerBasis[0])).toBe(false);
+  });
+});
+
+describe('RFC3339 edge cases: early years and sub-millisecond ordering', () => {
+  it('accepts years 0000-0099 instead of mapping them to 1900-1999', () => {
+    const result = evaluateCognitiveLoadState(
+      person({ asOf: '0050-03-01T01:00:00Z', observedAt: '0050-03-01T00:00:00Z' })
+    );
+    expect(result.reason).not.toBe('invalid_timestamp');
+    expect(result.state).not.toBe('unconfirmed');
+    expect(evaluateCognitiveLoadState(person({ asOf: '0000-01-01T01:00:00Z', observedAt: '0000-01-01T00:00:00Z' })).reason)
+      .not.toBe('invalid_timestamp');
+  });
+
+  it('rejects non-existent early-year dates (0099-02-29 is not a leap day)', () => {
+    expect(evaluateCognitiveLoadState(person({ asOf: '0099-03-01T00:00:00Z', observedAt: '0099-02-29T00:00:00Z' })).reason)
+      .toBe('invalid_timestamp');
+  });
+
+  it('treats an observation later within the same millisecond as future (invalid_timestamp)', () => {
+    const result = evaluateCognitiveLoadState(
+      person({ asOf: '2026-12-10T00:00:00.000001Z', observedAt: '2026-12-10T00:00:00.000002Z' })
+    );
+    expect(result.state).toBe('unconfirmed');
+    expect(result.reason).toBe('invalid_timestamp');
+  });
+
+  it('accepts an equal or earlier sub-millisecond observation', () => {
+    expect(
+      evaluateCognitiveLoadState(person({ asOf: '2026-12-10T00:00:00.000002Z', observedAt: '2026-12-10T00:00:00.000001Z' })).state
+    ).toBe('healthy');
+    expect(
+      evaluateCognitiveLoadState(person({ asOf: '2026-12-10T00:00:00.000000001Z', observedAt: '2026-12-10T00:00:00.000000001Z' })).state
+    ).toBe('healthy');
+  });
+
+  it('keeps the 24h staleness boundary exact at nanosecond precision', () => {
+    expect(evaluateCognitiveLoadState(person({ asOf: '2026-12-10T00:00:00Z', observedAt: '2026-12-09T00:00:00Z' })).reason)
+      .not.toBe('stale');
+    expect(evaluateCognitiveLoadState(person({ asOf: '2026-12-10T00:00:00Z', observedAt: '2026-12-08T23:59:59.999999999Z' })).reason)
+      .toBe('stale');
+  });
+});

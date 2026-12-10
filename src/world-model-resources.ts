@@ -348,16 +348,34 @@ function assertContext(definitionId: string, context: StandardResourceDefinition
   }
 }
 
+/**
+ * Deep-copies caller-supplied plain data so that freezing the returned definition
+ * never freezes (or aliases) the caller's own acl, scope, provenance or applicability.
+ */
+function cloneInput<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((entry) => cloneInput(entry)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const copy: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      copy[key] = cloneInput(child);
+    }
+    return copy as T;
+  }
+  return value;
+}
+
 function baseFields(definitionId: string, context: StandardResourceDefinitionContext) {
   return {
     id: definitionId,
     revision: STANDARD_RESOURCE_DEFINITION_REVISION,
     adoptionState: context.adoptionState ?? 'proposed',
     authorizedUses: [...(context.authorizedUses ?? ['draft', 'judgment', 'evaluation'])],
-    acl: context.acl,
+    acl: cloneInput(context.acl),
     storage: context.storage ?? 'candidate',
-    provenance: [...(context.provenance ?? defaultProvenance(definitionId))],
-    scope: context.scope
+    provenance: cloneInput([...(context.provenance ?? defaultProvenance(definitionId))]),
+    scope: cloneInput(context.scope)
   };
 }
 
@@ -460,7 +478,7 @@ export function createStandardResourceModelDefinition(
     epistemicState: overrides.epistemicState ?? 'hypothesis',
     inputVariableRefs: spec.inputVariableRefs.map((ref) => ({ ...ref })),
     outputVariableRefs: spec.outputVariableRefs.map((ref) => ({ ...ref })),
-    applicability: overrides.applicability ?? overrides.scope,
+    applicability: cloneInput(overrides.applicability ?? overrides.scope),
     relationship: spec.relationship,
     uncertainty: spec.uncertainty,
     validationState: 'unverified'
@@ -540,7 +558,7 @@ export function createStandardResourceConstraintDefinition(
     condition: spec.condition,
     appliesTo: [...overrides.appliesTo],
     exceptions: [],
-    adoptionBasis: overrides.adoptionBasis.map((ref) => ({ ...ref }))
+    adoptionBasis: cloneInput([...overrides.adoptionBasis])
   };
   return deepFreeze(definition);
 }
@@ -687,7 +705,7 @@ export function evaluateCognitiveLoadState(input: CognitiveLoadInput): Cognitive
   if (observedAt > asOf) {
     return unconfirmed('invalid_timestamp', 'observedAt is after asOf.');
   }
-  if (asOf - observedAt > COGNITIVE_LOAD_THRESHOLDS.freshnessMaxHours * 3_600_000) {
+  if (asOf - observedAt > BigInt(COGNITIVE_LOAD_THRESHOLDS.freshnessMaxHours) * NANOS_PER_HOUR) {
     return unconfirmed('stale', `Source is older than ${COGNITIVE_LOAD_THRESHOLDS.freshnessMaxHours}h.`);
   }
 
@@ -1106,13 +1124,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseRfc3339(value: string): number | undefined {
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value);
+const NANOS_PER_MILLI = 1_000_000n;
+const NANOS_PER_HOUR = 3_600_000n * NANOS_PER_MILLI;
+
+/**
+ * Parses an RFC3339 timestamp into epoch nanoseconds (bigint) so that sub-millisecond
+ * ordering is preserved. Calendar validity is judged on the as-written (pre-offset)
+ * fields; non-existent dates such as 2026-02-30 or T24:00:00 are rejected instead of
+ * rolling over.
+ */
+function parseRfc3339(value: string): bigint | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(?:Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
   if (!match) return undefined;
   const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
-  // Judge calendar validity on the as-written (pre-offset) fields; Date.parse silently
-  // rolls over non-existent dates such as 2026-02-30 or T24:00:00.
-  const written = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  const written = new Date(0);
+  // setUTCFullYear avoids Date.UTC's 0-99 -> 1900-1999 year mapping.
+  written.setUTCFullYear(year, month - 1, day);
+  written.setUTCHours(hour, minute, second, 0);
   if (
     written.getUTCFullYear() !== year ||
     written.getUTCMonth() !== month - 1 ||
@@ -1123,9 +1151,17 @@ function parseRfc3339(value: string): number | undefined {
   ) {
     return undefined;
   }
-  if (match[7] !== undefined && (Number(match[7]) > 23 || Number(match[8]) > 59)) return undefined;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : undefined;
+  let offsetMinutes = 0;
+  if (match[8] !== undefined) {
+    const offsetHour = Number(match[9]);
+    const offsetMinute = Number(match[10]);
+    if (offsetHour > 23 || offsetMinute > 59) return undefined;
+    offsetMinutes = (match[8] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+  }
+  const wallMillis = written.getTime();
+  if (!Number.isFinite(wallMillis)) return undefined;
+  const fractionNanos = BigInt((match[7] ?? '').padEnd(9, '0') || '0');
+  return (BigInt(wallMillis) - BigInt(offsetMinutes) * 60_000n) * NANOS_PER_MILLI + fractionNanos;
 }
 
 function deepFreeze<T>(value: T): T {
