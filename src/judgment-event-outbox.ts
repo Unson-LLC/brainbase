@@ -571,84 +571,92 @@ function eventProjectCodes(event: JudgmentKnowledgeEvent): {
   };
 }
 
-function readConfirmedReceipt(
-  path: string,
-  eventId: string,
-  candidateId: string | null,
-  code: string | null,
-  subjectType: string | null,
-  storage: JudgmentOutboxStorage
-): boolean {
-  try {
-    return confirmedReceipt(parseJson(path, storage), eventId, candidateId, code, subjectType);
-  } catch {
-    return false;
-  }
-}
-
 export interface JudgmentOutboxDeliveryScope {
   organization_id: string | null;
   event_digest: string;
 }
 
+interface ResolvedDeliveryScope extends JudgmentOutboxDeliveryScope {
+  /**
+   * Event and delivery port both name an organization and they differ. The
+   * destination is undetermined: never short-circuit; normal delivery raises
+   * knowledge_event_organization_context_conflict.
+   */
+  conflict: boolean;
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
 function deliveryScope(
   event: JudgmentKnowledgeEvent,
   delivery: JudgmentOutboxDeliveryPort
-): JudgmentOutboxDeliveryScope {
+): ResolvedDeliveryScope {
   const candidate = event as unknown as Record<string, unknown>;
   const applicability = candidate.applicability_scope && typeof candidate.applicability_scope === 'object'
     ? candidate.applicability_scope as Record<string, unknown>
     : {};
-  const eventOrganization = typeof candidate.organization_id === 'string' && candidate.organization_id
-    ? candidate.organization_id
-    : typeof applicability.organization_id === 'string' && applicability.organization_id
-      ? applicability.organization_id
-      : null;
+  const eventOrganization = nonEmptyString(candidate.organization_id)
+    ?? nonEmptyString(applicability.organization_id);
+  const portOrganization = nonEmptyString(delivery.organizationId);
+  const conflict = Boolean(eventOrganization && portOrganization && eventOrganization !== portOrganization);
   return {
-    organization_id: eventOrganization ?? (typeof delivery.organizationId === 'string' && delivery.organizationId
-      ? delivery.organizationId
-      : null),
-    event_digest: createHash('sha256').update(JSON.stringify(event)).digest('hex')
+    organization_id: conflict ? null : eventOrganization ?? portOrganization,
+    event_digest: createHash('sha256').update(JSON.stringify(event)).digest('hex'),
+    conflict
   };
 }
 
-function sameDeliveryScope(value: unknown, scope: JudgmentOutboxDeliveryScope): boolean {
+/** Persisted form: the conflict flag is a run-time decision, never stored. */
+function persistedDeliveryScope(scope: ResolvedDeliveryScope): JudgmentOutboxDeliveryScope {
+  return { organization_id: scope.organization_id, event_digest: scope.event_digest };
+}
+
+/** Strict scope equality: same organization (null only equals null) and same event body. */
+function sameDeliveryScope(value: unknown, scope: ResolvedDeliveryScope): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const recorded = value as Record<string, unknown>;
-  // Invariant 1 (fail-closed): only a proven destination organization can
-  // match. A null organization (e.g. one implied by a Bearer credential that
-  // the core cannot see) never matches, even against another null.
-  return typeof scope.organization_id === 'string' && scope.organization_id.length > 0
+  return !scope.conflict
+    && (recorded.organization_id === null || typeof recorded.organization_id === 'string')
     && recorded.organization_id === scope.organization_id
     && recorded.event_digest === scope.event_digest;
 }
 
+/**
+ * [1] Receipt match. One rule for every record:
+ *  - organization conflict: never matches.
+ *  - receipt carries delivery_scope: scope must match (organization + digest),
+ *    with or without the record's own post_ack.
+ *  - without the record's own post_ack the organization must also be proven
+ *    (non-null): an unproven destination (e.g. organizationFromCredential)
+ *    never short-circuits. With its own post_ack, the record itself was
+ *    posted and its candidate is re-checked against the receipt.
+ *  - receipt without delivery_scope (written before scopes existed): matches
+ *    only through the record's own valid post_ack (backward compatibility).
+ */
 function receiptConfirmsQueued(
   path: string,
   eventId: string,
   postAck: JudgmentOutboxPostAck | undefined,
   code: string | null,
   subjectType: string | null,
-  scope: JudgmentOutboxDeliveryScope,
+  scope: ResolvedDeliveryScope,
   storage: JudgmentOutboxStorage
 ): boolean {
-  if (postAck) {
-    return isValidPostAckCandidateId(subjectType, postAck)
-      && readConfirmedReceipt(path, eventId, postAck.candidate_id, code, subjectType, storage);
-  }
+  if (scope.conflict) return false;
   let receipt: unknown;
   try { receipt = parseJson(path, storage); } catch { return false; }
-  // Without a post_ack of its own, the record may be the same event_id sent to
-  // another destination. Only a receipt written for the same delivery scope
-  // (organization and exact event body) settles it; older receipts without a
-  // scope never do, so the event is delivered normally (receiver is idempotent).
-  const recorded = receipt && typeof receipt === 'object' && !Array.isArray(receipt)
-    ? (receipt as Record<string, unknown>).delivery_scope
-    : undefined;
-  if (!sameDeliveryScope(recorded, scope)) return false;
-  const candidateId = receipt && typeof receipt === 'object' && !Array.isArray(receipt)
-    ? (receipt as Record<string, unknown>).candidate_id
-    : undefined;
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) return false;
+  const record = receipt as Record<string, unknown>;
+  const scoped = record.delivery_scope !== undefined;
+  if (scoped && !sameDeliveryScope(record.delivery_scope, scope)) return false;
+  if (postAck) {
+    return isValidPostAckCandidateId(subjectType, postAck)
+      && confirmedReceipt(receipt, eventId, postAck.candidate_id, code, subjectType);
+  }
+  if (!scoped || scope.organization_id === null) return false;
+  const candidateId = record.candidate_id;
   if (candidateId !== null && typeof candidateId !== 'string') return false;
   return confirmedReceipt(receipt, eventId, candidateId, code, subjectType);
 }
@@ -852,7 +860,7 @@ function deliverCore(options: Required<Pick<JudgmentOutboxDeliveryOptions, 'path
           event_id: eventId,
           candidate_id: confirmedPost.candidate_id,
           project_code: code,
-          delivery_scope: scope,
+          delivery_scope: persistedDeliveryScope(scope),
           post: confirmedPost,
           readback,
           confirmed_at: now().toISOString()

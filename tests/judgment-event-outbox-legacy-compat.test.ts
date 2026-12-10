@@ -575,3 +575,98 @@ describe('review R3: fail-closed receipt scope and a single cleanup state', () =
     expect(posts).toEqual(['no-org', 'no-org']);
   });
 });
+
+describe('review R4: uniform scoped-receipt match and fail-closed organization conflict', () => {
+  const ENDPOINT = 'https://brainbase.example/api/knowledge/events';
+  function spy() {
+    const calls: Array<{ method: string; organization: string | undefined }> = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      const headers = init.headers as Record<string, string>;
+      calls.push({ method: String(init.method), organization: headers['x-brainbase-organization-id'] });
+      const id = init.method === 'POST'
+        ? JSON.parse(String(init.body)).event_id
+        : decodeURIComponent(new URL(String(url)).pathname.split('/').pop() as string);
+      const body = init.method === 'POST'
+        ? { event_id: id, candidate_id: `cand-${id}` }
+        : {
+          schema_version: JUDGMENT_EVENT_READBACK_SCHEMA_VERSION,
+          event_id: id,
+          candidate_id: `cand-${id}`,
+          processing_stage: 'retrievable',
+          semantic_state: 'active'
+        };
+      return { ok: true, status: 200, json: async () => body };
+    }) as unknown as typeof fetch;
+    return { calls, fetchImpl };
+  }
+
+  async function confirmedFor(paths: JudgmentOutboxPaths, value: JudgmentKnowledgeEvent, organizationId: string) {
+    const { fetchImpl } = spy();
+    enqueueJudgmentKnowledgeEvent(value, { directory: paths.outboxDir });
+    const result = await deliverJudgmentKnowledgeEventOutbox({
+      paths, delivery: createJudgmentKnowledgeEventOssDeliveryPort({ endpoint: ENDPOINT, organizationId, fetchImpl })
+    });
+    expect(result).toMatchObject({ delivered: 1 });
+    const receiptPath = join(paths.deliveryReceiptDir, `${value.event_id}.json`);
+    return { receiptPath, receipt: JSON.parse(await readFile(receiptPath, 'utf8')) };
+  }
+
+  async function requeueWithAck(paths: JudgmentOutboxPaths, value: JudgmentKnowledgeEvent, postAck: unknown) {
+    await writeFile(join(paths.outboxDir, `${value.event_id}.json`), JSON.stringify({
+      schema_version: JUDGMENT_EVENT_OUTBOX_SCHEMA_VERSION,
+      event: value,
+      delivery: { attempt: 1, queued_at: '2026-12-01T00:00:00.000Z', post_ack: postAck, phase: 'readback_pending' }
+    }));
+  }
+
+  it('① with post_ack, a scoped receipt whose organization differs does not short-circuit', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const value = event('ack-org');
+    const { receipt } = await confirmedFor(paths, value, 'org_a');
+    expect(receipt.delivery_scope.organization_id).toBe('org_a');
+    await requeueWithAck(paths, value, receipt.post);
+    const { calls, fetchImpl } = spy();
+    const result = await deliverJudgmentKnowledgeEventOutbox({
+      paths, delivery: createJudgmentKnowledgeEventOssDeliveryPort({ endpoint: ENDPOINT, organizationId: 'org_b', fetchImpl })
+    });
+    expect(result).toMatchObject({ delivered: 1, dead_lettered: 0 });
+    expect(calls).toEqual([{ method: 'GET', organization: 'org_b' }]);
+  });
+
+  it('① with post_ack, a scoped receipt whose event digest differs does not short-circuit', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const value = event('ack-digest');
+    const { receipt, receiptPath } = await confirmedFor(paths, value, 'org_a');
+    await writeFile(receiptPath, JSON.stringify({
+      ...receipt, delivery_scope: { ...receipt.delivery_scope, event_digest: 'f'.repeat(64) }
+    }));
+    await requeueWithAck(paths, value, receipt.post);
+    const { calls, fetchImpl } = spy();
+    const result = await deliverJudgmentKnowledgeEventOutbox({
+      paths, delivery: createJudgmentKnowledgeEventOssDeliveryPort({ endpoint: ENDPOINT, organizationId: 'org_a', fetchImpl })
+    });
+    expect(result).toMatchObject({ delivered: 1, dead_lettered: 0 });
+    expect(calls).toEqual([{ method: 'GET', organization: 'org_a' }]);
+  });
+
+  it('② event organization A × port organization B with an existing receipt: never delivered, conflict (with and without post_ack)', async () => {
+    const paths = resolveJudgmentKnowledgeEventOutboxPaths({ root: await tempRoot() });
+    const value = { ...event('org-conflict'), organization_id: 'org_a' } as JudgmentKnowledgeEvent;
+    const { receipt } = await confirmedFor(paths, value, 'org_a');
+    expect(receipt.delivery_scope.organization_id).toBe('org_a');
+
+    for (const withAck of [false, true]) {
+      if (withAck) await requeueWithAck(paths, value, receipt.post);
+      else enqueueJudgmentKnowledgeEvent(value, { directory: paths.outboxDir });
+      const { calls, fetchImpl } = spy();
+      const result = await deliverJudgmentKnowledgeEventOutbox({
+        paths, delivery: createJudgmentKnowledgeEventOssDeliveryPort({ endpoint: ENDPOINT, organizationId: 'org_b', fetchImpl })
+      });
+      expect(result).toMatchObject({
+        delivered: 0, failed: 1, pending: 1, last_error_code: 'knowledge_event_organization_context_conflict'
+      });
+      expect(calls).toEqual([]);
+      await rm(join(paths.outboxDir, 'org-conflict.json'));
+    }
+  });
+});
