@@ -2,7 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.12 candidate — npm公開前
+## 0.52.13 candidate — npm公開前
+
+組織版の人物・会社・案件を読むとき、組織版Webと同じ有効性にそろえます。開始前・終了済みの所属や、見えない会社は所属に含めず、会社一覧が上限の500件に達したときは所属を「確認できない」（`unavailable`）と返します。`search` は RACI の型を保存名（`raci_assignment`）で問い合わせ、依頼していない型が返ったときは `graph_retrieval_response_invalid` で止めます。`get_entity` と `resolve_entity` は、出典（`source_reference` / `source_status`）と所属の根拠（`member_of_evidence`）を返します。RACI割当は役割・担当者・権限範囲を、人物は現役で見える案件の役割（`project_memberships` / `raci_roles` / `project_membership_status`）を返します。案件一覧が上限に達したときや 403・404 のときは `unavailable` と空の根拠を返します。DB・認証・権限ポリシーの変更はありません。
+
+## 0.52.12 — npm公開済み
 
 議事録の表形式の一覧で、まだ読み込んでいない古い会議があるあいだは、タブの件数を「50+」のように表示し、読み上げでも「50件以上」と伝えます。最初のページに確認待ちの会議がなくても、続きがあれば「確認待ち 0+」を選んだまま続きを読み込めます。すべて読み込むと、正確な件数に切り替わります。DB・認証・権限の変更はありません。
 
