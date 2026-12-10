@@ -555,6 +555,10 @@
       "types": "./dist/world-model-revalidation-queue.d.ts",
       "import": "./dist/world-model-revalidation-queue.js"
     },
+    "./world-model-resources": {
+      "types": "./dist/world-model-resources.d.ts",
+      "import": "./dist/world-model-resources.js"
+    },
     "./streamable-http": {
       "types": "./dist/streamable-http.d.ts",
       "import": "./dist/streamable-http.js"
