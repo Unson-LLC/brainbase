@@ -97,6 +97,9 @@ export type {
   JudgmentDAGEvaluationScoring,
   JudgmentDAGNodeCalibration,
   JudgmentDAGNodeCalibrationStatus,
+  JudgmentDAGNodeContractResult,
+  JudgmentDAGNodeContractSummary,
+  JudgmentDAGNodeNonRegressionContract,
   JudgmentDAGOutcomeAttachment,
   JudgmentDAGOutcomeObservation,
   JudgmentDAGReplayEvaluationErrorCode,
@@ -180,3 +183,9 @@ export {
   type FactoryObservation,
   type FactoryTickStatus
 } from './factory-stall-observation.js';
+
+export { evaluateJudgmentDAGVersionsBatch } from './judgment-dag-replay-evaluation.js';
+export type {
+  EvaluateJudgmentDAGVersionsBatchRequest,
+  JudgmentDAGBatchVersionComparison
+} from './judgment-dag-replay-evaluation.js';

@@ -159,6 +159,12 @@
   border-color: var(--bb-color-muted);
 }
 
+/* Shared display rules (inline-flex/grid/flex) override the UA [hidden] rule; keep hidden controls hidden inside dialogs too. */
+.bb-ws-button[hidden],
+.bb-ws-dialog [hidden] {
+  display: none;
+}
+
 .bb-ws-button.is-primary {
   border-color: var(--bb-color-action);
   background: var(--bb-color-action);
@@ -251,6 +257,18 @@
   text-align: left;
 }
 
+/*
+ * Two to six columns from workspaceLedger's data-cols. :where() keeps these
+ * rules at the specificity of .bb-ws-ledger-row, so a screen's own template
+ * (.bb-fov-objective-ledger .bb-ws-ledger-row and the like) still wins on
+ * every width. One column keeps the single track above.
+ */
+:where(.bb-ws-ledger[data-cols="2"]) > .bb-ws-ledger-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="3"]) > .bb-ws-ledger-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="4"]) > .bb-ws-ledger-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="5"]) > .bb-ws-ledger-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="6"]) > .bb-ws-ledger-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+
 .bb-ws-ledger-row > span {
   min-width: 0;
   overflow: hidden;
@@ -328,6 +346,21 @@
   border-bottom: 1px solid var(--bb-color-border);
   padding: 18px 8px;
   color: var(--bb-color-muted);
+}
+
+/*
+ * At 760px or less a kit-laid ledger scrolls sideways rather than squeezing
+ * its columns. Only a ledger without a screen class (class="bb-ws-ledger")
+ * gets this: screens that pass a class keep their own narrow layout and
+ * overflow, since they do not override min-width or overflow themselves.
+ */
+@media (max-width: 760px) {
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols]) { overflow-x: auto; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="2"]) > .bb-ws-ledger-row { min-width: 16rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="3"]) > .bb-ws-ledger-row { min-width: 24rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="4"]) > .bb-ws-ledger-row { min-width: 32rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="5"]) > .bb-ws-ledger-row { min-width: 40rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="6"]) > .bb-ws-ledger-row { min-width: 48rem; }
 }
 
 /* Right rail */
@@ -921,7 +954,7 @@
 @media (prefers-reduced-motion: reduce) { .bb-ws-tabs.is-indicator-ready::after { transition: none; } }
 /* Explicit prominent appearance, shared by card inbox and host tab strips. */
 .bb-ws-tabs.bb-ws-tabs--prominent { gap: 4px; min-height: 43px; box-shadow: none; }
-.bb-ws-tabs--prominent > :is([role="tab"], a, button) { gap: 8px; height: 43px; min-height: 43px; padding: 10px 16px; font-size: 14px; font-weight: 500; }
+.bb-ws-tabs--prominent > :is([role="tab"], a, button) { gap: 8px; height: auto; min-height: 43px; padding: 10px 16px; font-size: 14px; font-weight: 500; line-height: normal; }
 .bb-ws-tabs--prominent > :is([role="tab"], a, button):is([aria-selected="true"], [aria-current="page"], [aria-pressed="true"]) { font-weight: 600; color: var(--bb-tab-prominent-ink, var(--bb-color-accent)); }
 .bb-ws-tabs--prominent > :is([role="tab"], a, button):is([aria-selected="true"], [aria-current="page"], [aria-pressed="true"]),
 .bb-ws-tabs--prominent > :is([role="tab"], a, button):is([aria-selected="true"], [aria-current="page"], [aria-pressed="true"]):hover { box-shadow: inset 0 -2px 0 var(--bb-tab-prominent-ink, var(--bb-color-accent)); }

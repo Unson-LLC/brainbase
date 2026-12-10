@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 
-import type { JudgmentDAG, JudgmentDAGRunnerType } from './judgment-dag-core.js';
+import {
+  JUDGMENT_DAG_LAYERS,
+  JUDGMENT_DAG_NODE_TYPES,
+  type JudgmentDAG,
+  type JudgmentDAGLayer,
+  type JudgmentDAGNodeType,
+  type JudgmentDAGRunnerType
+} from './judgment-dag-core.js';
 import {
   executeJudgmentDAG,
   type JudgmentDAGRunnerRegistration,
@@ -109,6 +116,14 @@ export type JudgmentDAGEvaluationScoring =
   | {
       readonly kind: 'numeric';
       readonly direction: 'higher_is_better' | 'lower_is_better';
+      readonly aggregator?: 'mean';
+    }
+  | {
+      readonly kind: 'numeric';
+      readonly direction: 'higher_is_better' | 'lower_is_better';
+      readonly aggregator: 'ratio';
+      readonly denominator_metric_id: string;
+      readonly zero_denominator_policy?: 'error' | 'zero';
     };
 
 export interface JudgmentDAGEvaluationCriterion {
@@ -118,9 +133,38 @@ export interface JudgmentDAGEvaluationCriterion {
   readonly scoring: JudgmentDAGEvaluationScoring;
 }
 
+export interface JudgmentDAGNodeNonRegressionContract {
+  readonly contract_id: string;
+  /** All supplied selectors must match the same node definition. */
+  readonly match: {
+    readonly node_ids?: readonly string[];
+    readonly layers?: readonly JudgmentDAGLayer[];
+    readonly node_types?: readonly JudgmentDAGNodeType[];
+  };
+  readonly criterion_id: string;
+  readonly max_regression?: number;
+  readonly missing_observation_policy?: 'fail' | 'skip';
+}
+
+export interface JudgmentDAGNodeContractResult {
+  readonly node_id: string;
+  readonly status: 'pass' | 'fail' | 'skip';
+  readonly calibration_status: JudgmentDAGNodeCalibrationStatus;
+  /** Positive values always indicate improvement. */
+  readonly signed_delta: number | null;
+}
+
+export interface JudgmentDAGNodeContractSummary {
+  readonly contract_id: string;
+  readonly criterion_id: string;
+  readonly status: JudgmentDAGNodeContractResult['status'];
+  readonly nodes: readonly JudgmentDAGNodeContractResult[];
+}
+
 export interface EvaluateJudgmentDAGVersionsRequest {
   readonly event_set: JudgmentDAGEvaluationEventSet;
   readonly criterion: JudgmentDAGEvaluationCriterion;
+  readonly node_contracts?: readonly JudgmentDAGNodeNonRegressionContract[];
 }
 
 export interface JudgmentDAGScoreSummary {
@@ -151,7 +195,38 @@ export interface JudgmentDAGVersionComparison {
   readonly criterion: JudgmentDAGEvaluationCriterion;
   readonly overall: JudgmentDAGScoreSummary;
   readonly node_calibration: readonly JudgmentDAGNodeCalibration[];
+  readonly node_contract_summary?: readonly JudgmentDAGNodeContractSummary[];
 }
+
+export interface EvaluateJudgmentDAGVersionsBatchRequest {
+  readonly event_set: JudgmentDAGEvaluationEventSet;
+  readonly criteria: readonly JudgmentDAGEvaluationCriterion[];
+  readonly node_contracts?: readonly JudgmentDAGNodeNonRegressionContract[];
+}
+
+export interface JudgmentDAGBatchVersionComparison {
+  readonly event_set_id: JudgmentDAGRunArtifactId;
+  readonly event_ids: readonly string[];
+  readonly comparisons: readonly JudgmentDAGVersionComparison[];
+  readonly node_contract_summary?: readonly JudgmentDAGNodeContractSummary[];
+}
+
+type ObservationIndex = ReadonlyMap<string, JudgmentDAGOutcomeObservation>;
+
+interface IndexedEvent {
+  readonly id: string;
+  readonly baseline: ObservationIndex;
+  readonly candidate: ObservationIndex;
+}
+
+interface EvaluationIndex {
+  readonly nodeIds: readonly string[];
+  readonly baselineNodeIds: ReadonlySet<string>;
+  readonly candidateNodeIds: ReadonlySet<string>;
+  readonly events: readonly IndexedEvent[];
+}
+
+const evaluationIndexes = new WeakMap<JudgmentDAGEvaluationEventSet, EvaluationIndex>();
 
 function fail(code: JudgmentDAGReplayEvaluationErrorCode, message: string): never {
   throw new JudgmentDAGReplayEvaluationError(code, message);
@@ -163,7 +238,12 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
-function snapshotJSON(value: unknown, label: string, seen = new WeakSet<object>()): JudgmentDAGJSONValue {
+function snapshotJSON(
+  value: unknown,
+  label: string,
+  seen = new WeakSet<object>(),
+  snapshots?: WeakMap<object, JudgmentDAGJSONValue>
+): JudgmentDAGJSONValue {
   if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) fail('invalid_request', `${label} must contain only finite numbers`);
@@ -171,14 +251,20 @@ function snapshotJSON(value: unknown, label: string, seen = new WeakSet<object>(
   }
   if (typeof value !== 'object') fail('invalid_request', `${label} must be JSON-compatible`);
   if (seen.has(value)) fail('invalid_request', `${label} must not contain cycles`);
+  const cached = snapshots?.get(value);
+  if (cached !== undefined) return cached;
   seen.add(value);
   try {
     if (Array.isArray(value)) {
       const result: JudgmentDAGJSONValue[] = [];
       for (let index = 0; index < value.length; index += 1) {
-        if (!Object.hasOwn(value, index)) fail('invalid_request', `${label} must not contain sparse arrays`);
-        result.push(snapshotJSON(value[index], `${label}[${index}]`, seen));
+        const descriptor = Object.getOwnPropertyDescriptor(value, index);
+        if (descriptor === undefined || !('value' in descriptor)) {
+          fail('invalid_request', `${label}[${index}] must be an own data property`);
+        }
+        result.push(snapshotJSON(descriptor.value, `${label}[${index}]`, seen, snapshots));
       }
+      snapshots?.set(value, result);
       return result;
     }
     if (!isPlainObject(value)) fail('invalid_request', `${label} must contain only plain objects`);
@@ -188,8 +274,11 @@ function snapshotJSON(value: unknown, label: string, seen = new WeakSet<object>(
       if (descriptor === undefined || !('value' in descriptor)) {
         fail('invalid_request', `${label}.${key} must be a data property`);
       }
-      result[key] = snapshotJSON(descriptor.value, `${label}.${key}`, seen);
+      const child = snapshotJSON(descriptor.value, `${label}.${key}`, seen, snapshots);
+      // The v1 JSON round-trip omitted this key when building ordinary objects.
+      if (key !== '__proto__') result[key] = child;
     }
+    snapshots?.set(value, result);
     return result;
   } finally {
     seen.delete(value);
@@ -227,13 +316,8 @@ function requireArtifactId(value: unknown, label: string): JudgmentDAGRunArtifac
 }
 
 function contentId(value: unknown, label: string): JudgmentDAGRunArtifactId {
-  return `sha256:${createHash('sha256').update(canonicalJSON(value, label), 'utf8').digest('hex')}`;
-}
-
-function detachedRecord(record: JudgmentDAGRunRecord, label: string): JudgmentDAGRunRecord {
-  const snapshot = detached(record, label);
-  requireNonEmptyString(snapshot.run_id, `${label}.run_id`);
-  return deepFreeze(snapshot);
+  const snapshot = snapshotJSON(value, label, new WeakSet(), new WeakMap());
+  return `sha256:${createHash('sha256').update(JSON.stringify(snapshot), 'utf8').digest('hex')}`;
 }
 
 function verifiedArtifactRecord(
@@ -242,7 +326,9 @@ function verifiedArtifactRecord(
   label: string
 ): { readonly artifactId: JudgmentDAGRunArtifactId; readonly record: JudgmentDAGRunRecord } {
   const artifactId = requireArtifactId(artifactIdValue, `${label}.artifact_id`);
-  const record = detachedRecord(recordValue, `${label}.record`);
+  const record = snapshotJSON(
+    recordValue, `${label}.record`, new WeakSet(), new WeakMap()
+  ) as unknown as JudgmentDAGRunRecord;
   let expectedArtifactId: JudgmentDAGRunArtifactId;
   try {
     expectedArtifactId = computeJudgmentDAGRunArtifactId(record);
@@ -252,7 +338,17 @@ function verifiedArtifactRecord(
   if (artifactId !== expectedArtifactId) {
     fail('artifact_mismatch', `${label}.artifact_id does not match the run record content`);
   }
-  return { artifactId, record };
+  // Artifact validation established equality with the run input and prior outputs.
+  const outputs = new Map(record.nodes.map((node) => [node.node_id, node.output]));
+  const nodes = record.nodes.map((node) => ({
+    ...node,
+    input: record.input,
+    dependency_outputs: node.dependency_outputs.map((dependency) => ({
+      ...dependency,
+      output: outputs.get(dependency.node_id)!
+    }))
+  }));
+  return { artifactId, record: deepFreeze({ ...record, nodes }) };
 }
 
 function requiredHistoricalVersions(record: JudgmentDAGRunRecord): Map<JudgmentDAGRunnerType, string> {
@@ -359,26 +455,28 @@ function normalizedObservations(
   }
   const nodeIds = new Set(record.nodes.map((node) => node.node_id));
   const identities = new Set<string>();
-  return observations.map((raw, index) => {
+  return Array.from({ length: observations.length }, (_, index) => {
+    const raw = observations[index];
     if (!isPlainObject(raw)) fail('invalid_request', `observations[${index}] must be a plain object`);
     const metricId = requireNonEmptyString(raw.metric_id, `observations[${index}].metric_id`);
-    if (raw.scope !== 'run' && raw.scope !== 'node') fail('invalid_request', 'observation scope is invalid');
-    if (typeof raw.value !== 'boolean' && (typeof raw.value !== 'number' || !Number.isFinite(raw.value))) {
+    const { scope, value } = raw;
+    if (scope !== 'run' && scope !== 'node') fail('invalid_request', 'observation scope is invalid');
+    if (typeof value !== 'boolean' && (typeof value !== 'number' || !Number.isFinite(value))) {
       fail('invalid_request', 'observation value must be boolean or a finite number');
     }
     let nodeId: string | undefined;
-    if (raw.scope === 'node') {
+    if (scope === 'node') {
       nodeId = requireNonEmptyString(raw.node_id, `observations[${index}].node_id`);
       if (!nodeIds.has(nodeId)) fail('invalid_request', `observation references unknown node ${nodeId}`);
     } else if (raw.node_id !== undefined) {
       fail('invalid_request', 'run observation cannot have node_id');
     }
-    const identity = `${metricId}\u0000${raw.scope}\u0000${nodeId ?? ''}`;
+    const identity = `${metricId}\u0000${scope}\u0000${nodeId ?? ''}`;
     if (identities.has(identity)) fail('invalid_request', 'observations must be unique by metric, scope, and node');
     identities.add(identity);
     return nodeId === undefined
-      ? { metric_id: metricId, scope: raw.scope, value: raw.value }
-      : { metric_id: metricId, scope: raw.scope, node_id: nodeId, value: raw.value };
+      ? { metric_id: metricId, scope, value }
+      : { metric_id: metricId, scope, node_id: nodeId, value };
   });
 }
 
@@ -391,7 +489,15 @@ export function createJudgmentDAGOutcomeAttachment(
     request.record,
     'run_artifact'
   );
-  const observations = normalizedObservations(record, request.observations);
+  return outcomeFor(artifactId, record, request.observations);
+}
+
+function outcomeFor(
+  artifactId: JudgmentDAGRunArtifactId,
+  record: JudgmentDAGRunRecord,
+  rawObservations: readonly JudgmentDAGOutcomeObservation[]
+): JudgmentDAGOutcomeAttachment {
+  const observations = normalizedObservations(record, rawObservations);
   const payload = {
     attachment_version: JUDGMENT_DAG_OUTCOME_ATTACHMENT_VERSION,
     run_artifact_id: artifactId,
@@ -405,46 +511,74 @@ function validateOutcome(
   outcome: JudgmentDAGOutcomeAttachment,
   artifactId: JudgmentDAGRunArtifactId,
   record: JudgmentDAGRunRecord,
-  label: string
+  label: string,
+  denominatorMetrics?: ReadonlySet<string>
 ): JudgmentDAGOutcomeAttachment {
+  // Event sets rebuilt from caller data still need to classify malformed ratio
+  // denominators before JSON validation rejects non-finite observation values.
+  if (denominatorMetrics?.size && isPlainObject(outcome)) {
+    const observations = Object.getOwnPropertyDescriptor(outcome, 'observations')?.value;
+    if (Array.isArray(observations)) {
+      for (let index = 0; index < observations.length; index += 1) {
+        const observation = Object.getOwnPropertyDescriptor(observations, index)?.value;
+        if (!isPlainObject(observation)) continue;
+        const metric = Object.getOwnPropertyDescriptor(observation, 'metric_id')?.value;
+        const value = Object.getOwnPropertyDescriptor(observation, 'value')?.value;
+        if (denominatorMetrics.has(metric) && typeof value === 'number' && !Number.isFinite(value)) {
+          fail('invalid_score', `${label} denominator must be a finite non-negative number`);
+        }
+      }
+    }
+  }
   const snapshot = detached(outcome, label);
+  if (!isPlainObject(snapshot)) fail('invalid_request', `${label} must be a plain object`);
   if (snapshot.attachment_version !== JUDGMENT_DAG_OUTCOME_ATTACHMENT_VERSION ||
       snapshot.run_artifact_id !== artifactId || snapshot.run_id !== record.run_id) {
     fail('outcome_mismatch', `${label} does not bind to its run artifact`);
   }
-  const normalized = createJudgmentDAGOutcomeAttachment({
-    run_artifact_id: artifactId,
-    record,
-    observations: snapshot.observations
-  });
+  const normalized = outcomeFor(artifactId, record, snapshot.observations);
   if (normalized.attachment_id !== snapshot.attachment_id) {
     fail('outcome_mismatch', `${label} content identity is invalid`);
   }
   return normalized;
 }
 
-function normalizedEvaluationRun(value: JudgmentDAGEvaluationRun, label: string): JudgmentDAGEvaluationRun {
+function normalizedEvaluationRun(
+  value: JudgmentDAGEvaluationRun,
+  label: string,
+  denominatorMetrics?: ReadonlySet<string>
+): JudgmentDAGEvaluationRun {
   if (!isPlainObject(value)) fail('invalid_request', `${label} must be a plain object`);
   const { artifactId, record } = verifiedArtifactRecord(value.artifact_id, value.record, label);
-  const outcome = validateOutcome(value.outcome, artifactId, record, `${label}.outcome`);
+  const outcome = validateOutcome(value.outcome, artifactId, record, `${label}.outcome`, denominatorMetrics);
   return { artifact_id: artifactId, record, outcome };
 }
 
 export function createJudgmentDAGEvaluationEventSet(
   request: CreateJudgmentDAGEvaluationEventSetRequest
 ): JudgmentDAGEvaluationEventSet {
-  if (!isPlainObject(request) || !Array.isArray(request.events) || request.events.length === 0) {
+  return buildEventSet(request);
+}
+
+function buildEventSet(
+  request: CreateJudgmentDAGEvaluationEventSetRequest,
+  denominatorMetrics?: ReadonlySet<string>
+): JudgmentDAGEvaluationEventSet {
+  if (!isPlainObject(request)) fail('invalid_request', 'event set request must be a plain object');
+  const sourceEvents = request.events;
+  if (!Array.isArray(sourceEvents) || sourceEvents.length === 0) {
     fail('invalid_request', 'evaluation event set requires a non-empty events array');
   }
   const eventIds = new Set<string>();
-  const events = request.events.map((event, index): JudgmentDAGEvaluationEvent => {
+  const events = Array.from({ length: sourceEvents.length }, (_, index): JudgmentDAGEvaluationEvent => {
+    const event = sourceEvents[index];
     if (!isPlainObject(event)) fail('invalid_request', `events[${index}] must be a plain object`);
     const typedEvent = event as unknown as JudgmentDAGEvaluationEvent;
     const eventId = requireNonEmptyString(typedEvent.event_id, `events[${index}].event_id`);
     if (eventIds.has(eventId)) fail('invalid_request', `duplicate event_id ${eventId}`);
     eventIds.add(eventId);
-    const baseline = normalizedEvaluationRun(typedEvent.baseline, `events[${index}].baseline`);
-    const candidate = normalizedEvaluationRun(typedEvent.candidate, `events[${index}].candidate`);
+    const baseline = normalizedEvaluationRun(typedEvent.baseline, `events[${index}].baseline`, denominatorMetrics);
+    const candidate = normalizedEvaluationRun(typedEvent.candidate, `events[${index}].candidate`, denominatorMetrics);
     if (canonicalJSON(baseline.record.input, 'baseline input') !==
         canonicalJSON(candidate.record.input, 'candidate input')) {
       fail('context_mismatch', `event ${eventId} does not compare the same recorded context`);
@@ -455,20 +589,50 @@ export function createJudgmentDAGEvaluationEventSet(
     event_set_version: JUDGMENT_DAG_EVALUATION_EVENT_SET_VERSION,
     events
   };
-  return deepFreeze({
+  const eventSet = deepFreeze({
     ...payload,
     event_set_id: contentId(payload, 'evaluation event set'),
     event_ids: events.map((event) => event.event_id)
   });
+  const baselineNodeIds = new Set<string>();
+  const candidateNodeIds = new Set<string>();
+  const indexedEvents = events.map((event): IndexedEvent => {
+    for (const node of event.baseline.record.nodes) baselineNodeIds.add(node.node_id);
+    for (const node of event.candidate.record.nodes) candidateNodeIds.add(node.node_id);
+    return {
+      id: event.event_id,
+      baseline: indexObservations(event.baseline.outcome),
+      candidate: indexObservations(event.candidate.outcome)
+    };
+  });
+  evaluationIndexes.set(eventSet, {
+    nodeIds: [...new Set([...baselineNodeIds, ...candidateNodeIds])].sort(),
+    baselineNodeIds,
+    candidateNodeIds,
+    events: indexedEvents
+  });
+  return eventSet;
 }
 
-function validateEventSet(eventSet: JudgmentDAGEvaluationEventSet): JudgmentDAGEvaluationEventSet {
-  const rebuilt = createJudgmentDAGEvaluationEventSet({ events: eventSet.events });
+function validateEventSet(
+  eventSet: JudgmentDAGEvaluationEventSet,
+  criteria: readonly JudgmentDAGEvaluationCriterion[]
+): JudgmentDAGEvaluationEventSet {
+  if (!isPlainObject(eventSet)) fail('invalid_request', 'evaluation event set must be a plain object');
+  if (evaluationIndexes.has(eventSet)) return eventSet;
+  const denominators = new Set<string>();
+  for (const { scoring } of criteria) {
+    if (scoring.kind === 'numeric' && scoring.aggregator === 'ratio') {
+      denominators.add(scoring.denominator_metric_id);
+    }
+  }
+  const rebuilt = buildEventSet({ events: eventSet.events }, denominators);
   if (eventSet.event_set_version !== JUDGMENT_DAG_EVALUATION_EVENT_SET_VERSION ||
       eventSet.event_set_id !== rebuilt.event_set_id ||
       canonicalJSON(eventSet.event_ids, 'event_ids') !== canonicalJSON(rebuilt.event_ids, 'event_ids')) {
     fail('invalid_request', 'evaluation event set identity is invalid');
   }
+  if (!Object.isFrozen(eventSet)) fail('invalid_request', 'evaluation event set must be frozen');
   return rebuilt;
 }
 
@@ -484,7 +648,22 @@ function validateCriterion(value: JudgmentDAGEvaluationCriterion): JudgmentDAGEv
     if (value.scoring.direction !== 'higher_is_better' && value.scoring.direction !== 'lower_is_better') {
       fail('invalid_request', 'numeric direction is invalid');
     }
-    scoring = { kind: 'numeric', direction: value.scoring.direction };
+    const { aggregator, direction } = value.scoring;
+    if (aggregator === 'ratio') {
+      const denominator = requireNonEmptyString(value.scoring.denominator_metric_id, 'denominator_metric_id');
+      const policy = value.scoring.zero_denominator_policy;
+      if (policy !== undefined && policy !== 'error' && policy !== 'zero') {
+        fail('invalid_request', 'zero_denominator_policy is invalid');
+      }
+      scoring = {
+        kind: 'numeric', direction, aggregator, denominator_metric_id: denominator,
+        ...(policy === undefined ? {} : { zero_denominator_policy: policy })
+      };
+    } else if (aggregator === undefined || aggregator === 'mean') {
+      scoring = aggregator === undefined ? { kind: 'numeric', direction } : { kind: 'numeric', direction, aggregator };
+    } else {
+      fail('invalid_request', 'numeric aggregator is invalid');
+    }
   } else if (value.scoring.kind === 'pass_fail') {
     if (!['eq', 'gte', 'lte'].includes(value.scoring.operator)) fail('invalid_request', 'pass_fail operator is invalid');
     if (typeof value.scoring.target !== 'boolean' &&
@@ -517,69 +696,245 @@ function scoreValue(value: boolean | number, scoring: JudgmentDAGEvaluationScori
     : (value <= scoring.target ? 1 : 0);
 }
 
-function observation(
-  attachment: JudgmentDAGOutcomeAttachment,
-  metricId: string,
-  scope: 'run' | 'node',
-  nodeId?: string
-): JudgmentDAGOutcomeObservation | undefined {
-  return attachment.observations.find((item) =>
-    item.metric_id === metricId && item.scope === scope && item.node_id === nodeId
-  );
+function observationKey(metricId: string, scope: 'run' | 'node', nodeId?: string): string {
+  return JSON.stringify([metricId, scope, nodeId ?? '']);
 }
 
-function average(values: readonly number[]): number {
-  return values.reduce((sum, value) => sum + value, 0) / values.length;
+function indexObservations(outcome: JudgmentDAGOutcomeAttachment): ObservationIndex {
+  return new Map(outcome.observations.map((item) => [
+    observationKey(item.metric_id, item.scope, item.node_id), item
+  ]));
+}
+
+type RatioScoring = Extract<JudgmentDAGEvaluationScoring, { aggregator: 'ratio' }>;
+
+function ratioDenominator(
+  observations: ObservationIndex,
+  key: string,
+  eventId: string
+): number {
+  const observation = observations.get(key);
+  if (observation === undefined) {
+    fail('outcome_mismatch', `event ${eventId} is missing the denominator observation for ${key}`);
+  }
+  const value = observation.value;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    fail('invalid_score', `event ${eventId} denominator must be a finite non-negative number`);
+  }
+  return value;
+}
+
+function aggregate(
+  scores: readonly number[],
+  denominators: readonly number[],
+  ratio: RatioScoring | undefined
+): number {
+  const numerator = scores.reduce((sum, value) => sum + value, 0);
+  if (ratio === undefined) return numerator / scores.length;
+  const denominator = denominators.reduce((sum, value) => sum + value, 0);
+  if (denominator === 0 && ratio.zero_denominator_policy === 'zero') return 0;
+  const score = numerator / denominator;
+  if (!Number.isFinite(denominator) || !Number.isFinite(score)) {
+    fail('invalid_score', 'ratio requires a positive finite denominator sum and a finite result');
+  }
+  return score;
+}
+
+function normalizeSelector<T extends string>(
+  value: readonly T[] | undefined,
+  label: string,
+  allowed?: readonly T[]
+): readonly T[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) fail('invalid_request', `${label} must be an array`);
+  return Array.from(value, (item: T) => {
+    requireNonEmptyString(item, label);
+    if (allowed !== undefined && !allowed.includes(item)) fail('invalid_request', `${label} contains an invalid value`);
+    return item;
+  });
+}
+
+function validateNodeContracts(
+  contracts: readonly JudgmentDAGNodeNonRegressionContract[] | undefined,
+  criterionIds: ReadonlySet<string>
+): readonly JudgmentDAGNodeNonRegressionContract[] | undefined {
+  if (contracts === undefined) return undefined;
+  if (!Array.isArray(contracts)) fail('invalid_request', 'node_contracts must be an array');
+  const ids = new Set<string>();
+  return Array.from(contracts, (contract: JudgmentDAGNodeNonRegressionContract) => {
+    if (!isPlainObject(contract) || !isPlainObject(contract.match)) {
+      fail('invalid_request', 'node contract and match must be plain objects');
+    }
+    const id = requireNonEmptyString(contract.contract_id, 'contract_id');
+    if (ids.has(id)) fail('invalid_request', `duplicate contract_id ${id}`);
+    ids.add(id);
+    if (!criterionIds.has(contract.criterion_id)) fail('invalid_request', `unknown criterion_id for contract ${id}`);
+    const { max_regression = 0, missing_observation_policy = 'fail' } = contract;
+    if (typeof max_regression !== 'number' || !Number.isFinite(max_regression) || max_regression < 0) {
+      fail('invalid_request', 'max_regression must be a finite non-negative number');
+    }
+    if (missing_observation_policy !== 'fail' && missing_observation_policy !== 'skip') {
+      fail('invalid_request', 'missing_observation_policy is invalid');
+    }
+    return {
+      contract_id: id,
+      criterion_id: contract.criterion_id,
+      max_regression,
+      missing_observation_policy,
+      match: {
+        node_ids: normalizeSelector(contract.match.node_ids, 'node_ids'),
+        layers: normalizeSelector(contract.match.layers, 'layers', JUDGMENT_DAG_LAYERS),
+        node_types: normalizeSelector(contract.match.node_types, 'node_types', JUDGMENT_DAG_NODE_TYPES)
+      }
+    };
+  });
+}
+
+function summarizeNodeContracts(
+  eventSet: JudgmentDAGEvaluationEventSet,
+  criterion: JudgmentDAGEvaluationCriterion,
+  calibration: readonly JudgmentDAGNodeCalibration[],
+  contracts: readonly JudgmentDAGNodeNonRegressionContract[]
+): readonly JudgmentDAGNodeContractSummary[] {
+  const direction = criterion.scoring.kind === 'numeric' && criterion.scoring.direction === 'lower_is_better' ? -1 : 1;
+  return contracts.map((contract) => {
+    const { node_ids, layers, node_types } = contract.match;
+    const matched = new Set<string>();
+    // Include both versions so a removed or reclassified node remains covered.
+    for (const event of eventSet.events) {
+      for (const run of [event.baseline, event.candidate]) {
+        for (const node of run.record.dag.nodes) {
+          if ((node_ids === undefined || node_ids.includes(node.id)) &&
+              (layers === undefined || layers.includes(node.layer)) &&
+              (node_types === undefined || node_types.includes(node.node_type))) {
+            matched.add(node.id);
+          }
+        }
+      }
+    }
+    const missingStatus = contract.missing_observation_policy ?? 'fail';
+    const nodes = calibration.filter((node) => matched.has(node.node_id)).map((node): JudgmentDAGNodeContractResult => {
+      const delta = node.delta === null ? null : node.delta * direction;
+      const signedDelta = delta === 0 ? 0 : delta;
+      const status = signedDelta === null
+        ? missingStatus
+        : signedDelta >= -(contract.max_regression ?? 0) ? 'pass' : 'fail';
+      return { node_id: node.node_id, status, calibration_status: node.status, signed_delta: signedDelta };
+    });
+    const status = nodes.some((node) => node.status === 'fail')
+      ? 'fail'
+      : nodes.some((node) => node.status === 'pass') ? 'pass' : missingStatus;
+    return { contract_id: contract.contract_id, criterion_id: contract.criterion_id, status, nodes };
+  });
 }
 
 export function evaluateJudgmentDAGVersions(
   request: EvaluateJudgmentDAGVersionsRequest
 ): JudgmentDAGVersionComparison {
   if (!isPlainObject(request)) fail('invalid_request', 'evaluation request must be a plain object');
-  const eventSet = validateEventSet(request.event_set);
   const criterion = validateCriterion(request.criterion);
+  const eventSet = validateEventSet(request.event_set, [criterion]);
+  const contracts = validateNodeContracts(request.node_contracts, new Set([criterion.criterion_id]));
+  return compareVersions(eventSet, criterion, contracts);
+}
+
+export function evaluateJudgmentDAGVersionsBatch(
+  request: EvaluateJudgmentDAGVersionsBatchRequest
+): JudgmentDAGBatchVersionComparison {
+  if (!isPlainObject(request)) fail('invalid_request', 'batch evaluation request must be a plain object');
+  const sourceCriteria = request.criteria;
+  if (!Array.isArray(sourceCriteria) || sourceCriteria.length === 0) {
+    fail('invalid_request', 'batch evaluation requires a non-empty criteria array');
+  }
+  const criterionIds = new Set<string>();
+  const criteria = Array.from({ length: sourceCriteria.length }, (_, index) => {
+    const criterion = validateCriterion(sourceCriteria[index]);
+    if (criterionIds.has(criterion.criterion_id)) fail('invalid_request', 'criterion IDs must be unique');
+    criterionIds.add(criterion.criterion_id);
+    return criterion;
+  });
+  const eventSet = validateEventSet(request.event_set, criteria);
+  const contracts = validateNodeContracts(request.node_contracts, criterionIds);
+  const comparisons = criteria.map((criterion) => compareVersions(
+    eventSet, criterion, contracts?.filter((contract) => contract.criterion_id === criterion.criterion_id)
+  ));
+  const summaries = new Map(comparisons.flatMap((comparison) =>
+    (comparison.node_contract_summary ?? []).map((summary) => [summary.contract_id, summary] as const)
+  ));
+  return deepFreeze({
+    event_set_id: eventSet.event_set_id,
+    event_ids: eventSet.event_ids,
+    comparisons,
+    ...(contracts === undefined ? {} : {
+      node_contract_summary: contracts.map((contract) => summaries.get(contract.contract_id)!)
+    })
+  });
+}
+
+function compareVersions(
+  eventSet: JudgmentDAGEvaluationEventSet,
+  criterion: JudgmentDAGEvaluationCriterion,
+  contracts?: readonly JudgmentDAGNodeNonRegressionContract[]
+): JudgmentDAGVersionComparison {
+  const index = evaluationIndexes.get(eventSet)!;
+  const runKey = observationKey(criterion.metric_id, 'run');
+  const scoring = criterion.scoring;
+  const ratio = scoring.kind === 'numeric' && scoring.aggregator === 'ratio' ? scoring : undefined;
+  const runDenominatorKey = ratio && observationKey(ratio.denominator_metric_id, 'run');
+  const baselineRunDenominators: number[] = [];
+  const candidateRunDenominators: number[] = [];
   const baselineOverall: number[] = [];
   const candidateOverall: number[] = [];
-  const allNodeIds = new Set<string>();
+  const events = index.events;
 
-  for (const event of eventSet.events) {
-    const baselineRun = observation(event.baseline.outcome, criterion.metric_id, 'run');
-    const candidateRun = observation(event.candidate.outcome, criterion.metric_id, 'run');
+  for (const event of events) {
+    const baselineRun = event.baseline.get(runKey);
+    const candidateRun = event.candidate.get(runKey);
     if (baselineRun === undefined || candidateRun === undefined) {
-      fail('outcome_mismatch', `event ${event.event_id} is missing the run observation for ${criterion.metric_id}`);
+      fail('outcome_mismatch', `event ${event.id} is missing the run observation for ${criterion.metric_id}`);
+    }
+    if (runDenominatorKey !== undefined) {
+      baselineRunDenominators.push(ratioDenominator(event.baseline, runDenominatorKey, event.id));
+      candidateRunDenominators.push(ratioDenominator(event.candidate, runDenominatorKey, event.id));
     }
     baselineOverall.push(scoreValue(baselineRun.value, criterion.scoring));
     candidateOverall.push(scoreValue(candidateRun.value, criterion.scoring));
-    for (const node of event.baseline.record.nodes) allNodeIds.add(node.node_id);
-    for (const node of event.candidate.record.nodes) allNodeIds.add(node.node_id);
   }
 
-  const nodeCalibration = [...allNodeIds].sort().map((nodeId): JudgmentDAGNodeCalibration => {
+  const nodeCalibration = index.nodeIds.map((nodeId): JudgmentDAGNodeCalibration => {
     const baselineScores: number[] = [];
     const candidateScores: number[] = [];
-    let baselinePresent = false;
-    let candidatePresent = false;
-    for (const event of eventSet.events) {
-      baselinePresent ||= event.baseline.record.nodes.some((node) => node.node_id === nodeId);
-      candidatePresent ||= event.candidate.record.nodes.some((node) => node.node_id === nodeId);
-      const baselineNode = observation(event.baseline.outcome, criterion.metric_id, 'node', nodeId);
-      const candidateNode = observation(event.candidate.outcome, criterion.metric_id, 'node', nodeId);
+    const key = observationKey(criterion.metric_id, 'node', nodeId);
+    const denominatorKey = ratio && observationKey(ratio.denominator_metric_id, 'node', nodeId);
+    const baselineDenominators: number[] = [];
+    const candidateDenominators: number[] = [];
+    for (const event of events) {
+      const baselineNode = event.baseline.get(key);
+      const candidateNode = event.candidate.get(key);
+      const baselineDenominator = denominatorKey !== undefined && baselineNode !== undefined
+        ? ratioDenominator(event.baseline, denominatorKey, event.id) : undefined;
+      const candidateDenominator = denominatorKey !== undefined && candidateNode !== undefined
+        ? ratioDenominator(event.candidate, denominatorKey, event.id) : undefined;
       if (baselineNode !== undefined && candidateNode !== undefined) {
+        if (baselineDenominator !== undefined && candidateDenominator !== undefined) {
+          baselineDenominators.push(baselineDenominator);
+          candidateDenominators.push(candidateDenominator);
+        }
         baselineScores.push(scoreValue(baselineNode.value, criterion.scoring));
         candidateScores.push(scoreValue(candidateNode.value, criterion.scoring));
       }
     }
-    if (!baselinePresent) {
+    if (!index.baselineNodeIds.has(nodeId)) {
       return { node_id: nodeId, status: 'candidate_only', baseline: null, candidate: null, delta: null, event_count: 0 };
     }
-    if (!candidatePresent) {
+    if (!index.candidateNodeIds.has(nodeId)) {
       return { node_id: nodeId, status: 'baseline_only', baseline: null, candidate: null, delta: null, event_count: 0 };
     }
     if (baselineScores.length === 0) {
       return { node_id: nodeId, status: 'no_observation', baseline: null, candidate: null, delta: null, event_count: 0 };
     }
-    const baseline = average(baselineScores);
-    const candidate = average(candidateScores);
+    const baseline = aggregate(baselineScores, baselineDenominators, ratio);
+    const candidate = aggregate(candidateScores, candidateDenominators, ratio);
     return {
       node_id: nodeId,
       status: 'comparable',
@@ -590,13 +945,16 @@ export function evaluateJudgmentDAGVersions(
     };
   });
 
-  const baseline = average(baselineOverall);
-  const candidate = average(candidateOverall);
+  const baseline = aggregate(baselineOverall, baselineRunDenominators, ratio);
+  const candidate = aggregate(candidateOverall, candidateRunDenominators, ratio);
   return deepFreeze({
     event_set_id: eventSet.event_set_id,
-    event_ids: eventSet.event_ids.slice(),
+    event_ids: eventSet.event_ids,
     criterion,
     overall: { baseline, candidate, delta: candidate - baseline, event_count: eventSet.events.length },
-    node_calibration: nodeCalibration
+    node_calibration: nodeCalibration,
+    ...(contracts === undefined ? {} : {
+      node_contract_summary: summarizeNodeContracts(eventSet, criterion, nodeCalibration, contracts)
+    })
   });
 }

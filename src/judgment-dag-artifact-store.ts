@@ -72,14 +72,23 @@ const NODE_RECORD_KEYS = [
 const DEPENDENCY_OUTPUT_KEYS = ['node_id', 'output'];
 const ENVELOPE_KEYS = ['artifact_id', 'artifact_version', 'record'];
 
+const SURROGATE = /[\uD800-\uDFFF]/;
+const validatedArtifactIds = new WeakMap<JudgmentDAGRunRecord, JudgmentDAGRunArtifactId>();
+
 function compareUnicodeCodePoints(left: string, right: string): number {
-  const leftPoints = Array.from(left, (character) => character.codePointAt(0) as number);
-  const rightPoints = Array.from(right, (character) => character.codePointAt(0) as number);
-  const length = Math.min(leftPoints.length, rightPoints.length);
-  for (let index = 0; index < length; index += 1) {
-    if (leftPoints[index] !== rightPoints[index]) return leftPoints[index] - rightPoints[index];
+  if (left === right) return 0;
+  if (!SURROGATE.test(left) && !SURROGATE.test(right)) return left < right ? -1 : 1;
+
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const leftPoint = left.codePointAt(leftIndex)!;
+    const rightPoint = right.codePointAt(rightIndex)!;
+    if (leftPoint !== rightPoint) return leftPoint - rightPoint;
+    leftIndex += leftPoint > 0xffff ? 2 : 1;
+    rightIndex += rightPoint > 0xffff ? 2 : 1;
   }
-  return leftPoints.length - rightPoints.length;
+  return (left.length - leftIndex) - (right.length - rightIndex);
 }
 
 function artifactError(code: JudgmentDAGArtifactErrorCode, message: string): JudgmentDAGArtifactError {
@@ -99,7 +108,8 @@ function hasExactKeys(value: Record<string, unknown>, expected: readonly string[
 
 function canonicalSnapshot(
   value: unknown,
-  active: Set<object> = new Set()
+  active: Set<object> = new Set(),
+  snapshots?: WeakMap<object, JudgmentDAGJSONValue>
 ): JudgmentDAGJSONValue {
   if (value === null || typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') {
@@ -110,21 +120,25 @@ function canonicalSnapshot(
     throw artifactError('invalid_request', 'artifact values must be JSON-compatible');
   }
   if (active.has(value)) throw artifactError('invalid_request', 'artifact values must not be cyclic');
+  const cached = snapshots?.get(value);
+  if (cached !== undefined) return cached;
   active.add(value);
   try {
     if (Array.isArray(value)) {
       const result: JudgmentDAGJSONValue[] = [];
       for (let index = 0; index < value.length; index += 1) {
         if (!(index in value)) throw artifactError('invalid_request', 'artifact arrays must not be sparse');
-        result.push(canonicalSnapshot(value[index], active));
+        result.push(canonicalSnapshot(value[index], active, snapshots));
       }
+      snapshots?.set(value, result);
       return result;
     }
     if (!isPlainRecord(value)) throw artifactError('invalid_request', 'artifact objects must be plain records');
     const result: Record<string, JudgmentDAGJSONValue> = Object.create(null) as Record<string, JudgmentDAGJSONValue>;
     for (const key of Object.keys(value).sort(compareUnicodeCodePoints)) {
-      result[key] = canonicalSnapshot(value[key], active);
+      result[key] = canonicalSnapshot(value[key], active, snapshots);
     }
+    snapshots?.set(value, result);
     return result;
   } finally {
     active.delete(value);
@@ -133,6 +147,11 @@ function canonicalSnapshot(
 
 function canonicalJSON(value: unknown): string {
   return JSON.stringify(canonicalSnapshot(value));
+}
+
+// Frozen, normalized records can share canonical subtrees during serialization.
+function canonicalArtifactJSON(value: JudgmentDAGRunArtifactPayload | JudgmentDAGRunArtifactEnvelope): string {
+  return JSON.stringify(canonicalSnapshot(value, new Set(), new WeakMap()));
 }
 
 function deepFreeze<T>(value: T): T {
@@ -154,41 +173,57 @@ function requireString(value: unknown): value is string {
 function validateRunnerVersions(value: unknown): readonly JudgmentDAGRunnerVersion[] {
   if (!Array.isArray(value)) throw artifactError('invalid_request', 'record.runner_versions must be an array');
   const seen = new Set<string>();
-  const result = value.map((candidate) => {
-    if (!isPlainRecord(candidate) || !hasExactKeys(candidate, RUNNER_VERSION_KEYS) ||
-        !requireString(candidate.runner_type) || !requireString(candidate.version) ||
-        seen.has(candidate.runner_type)) {
+  const result = Array.from({ length: value.length }, (_, index) => {
+    const candidate: unknown = value[index];
+    if (!isPlainRecord(candidate) || !hasExactKeys(candidate, RUNNER_VERSION_KEYS)) {
       throw artifactError('invalid_request', 'record.runner_versions is invalid');
     }
-    seen.add(candidate.runner_type);
-    return {
-      runner_type: candidate.runner_type as JudgmentDAGRunnerType,
-      version: candidate.version
-    };
+    const { runner_type, version } = candidate;
+    if (!requireString(runner_type) || !requireString(version) || seen.has(runner_type)) {
+      throw artifactError('invalid_request', 'record.runner_versions is invalid');
+    }
+    seen.add(runner_type);
+    return { runner_type: runner_type as JudgmentDAGRunnerType, version };
   });
   const sorted = [...result].sort((left, right) => left.runner_type.localeCompare(right.runner_type));
   if (!jsonEqual(result, sorted)) throw artifactError('invalid_request', 'record.runner_versions must be sorted');
   return result;
 }
 
-function validateDependencyOutputs(value: unknown): readonly JudgmentDAGDependencyOutput[] {
+interface CanonicalOutput {
+  readonly snapshot: JudgmentDAGJSONValue;
+  readonly json: string;
+}
+
+function validateDependencyOutputs(
+  value: unknown,
+  dependencies: readonly string[],
+  outputByNode: ReadonlyMap<string, CanonicalOutput>
+): readonly JudgmentDAGDependencyOutput[] {
   if (!Array.isArray(value)) throw artifactError('invalid_request', 'node dependency outputs must be an array');
-  return value.map((candidate) => {
+  if (value.length !== dependencies.length) {
+    throw artifactError('invalid_request', 'record dependency outputs do not match prior node outputs');
+  }
+  return dependencies.map((nodeId, index) => {
+    const candidate = value[index];
     if (!isPlainRecord(candidate) || !hasExactKeys(candidate, DEPENDENCY_OUTPUT_KEYS) ||
         !requireString(candidate.node_id)) {
       throw artifactError('invalid_request', 'node dependency output is invalid');
     }
-    return {
-      node_id: candidate.node_id,
-      output: canonicalSnapshot(candidate.output)
-    };
+    const output = outputByNode.get(nodeId);
+    if (candidate.node_id !== nodeId || output === undefined || canonicalJSON(candidate.output) !== output.json) {
+      throw artifactError('invalid_request', 'record dependency outputs do not match prior node outputs');
+    }
+    return { node_id: nodeId, output: output.snapshot };
   });
 }
 
 function validateRunRecord(value: unknown): JudgmentDAGRunRecord {
-  if (!isPlainRecord(value) || !hasExactKeys(value, RUN_RECORD_KEYS) || !requireString(value.run_id)) {
+  if (!isPlainRecord(value) || !hasExactKeys(value, RUN_RECORD_KEYS)) {
     throw artifactError('invalid_request', 'run artifact record shape is invalid');
   }
+  const runId = value.run_id;
+  if (!requireString(runId)) throw artifactError('invalid_request', 'run artifact record shape is invalid');
 
   const dag = canonicalSnapshot(value.dag) as unknown as JudgmentDAG;
   let validation;
@@ -198,9 +233,9 @@ function validateRunRecord(value: unknown): JudgmentDAGRunRecord {
     throw artifactError('invalid_request', 'run artifact DAG is invalid');
   }
   const input = canonicalSnapshot(value.input);
-  if (!Array.isArray(value.execution_order) ||
-      value.execution_order.some((nodeId) => !requireString(nodeId)) ||
-      !jsonEqual(value.execution_order, validation.execution_order)) {
+  const inputJSON = JSON.stringify(input);
+  const executionOrder = value.execution_order;
+  if (!Array.isArray(executionOrder) || !jsonEqual(executionOrder, validation.execution_order)) {
     throw artifactError('invalid_request', 'record.execution_order does not match the DAG');
   }
   const runnerVersions = validateRunnerVersions(value.runner_versions);
@@ -210,39 +245,36 @@ function validateRunRecord(value: unknown): JudgmentDAGRunRecord {
     throw artifactError('invalid_request', 'record.runner_versions must exactly match the DAG runner types');
   }
   const versionByRunner = new Map(runnerVersions.map((entry) => [entry.runner_type, entry.version]));
-  if (!Array.isArray(value.nodes) || value.nodes.length !== validation.execution_order.length) {
+  const sourceNodes = value.nodes;
+  if (!Array.isArray(sourceNodes) || sourceNodes.length !== validation.execution_order.length) {
     throw artifactError('invalid_request', 'record.nodes does not match the execution order');
   }
   const dagNodeById = new Map(dag.nodes.map((node) => [node.id, node]));
-  const outputByNode = new Map<string, JudgmentDAGJSONValue>();
+  const outputByNode = new Map<string, CanonicalOutput>();
   const nodes: JudgmentDAGNodeRunRecord[] = [];
 
-  for (let index = 0; index < value.nodes.length; index += 1) {
-    const candidate = value.nodes[index];
-    const expectedId = validation.execution_order[index];
+  for (const [index, expectedId] of validation.execution_order.entries()) {
+    const candidate = sourceNodes[index];
     const dagNode = dagNodeById.get(expectedId);
+    const version = dagNode === undefined ? undefined : versionByRunner.get(dagNode.runner_type);
     if (!isPlainRecord(candidate) || !hasExactKeys(candidate, NODE_RECORD_KEYS) || dagNode === undefined ||
         candidate.node_id !== expectedId || candidate.runner_type !== dagNode.runner_type ||
         candidate.input_contract !== dagNode.input_contract || candidate.output_contract !== dagNode.output_contract ||
-        candidate.runner_version !== versionByRunner.get(dagNode.runner_type) ||
-        !jsonEqual(candidate.input, input)) {
+        version === undefined || candidate.runner_version !== version ||
+        canonicalJSON(candidate.input) !== inputJSON) {
       throw artifactError('invalid_request', 'record node does not match the DAG and runner versions');
     }
-    const dependencyOutputs = validateDependencyOutputs(candidate.dependency_outputs);
-    const expectedDependencies = dagNode.depends_on.slice().sort().map((nodeId) => ({
-      node_id: nodeId,
-      output: outputByNode.get(nodeId)
-    }));
-    if (expectedDependencies.some((entry) => entry.output === undefined) ||
-        !jsonEqual(dependencyOutputs, expectedDependencies)) {
-      throw artifactError('invalid_request', 'record dependency outputs do not match prior node outputs');
-    }
+    const dependencyOutputs = validateDependencyOutputs(
+      candidate.dependency_outputs,
+      dagNode.depends_on.slice().sort(),
+      outputByNode
+    );
     const output = canonicalSnapshot(candidate.output);
-    outputByNode.set(expectedId, output);
+    outputByNode.set(expectedId, { snapshot: output, json: JSON.stringify(output) });
     nodes.push({
       node_id: expectedId,
       runner_type: dagNode.runner_type,
-      runner_version: candidate.runner_version as string,
+      runner_version: version,
       input_contract: dagNode.input_contract,
       output_contract: dagNode.output_contract,
       input,
@@ -252,7 +284,7 @@ function validateRunRecord(value: unknown): JudgmentDAGRunRecord {
   }
 
   return deepFreeze({
-    run_id: value.run_id,
+    run_id: runId,
     dag,
     input,
     execution_order: [...validation.execution_order],
@@ -272,8 +304,12 @@ function payloadFor(record: JudgmentDAGRunRecord): JudgmentDAGRunArtifactPayload
   return { artifact_version: JUDGMENT_DAG_RUN_ARTIFACT_VERSION, record };
 }
 
-function artifactIdFor(payload: JudgmentDAGRunArtifactPayload): JudgmentDAGRunArtifactId {
-  return `sha256:${createHash('sha256').update(canonicalJSON(payload), 'utf8').digest('hex')}`;
+function artifactIdFor(record: JudgmentDAGRunRecord): JudgmentDAGRunArtifactId {
+  const cached = validatedArtifactIds.get(record);
+  if (cached !== undefined) return cached;
+  const id: JudgmentDAGRunArtifactId = `sha256:${createHash('sha256').update(canonicalArtifactJSON(payloadFor(record)), 'utf8').digest('hex')}`;
+  validatedArtifactIds.set(record, id);
+  return id;
 }
 
 /**
@@ -283,7 +319,7 @@ function artifactIdFor(payload: JudgmentDAGRunArtifactPayload): JudgmentDAGRunAr
 export function computeJudgmentDAGRunArtifactId(
   value: JudgmentDAGRunRecord
 ): JudgmentDAGRunArtifactId {
-  return artifactIdFor(payloadFor(validateRunRecord(value)));
+  return validatedArtifactIds.get(value) ?? artifactIdFor(validateRunRecord(value));
 }
 
 function locator(root: string, artifactId: string): string {
@@ -376,15 +412,15 @@ export async function saveJudgmentDAGRunArtifact(
 ): Promise<JudgmentDAGRunArtifactReceipt> {
   if (!isPlainRecord(request)) throw artifactError('invalid_request', 'save request must be a plain object');
   const root = requireRoot(request.root);
-  const record = validateRunRecord(request.record);
-  const payload = payloadFor(record);
-  const artifactId = computeJudgmentDAGRunArtifactId(record);
+  const source = request.record;
+  const record = validatedArtifactIds.has(source) ? source : validateRunRecord(source);
+  const artifactId = artifactIdFor(record);
   const envelope: JudgmentDAGRunArtifactEnvelope = {
     artifact_id: artifactId,
     artifact_version: JUDGMENT_DAG_RUN_ARTIFACT_VERSION,
     record
   };
-  const bytes = `${canonicalJSON(envelope)}\n`;
+  const bytes = `${canonicalArtifactJSON(envelope)}\n`;
   let directory: string;
   try {
     directory = await assertArtifactDirectory(root);
@@ -453,12 +489,11 @@ export async function loadJudgmentDAGRunArtifact(
   } catch {
     throw artifactError('invalid_artifact', 'stored run record is invalid');
   }
-  const payload = payloadFor(record);
-  const computedId = artifactIdFor(payload);
+  const computedId = artifactIdFor(record);
   if (computedId !== request.artifact_id || parsed.artifact_id !== request.artifact_id) {
     throw artifactError('integrity_mismatch', 'stored artifact identity does not match its content');
   }
-  const canonicalBytes = `${canonicalJSON({
+  const canonicalBytes = `${canonicalArtifactJSON({
     artifact_id: computedId,
     artifact_version: JUDGMENT_DAG_RUN_ARTIFACT_VERSION,
     record
