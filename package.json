@@ -897,7 +897,7 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "3.1185.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1187.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^5.5.0",
@@ -923,7 +923,7 @@
     "@types/node": "^22.15.29",
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
-    "modern-web-guidance": "1.0.3",
+    "modern-web-guidance": "1.0.4",
     "pg": "^8.23.1",
     "three": "0.187.0",
     "tsx": "^4.19.4",
