@@ -318,6 +318,8 @@ The shared review orange is `--bb-color-review`; the inbox approval stripe alias
 - `workspaceDetailDrawer` / `workspaceInputFrame` の `beforeClose()` がfalseならX・Escape・背景・closeを中止。disposeは画面の清掃として常に実行する。未指定時は従来動作。`workspaceFormRow({ appearance: 'quiet' })` は入力時も細い区切りのみ、`workspaceTopbar({ wrap: true })` は狭い表示でタブと道具を2行にする。
 - 作成入力は会議名と保存先を必須にし、参加候補と自由入力を分ける。既存create callbackで保存/readbackした後、現在の表示条件を変えずに一覧へ戻る。選択範囲外の作成も既存host readbackを維持する。
 
+横一覧のおすすめは、`recommendGrouping: 'project'` を明示したときだけ、`meetingProject(meeting)` の表示名ごとに `workspaceSettingsSection`（件数バッジ）で括る。群のキーは `project_codes` の先頭、群と群内の順は既存の並び順で最初に現れた順を保つ。プロジェクトが無い・表示名が取れない会議は「未分類」として末尾にまとめる。複数プロジェクトの会議は先頭の群に1回だけ出す。他のタブと未指定時は従来の平らな一覧のまま。
+
 横一覧のおすすめは、参加記録から得た自分のプロジェクトを選択欄へ反映する。ホストの明示選択を維持している間は別の自分条件を重ねず、手動選択とおすすめ復帰は既存のホストcallbackと未保存保護を通す。取得・認可経路は変更しない。
 
 ### Anchored surfaces and compact controls (explicit opt-in)
@@ -656,6 +658,8 @@ control while a composite field contains help/preview nodes.
 Escape, backdrop, close, focus return, and motion stay with the shared frame.
 `workspaceSettingsSection({ title, count, action, content })` supplies the
 section heading and content surface without assigning edit capabilities.
+`countAppearance: 'badge'` shows a supplied positive count as a compact
+`workspaceStatusPill`; omitted keeps the quiet `n件` text.
 
 The shared `.bb-project-work-*` composition classes style supplied work data
 with existing card rows, status pills, segmented progress and date/owner cells.

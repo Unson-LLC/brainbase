@@ -684,6 +684,7 @@ export function createMeetingMinutesUI({
   detailPresentation = 'inline',
   toolbarPresentation = 'expanded',
   pagePresentation,
+  recommendGrouping,
   participantIdentities,
   meetingProject,
   page = null,
@@ -876,7 +877,7 @@ export function createMeetingMinutesUI({
       },
       sortMeetings, matchesFilters, listState: minutesListState, versionNumber: listedVersionNumber,
       onRender: renderList, onCreate: () => runLeave(renderCreateForm), canCreate,
-      appendCreateUnavailable, onOpen: id => runLeave(() => loadDetail(id)),
+      appendCreateUnavailable, onOpen: id => runLeave(() => loadDetail(id)), recommendGrouping,
     });
   }
 
