@@ -627,6 +627,10 @@
       "types": "./dist/meeting-source-sync.d.ts",
       "import": "./dist/meeting-source-sync.js"
     },
+    "./slack-channel-transcript-intake": {
+      "types": "./dist/slack-channel-transcript-intake.d.ts",
+      "import": "./dist/slack-channel-transcript-intake.js"
+    },
     "./meeting-source-sync-common-adapter": {
       "types": "./dist/meeting-source-sync-common-adapter.d.ts",
       "import": "./dist/meeting-source-sync-common-adapter.js"
