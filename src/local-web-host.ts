@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createCompanyOsObjectives } from './company-os-objectives.js';
@@ -102,6 +103,7 @@ export const LOCAL_WEB_DEFAULT_PORT = 31080;
 /** Onboarding registers the owner as `self`; a graph without an owner id uses the same principal. */
 export const LOCAL_WEB_DEFAULT_OWNER_ID = 'self';
 export const LOCAL_WEB_STATUS_PATH = '/api/local/status';
+export const LOCAL_WEB_ONBOARDING_STATUS_PATH = '/api/onboarding/status';
 export const LOCAL_WEB_WORLD_MODEL_PREFIX = '/api/world-model';
 export const LOCAL_WEB_GRAPH_PREFIX = '/api/graph';
 export const LOCAL_WEB_MEETING_MINUTES_PREFIX = '/api/meeting-minutes';
@@ -115,7 +117,7 @@ export const LOCAL_WEB_FOUNDATION_BODY_LIMIT_BYTES = 64 * 1024;
 export const LOCAL_WEB_PROVENANCE_SOURCE_ID = 'brainbase-local-web';
 
 const CANONICAL_FILES = ['graph.json', 'relationships.json', 'personal-kg.jsonl', 'decisions.jsonl'] as const;
-const BASE_UI_FILES = ['brainbase-tokens.css', 'local-web-shell.js', 'local-web-shell.css', 'workspace-kit.js', 'workspace-kit.css', 'native-scrollbars.js', 'native-scrollbars.css', 'area-nav.js', 'area-nav.css'] as const;
+const BASE_UI_FILES = ['brainbase-tokens.css', 'local-web-shell.js', 'local-web-shell.css', 'onboarding-checklist.js', 'onboarding-checklist.css', 'workspace-kit.js', 'workspace-kit.css', 'native-scrollbars.js', 'native-scrollbars.css', 'area-nav.js', 'area-nav.css'] as const;
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8'
@@ -134,6 +136,8 @@ export interface LocalGraphState {
 export interface LocalWebModuleContext {
   readonly dataDir: string;
   readonly journalRoot: string;
+  /** Home directory used for read-only MCP/skill presence checks. Defaults to `os.homedir()`. */
+  readonly homeDir?: string;
   /** Explicit source label for this host's configured owner journal. */
   readonly judgmentHistoryEntrypoint?: JudgmentHistoryEntrypoint;
   readonly token: string;
@@ -191,6 +195,8 @@ export interface LocalWebExtension {
 export interface LocalWebHostOptions {
   /** Personal OS data directory. Defaults to `BRAINBASE_PERSONAL_OS_DIR` or `~/.brainbase/personal-os`. */
   readonly dataDir?: string;
+  /** Home directory used for read-only MCP/skill presence checks. Defaults to `os.homedir()`. */
+  readonly homeDir?: string;
   /** Judgment journal root. Defaults to the journal inside the data directory. */
   readonly journalRoot?: string;
   /** Source label for the owner journal; defaults to the Codex local host. */
@@ -349,6 +355,414 @@ export function createLocalStatusModule(context: LocalWebModuleContext): LocalWe
           commands: graphCommands(graph, context.dataDir)
         }
       });
+      return true;
+    }
+  };
+}
+
+export type OnboardingStepStatus = 'done' | 'waiting_for_user' | 'pending';
+export type OnboardingStepActor = 'brainbase' | 'user';
+
+export interface OnboardingChecklistStep {
+  readonly id: string;
+  readonly group: 'core' | 'operationalization';
+  readonly title: string;
+  readonly status: OnboardingStepStatus;
+  readonly actor: OnboardingStepActor;
+  readonly summary: string;
+  readonly action?: string;
+  readonly command?: string;
+}
+
+export interface LocalOnboardingStatusPayload {
+  readonly version: typeof LOCAL_WEB_HOST_VERSION;
+  readonly data_dir: string;
+  readonly graph: {
+    readonly status: LocalGraphStatus;
+    readonly format: 'v1' | 'v2' | null;
+    readonly message?: string;
+    readonly commands: string[];
+  };
+  readonly ledger: {
+    readonly status: 'ready' | 'not_found' | 'unreadable';
+    readonly run_count: number;
+    readonly latest_run: {
+      readonly id: string;
+      readonly state: string;
+      readonly path: string;
+      readonly value_target: string;
+      readonly updated_at: string;
+      readonly waiting_sources: number;
+      readonly pending_candidates: number;
+      readonly first_value_verdict: string | null;
+    } | null;
+    readonly error?: string;
+  };
+  readonly mcp: {
+    readonly configured: boolean;
+    readonly detected_targets: string[];
+  };
+  readonly skills: {
+    readonly installed: boolean;
+    readonly detected_targets: string[];
+  };
+  readonly steps: readonly OnboardingChecklistStep[];
+}
+
+const ONBOARDING_STAGE_ORDER = [
+  'initialized',
+  'source_ready',
+  'candidates_ready',
+  'promotion_reviewed',
+  'first_value_ready',
+  'first_value_answer_reviewed'
+] as const;
+
+function onboardingStageIndex(state: string | undefined): number {
+  if (!state) return -1;
+  return ONBOARDING_STAGE_ORDER.indexOf(state as typeof ONBOARDING_STAGE_ORDER[number]);
+}
+
+async function readConnectedOnboardingSummary(dataDir: string): Promise<LocalOnboardingStatusPayload['ledger']> {
+  const ledgerPath = join(dataDir, 'runs', 'connected-onboarding.json');
+  let raw: string;
+  try {
+    raw = await readFile(ledgerPath, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { status: 'not_found', run_count: 0, latest_run: null };
+    }
+    return { status: 'unreadable', run_count: 0, latest_run: null, error: errorMessage(error) };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (error) {
+    return { status: 'unreadable', run_count: 0, latest_run: null, error: errorMessage(error) };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { status: 'unreadable', run_count: 0, latest_run: null, error: 'ledger_not_an_object' };
+  }
+  const record = parsed as Record<string, unknown>;
+  if (record.schemaVersion !== 'connected_onboarding.v1' || !Array.isArray(record.runs)) {
+    return { status: 'unreadable', run_count: 0, latest_run: null, error: 'ledger_schema_invalid' };
+  }
+  const runs = record.runs.filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object' && !Array.isArray(entry)));
+  const latest = runs.length > 0 ? runs[runs.length - 1] : null;
+  if (!latest) return { status: 'ready', run_count: 0, latest_run: null };
+  const sources = Array.isArray(latest.sources) ? latest.sources : [];
+  const waitingSources = sources.filter((source) => source && typeof source === 'object' && (source as Record<string, unknown>).status === 'waiting_for_authorization').length;
+  const candidates = Array.isArray(latest.candidates) ? latest.candidates : [];
+  const pendingCandidates = candidates.filter((candidate) => candidate && typeof candidate === 'object' && (candidate as Record<string, unknown>).reviewStatus === 'pending').length;
+  const review = latest.firstValueReview && typeof latest.firstValueReview === 'object'
+    ? (latest.firstValueReview as Record<string, unknown>)
+    : null;
+  return {
+    status: 'ready',
+    run_count: runs.length,
+    latest_run: {
+      id: typeof latest.id === 'string' ? latest.id : '',
+      state: typeof latest.state === 'string' ? latest.state : '',
+      path: typeof latest.path === 'string' ? latest.path : '',
+      value_target: typeof latest.valueTarget === 'string' ? latest.valueTarget : '',
+      updated_at: typeof latest.updatedAt === 'string' ? latest.updatedAt : '',
+      waiting_sources: waitingSources,
+      pending_candidates: pendingCandidates,
+      first_value_verdict: typeof review?.verdict === 'string' ? review.verdict : null
+    }
+  };
+}
+
+async function detectMcpConfigPresence(homeDir: string): Promise<LocalOnboardingStatusPayload['mcp']> {
+  const candidates: ReadonlyArray<{ target: string; path: string }> = [
+    { target: 'codex', path: join(homeDir, '.codex', 'config.toml') },
+    { target: 'claude', path: join(homeDir, '.claude.json') },
+    { target: 'claude', path: join(homeDir, '.claude', 'settings.json') },
+    { target: 'codecode', path: join(homeDir, '.codecode', 'mcp.json') }
+  ];
+  const detected = new Set<string>();
+  for (const entry of candidates) {
+    try {
+      const content = await readFile(entry.path, 'utf8');
+      if (/\bbrainbase\b/iu.test(content)) detected.add(entry.target);
+    } catch {
+      // Missing or unreadable config file is treated as not detected.
+    }
+  }
+  return { configured: detected.size > 0, detected_targets: [...detected] };
+}
+
+async function detectSkillPresence(homeDir: string): Promise<LocalOnboardingStatusPayload['skills']> {
+  const candidates: ReadonlyArray<{ target: string; path: string }> = [
+    { target: 'codex', path: join(homeDir, '.agents', 'skills', 'brainbase-personal-onboarding', 'SKILL.md') },
+    { target: 'claude', path: join(homeDir, '.claude', 'skills', 'brainbase-personal-onboarding', 'SKILL.md') }
+  ];
+  const detected = new Set<string>();
+  for (const entry of candidates) {
+    try {
+      await stat(entry.path);
+      detected.add(entry.target);
+    } catch {
+      // Missing skill file is treated as not installed.
+    }
+  }
+  return { installed: detected.size > 0, detected_targets: [...detected] };
+}
+
+/** Read-only projection of local onboarding progress without writing or mutating any files. */
+export async function readLocalOnboardingStatus(dataDir: string, homeDir = homedir()): Promise<LocalOnboardingStatusPayload> {
+  const [graph, ledger, mcp, skills] = await Promise.all([
+    readLocalGraphState(dataDir),
+    readConnectedOnboardingSummary(dataDir),
+    detectMcpConfigPresence(homeDir),
+    detectSkillPresence(homeDir)
+  ]);
+  const dirArg = shellArg(dataDir);
+  const run = ledger.latest_run;
+  const stage = onboardingStageIndex(run?.state);
+  const graphReady = graph.status === 'ready';
+
+  const initStep: OnboardingChecklistStep = graphReady
+    ? {
+      id: 'init',
+      group: 'core',
+      title: 'Personal OS の初期化',
+      status: 'done',
+      actor: 'brainbase',
+      summary: '正本ディレクトリと Graph v2 が利用可能です。'
+    }
+    : graph.status === 'migration_required'
+      ? {
+        id: 'init',
+        group: 'core',
+        title: 'Graph v1 から v2 への移行',
+        status: 'waiting_for_user',
+        actor: 'user',
+        summary: '既存の Graph v1 データがあります。内容を確認してから移行してください。',
+        action: 'ターミナルで移行プレビューを実行してください。',
+        command: `brainbase ontology:migrate --dir ${dirArg}`
+      }
+      : {
+        id: 'init',
+        group: 'core',
+        title: 'Personal OS の初期化',
+        status: 'waiting_for_user',
+        actor: 'brainbase',
+        summary: '正本ファイルがまだ作成されていません。',
+        action: 'ターミナルで初期化コマンドを実行してください。',
+        command: `brainbase onboard:init --dir ${dirArg}`
+      };
+
+  const sourceStep: OnboardingChecklistStep = stage >= onboardingStageIndex('source_ready')
+    ? {
+      id: 'source',
+      group: 'core',
+      title: '参照元の準備と認可',
+      status: 'done',
+      actor: 'user',
+      summary: '参照元が接続され、オンボーディングが開始されています。'
+    }
+    : run && (run.waiting_sources > 0 || run.state === 'initialized')
+      ? {
+        id: 'source',
+        group: 'core',
+        title: '参照元の準備と認可',
+        status: 'waiting_for_user',
+        actor: 'user',
+        summary: run.waiting_sources > 0
+          ? `認可待ちの参照元が ${run.waiting_sources} 件あります。`
+          : '利用可能な参照元がまだ接続されていません。',
+        action: '参照元を認可するか、ローカルのファイル・フォルダを指定して再開してください。',
+        command: `brainbase onboard:start --target codex --dir ${dirArg}`
+      }
+      : graphReady
+        ? {
+          id: 'source',
+          group: 'core',
+          title: '参照元の準備と認可',
+          status: 'waiting_for_user',
+          actor: 'user',
+          summary: '最初の文脈を取り込むためのオンボーディングを開始してください。',
+          action: 'エージェントまたはターミナルでオンボーディングを開始してください。',
+          command: `brainbase onboard:start --target codex --dir ${dirArg}`
+        }
+        : {
+          id: 'source',
+          group: 'core',
+          title: '参照元の準備と認可',
+          status: 'pending',
+          actor: 'user',
+          summary: 'Personal OS の初期化後に参照元を接続します。',
+          command: `brainbase onboard:start --target codex --dir ${dirArg}`
+        };
+
+  const candidatesStep: OnboardingChecklistStep = stage >= onboardingStageIndex('promotion_reviewed')
+    ? {
+      id: 'candidates',
+      group: 'core',
+      title: '候補の抽出と承認',
+      status: 'done',
+      actor: 'user',
+      summary: '抽出した候補のレビューと正本への昇格が完了しています。'
+    }
+    : run && run.state === 'candidates_ready'
+      ? {
+        id: 'candidates',
+        group: 'core',
+        title: '候補の抽出と承認',
+        status: 'waiting_for_user',
+        actor: 'user',
+        summary: run.pending_candidates > 0
+          ? `承認待ちの候補が ${run.pending_candidates} 件あります。`
+          : '候補のレビューが完了していません。',
+        action: 'エージェントで候補の内容を確認し、承認・修正・却下を行ってください。'
+      }
+      : {
+        id: 'candidates',
+        group: 'core',
+        title: '候補の抽出と承認',
+        status: 'pending',
+        actor: 'user',
+        summary: '参照元の接続後、最小文脈の候補を抽出して承認します。'
+      };
+
+  const mcpStep: OnboardingChecklistStep = mcp.configured
+    ? {
+      id: 'mcp_config',
+      group: 'core',
+      title: 'MCP 設定の反映とエージェント再起動',
+      status: 'done',
+      actor: 'user',
+      summary: `MCP 設定を検出しました（${mcp.detected_targets.join(', ')}）。`
+    }
+    : graphReady
+      ? {
+        id: 'mcp_config',
+        group: 'core',
+        title: 'MCP 設定の反映とエージェント再起動',
+        status: 'waiting_for_user',
+        actor: 'user',
+        summary: 'Codex / Claude Code などの MCP 設定に Brainbase が見つかりません。',
+        action: '設定プレビューを確認し、反映後にエージェントを再起動してください。',
+        command: `brainbase onboard:install --target codex --dir ${dirArg} --dry-run`
+      }
+      : {
+        id: 'mcp_config',
+        group: 'core',
+        title: 'MCP 設定の反映とエージェント再起動',
+        status: 'pending',
+        actor: 'user',
+        summary: '初期化後に MCP 設定をエージェントへ反映します。',
+        command: `brainbase onboard:install --target codex --dir ${dirArg} --dry-run`
+      };
+
+  const firstValueDone = run?.state === 'first_value_answer_reviewed' && run.first_value_verdict === 'useful';
+  const firstValueStep: OnboardingChecklistStep = firstValueDone
+    ? {
+      id: 'first_value',
+      group: 'core',
+      title: '実エージェントでの初回価値確認',
+      status: 'done',
+      actor: 'user',
+      summary: '実エージェントの回答で初回価値が確認されました。'
+    }
+    : run && (run.state === 'first_value_ready' || run.first_value_verdict === 'not_useful')
+      ? {
+        id: 'first_value',
+        group: 'core',
+        title: '実エージェントでの初回価値確認',
+        status: 'waiting_for_user',
+        actor: 'user',
+        summary: run.first_value_verdict === 'not_useful'
+          ? '前回の回答は有用ではありませんでした。不足文脈を補って再確認してください。'
+          : '初回回答の有用性レビュー待ちです。',
+        action: '新しいエージェントセッションで実務の依頼を試し、役立ったかを評価してください。'
+      }
+      : {
+        id: 'first_value',
+        group: 'core',
+        title: '実エージェントでの初回価値確認',
+        status: 'pending',
+        actor: 'user',
+        summary: 'MCP 設定後、実エージェントで resolve_entity / get_context / search を使った回答を確認します。'
+      };
+
+  const skillsStep: OnboardingChecklistStep = skills.installed
+    ? {
+      id: 'public_skills',
+      group: 'operationalization',
+      title: '公開スキルの配置',
+      status: 'done',
+      actor: 'brainbase',
+      summary: `公開スキルを検出しました（${skills.detected_targets.join(', ')}）。`
+    }
+    : {
+      id: 'public_skills',
+      group: 'operationalization',
+      title: '公開スキルの配置',
+      status: 'pending',
+      actor: 'brainbase',
+      summary: 'オンボーディングや日次ルーティン用の公開スキルはまだ配置されていません。',
+      action: 'プレビューを確認し、必要に応じて配置してください。',
+      command: 'brainbase onboard:skills --target codex'
+    };
+
+  const verificationStep: OnboardingChecklistStep = graphReady && mcp.configured && firstValueDone
+    ? {
+      id: 'verification',
+      group: 'operationalization',
+      title: '接続と動作の最終確認',
+      status: 'done',
+      actor: 'brainbase',
+      summary: 'Graph・MCP 設定・初回価値確認がすべて揃っています。'
+    }
+    : {
+      id: 'verification',
+      group: 'operationalization',
+      title: '接続と動作の最終確認',
+      status: 'pending',
+      actor: 'brainbase',
+      summary: 'すべての設定が終わったら doctor と「接続して確認」で診断します。',
+      action: 'doctor コマンドを実行し、下の「接続して確認」で再読込してください。',
+      command: `brainbase doctor --dir ${dirArg}`
+    };
+
+  return {
+    version: LOCAL_WEB_HOST_VERSION,
+    data_dir: dataDir,
+    graph: {
+      status: graph.status,
+      format: graph.format,
+      ...(graph.message ? { message: graph.message } : {}),
+      commands: graphCommands(graph, dataDir)
+    },
+    ledger,
+    mcp,
+    skills,
+    steps: [
+      initStep,
+      sourceStep,
+      candidatesStep,
+      mcpStep,
+      firstValueStep,
+      skillsStep,
+      verificationStep
+    ]
+  };
+}
+
+export function createOnboardingStatusModule(context: LocalWebModuleContext): LocalWebModule {
+  return {
+    id: 'onboarding-status',
+    uiFiles: [],
+    async handle(request, response) {
+      if (requestUrl(request).pathname !== LOCAL_WEB_ONBOARDING_STATUS_PATH) return false;
+      if (request.method !== 'GET') {
+        writeJson(response, 405, { error: { code: 'method_not_allowed', message: 'Use GET' } });
+        return true;
+      }
+      const payload = await readLocalOnboardingStatus(context.dataDir, context.homeDir ?? homedir());
+      writeJson(response, 200, payload);
       return true;
     }
   };
@@ -1144,6 +1558,7 @@ export function createPersonalMemoryModule(context: LocalWebModuleContext): Loca
 export function defaultLocalWebModules(context: LocalWebModuleContext): LocalWebModule[] {
   return [
     createLocalStatusModule(context),
+    createOnboardingStatusModule(context),
     createJudgmentHistoryModule(context),
     createValueProofModule(context),
     createMeetingMinutesModule(context),
@@ -1248,6 +1663,7 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
   const context: LocalWebModuleContext = {
     dataDir,
     journalRoot,
+    ...(options.homeDir ? { homeDir: options.homeDir } : {}),
     judgmentHistoryEntrypoint: options.judgmentHistoryEntrypoint ?? 'codex',
     token,
     now,

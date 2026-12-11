@@ -1,0 +1,308 @@
+/* bb-css-allow page-css reason="案Aの最小オンボーディング手順カード画面専用スタイル。既存共通部品に含まれない手順カード・担当バッジ・診断フッターを持つ" until=2027-06-30 approval=UNS-1051 */
+
+.bb-onb {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 20px 40px;
+  color: var(--bb-color-ink);
+  font-family: var(--bb-font-sans);
+  font-weight: var(--bb-font-weight-body);
+}
+
+.bb-onb-header {
+  margin-bottom: 16px;
+}
+
+.bb-onb-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  line-height: 1.4;
+  font-weight: var(--bb-font-weight-medium);
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-lead {
+  margin: 0 0 6px;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--bb-color-muted);
+}
+
+.bb-onb-datadir {
+  margin: 0;
+  font-size: 12px;
+  color: var(--bb-color-muted);
+  word-break: break-all;
+}
+
+.bb-onb-state {
+  margin: 16px 0;
+  font-size: 14px;
+  color: var(--bb-color-muted);
+}
+
+.bb-onb-error {
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--bb-color-danger);
+  background: var(--bb-color-danger-soft);
+  color: var(--bb-color-inline-error);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.bb-onb-error p {
+  margin: 0 0 12px;
+}
+
+.bb-onb-progress {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  border: 1px solid var(--bb-color-border);
+  background: var(--bb-color-surface);
+  font-size: 13px;
+}
+
+.bb-onb-progress-count {
+  font-weight: var(--bb-font-weight-medium);
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-progress-waiting {
+  color: var(--bb-color-muted-on-surface);
+}
+
+.bb-onb-list {
+  list-style: none;
+  margin: 0 0 20px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bb-onb-step {
+  padding: 16px;
+  border-radius: 10px;
+  border: 1px solid var(--bb-color-border);
+  background: var(--bb-color-panel);
+}
+
+.bb-onb-step.is-waiting {
+  border-color: var(--bb-color-warning);
+}
+
+.bb-onb-step.is-done {
+  border-color: var(--bb-color-success);
+}
+
+.bb-onb-step-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.bb-onb-step-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bb-onb-step-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  background: var(--bb-color-surface);
+  color: var(--bb-color-ink);
+  font-size: 12px;
+  font-weight: var(--bb-font-weight-medium);
+  flex-shrink: 0;
+}
+
+.bb-onb-step-title {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.4;
+  font-weight: var(--bb-font-weight-medium);
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.bb-onb-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.5;
+  font-weight: var(--bb-font-weight-medium);
+}
+
+.bb-onb-actor.is-brainbase {
+  background: var(--bb-color-accent-soft);
+  color: var(--bb-color-accent);
+}
+
+.bb-onb-actor.is-user {
+  background: var(--bb-color-surface);
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-status.is-done {
+  background: var(--bb-color-success-soft);
+  color: var(--bb-color-success);
+}
+
+.bb-onb-status.is-waiting {
+  background: var(--bb-color-warning-soft);
+  color: var(--bb-color-warning);
+}
+
+.bb-onb-status.is-pending {
+  background: var(--bb-color-surface);
+  color: var(--bb-color-muted);
+}
+
+.bb-onb-step-summary {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--bb-color-muted);
+}
+
+.bb-onb-step-next {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--bb-color-border);
+}
+
+.bb-onb-step-action {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-command-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bb-color-surface);
+  border: 1px solid var(--bb-color-border);
+}
+
+.bb-onb-command-code {
+  flex: 1 1 auto;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--bb-color-ink);
+  word-break: break-all;
+}
+
+.bb-onb-copy-button {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--bb-color-control-border);
+  background: var(--bb-color-paper);
+  color: var(--bb-color-ink);
+  font-size: 12px;
+  font-weight: var(--bb-font-weight-medium);
+  cursor: pointer;
+}
+
+.bb-onb-copy-button:focus-visible {
+  outline: 2px solid var(--bb-color-focus);
+  outline-offset: 2px;
+}
+
+.bb-onb-verify-card {
+  padding: 18px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--bb-color-border);
+  background: var(--bb-color-panel);
+}
+
+.bb-onb-verify-title {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: var(--bb-font-weight-medium);
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-diagnosis-list {
+  margin: 0 0 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 16px;
+}
+
+.bb-onb-diagnosis-row {
+  margin: 0;
+}
+
+.bb-onb-diagnosis-label {
+  font-size: 12px;
+  color: var(--bb-color-muted);
+}
+
+.bb-onb-diagnosis-value {
+  margin: 2px 0 0;
+  font-size: 13px;
+  font-weight: var(--bb-font-weight-medium);
+  color: var(--bb-color-ink);
+}
+
+.bb-onb-diagnosis-row.is-ok .bb-onb-diagnosis-value {
+  color: var(--bb-color-success);
+}
+
+.bb-onb-diagnosis-row.is-warn .bb-onb-diagnosis-value {
+  color: var(--bb-color-warning);
+}
+
+.bb-onb-diagnosis-row.is-danger .bb-onb-diagnosis-value {
+  color: var(--bb-color-inline-error);
+}
+
+.bb-onb-primary-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 16px;
+  border-radius: 8px;
+  border: 1px solid var(--bb-color-action);
+  background: var(--bb-color-action);
+  color: var(--bb-color-action-text);
+  font-size: 13px;
+  font-weight: var(--bb-font-weight-medium);
+  cursor: pointer;
+}
+
+.bb-onb-primary-button:hover {
+  background: var(--bb-color-action-hover);
+  border-color: var(--bb-color-action-hover);
+}
+
+.bb-onb-primary-button:focus-visible {
+  outline: 2px solid var(--bb-color-focus);
+  outline-offset: 2px;
+}

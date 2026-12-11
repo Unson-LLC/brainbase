@@ -31,6 +31,7 @@ import { createPersonalMemoryHttpPort } from './personal-memory-http-port.js';
 import { createGraphClient } from './graph-view-shared.js';
 import { installNativeScrollbars } from './native-scrollbars.js';
 import { browserAreaStorage, createAreaMemory, createAreaNav } from './area-nav.js';
+import { renderOnboardingChecklist } from './onboarding-checklist.js';
 
 export const LOCAL_WEB_SHELL_CONTRACT_VERSION = 'brainbase.local-web-shell.v1';
 
@@ -402,7 +403,15 @@ export const LOCAL_WEB_SCREENS = Object.freeze([
   Object.freeze({ id: 'ontology', label: '情報の種類とつながり方', section: 'settings', usesGraph: true, rail: false, source: '手元のGraph', mount: mountGraphScreen('ontology', createGraphOntologyView, { canCorrect: true }) }),
 ]);
 
-function renderGraphGate(doc, slot, status, onRecheck, label) {
+function renderGraphGate(doc, slot, status, onRecheck, label, onboardingStatus) {
+  if (status.phase === 'ready' && status.data.graph.status === 'not_initialized') {
+    renderOnboardingChecklist(doc, slot, {
+      dataDir: status.data.data_dir,
+      onboardingStatus,
+      onRecheck,
+    });
+    return;
+  }
   slot.replaceChildren();
   const box = makeElement(doc, 'section', { className: 'bb-shell-gate', attrs: { role: 'alert' } });
   if (status.phase !== 'ready') {
@@ -473,12 +482,20 @@ function normalizeStatus(payload) {
   return payload;
 }
 
+function normalizeOnboardingStatus(payload) {
+  if (!isRecord(payload) || !Array.isArray(payload.steps)) {
+    return null;
+  }
+  return payload;
+}
+
 export function createLocalWebShell({
   root,
   document: explicitDocument,
   fetcher,
   token,
   statusPath = '/api/local/status',
+  onboardingStatusPath = '/api/onboarding/status',
   screens = LOCAL_WEB_SCREENS,
   initialScreen,
   meetingMinutesStorage = null,
@@ -501,6 +518,7 @@ export function createLocalWebShell({
   const context = Object.freeze({ document: doc, fetcher: request, token, meetingMinutesStorage, meetingMinutesLineage, navigate });
 
   const status = { phase: 'loading', data: null, error: null };
+  const onboardingStatus = { phase: 'loading', data: null, error: null };
   const mounted = new Map();
   const slots = new Map();
   const pendingEntityIds = new Map();
@@ -590,7 +608,7 @@ export function createLocalWebShell({
     }
     const slot = slots.get(screen.id);
     if (screen.usesGraph && !(status.phase === 'ready' && status.data.graph.status === 'ready')) {
-      renderGraphGate(doc, slot, status, controller.refreshStatus, screen.label);
+      renderGraphGate(doc, slot, status, controller.refreshStatus, screen.label, onboardingStatus);
       return;
     }
     slot.replaceChildren();
@@ -638,6 +656,22 @@ export function createLocalWebShell({
         if (!data) throw new Error('応答の形式が不正です');
         status.phase = 'ready';
         status.data = data;
+        if (data.graph.status === 'not_initialized') {
+          onboardingStatus.phase = 'loading';
+          onboardingStatus.error = null;
+          try {
+            const onbResponse = await request(onboardingStatusPath);
+            if (!onbResponse.ok) throw new Error(`HTTP ${onbResponse.status}`);
+            const onbData = normalizeOnboardingStatus(await onbResponse.json());
+            if (!onbData) throw new Error('応答の形式が不正です');
+            onboardingStatus.phase = 'ready';
+            onboardingStatus.data = onbData;
+          } catch (error) {
+            onboardingStatus.phase = 'error';
+            onboardingStatus.data = null;
+            onboardingStatus.error = error instanceof Error ? error.message : 'request_failed';
+          }
+        }
       } catch (error) {
         status.phase = 'error';
         status.data = null;
