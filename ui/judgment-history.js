@@ -91,6 +91,7 @@ const MISSING_FIELD_LABELS = Object.freeze({
   entrypoint: '記録元',
   project_code: 'プロジェクト',
   'judgment.status': '判断の状態',
+  'judgment.contract_unresolved': '判断契約の確定',
   'judgment.summary': '判断の内容',
   'judgment.reason': '判断の理由',
   'judgment.selected_references': '使った参照',
@@ -1019,11 +1020,22 @@ function judgmentStatusDetail(status) {
   return labels[text(status)] ?? null;
 }
 
+// The record API marks a turn whose judgment contract never resolved with
+// judgment.contract_unresolved. Its summary is withheld on purpose, so say why
+// instead of reporting that nothing was recorded.
+const CONTRACT_UNRESOLVED_FIELD = 'judgment.contract_unresolved';
+
+export function missingJudgmentSummaryText(missingFields) {
+  return Array.isArray(missingFields) && missingFields.includes(CONTRACT_UNRESOLVED_FIELD)
+    ? '判断契約が確定しなかったため内容を表示できません'
+    : '判断の内容は記録されていません';
+}
+
 function makeDecisionSummary(doc, row) {
   if (row.mode === 'normal') {
     const summary = text(row.judgment?.summary);
     const wrap = makeWorkspaceElement(doc, 'span', { className: 'bb-jh-decision is-normal' });
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || '判断の内容は記録されていません' }));
+    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || missingJudgmentSummaryText(row.missingFields) }));
     wrap.append(makeOwnerJudgmentBadge(doc, row.references));
     return wrap;
   }
@@ -1551,7 +1563,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   const record = detail ?? homeRecord ?? row;
   rail.append(workspaceRailHead(doc, {
     kicker: `${judgmentActorLabel(record)}の判断`,
-    title: text(record.judgment?.summary) || '判断の内容は記録されていません',
+    title: text(record.judgment?.summary) || missingJudgmentSummaryText(record.missingFields),
     sub: formatDate(record.recordedAt),
   }));
   if (typeof onClose === 'function') {
@@ -1573,7 +1585,10 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '判断の理由',
-    content: appendTextParts(doc, [text(record.judgment?.reason) || '理由は記録されていません。']),
+    content: appendTextParts(doc, [text(record.judgment?.reason)
+      || (record.missingFields?.includes(CONTRACT_UNRESOLVED_FIELD)
+        ? '判断契約が確定しなかったため理由を表示できません。'
+        : '理由は記録されていません。')]),
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '比べた案',
