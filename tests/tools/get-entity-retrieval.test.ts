@@ -105,7 +105,14 @@ test('exact person read resolves company edges using the same authorized request
     '- **Organization**: Canonical Org',
     '- **Title**: Staff Engineer',
   ]);
-  assert.deepEqual(entity.membership, { status: 'resolved', org_ids: [org.id], org_names: ['Canonical Org'] });
+  // #1224: member_of evidence is listed only for the visible, current org; the unrequested,
+  // retired and inaccessible targets above never surface as evidence.
+  assert.deepEqual(entity.membership, {
+    status: 'resolved',
+    org_ids: [org.id],
+    org_names: ['Canonical Org'],
+    evidence: [{ org_id: org.id, org_name: 'Canonical Org', evidence: {}, evidence_status: 'missing', source_reference: {}, source_status: 'missing' }],
+  });
   const requests = deps.fetch.mock.calls.map(([url, init]) => ({
     url: new URL(String(url)),
     headers: new Headers(init?.headers),
@@ -144,9 +151,11 @@ test('exact person read projects only current visible company roles and preserve
   assert.equal(result.status, 'ok');
   const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
   const roles = [{ org_id: org.id, org_name: 'Canonical Org', role: 'Director' }];
-  assert.deepEqual(entity.membership, {
+  const { evidence, ...membershipFields } = entity.membership!;
+  assert.deepEqual(membershipFields, {
     status: 'resolved', org_ids: [org.id], org_names: ['Canonical Org'], roles,
   });
+  assert.deepEqual(evidence?.map(item => item.org_id), [org.id]);
   assert.deepEqual(entity.payload, person.payload);
   const profile = new GraphAPISource(deps.apiUrl, deps.tokenManager).convertEntity({ ...entity, entity_id: entity.id });
   assert.ok(profile?.type === 'person');
@@ -165,7 +174,7 @@ for (const status of [200, 403, 404]) {
     const result = await retrieveGraphEntityWithMembership(personArgs, deps);
     assert.equal(result.status, 'ok');
     const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
-    assert.deepEqual(entity.membership, { status: status === 200 ? 'none' : 'unavailable', org_ids: [], org_names: [] });
+    assert.deepEqual(entity.membership, { status: status === 200 ? 'none' : 'unavailable', org_ids: [], org_names: [], evidence: [] });
     const profile = new GraphAPISource(deps.apiUrl, deps.tokenManager).convertEntity({ ...entity, entity_id: entity.id });
     assert.ok(formatGraphProfileLines({ ...profile }).includes('- **Organization**: Recorded Org'));
   });
@@ -221,8 +230,13 @@ for (const count of [499, 500]) {
     assert.equal(entity.id, person.id);
     const profile = new GraphAPISource(deps.apiUrl, deps.tokenManager).convertEntity({ ...entity, entity_id: entity.id });
     assert.deepEqual(entity.membership, count === 500
-      ? { status: 'unavailable', org_ids: [], org_names: [] }
-      : { status: 'resolved', org_ids: [org.id], org_names: ['Canonical Org'] });
+      ? { status: 'unavailable', org_ids: [], org_names: [], evidence: [] }
+      : {
+        status: 'resolved',
+        org_ids: [org.id],
+        org_names: ['Canonical Org'],
+        evidence: [{ org_id: org.id, org_name: 'Canonical Org', evidence: {}, evidence_status: 'missing', source_reference: {}, source_status: 'missing' }],
+      });
     assert.deepEqual(formatGraphProfileLines({ ...profile }), [
       '- **Role**: Maintainer',
       count === 500 ? '- **Organization**: Recorded Org' : '- **Organization**: Canonical Org',

@@ -1,8 +1,10 @@
 import { getExtensionRegistrations, isActiveCanonicalPerson, isActiveLifecycle } from '../entity-indexer.js';
-import type { Entity, EntityType, EntityIndex, EntityTypeRegistration, ExtensionEntity } from '../entity-indexer.js';
+import type { Entity, EntityType, EntityIndex, EntityTypeRegistration, ExtensionEntity, PersonProjectMembership, PersonRaciRole } from '../entity-indexer.js';
 
 export { buildIndex, createEmptyIndex, isActiveLifecycle } from '../entity-indexer.js';
 export type { Entity, EntityType, EntityIndex } from '../entity-indexer.js';
+import { readSourceReference, sourceStatus } from '../retrieval/source-reference.js';
+import type { MembershipEvidence, SourceReference, SourceStatus } from '../retrieval/source-reference.js';
 
 export type EntityResolverConfidence = 'high' | 'medium' | 'low';
 export type EntityResolverAbsenceVerdict = 'candidates_found' | 'no_candidate_after_resolver_checks';
@@ -18,6 +20,29 @@ export interface EntityResolverCandidate {
   confidence: EntityResolverConfidence;
   project_code?: string;
   details?: Record<string, string>;
+  /** RACI assignment only: the recorded R/A/C/I code, person and scope. */
+  role_code?: string;
+  person_id?: string;
+  authority_scope?: string;
+  /** Person only: whether the project `member_of` read ran (Graph sources). */
+  project_membership_status?: 'resolved' | 'none' | 'unavailable';
+  /** Person only: current project memberships with each edge's role and basis. */
+  project_memberships?: PersonProjectMembership[];
+  /** Person only: current RACI assignments naming this person, with their source. */
+  raci_roles?: PersonRaciRole[];
+  /**
+   * The candidate record's own source keys; see `SourceReference`.
+   * `resolveEntities` always sets it. Optional so a consumer that builds a
+   * candidate with the fields published before it still type-checks.
+   */
+  source_reference?: SourceReference;
+  /**
+   * `missing` when the record carries no source reference; nothing is filled in.
+   * `resolveEntities` always sets it; optional for the same reason.
+   */
+  source_status?: SourceStatus;
+  /** Person only: the current `member_of` edges behind its affiliation, with their basis. */
+  member_of_evidence?: MembershipEvidence[];
   why: string;
 }
 
@@ -347,6 +372,9 @@ function searchableFields(entity: ResolvableEntity): Array<{ field: string; valu
   addField('name', getEntityDisplayName(entity));
   addField('aliases', getEntityAliases(entity));
   addField('role', record.role);
+  addField('role_code', record.role_code);
+  addField('person_id', record.person_id);
+  addField('authority_scope', record.authority_scope);
   addField('org', record.org);
   addField('org_tags', record.org_tags);
   addField('orgs', record.orgs);
@@ -387,7 +415,7 @@ function fieldWeight(field: string, exact: boolean): number {
   if (field === 'name') return exact ? 100 : 85;
   if (field === 'aliases') return exact ? 95 : 80;
   if (['id', 'term', 'title'].includes(field)) return exact ? 90 : 75;
-  if (['role', 'org', 'org_tags', 'orgs', 'projects', 'project', 'project_id', 'decider'].includes(field)) return exact ? 70 : 55;
+  if (['role', 'role_code', 'person_id', 'org', 'org_tags', 'orgs', 'projects', 'project', 'project_id', 'decider'].includes(field)) return exact ? 70 : 55;
   if (['source', 'source_path', 'legacy_source_path', 'path', 'tags'].includes(field)) return exact ? 60 : 45;
   return exact ? 40 : 25;
 }
@@ -442,6 +470,7 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
         score: 100,
         confidence: 'high',
         project_code: owner.projects[0],
+        ...candidateSources(owner),
         why: `${owner.name} matched the authenticated owner identity`,
       });
       fallbacksUsed.push('authenticated_owner_binding');
@@ -490,6 +519,8 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
         confidence: confidenceForScore(score),
         project_code: getEntityProjectCode(entity),
         ...(details && Object.keys(details).length > 0 ? { details } : {}),
+        ...candidateRoles(entity),
+        ...candidateSources(entity),
         why: `${name} matched ${matchedTerms.join(', ')} in ${matchedFields.join(', ')}`,
       });
     }
@@ -497,7 +528,9 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
 
   const candidates = Array.from(candidatesByKey.values()).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
-    return a.name.localeCompare(b.name, 'ja');
+    // Same name and score (two people with one name): order by id so each
+    // read lists them the same way and neither is merged into the other.
+    return a.name.localeCompare(b.name, 'ja') || a.entity_id.localeCompare(b.entity_id, 'en');
   });
 
   return {
@@ -507,6 +540,61 @@ export function resolveEntities(index: EntityIndex, options: EntityResolverOptio
     searched_terms: searchedTerms,
     fallbacks_used: fallbacksUsed,
     unsupported_types: requestedTypes.unsupported,
+  };
+}
+
+/**
+ * Project roles a candidate carries as recorded: a RACI assignment's own
+ * fields, or a person's project memberships and RACI roles from the source.
+ * Nothing is added when the source did not record them.
+ */
+function candidateRoles(entity: ResolvableEntity): Partial<EntityResolverCandidate> {
+  const record = entity as unknown as Record<string, unknown>;
+  const roles: Partial<EntityResolverCandidate> = {};
+  if (entity.type === 'raci') {
+    for (const key of ['role_code', 'person_id', 'authority_scope'] as const) {
+      if (typeof record[key] === 'string' && record[key]) roles[key] = record[key] as string;
+    }
+  }
+  if (entity.type === 'person') {
+    const status = record.project_membership_status;
+    if (status === 'resolved' || status === 'none' || status === 'unavailable') roles.project_membership_status = status;
+    if (Array.isArray(record.project_memberships) && record.project_memberships.length > 0) {
+      roles.project_memberships = structuredClone(record.project_memberships as PersonProjectMembership[]);
+    }
+    if (Array.isArray(record.raci_roles) && record.raci_roles.length > 0) {
+      roles.raci_roles = structuredClone(record.raci_roles as PersonRaciRole[]);
+    }
+  }
+  return roles;
+}
+
+/**
+ * The source keys a candidate carries. A Graph record arrives with its
+ * reference already read from the payload; any other record is read from its
+ * own source fields and evidence. Nothing is inferred when they are absent.
+ */
+function candidateSources(entity: ResolvableEntity): Pick<EntityResolverCandidate, 'source_reference' | 'source_status' | 'member_of_evidence'> {
+  const record = entity as unknown as Record<string, unknown>;
+  const recorded = record.source_reference;
+  const reference = recorded && typeof recorded === 'object' && !Array.isArray(recorded)
+    ? structuredClone(recorded as SourceReference)
+    : readSourceReference({
+      ...(record.retrieval_evidence && typeof record.retrieval_evidence === 'object'
+        ? record.retrieval_evidence as Record<string, unknown>
+        : {}),
+      ...('payload' in entity ? entity.payload : {}),
+      ...Object.fromEntries((['source', 'source_path', 'legacy_source_path'] as const)
+        .filter(key => record[key] !== undefined)
+        .map(key => [key, record[key]])),
+    });
+  const memberOf = entity.type === 'person' && Array.isArray(record.member_of_evidence)
+    ? structuredClone(record.member_of_evidence as MembershipEvidence[])
+    : undefined;
+  return {
+    source_reference: reference,
+    source_status: sourceStatus(reference),
+    ...(memberOf && memberOf.length > 0 ? { member_of_evidence: memberOf } : {}),
   };
 }
 

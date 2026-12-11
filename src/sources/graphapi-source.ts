@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { extractEvidence, hasSubstantiveValue } from '../retrieval/evidence.js';
+import { membershipEvidence, readSourceReference, sourceStatus } from '../retrieval/source-reference.js';
+import type { MembershipEvidence } from '../retrieval/source-reference.js';
 /**
  * Graph API Source
  * Loads entities from Graph SSOT API
@@ -36,6 +38,8 @@ import {
 } from '../indexer/ontology.js';
 import { isActiveLifecycle } from '../entity-indexer.js';
 import type { DecisionReviewPromise, GraphDecision, GraphEntityMetadata } from '../indexer/types.js';
+import { applyPersonProjectRoles, raciAssignmentFields } from './graph-project-roles.js';
+import type { GraphPersonProjectRoles } from './graph-project-roles.js';
 
 export interface GraphEntity {
   entity_id: string;
@@ -55,6 +59,12 @@ export interface GraphEntity {
    * Graph payload.
    */
   membership?: GraphPersonMembership;
+  /**
+   * Person only: current `member_of` edges to projects and RACI assignments
+   * read from the same snapshot. Set by the snapshot loader; separate from
+   * `membership`, which stays the org affiliation.
+   */
+  projectRoles?: GraphPersonProjectRoles;
 }
 
 /**
@@ -72,9 +82,21 @@ export interface GraphPersonMembership {
   org_names: string[];
   /** Current company membership roles, in organization display order. */
   roles?: Person['membership_roles'];
+  /**
+   * One entry per current edge behind `org_ids`, in the same org order, with
+   * the edge's own body and source reference. Empty unless `resolved`.
+   * `applyPersonMembership` always sets it. Optional so a membership built
+   * with the fields published before it (`status`, `org_ids`, `org_names`)
+   * still type-checks; a missing value reads as no evidence.
+   */
+  evidence?: MembershipEvidence[];
 }
 
 export interface GraphEdgeRecord {
+  /** The Graph edge row id, when the API returns one. */
+  id?: string;
+  project_code?: string;
+  updated_at?: string;
   from_id: string;
   to_id: string;
   rel_type: string;
@@ -84,29 +106,56 @@ export interface GraphEdgeRecord {
   payload?: Record<string, unknown>;
 }
 
-/** Recorded validity keys used by the organization Web. */
-const EDGE_START_KEYS = ['valid_from', 'validFrom', 'effective_at', 'started_at'] as const;
-const EDGE_END_KEYS = ['valid_to', 'validTo', 'valid_until', 'expires_at', 'ended_at', 'retired_at', 'superseded_at'] as const;
+/**
+ * Recorded validity keys, read the way the organization Web directory reads
+ * them for "人と会社" (`recordedValidity`), so MCP and Web agree on which
+ * memberships are current. `valid_to` is what update_edge writes.
+ */
+const VALIDITY_START_KEYS = ['valid_from', 'validFrom', 'effective_at', 'started_at'] as const;
+const VALIDITY_END_KEYS = ['valid_to', 'validTo', 'valid_until', 'expires_at', 'ended_at', 'retired_at', 'superseded_at'] as const;
 /** The Graph edge list endpoint returns at most this many rows when no limit is sent. */
 export const GRAPH_EDGE_PAGE_LIMIT = 200;
+/** The snapshot reads each entity type with this page size. */
+export const GRAPH_ENTITY_PAGE_LIMIT = 500;
 const MEMBERSHIP_BATCH_SIZE = 50;
 
-export function isActiveGraphEdge(edge: GraphEdgeRecord, now = Date.now()): boolean {
-  if (!isActiveLifecycle(edge)) return false;
-  const withinBoundary = (key: string, containsNow: (time: number) => boolean) => {
-    const value = edge.payload?.[key];
-    if (value === undefined || value === null || value === '') return true;
+/**
+ * True when no recorded start is in the future and no recorded end has passed.
+ * A date that cannot be read cannot prove the record is current, so it counts
+ * as not current (stricter than the Web, which ignores unreadable dates).
+ */
+export function isWithinRecordedValidity(payload: Record<string, unknown> | undefined, now = Date.now()): boolean {
+  const read = (key: string): number | null | false => {
+    const value = payload?.[key];
+    if (value === undefined || value === null || value === '') return null;
     if (typeof value !== 'string') return false;
-    return containsNow(Date.parse(value));
+    const time = Date.parse(value);
+    return Number.isNaN(time) ? false : time;
   };
-  return EDGE_START_KEYS.every(key => withinBoundary(key, time => time <= now))
-    && EDGE_END_KEYS.every(key => withinBoundary(key, time => time > now));
+  for (const key of VALIDITY_START_KEYS) {
+    const start = read(key);
+    if (start === false || (start !== null && start > now)) return false;
+  }
+  for (const key of VALIDITY_END_KEYS) {
+    const end = read(key);
+    if (end === false || (end !== null && end <= now)) return false;
+  }
+  return true;
 }
+
+export function isActiveGraphEdge(edge: GraphEdgeRecord, now = Date.now()): boolean {
+  return isActiveLifecycle(edge) && isWithinRecordedValidity(edge.payload, now);
+}
+
+const isCurrentEntity = (entity: GraphEntity | undefined, now: number) =>
+  entity !== undefined && isActiveLifecycle(entity) && isWithinRecordedValidity(entity.payload, now);
 
 /**
  * Attach the canonical affiliation to each person, following the Personal Web
- * rule (graph-web `companiesOf`): active `member_of` edges whose both ends are
- * active, to an `org`, de-duplicated and ordered by org name. An edge whose org
+ * rule (graph-web `companiesOf`, organization Web `readPeopleAndCompanies`):
+ * current `member_of` edges whose both ends are current, to an `org`,
+ * de-duplicated and ordered by org name. Current means an active lifecycle and
+ * a recorded validity window that contains `now`. An edge whose org
  * is not in this snapshot is ignored, so the projection never reveals an org
  * the caller could not already read.
  */
@@ -123,14 +172,38 @@ export function applyPersonMembership(
   for (const person of entities) {
     if (person.entity_type !== 'person') continue;
     if (edges === null) {
-      person.membership = { status: 'unavailable', org_ids: [], org_names: [] };
+      person.membership = { status: 'unavailable', org_ids: [], org_names: [], evidence: [] };
       continue;
     }
-    const rolesByOrg = new Map<string, Set<string>>();
-    for (const edge of edges) {
-      if (edge.rel_type !== 'member_of' || edge.from_id !== person.entity_id || !isActiveGraphEdge(edge, now)) continue;
+    if (!isCurrentEntity(person, now)) {
+      person.membership = { status: 'none', org_ids: [], org_names: [], evidence: [] };
+      continue;
+    }
+    // Only an edge that itself decides the affiliation is evidence: current,
+    // from this person, to a current org the caller can already read.
+    const currentEdges = edges.filter(edge => {
+      if (edge.rel_type !== 'member_of' || edge.from_id !== person.entity_id || !isActiveGraphEdge(edge, now)) return false;
       const org = byId.get(edge.to_id);
-      if (org?.entity_type !== 'org' || !isActiveLifecycle(org)) continue;
+      return org?.entity_type === 'org' && isCurrentEntity(org, now);
+    });
+    const orgIds = [...new Set(currentEdges.map(edge => edge.to_id))]
+      .sort((left, right) => orgName(left).localeCompare(orgName(right), 'ja') || left.localeCompare(right, 'en'));
+    const orgOrder = new Map(orgIds.map((id, index) => [id, index]));
+    const evidence = currentEdges
+      .map((edge, index) => ({ edge, index }))
+      .sort((left, right) => orgOrder.get(left.edge.to_id)! - orgOrder.get(right.edge.to_id)!
+        || (left.edge.id ?? '').localeCompare(right.edge.id ?? '', 'en')
+        || left.index - right.index)
+      .map(({ edge }) => membershipEvidence({
+        org_id: edge.to_id,
+        org_name: orgName(edge.to_id),
+        edge_id: edge.id,
+        project_code: edge.project_code,
+        updated_at: edge.updated_at,
+        payload: edge.payload,
+      }));
+    const rolesByOrg = new Map<string, Set<string>>();
+    for (const edge of currentEdges) {
       const roles = rolesByOrg.get(edge.to_id) ?? new Set<string>();
       rolesByOrg.set(edge.to_id, roles);
       const role = [edge.payload?.role, edge.payload?.role_code]
@@ -138,15 +211,14 @@ export function applyPersonMembership(
         .find(Boolean);
       if (role) roles.add(role.length > 200 ? `${role.slice(0, 199)}…` : role);
     }
-    const orgIds = [...rolesByOrg.keys()]
-      .sort((left, right) => orgName(left).localeCompare(orgName(right), 'ja') || left.localeCompare(right, 'en'));
-    const roles = orgIds.flatMap(org_id => Array.from(rolesByOrg.get(org_id)!, role => ({
+    const roles = orgIds.flatMap(org_id => Array.from(rolesByOrg.get(org_id) ?? [], role => ({
       org_id, org_name: orgName(org_id), role,
     })));
     person.membership = {
       status: orgIds.length > 0 ? 'resolved' : 'none',
       org_ids: orgIds,
       org_names: orgIds.map(orgName),
+      evidence,
       ...(roles.length ? { roles } : {}),
     };
   }
@@ -414,6 +486,8 @@ function graphMetadata(entity: GraphEntity): GraphEntityMetadata & {
   source?: string;
   source_path?: string;
   legacy_source_path?: string;
+  source_reference: ReturnType<typeof readSourceReference>;
+  source_status: ReturnType<typeof sourceStatus>;
   lifecycle_status?: string;
   lifecycle_state?: string;
   semantic_state?: string;
@@ -425,6 +499,7 @@ function graphMetadata(entity: GraphEntity): GraphEntityMetadata & {
     || (typeof entity.payload.semantic_state === 'string' ? entity.payload.semantic_state : undefined);
   const organizationId = boundedString(entity.organization_id) || boundedString(entity.payload.organization_id);
   const tenantId = boundedString(entity.tenant_id) || boundedString(entity.payload.tenant_id);
+  const sourceReference = readSourceReference(entity.payload);
   return {
     graph_entity_id: entity.entity_id,
     project_code: entity.project_code,
@@ -433,6 +508,8 @@ function graphMetadata(entity: GraphEntity): GraphEntityMetadata & {
     source: entity.payload.source as string | undefined,
     source_path: entity.payload.source_path as string | undefined,
     legacy_source_path: entity.payload.legacy_source_path as string | undefined,
+    source_reference: sourceReference,
+    source_status: sourceStatus(sourceReference),
     lifecycle_status: lifecycleStatus,
     lifecycle_state: lifecycleStatus,
     semantic_state: semanticState,
@@ -593,6 +670,8 @@ export class GraphAPISource implements EntitySource {
   private async fetchSnapshot(headers: Record<string, string>, signal: AbortSignal): Promise<GraphEntity[]> {
     const baseUrl = `${this.apiUrl}/api/info/graph/entities`;
     const allEntities: GraphEntity[] = [];
+    let orgPageFull = false;
+    let projectPageFull = false;
 
     for (const type of getGraphFetchTypes()) {
       const response = await this.fetchWithRetry(
@@ -615,6 +694,8 @@ export class GraphAPISource implements EntitySource {
         };
       });
       allEntities.push(...records);
+      if (type === getStorageType('org') && records.length >= GRAPH_ENTITY_PAGE_LIMIT) orgPageFull = true;
+      if (type === getStorageType('project') && records.length >= GRAPH_ENTITY_PAGE_LIMIT) projectPageFull = true;
       if (records.length > 0) {
         console.error(`[GraphAPISource]   ${type}: ${records.length}`);
       }
@@ -656,17 +737,53 @@ export class GraphAPISource implements EntitySource {
     const orgIds = merged
       .filter(entity => entity.entity_type === 'org' && isActiveLifecycle(entity))
       .map(entity => entity.entity_id);
-    const edges = orgIds.length === 0
-      ? []
-      : await GraphAPISource.fetchMembershipEdges(personIds, orgIds, params => this.fetchWithRetry(
-        `${this.apiUrl}/api/info/graph/edges?${params}`,
-        headers,
-        signal,
-      ));
+    // A full org page cannot prove the person's complete affiliation: an edge
+    // to an org past the page would be dropped and read as "no membership".
+    // Report the read as unavailable instead, matching the exact person read (#1195).
+    if (orgPageFull) {
+      console.error(`[GraphAPISource] org list reached the ${GRAPH_ENTITY_PAGE_LIMIT}-row page; member_of affiliation marked unavailable`);
+    }
+    let edges: GraphEdgeRecord[] | null = null;
+    if (!orgPageFull) {
+      edges = orgIds.length === 0
+        ? []
+        : await GraphAPISource.fetchMembershipEdges(personIds, orgIds, params => this.fetchWithRetry(
+          `${this.apiUrl}/api/info/graph/edges?${params}`,
+          headers,
+          signal,
+        ));
+    }
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
     }
-    return applyPersonMembership(merged, edges);
+    applyPersonMembership(merged, edges);
+    // Project roles are read the same way, in a separate request, so a refused
+    // or incomplete project read never changes the org affiliation above.
+    // Only current projects: a project whose recorded validity has not begun or
+    // has ended (valid_to in the past) never counts, so its edges are not asked for.
+    const now = Date.now();
+    const projectIds = merged
+      .filter(entity => entity.entity_type === 'project'
+        && isActiveLifecycle(entity)
+        && isWithinRecordedValidity(entity.payload, now))
+      .map(entity => entity.entity_id);
+    if (projectPageFull) {
+      console.error(`[GraphAPISource] project list reached the ${GRAPH_ENTITY_PAGE_LIMIT}-row page; project member_of marked unavailable`);
+    }
+    let projectEdges: GraphEdgeRecord[] | null = null;
+    if (!projectPageFull) {
+      projectEdges = projectIds.length === 0
+        ? []
+        : await GraphAPISource.fetchMembershipEdges(personIds, projectIds, params => this.fetchWithRetry(
+          `${this.apiUrl}/api/info/graph/edges?${params}`,
+          headers,
+          signal,
+        ));
+    }
+    if (signal.aborted) {
+      throw this.requestDeadlineError(signal, signal.reason);
+    }
+    return applyPersonProjectRoles(merged, projectEdges, now);
   }
 
   /**
@@ -769,7 +886,13 @@ export class GraphAPISource implements EntitySource {
         );
       }
       const payload = (raw.payload ?? {}) as Record<string, unknown>;
+      const id = boundedString(raw.id);
+      const projectCode = boundedString(raw.project_code);
+      const updatedAt = boundedString(raw.updated_at);
       return {
+        ...(id ? { id } : {}),
+        ...(projectCode ? { project_code: projectCode } : {}),
+        ...(updatedAt ? { updated_at: updatedAt } : {}),
         from_id: fromId,
         to_id: toId,
         rel_type: relType,
@@ -1132,14 +1255,25 @@ export class GraphAPISource implements EntitySource {
       org_source: orgNames.length > 0 ? 'member_of' : recordedOrg ? 'payload' : 'none',
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
+      member_of_evidence: membership?.status === 'resolved' ? (membership.evidence ?? []).map(item => structuredClone(item)) : [],
       ...(membership?.status === 'resolved' && membership.roles?.length
         ? { membership_roles: membership.roles.map(role => ({ ...role })) } : {}),
       ...(orgNote ? { org_note: orgNote } : {}),
+      ...(entity.projectRoles ? {
+        project_membership_status: entity.projectRoles.status,
+        ...(entity.projectRoles.memberships.length > 0
+          ? { project_memberships: structuredClone(entity.projectRoles.memberships) }
+          : {}),
+        ...(entity.projectRoles.raci_roles.length > 0
+          ? { raci_roles: structuredClone(entity.projectRoles.raci_roles) }
+          : {}),
+      } : {}),
       org_tags: this.ensureArray(payload.org_tags),
       projects: this.ensureArray(payload.projects),
       aliases: this.ensureArray(payload.aliases),
       status: (payload.status as string) || 'active',
       content: (payload.bio as string) || this.contentFromPayload(payload),
+      retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
       ...graphMetadata(entity),
     };
@@ -1201,6 +1335,10 @@ export class GraphAPISource implements EntitySource {
     for (const assign of (Array.isArray(payload.assignments) ? payload.assignments : []) as Array<Record<string, unknown>>) {
       assignments.push({ person: (assign.person as string) || '', areas: (assign.areas as string) || '' });
     }
+    // A `raci_assignment` row records one role for one person; older RACI
+    // documents have none of these keys and keep their previous shape.
+    const assignment = raciAssignmentFields(payload);
+    const projectId = boundedString((entity as unknown as Record<string, unknown>).project_id);
     return {
       id: (payload.org_id as string) || entity.entity_id,
       filePath: `[Graph API: ${entity.entity_id}]`,
@@ -1212,6 +1350,8 @@ export class GraphAPISource implements EntitySource {
       decisions,
       assignments,
       products: this.ensureArray(payload.products),
+      ...(assignment ?? {}),
+      ...(assignment && projectId ? { project_id: projectId } : {}),
       content: this.contentFromPayload(payload),
       retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
