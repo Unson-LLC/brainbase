@@ -71,7 +71,7 @@ describe('meeting page Tokyo dates', () => {
 });
 
 // Exercise the page's filter orchestration independently of layout/animation.
-const controls = vi.hoisted(() => ({ boxes: [], buttons: [] }));
+const controls = vi.hoisted(() => ({ boxes: [], buttons: [], chips: [] }));
 vi.mock('../../ui/workspace-kit.js?capability=search-band-v1', () => {
   const make = (doc, tag, { className = '', text = '', attrs = {} } = {}) => {
     const node = doc.createElement(tag); node.className = className; node.textContent = text;
@@ -83,18 +83,24 @@ vi.mock('../../ui/workspace-kit.js?capability=search-band-v1', () => {
     workspaceButton: (doc, options) => { const node = make(doc, 'button', options); node.click = options.onClick; controls.buttons.push(node); return node; },
     workspaceTopbar: doc => make(doc, 'header'), workspaceActionIcon: doc => make(doc, 'i'),
     workspaceTabStrip: () => ({ update() {}, destroy() {} }),
-    workspaceConditionChips: (doc, options) => { const node = make(doc, 'div'); node.items = options.items; return node; },
+    workspaceConditionChips: (doc, options) => { const node = make(doc, 'div'); node.items = options.items; controls.chips = options.items; return node; },
     workspaceControlRow: (doc, options) => { const node = make(doc, 'div'); node.append(options.control); return node; },
     workspaceCombobox: (doc, options) => {
       const ctl = { root: make(doc, 'div'), ...options, update(next) { Object.assign(this, next); }, destroy() {} };
       controls.boxes.push(ctl); return ctl;
     },
     workspaceFilterPopover: (doc, options) => ({ root: options.content, panel: make(doc, 'div'), setOpen() {}, destroy() {} }),
-    workspaceCardRow: doc => make(doc, 'div'), workspaceRowMotion: () => ({ play() {}, capture() {} }),
+    workspaceCardRow: (doc, options) => { const node = make(doc, 'div', { attrs: { 'data-key': options.key } }); node.key = options.key; return node; },
+    workspaceRowMotion: () => ({ play() {}, capture() {} }),
+    workspaceSettingsSection: (doc, options) => {
+      const node = make(doc, 'section', { attrs: { 'aria-label': options.label } });
+      Object.assign(node, { title: options.title, count: options.count, countAppearance: options.countAppearance });
+      node.append(...options.content); return node;
+    },
   };
 });
 
-function pageHarness(selected = []) {
+function pageHarness(selected = [], options = {}) {
   controls.boxes.length = 0; controls.buttons.length = 0;
   const createElement = tag => ({ tagName: tag.toUpperCase(), children: [], attributes: {}, classList: { add() {}, toggle() {} },
     append(...nodes) { this.children.push(...nodes); }, prepend(...nodes) { this.children.unshift(...nodes); },
@@ -116,10 +122,12 @@ function pageHarness(selected = []) {
     choose(value) { const box = h.box(); const option = box.options.find(option => option.value === value); box.onChange(value ? [...box.values.filter(v => v !== value), ...(box.values.includes(value) ? [] : [value])] : [], option); },
     recommend() { controls.buttons.find(button => button.textContent === 'おすすめ').click(); },
   };
-  const page = createMinutesPage({ doc, state, toolbar: createElement('div'), listPane: createElement('div'), keyword: createElement('input'),
+  const listPane = createElement('div');
+  h.rows = () => listPane.children.filter(node => node.className === 'mp-rows').at(-1).children;
+  const page = createMinutesPage({ doc, state, toolbar: createElement('div'), listPane, keyword: createElement('input'),
     clock: () => '2026-11-12T00:00:00Z', hostFilters: () => [filter], principalIds: () => ['self'],
     sortMeetings: entries => entries, matchesFilters: () => true, listState: minutesListState, versionNumber: () => 1,
-    onRender: () => h.render(), canCreate: () => true,
+    onRender: () => h.render(), canCreate: () => true, ...options,
   });
   h.render(); return h;
 }
@@ -244,5 +252,46 @@ describe('meeting page waiting tab across pages', () => {
     h.entries = [unstated('x')]; h.state.nextCursor = null; h.render();
     expect(tab('確認待ち').disabled).toBe(true);
     expect(tab('確認待ち').querySelector('b').textContent).toBe('0');
+  });
+});
+
+describe('meeting page recommendation grouped by project', () => {
+  const projectContext = meeting => ({ alpha: { label: 'Alpha' }, beta: { label: 'Beta' } })[meeting.project_codes?.[0]] ?? { label: '' };
+  const meeting = (id, projects, status = 'pending', participants = ['self']) => ({
+    meeting: { meeting_id: id, title: id, project_codes: projects, participant_ids: participants },
+    minutes: [documentRecord(id)], current_version_states: [currentState(id, status)] });
+  // Sorted pending-first: a1 / b1 / n1 are pending, then a2 / b2 / g1 / n2 confirmed.
+  const fixture = () => [meeting('a1', ['alpha']), meeting('b1', ['beta']), meeting('n1', []), meeting('b2', ['beta'], 'confirmed'),
+    meeting('g1', ['gamma'], 'confirmed'), meeting('a2', ['alpha', 'beta'], 'confirmed'), meeting('n2', [], 'confirmed')];
+  const grouped = h => h.rows().map(section => [section.title, section.count, section.children.map(row => row.key)]);
+
+  it('gathers each project into one heading with a count badge and puts 未分類 last', () => {
+    const h = pageHarness([], { recommendGrouping: 'project', projectContext });
+    h.entries = fixture(); h.render();
+    expect(h.rows().every(section => section.tagName === 'SECTION' && section.countAppearance === 'badge')).toBe(true);
+    // Mine is on: only alpha / beta / gamma meetings show. gamma has no label, so it is unclassified.
+    expect(grouped(h)).toEqual([['Alpha', 2, ['a1', 'a2']], ['Beta', 2, ['b1', 'b2']], ['未分類', 1, ['g1']]]);
+    expect(h.rows()[0].attributes['aria-label']).toBe('Alpha 2件');
+    // The returned order matches the visual order, so the count note and keyboard order agree.
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a1', 'a2', 'b1', 'b2', 'g1']);
+  });
+
+  it('collects meetings without a project into 未分類 at the end when mine is removed', () => {
+    const h = pageHarness([], { recommendGrouping: 'project', projectContext });
+    h.entries = fixture(); h.render();
+    controls.chips.find(chip => chip.label === '自分が関わっているプロジェクト').onRemove();
+    expect(grouped(h)).toEqual([['Alpha', 2, ['a1', 'a2']], ['Beta', 2, ['b1', 'b2']], ['未分類', 3, ['n1', 'g1', 'n2']]]);
+  });
+
+  it('keeps the flat list on other tabs and when the host does not opt in', () => {
+    const h = pageHarness([], { recommendGrouping: 'project', projectContext });
+    h.entries = fixture(); h.render();
+    controls.buttons.find(button => button.textContent === 'すべて').click();
+    expect(h.rows().every(row => row.tagName === 'DIV')).toBe(true);
+    expect(h.rows().map(row => row.key)).toHaveLength(7);
+    const plain = pageHarness([], { projectContext });
+    plain.entries = fixture(); plain.render();
+    expect(plain.rows().every(row => row.tagName === 'DIV')).toBe(true);
+    expect(plain.rows().map(row => row.key)).toEqual(['a1', 'b1', 'b2', 'g1', 'a2']);
   });
 });

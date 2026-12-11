@@ -1862,11 +1862,17 @@ export function workspaceRowMotion(root) {
 
 
 /** A section inside an input frame, with an optional in-place editing action. */
-export function workspaceSettingsSection(doc, { title, count, action, content, label = title } = {}) {
+export function workspaceSettingsSection(doc, { title, count, countAppearance, action, content, label = title } = {}) {
   const root = el(doc, 'section', { className: 'bb-ws-settings-section', attrs: { 'aria-label': label } });
   const head = el(doc, 'div', { className: 'bb-ws-settings-heading' });
   const heading = el(doc, 'h3', { text: title });
-  if (Number.isInteger(count) && count > 0) heading.append(el(doc, 'small', { text: `${count}件` }));
+  // countAppearance: 'badge' shows the supplied count as a pill like the header tab count; omitted keeps the quiet text.
+  if (Number.isInteger(count) && count > 0) {
+    const badge = countAppearance === 'badge';
+    const node = badge ? workspaceStatusPill(doc, { label: `${count}件`, appearance: 'compact' }) : el(doc, 'small', { text: `${count}件` });
+    if (badge) node.className += ' bb-ws-settings-count';
+    heading.append(node);
+  }
   head.append(heading); if (action) head.append(action); root.append(head);
   appendContent(root, doc, content); return root;
 }
