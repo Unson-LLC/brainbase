@@ -1135,12 +1135,36 @@ function personalKnowledgeReferences(events: readonly JsonObject[]): JudgmentHis
   return references;
 }
 
-function withPersonalKnowledge(judgment: JudgmentHistoryJudgment, events: readonly JsonObject[]): JudgmentHistoryJudgment {
-  const personal = personalKnowledgeReferences(events);
-  if (personal.length === 0) return judgment;
+const JUDGMENT_HISTORY_RECORD_ID = /^[a-f0-9]{64}$/u;
+
+/**
+ * Past judgments this turn read with brainbase_get_judgment_history_record.
+ * A read is only consulted material: it never becomes `applied`, because a
+ * read alone does not prove the judgment used it (the frame never derives it).
+ * Failed, empty and list-only reads carry no found record and are skipped.
+ */
+function judgmentHistoryReadReferences(events: readonly JsonObject[]): JudgmentHistoryReference[] {
+  const references: JudgmentHistoryReference[] = [];
+  const seen = new Set<string>();
+  for (const event of events) {
+    if (event.success !== true || text(event.event_kind) !== 'judgment_history_read') continue;
+    const metadata = isObject(event.safe_metadata) ? event.safe_metadata : null;
+    const read = metadata && isObject(metadata.judgment_history_read) ? metadata.judgment_history_read : null;
+    if (!read || text(read.status) !== 'found') continue;
+    const ref = typeof read.record_id === 'string' && JUDGMENT_HISTORY_RECORD_ID.test(read.record_id) ? read.record_id : null;
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    references.push({ ref, kind: 'judgment_history', version: null, digest: null, why: null, usage: 'consulted', availability: 'unknown' });
+  }
+  return references;
+}
+
+function withTurnEventReferences(judgment: JudgmentHistoryJudgment, events: readonly JsonObject[]): JudgmentHistoryJudgment {
+  const derived = [...personalKnowledgeReferences(events), ...judgmentHistoryReadReferences(events)];
+  if (derived.length === 0) return judgment;
   const existing = judgment.selected_references ?? [];
   const known = new Set(existing.map((reference) => `${reference.kind ?? ''}\u0000${reference.ref}`));
-  const added = personal.filter((reference) => !known.has(`${reference.kind}\u0000${reference.ref}`));
+  const added = derived.filter((reference) => !known.has(`${reference.kind}\u0000${reference.ref}`));
   return added.length === 0 ? judgment : { ...judgment, selected_references: [...existing, ...added] };
 }
 
@@ -1380,7 +1404,7 @@ function normalizeFinalRecord(
     recorded_at: recordedAt,
     project_code: projectCode,
     turn_ref: `${sessionRef}/${sha256(turnId)}`,
-    judgment: withPersonalKnowledge(mergeJudgment(judgment, blocks, field(blocks[0] ?? null, 'missing_fields')), events),
+    judgment: withTurnEventReferences(mergeJudgment(judgment, blocks, field(blocks[0] ?? null, 'missing_fields')), events),
     execution: mergeExecution(
       { ...execution, status: finalExecutionStatus },
       [...executionBlocks(final), ...events.flatMap((event) => executionBlocks(event)).reverse()],
@@ -1422,7 +1446,7 @@ function mergeRecordWithFinal(
     recorded_at: projected.recorded_at,
     project_code: adoptionRecord.project_code ?? projected.project_code,
     entrypoint: adoptionRecord.entrypoint === 'unknown' ? projected.entrypoint : adoptionRecord.entrypoint,
-    judgment: withPersonalKnowledge(mergeJudgment(adoptionRecord.judgment, blocks, undefined), events),
+    judgment: withTurnEventReferences(mergeJudgment(adoptionRecord.judgment, blocks, undefined), events),
     execution
   };
   return { ...baseRecord, missing_fields: missingFields(baseRecord, firstPresent(blocks, 'missing_fields')) };

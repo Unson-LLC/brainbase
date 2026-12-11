@@ -257,6 +257,18 @@
   text-align: left;
 }
 
+/*
+ * Two to six columns from workspaceLedger's data-cols. :where() keeps these
+ * rules at the specificity of .bb-ws-ledger-row, so a screen's own template
+ * (.bb-fov-objective-ledger .bb-ws-ledger-row and the like) still wins on
+ * every width. One column keeps the single track above.
+ */
+:where(.bb-ws-ledger[data-cols="2"]) > .bb-ws-ledger-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="3"]) > .bb-ws-ledger-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="4"]) > .bb-ws-ledger-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="5"]) > .bb-ws-ledger-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="6"]) > .bb-ws-ledger-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+
 .bb-ws-ledger-row > span {
   min-width: 0;
   overflow: hidden;
@@ -334,6 +346,21 @@
   border-bottom: 1px solid var(--bb-color-border);
   padding: 18px 8px;
   color: var(--bb-color-muted);
+}
+
+/*
+ * At 760px or less a kit-laid ledger scrolls sideways rather than squeezing
+ * its columns. Only a ledger without a screen class (class="bb-ws-ledger")
+ * gets this: screens that pass a class keep their own narrow layout and
+ * overflow, since they do not override min-width or overflow themselves.
+ */
+@media (max-width: 760px) {
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols]) { overflow-x: auto; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="2"]) > .bb-ws-ledger-row { min-width: 16rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="3"]) > .bb-ws-ledger-row { min-width: 24rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="4"]) > .bb-ws-ledger-row { min-width: 32rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="5"]) > .bb-ws-ledger-row { min-width: 40rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="6"]) > .bb-ws-ledger-row { min-width: 48rem; }
 }
 
 /* Right rail */

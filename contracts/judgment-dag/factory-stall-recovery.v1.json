@@ -1,6 +1,6 @@
 {
   "id": "factory-stall-recovery",
-  "version": "2026-12-08.1",
+  "version": "2026-12-09.1",
   "nodes": [
     {
       "id": "context.normalize_factory_snapshot",
@@ -41,7 +41,15 @@
         { "source": "research", "reference": "Progress Drift (AACL 2026)" },
         { "source": "research", "reference": "Stop Going in Circles (Nov 2026)" }
       ],
-      "evaluation": { "criteria": ["output_delta_zero_for_prose_only", "trip_at_2_ticks_or_7200s"] }
+      "evaluation": {
+        "criteria": ["output_delta_zero_for_prose_only", "trip_at_2_ticks_or_7200s"],
+        "stall_thresholds_by_blocker": {
+          "WATCHDOG_ORPHAN_OR_RATE_LIMITED_CHAT": { "ticks": 1, "seconds": 1800 },
+          "SHARED_BOX_LOAD_OVERLOAD_UNABLE": { "ticks": 1, "seconds": 1800 },
+          "GITHUB_API_QUOTA_SKEW_403": { "ticks": 1, "seconds": 1800 },
+          "DUPLICATE_PIN_PR_PROLIFERATION": { "ticks": 1, "seconds": 1800 }
+        }
+      }
     },
     {
       "id": "decision.select_top_bottleneck",
@@ -82,7 +90,15 @@
         { "source": "research", "reference": "CCRM (May 2026) context sanitation" },
         { "source": "research", "reference": "Stop Going in Circles (Nov 2026) branch cut" }
       ],
-      "evaluation": { "criteria": ["continue_waiting_absent", "chat_mode_new_enforced", "lv3_boundary_respected"] }
+      "evaluation": {
+        "criteria": ["continue_waiting_absent", "chat_mode_new_enforced", "lv3_boundary_respected"],
+        "staged_recovery_for": [
+          "WATCHDOG_ORPHAN_OR_RATE_LIMITED_CHAT",
+          "SHARED_BOX_LOAD_OVERLOAD_UNABLE",
+          "GITHUB_API_QUOTA_SKEW_403",
+          "DUPLICATE_PIN_PR_PROLIFERATION"
+        ]
+      }
     },
     {
       "id": "execution.autonomous_action",
