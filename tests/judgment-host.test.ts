@@ -644,6 +644,10 @@ describe('portable Judgment Resolver Host contract', () => {
     const ownerLine = (started.hookSpecificOutput?.additionalContext ?? '')
       .split('\n').find((line) => line.startsWith('🧠')) ?? '';
     await processJudgmentHook({
+      hook_event_name: 'PostToolUse', tool_use_id: 'tool-answer-record', tool_name: 'brainbase_personal_kg_answer_record',
+      tool_input: {}, tool_response: { content: [{ type: 'text', text: '{"status":"ok"}' }] }, ...identity
+    }, { env });
+    await processJudgmentHook({
       hook_event_name: 'Stop',
       last_assistant_message: `${ownerLine}\n${first.systemMessage}\ndone`,
       ...identity
@@ -933,6 +937,10 @@ describe('portable Judgment Resolver Host contract', () => {
     const second = await processJudgmentHook({
       hook_event_name: 'PostToolUse', tool_use_id: 'tool-personal', tool_name: 'search_personal_kg',
       tool_input: { query: 'Alpha' }, tool_response: { content: [{ type: 'text', text: '{"results":[]}' }] }, ...identity
+    }, { env });
+    await processJudgmentHook({
+      hook_event_name: 'PostToolUse', tool_use_id: 'tool-answer-record', tool_name: 'brainbase_personal_kg_answer_record',
+      tool_input: {}, tool_response: { content: [{ type: 'text', text: '{"status":"ok"}' }] }, ...identity
     }, { env });
     const result = await processJudgmentHook({
       hook_event_name: 'Stop', stop_hook_active: false,

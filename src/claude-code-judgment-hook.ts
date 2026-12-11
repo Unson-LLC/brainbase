@@ -646,6 +646,8 @@ async function forward(
 // notice for the person and, where Claude Code takes it, context for the model
 // leave this adapter: never `continue`, `stopReason`, `decision`, `reason`,
 // `suppressOutput` or a permission or input change, whatever the Host answers.
+// The one exception is handled in handleStop: a Personal KG answer-record
+// repair is sent back to the model once.
 // Stop takes no context. The Host's PostToolUse branch names its context
 // PostToolUse even for a failure event, so the event name is set here.
 function documentedOutput(output: Record<string, unknown>, eventName: string): ClaudeCodeHookOutput {
@@ -890,6 +892,9 @@ async function handlePreToolUse(payload: ClaudeCodeHookPayload, context: Context
   }
 }
 
+/** The Host's Stop block for a Personal KG read without an answer record. */
+export const PERSONAL_KG_ANSWER_RECORD_BLOCK = 'personal_kg_answer_record';
+
 async function handleStop(payload: ClaudeCodeHookPayload, context: Context): Promise<ClaudeCodeHookOutput> {
   const state = currentTurn(payload, context);
   if (!state) return unannouncedTurn(payload, context);
@@ -914,9 +919,16 @@ async function handleStop(payload: ClaudeCodeHookPayload, context: Context): Pro
   }
   const output = documentedOutput(raw, 'Stop');
   if (raw.decision !== 'block') return output;
-  // The person has already read the answer when Stop runs. Sending the repair
-  // request back would print the same answer twice, so it is shown as a notice.
   writeState(context.env, turnKey(payload, context), { ...state, stop_blocks: blocks + 1 });
+  // A turn that read the Personal KG but kept no answer record goes back to
+  // the model once, so it records its judgment before it ends. A second Stop
+  // (Claude Code's stop_hook_active, or a block already sent) is not sent back.
+  if (raw.block_kind === PERSONAL_KG_ANSWER_RECORD_BLOCK && typeof raw.reason === 'string' && raw.reason
+    && blocks === 0 && payload.stop_hook_active !== true) {
+    return { ...output, decision: 'block', reason: raw.reason };
+  }
+  // The person has already read the answer when Stop runs. Sending any other
+  // repair request back would print the same answer twice, so it is a notice.
   const repairId = /r-[a-f0-9]{16}/u.exec(typeof raw.reason === 'string' ? raw.reason : '')?.[0];
   const notice = warning(`回答は差し戻しません。監査は未完了のまま終了します${repairId ? `（${repairId}）` : ''}。`).systemMessage;
   return { systemMessage: [output.systemMessage, notice].filter(Boolean).join('\n') };
