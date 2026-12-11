@@ -1113,4 +1113,67 @@ describe('judgment frame basis (story-judgment-history-frame-basis-v1)', () => {
     const kinds = (home.records?.[0].judgment.selected_references ?? []).map((reference) => reference.kind);
     expect(kinds).toEqual(['philosophy', 'objective', 'model']);
   });
+
+  function historyReadEvent(read: Record<string, unknown> | null, success = true): Record<string, unknown> {
+    return {
+      schema_version: 'brainbase-judgment-tool-event-v1',
+      recorded_at: '2026-12-11T01:35:00.000Z',
+      tool_name: 'mcp__brainbase__brainbase_get_judgment_history_record',
+      event_kind: 'judgment_history_read',
+      success,
+      satisfies: [],
+      response_digest: digest(`history-read-${JSON.stringify(read)}-${success}`),
+      safe_metadata: read === null ? {} : { judgment_history_read: read }
+    };
+  }
+
+  it('records a found past judgment read once as consulted, never as applied', async () => {
+    const root = await makeRoot();
+    const sessionRef = 'h'.repeat(64);
+    const pastA = 'a'.repeat(64);
+    const pastB = 'b'.repeat(64);
+    await saveHostV2WithEvents(root, sessionRef, 'history-read-found', [
+      historyReadEvent({ status: 'found', record_id: pastA, summary: '過去の判断の本文' }),
+      historyReadEvent({ status: 'found', record_id: pastA }),
+      historyReadEvent({ status: 'found', record_id: pastB }),
+      frameEvent
+    ]);
+
+    const home = await createJudgmentHistoryReader({
+      source: createLocalJudgmentHistorySource({ root, entrypoint: 'codex' })
+    }).home();
+
+    expect(home.status).toBe('available');
+    const references = home.records?.[0].judgment.selected_references ?? [];
+    const history = references.filter((reference) => reference.kind === 'judgment_history');
+    expect(history).toEqual([
+      { ref: pastA, kind: 'judgment_history', version: null, digest: null, why: null, usage: 'consulted', availability: 'unknown' },
+      { ref: pastB, kind: 'judgment_history', version: null, digest: null, why: null, usage: 'consulted', availability: 'unknown' }
+    ]);
+    expect(references.some((reference) => reference.usage === 'applied')).toBe(false);
+    expect(references.filter((reference) => reference.kind !== 'judgment_history').map(({ kind }) => kind))
+      .toEqual(['philosophy', 'objective', 'model']);
+    expect(JSON.stringify(home.records?.[0])).not.toContain('過去の判断の本文');
+  });
+
+  it('skips failed, empty, list-only and malformed past judgment reads', async () => {
+    const root = await makeRoot();
+    const sessionRef = 'i'.repeat(64);
+    await saveHostV2WithEvents(root, sessionRef, 'history-read-skipped', [
+      historyReadEvent({ status: 'found', record_id: 'c'.repeat(64) }, false),
+      historyReadEvent({ status: 'not_found', record_id: 'd'.repeat(64) }),
+      historyReadEvent({ status: 'listed' }),
+      historyReadEvent({ status: 'found' }),
+      historyReadEvent({ status: 'found', record_id: 'not-a-record-id' }),
+      historyReadEvent(null),
+      frameEvent
+    ]);
+
+    const home = await createJudgmentHistoryReader({
+      source: createLocalJudgmentHistorySource({ root, entrypoint: 'codex' })
+    }).home();
+
+    const kinds = (home.records?.[0].judgment.selected_references ?? []).map((reference) => reference.kind);
+    expect(kinds).toEqual(['philosophy', 'objective', 'model']);
+  });
 });

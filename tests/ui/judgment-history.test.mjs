@@ -1785,6 +1785,28 @@ describe('judgment basis (story-judgment-history-frame-basis-v1)', () => {
     view.dispose();
   });
 
+  it('shows past judgments read as read, never as applied (QA-07-3)', async () => {
+    const historyReference = { ref: 'a'.repeat(64), kind: 'judgment_history', version: null, digest: null, why: null, usage: 'consulted', availability: 'unknown' };
+    const resolveReferenceLabels = vi.fn(async () => ({}));
+    const { view, rowText, rail } = await openRecord([...frameReferences, historyReference], { resolveReferenceLabels });
+
+    expect(describeJudgmentBasis([historyReference]).history).toEqual([historyReference]);
+    expect(describeJudgmentBasis([historyReference]).others).toEqual([]);
+    expect(describeJudgmentBasis([historyReference]).owner.state).toBe('unrecorded');
+    expect(resolveReferenceLabels.mock.calls.flatMap(([refs]) => refs.map((entry) => entry.ref))).not.toContain(historyReference.ref);
+    expect(rowText).toContain('本人の考えなし');
+    const history = findAll(rail, (node) => node.tagName === 'SECTION' && String(node.className).includes('is-history'))[0];
+    expect(collectText(history)).toContain('読んだ過去判断');
+    expect(collectText(history)).toContain('過去の判断を1件読みました。');
+    const text = collectText(rail);
+    expect(text).not.toContain('活かした');
+    expect(text).not.toContain('そのほかの参照');
+    const outsideDetails = (node) => (node.tagName === 'DETAILS' ? '' : `${node.textContent ?? ''}${(node.children ?? []).map(outsideDetails).join('')}`);
+    expect(outsideDetails(rail)).not.toContain(historyReference.ref);
+    expect(text).toContain(`${historyReference.ref}（読んだ過去判断`);
+    view.dispose();
+  });
+
   it('does not call a Personal KG-only record free of references', async () => {
     const { view, rowText } = await openRecord([personalReference]);
     expect(rowText).toContain('本人の考えあり');
