@@ -211,6 +211,35 @@ describe('the resource-domain filter', () => {
     expect(ledgerRows(all, 'モデルの採用')).toHaveLength(2);
   });
 
+  it('classifies an adoption by the model revision it names, and leaves an unloaded revision unconfirmed', () => {
+    const custom = (revision, input) => ({ definition: {
+      type: 'model', id: 'model.custom', revision, meaning: `rev${revision}`, epistemicState: 'hypothesis',
+      inputVariableRefs: [{ id: input, revision: '1' }],
+    } });
+    const adoptedAt = (revision) => ({ adoptionId: `a-custom-${revision}`, modelRef: { id: 'model.custom', revision }, adoptionState: 'proposed', candidate: {} });
+    const adoptionShown = (root) => ledgerRows(root, 'モデルの採用').some((row) => row.textContent.includes('model.custom@1'));
+    // Only the latest revision (@2, AI) is listed; the adoption names @1 (cognitive), which is not loaded.
+    const latestOnly = stateOf(payloads({
+      variables: { records: [] }, observations: { observations: [] },
+      models: { records: [custom('2', 'var.resource.ai.custom')] },
+      adoptions: { adoptions: [adoptedAt('1')] },
+    }));
+    expect(adoptionShown(render(latestOnly, { resourceDomain: 'all' }))).toBe(true);
+    for (const domain of ['ai_token', 'human_cognitive']) {
+      const root = render(latestOnly, { resourceDomain: domain });
+      expect(adoptionShown(root)).toBe(false);
+      expect(sectionOf(root, 'モデルの採用').textContent).toContain('1件は参照するモデルの版を読めないため、資源ドメインは未確認です');
+    }
+    // When the named revision is loaded, its own inputs decide the domain.
+    const both = stateOf(payloads({
+      variables: { records: [] }, observations: { observations: [] },
+      models: { records: [custom('2', 'var.resource.ai.custom'), custom('1', 'var.resource.human.custom')] },
+      adoptions: { adoptions: [adoptedAt('1')] },
+    }));
+    expect(adoptionShown(render(both, { resourceDomain: 'human_cognitive' }))).toBe(true);
+    expect(adoptionShown(render(both, { resourceDomain: 'ai_token' }))).toBe(false);
+  });
+
   it('switches through the controller when a domain button is pressed', async () => {
     const doc = new FakeDocument();
     const root = doc.createElement('main');

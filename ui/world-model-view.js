@@ -870,14 +870,25 @@ function resourceBlock(doc, state, callbacks, { resourceDomain = 'all', now, con
  * view can say so (a filtered-out record is never presented as absent).  `all` changes nothing.
  */
 function filterResourceState(state, domain, contract) {
-  const hidden = { variables: 0, models: 0, observations: 0, adoptions: 0 };
+  const hidden = { variables: 0, models: 0, observations: 0, adoptions: 0, adoptionsUnclassified: 0 };
   if (domain === 'all') return { state, hidden };
-  const modelById = new Map((Array.isArray(state.models?.items) ? state.models.items : []).map((record) => [record.definition.id, record.definition]));
+  // An adoption names one model revision.  The model list holds only the latest revision of each id,
+  // so an adoption is classified by the exact revision it names; when that revision is not loaded its
+  // domain is unconfirmed and it is hidden under every domain (counted apart, never shown elsewhere).
+  const modelByRef = new Map((Array.isArray(state.models?.items) ? state.models.items : [])
+    .map((record) => [`${record.definition.id}@${record.definition.revision}`, record.definition]));
   const tests = {
     variables: (record) => resourceDomainOfVariable(record.definition.id, contract) === domain,
     models: (record) => modelDomains(record.definition, contract).has(domain),
     observations: (observation) => resourceDomainOfVariable(observation.variableRef.id, contract) === domain,
-    adoptions: (adoption) => modelDomains(modelById.get(adoption.modelRef.id) ?? { id: adoption.modelRef.id }, contract).has(domain),
+    adoptions: (adoption) => {
+      const definition = modelByRef.get(`${adoption.modelRef.id}@${adoption.modelRef.revision}`);
+      if (!definition) {
+        hidden.adoptionsUnclassified += 1;
+        return false;
+      }
+      return modelDomains(definition, contract).has(domain);
+    },
   };
   const filtered = { ...state };
   for (const section of WORLD_MODEL_SECTIONS) {
@@ -890,11 +901,14 @@ function filterResourceState(state, domain, contract) {
   return { state: filtered, hidden };
 }
 
-function filterNotice(doc, label, domain, hidden, shown) {
+function filterNotice(doc, label, domain, hidden, shown, unclassified = 0) {
   if (domain === 'all' || hidden === 0) return null;
-  const message = shown === 0
+  const base = shown === 0
     ? `${RESOURCE_DOMAIN_LABELS[domain]}で絞り込み中です。読めた範囲に該当する${label}はありません（ほかの${hidden}件を隠しています）。`
     : `${RESOURCE_DOMAIN_LABELS[domain]}で絞り込み中です。ほかの${hidden}件を隠しています。`;
+  const message = unclassified > 0
+    ? `${base}うち${unclassified}件は参照するモデルの版を読めないため、資源ドメインは未確認です（全てで表示します）。`
+    : base;
   return workspaceNotice(doc, { label: '絞り込み', text: message });
 }
 
@@ -984,7 +998,7 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
   if (adoptedStatus.notice) adopted.append(adoptedStatus.notice);
   if (adoptedStatus.rows) {
     const adoptedRows = adoptionRows(doc, shown.state, models.names);
-    const adoptedFilter = filterNotice(doc, 'モデルの採用', resourceDomain, shown.hidden.adoptions, adoptedRows.length);
+    const adoptedFilter = filterNotice(doc, 'モデルの採用', resourceDomain, shown.hidden.adoptions, adoptedRows.length, shown.hidden.adoptionsUnclassified);
     if (adoptedFilter) adopted.append(adoptedFilter);
     if (resourceDomain === 'all' || adoptedRows.length > 0) {
       adopted.append(workspaceLedger(doc, {
