@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.13（npm公開前）
+## Candidate — v0.52.15（npm公開前）
+
+議事録の画面で、利用側が書き込み関数（`runMinutesWrite`）を渡したときだけ、会議の作成と新しい版の保存の間に「保存しています。」の仮表示を出し、保存先で確定した結果を読み直してから詳細を表示します。結果を確かめられないときは「保存結果を確認できませんでした。」と出し、利用側が確認の手段を渡していれば「保存結果を確認」で読み直せます。会議の作成は、利用側の作成範囲（`createWriteScope`）で前の作成結果が確かめられるまで次の作成を受け付けません。渡さない利用側の動作は変わりません。判断の履歴では、管理ターンの中で読んだ過去判断（`judgment_history_read` の事象で `status=found` の記録）を、判断記録の参照に `kind=judgment_history`・`usage=consulted` として載せ、画面の「判断の根拠」に「読んだ過去判断」として件数だけを出します。読んだことを「活かした」とは扱いません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.13（npm公開済み）
 
 組織版の人物・会社・案件を読むとき、組織版Webと同じ有効性にそろえます。開始前・終了済みの所属や、見えない会社は所属に含めず、会社一覧が上限の500件に達したときは所属を「確認できない」（`unavailable`）と返します。`search` は RACI の型を保存名（`raci_assignment`）で問い合わせ、依頼していない型が返ったときは `graph_retrieval_response_invalid` で止めます。`get_entity` と `resolve_entity` は、出典（`source_reference` / `source_status`）と所属の根拠（`member_of_evidence`）を返します。RACI割当は役割・担当者・権限範囲を、人物は現役で見える案件の役割（`project_memberships` / `raci_roles` / `project_membership_status`）を返します。案件一覧が上限に達したときや 403・404 のときは `unavailable` と空の根拠を返します。DB・認証・権限ポリシーの変更はありません。
 
