@@ -5,8 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PAGES_PUSH_PATHS, classifyRange } from '../scripts/docs-deploy-decision.mjs';
-import { checkDist, packSite, verifySite } from '../scripts/docs-build-identity.mjs';
+import { PAGES_PUSH_PATHS, classifyRange, publishedOrder } from '../scripts/docs-deploy-decision.mjs';
+import { buildMarker, checkDist, packSite, pinIdentity, verifySite } from '../scripts/docs-build-identity.mjs';
 
 // Item #1843: a push to main that only raises the npm version keeps the full
 // docs validation and never reaches the Pages write. Every other docs deploy
@@ -151,13 +151,13 @@ const condition = (source: string | undefined, context: Context) => truthy(templ
 
 // ---- Events, as GitHub would deliver them. ----
 const REPO = 'Unson-LLC/brainbase';
-function event(name: 'mainPush' | 'developPush' | 'pullRequest' | 'forkPullRequest' | 'dispatch', extra: { deploy?: boolean; sync?: boolean; runId?: number } = {}): Context {
+function event(name: 'mainPush' | 'developPush' | 'pullRequest' | 'forkPullRequest' | 'dispatch', extra: { deploy?: boolean; sync?: boolean; runId?: number; ref?: string } = {}): Context {
   const runId = extra.runId ?? 100;
   const base = { repository: REPO, run_id: String(runId), run_attempt: '1', sha: 'f'.repeat(40) };
   if (name === 'mainPush') return { github: { ...base, event_name: 'push', ref: 'refs/heads/main' }, inputs: {} };
   if (name === 'developPush') return { github: { ...base, event_name: 'push', ref: 'refs/heads/develop' }, inputs: {} };
   if (name === 'dispatch') {
-    return { github: { ...base, event_name: 'workflow_dispatch', ref: 'refs/heads/develop' }, inputs: { deploy: extra.deploy ?? false, sync_service_jwt: extra.sync ?? false } };
+    return { github: { ...base, event_name: 'workflow_dispatch', ref: extra.ref ?? 'refs/heads/main' }, inputs: { deploy: extra.deploy ?? false, sync_service_jwt: extra.sync ?? false } };
   }
   const head = name === 'forkPullRequest' ? 'someone/brainbase' : REPO;
   return { github: { ...base, event_name: 'pull_request', ref: 'refs/pull/1208/merge', event: { pull_request: { head: { repo: { full_name: head } } } } }, inputs: {} };
@@ -173,7 +173,7 @@ function reach(context: Context, pages: string | null, validateResult = 'success
     for (const step of job.steps) {
       const text = JSON.stringify(step);
       // In the deploy job, steps after the newer-candidate check run only when it says write; assume it does.
-      const stepContext = { ...withNeeds, steps: { newer: { outputs: { write: 'true' } }, pack: { outcome: 'success' } } };
+      const stepContext = { ...withNeeds, steps: { newer: { outputs: { write: 'true' } }, published: { outputs: { write: 'true' } }, pack: { outcome: 'success' } } };
       if (text.includes('secrets.') && condition(step.if, stepContext)) secretSteps.push(`${name}/${step.name}`);
     }
   }
@@ -377,6 +377,7 @@ describe('the workflow conditions for each event (evaluated from the workflow fi
       'Download the validated site',
       'Check the site comes from this run, attempt and commit',
       'Stop when main holds a later Pages change',
+      'Stop unless the build descends from the published build',
       'Require Cloudflare deployment credentials',
       'Confirm Cloudflare Pages production branch',
       'Deploy verified build to Cloudflare Pages',
@@ -389,8 +390,9 @@ describe('the workflow conditions for each event (evaluated from the workflow fi
       'pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-hash=${{ needs.validate-and-publish.outputs.sha }} --commit-dirty=true'
     );
     expect(stepOf('deploy-pages', 'Read back the public site').env?.EXPECTED_BUILD_SHA).toBe('${{ needs.validate-and-publish.outputs.sha }}');
+    expect(stepOf('deploy-pages', 'Stop unless the build descends from the published build').if).toBe("${{ steps.newer.outputs.write == 'true' }}");
     for (const name of ['Require Cloudflare deployment credentials', 'Confirm Cloudflare Pages production branch', 'Deploy verified build to Cloudflare Pages', 'Read back the public site']) {
-      expect(stepOf('deploy-pages', name).if).toBe("${{ steps.newer.outputs.write == 'true' }}");
+      expect(stepOf('deploy-pages', name).if).toBe("${{ steps.newer.outputs.write == 'true' && steps.published.outputs.write == 'true' }}");
     }
     expect(workflowText).not.toMatch(/docs-pages-ledger|Record Pages write intent|--order|published-url/u);
   });
@@ -411,6 +413,23 @@ describe('the workflow conditions for each event (evaluated from the workflow fi
     expect(condition(pack.if, event('dispatch'))).toBe(false);
     expect(condition(pack.if, event('pullRequest'))).toBe(false);
     expect(condition(pack.if, event('developPush'))).toBe(false);
+  });
+
+  it('the footer, both order checks, the deploy and the readback all use the checked-out SHA, never the event SHA', () => {
+    const checkedOut = '${{ needs.validate-and-publish.outputs.sha }}';
+    expect(jobs['validate-and-publish'].outputs).toMatchObject({ sha: '${{ steps.identity.outputs.sha }}' });
+    expect(stepOf('validate-and-publish', 'Build VitePress site').env?.CF_PAGES_COMMIT_SHA).toBe('${{ steps.identity.outputs.sha }}');
+    expect(stepOf('deploy-pages', 'Stop when main holds a later Pages change').env?.BUILD_SHA).toBe(checkedOut);
+    expect(stepOf('deploy-pages', 'Stop unless the build descends from the published build').env?.BUILD_SHA).toBe(checkedOut);
+    expect(stepOf('deploy-pages', 'Read back the public site').env?.EXPECTED_BUILD_SHA).toBe(checkedOut);
+    // github.sha is read only to choose a push checkout, to check that checkout, and to classify the pushed range.
+    const uses = [...workflowText.matchAll(/^.*github\.sha.*$/gmu)].map((match) => match[0].trim());
+    expect(uses).toEqual([
+      'ref: ${{ github.sha }}',
+      'PUSHED_SHA: ${{ github.sha }}',
+      "ref: ${{ github.event_name == 'workflow_dispatch' && 'main' || github.event_name == 'push' && github.sha || github.ref }}",
+      'EVENT_SHA: ${{ github.sha }}'
+    ]);
   });
 });
 
@@ -564,7 +583,7 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
     expect(none.outputs.pages).toBe('none');
     expect(bash(decideRun, { EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge' }, shas.A).outputs.pages).toBe('none');
     expect(bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', MANUAL_DEPLOY: 'false' }, shas.A).outputs.pages).toBe('none');
-    expect(bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', MANUAL_DEPLOY: 'true' }, shas.A).outputs.pages).toBe('write');
+    expect(bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'true' }, shas.A).outputs.pages).toBe('write');
   });
 
   it('A still writes when only an npm-only push followed it on main', () => {
@@ -617,6 +636,80 @@ describe('the real step and CLIs against a temporary repository (no deploy)', ()
 
   it('a re-run of an old candidate stops once main holds later docs', () => {
     expect(newer(shas.base, shas.description).status).toBe(3);
+  });
+
+  // The public site footer, as buildMarker writes it.
+  const site = (sha: string, branch = 'main') => `<footer><p>${buildMarker({ sha, branch })}2026-12-11</p></footer>`;
+  const checkoutAt = (sha: string) => git('checkout', '-q', '--detach', sha);
+
+  describe('one SHA from checkout to readback, in the four ways a run starts', () => {
+    it('a normal push: builds the pushed SHA, and writes over the older published build', () => {
+      expect(decide(shas.srcAfterB, shas.C).outputs.pages).toBe('write');
+      checkoutAt(shas.C);
+      const identity = pinIdentity(repo, { eventName: 'push', eventSha: shas.C, eventRef: 'refs/heads/main', refName: 'main' });
+      expect(identity).toEqual({ sha: shas.C, branch: 'main' });
+      expect(newer(identity.sha, shas.C).outputs.write).toBe('true');
+      expect(publishedOrder(repo, { build: identity.sha, html: site(shas.A) })).toMatchObject({ write: true });
+      expect(publishedOrder(repo, { build: identity.sha, html: site(shas.C) })).toMatchObject({ write: true });
+    });
+
+    it('a manual run on the latest main: the footer shows the checked-out main, not the SHA the event recorded', () => {
+      expect(bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', MANUAL_DEPLOY: 'true' }, shas.C).outputs.pages).toBe('write');
+      git('update-ref', 'refs/remotes/origin/main', shas.C);
+      checkoutAt(shas.C);
+      // A re-run of an earlier dispatch keeps its old event SHA (A); main has moved to C.
+      const identity = pinIdentity(repo, { eventName: 'workflow_dispatch', eventSha: shas.A, eventRef: 'refs/heads/main', refName: 'main' });
+      expect(identity).toEqual({ sha: shas.C, branch: 'main' });
+      expect(buildMarker(identity)).toContain(shas.C.slice(0, 12));
+      expect(buildMarker(identity)).not.toContain(shas.A.slice(0, 12));
+      expect(newer(identity.sha, shas.C).outputs.write).toBe('true');
+      expect(publishedOrder(repo, { build: identity.sha, html: site(shas.A) })).toMatchObject({ write: true });
+    });
+
+    it('a re-run of an old push event: builds the old SHA and never replaces the newer published build', () => {
+      // The re-run classifies its own old range as before, then the deploy job stops it.
+      expect(decide(shas.base, shas.A).outputs.pages).toBe('write');
+      checkoutAt(shas.A);
+      const identity = pinIdentity(repo, { eventName: 'push', eventSha: shas.A, eventRef: 'refs/heads/main', refName: 'main' });
+      expect(identity.sha).toBe(shas.A);
+      expect(newer(identity.sha, shas.C).status).toBe(3);
+      const order = publishedOrder(repo, { build: identity.sha, html: site(shas.C) });
+      expect(order.write).toBeNull();
+      expect(order.reason).toContain('older than the published build');
+      // Even when main itself was rewound, the published build still stops it.
+      expect(newer(identity.sha, shas.A).outputs.write).toBe('true');
+      expect(publishedOrder(repo, { build: identity.sha, html: site(shas.C) }).write).toBeNull();
+    });
+
+    it('a dispatch from develop: a deploy stops in the classify job, and no build of develop is pinned as main', () => {
+      const stopped = bash(decideRun, { EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/develop', MANUAL_DEPLOY: 'true' }, shas.A);
+      expect(stopped.status).toBe(0);
+      expect(stopped.outputs.pages).toBe('stopped');
+      expect(stopped.outputs.reason).toContain('refs/heads/develop');
+      expect(stopped.stderr).toContain('--ref main -f deploy=true');
+      expect(reach(event('dispatch', { deploy: true, ref: 'refs/heads/develop' }), 'stopped').ran).toMatchObject({ 'pages-write-stopped': true, 'deploy-pages': false });
+      git('update-ref', 'refs/remotes/origin/main', shas.C);
+      checkoutAt(shas.side);
+      expect(() => pinIdentity(repo, { eventName: 'workflow_dispatch', eventSha: shas.side, eventRef: 'refs/heads/develop', refName: 'develop' })).toThrow(/not main at run time/u);
+      // A build that diverged from the published build is not written either.
+      expect(publishedOrder(repo, { build: shas.side, html: site(shas.C) }).reason).toContain('does not descend from the published build');
+    });
+  });
+
+  it('stops the write when the published build cannot be known exactly', () => {
+    const cases: Array<[string, string | null, string]> = [
+      ['an unreadable site', null, 'cannot be read'],
+      ['no footer', '<p>no footer</p>', 'no build marker'],
+      ['two footers', site(shas.A) + site(shas.C), 'several build markers'],
+      ['a build of develop', site(shas.A, 'develop'), 'not main'],
+      ['a commit this checkout does not hold', site('1234567890ab' + '0'.repeat(28)), 'not a single commit']
+    ];
+    for (const [label, html, reason] of cases) {
+      const order = publishedOrder(repo, { build: shas.C, html });
+      expect(order.write, label).toBeNull();
+      expect(order.reason, label).toContain(reason);
+    }
+    expect(publishedOrder(repo, { build: 'HEAD', html: site(shas.A) }).write).toBeNull();
   });
 
   it('keeps the later-change check on the same paths that start a Pages run', () => {

@@ -97,9 +97,15 @@ jobs:
             # From the pushed range only: write, npm-only or stopped. No site,
             # run record or credential is read. The script writes both outputs.
             PAGES="$(node scripts/docs-deploy-decision.mjs classify --before "$BEFORE_SHA" --after "$PUSHED_SHA")"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MANUAL_DEPLOY" = "true" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            # A manual deploy runs only from main, so the run, its checkout and
+            # the published build all name the same branch.
+            PAGES=stopped
+            printf 'pages=stopped\nreason=a manual deploy was started from %s, not refs/heads/main\n' "$GITHUB_REF" >> "$GITHUB_OUTPUT"
+            echo "::error::A manual deploy runs only from main, not $GITHUB_REF. Use: gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true" >&2
           elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MANUAL_DEPLOY" = "true" ]; then
             PAGES=write
-            printf 'pages=write\nreason=a manual run with deploy enabled builds main\n' >> "$GITHUB_OUTPUT"
+            printf 'pages=write\nreason=a manual run from main with deploy enabled builds main\n' >> "$GITHUB_OUTPUT"
           else
             printf 'pages=none\nreason=this run validates only\n' >> "$GITHUB_OUTPUT"
           fi
@@ -275,8 +281,15 @@ jobs:
           BUILD_SHA: ${{ needs.validate-and-publish.outputs.sha }}
         run: node scripts/docs-deploy-decision.mjs newer --build "$BUILD_SHA" --main refs/remotes/origin/main
 
-      - name: Require Cloudflare deployment credentials
+      - name: Stop unless the build descends from the published build
+        id: published
         if: ${{ steps.newer.outputs.write == 'true' }}
+        env:
+          BUILD_SHA: ${{ needs.validate-and-publish.outputs.sha }}
+        run: node scripts/docs-deploy-decision.mjs published --build "$BUILD_SHA" --url https://brainbase.pages.dev/
+
+      - name: Require Cloudflare deployment credentials
+        if: ${{ steps.newer.outputs.write == 'true' && steps.published.outputs.write == 'true' }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -291,7 +304,7 @@ jobs:
           }
 
       - name: Confirm Cloudflare Pages production branch
-        if: ${{ steps.newer.outputs.write == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' && steps.published.outputs.write == 'true' }}
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -315,7 +328,7 @@ jobs:
           echo "Cloudflare Pages project 'brainbase' production branch: $production_branch"
 
       - name: Deploy verified build to Cloudflare Pages
-        if: ${{ steps.newer.outputs.write == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' && steps.published.outputs.write == 'true' }}
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -323,7 +336,7 @@ jobs:
           command: pages deploy docs/.vitepress/dist --project-name=brainbase --branch=main --commit-hash=${{ needs.validate-and-publish.outputs.sha }} --commit-dirty=true
 
       - name: Read back the public site
-        if: ${{ steps.newer.outputs.write == 'true' }}
+        if: ${{ steps.newer.outputs.write == 'true' && steps.published.outputs.write == 'true' }}
         env:
           EXPECTED_BUILD_SHA: ${{ needs.validate-and-publish.outputs.sha }}
           BRAINBASE_PUBLIC_URL: https://brainbase.pages.dev

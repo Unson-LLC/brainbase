@@ -32,6 +32,12 @@
 //    later run may have written, failed, or never started, so it points to the
 //    approved manual route instead of assuming. A later commit is never
 //    written in this build's place.
+// 3. published (the deploy job, after newer): the build must be the commit the
+//    public site shows now, or a descendant of it. An older or diverged build
+//    is not written.
+// Manual runs deploy only from main; a manual deploy from another ref stops in
+// the classify job. Every SHA here is the commit the validation job checked
+// out, never the event SHA, which a re-run or a manual run does not build.
 import { appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -229,6 +235,57 @@ export function newerCandidate(root, { build, main }) {
   return { write: true, reason: `main ${tip} adds no Pages change after the build other than npm releases` };
 }
 
+// The footer VitePress writes from CF_PAGES_COMMIT_SHA and CF_PAGES_BRANCH
+// (scripts/docs-build-identity.mjs buildMarker).
+const BUILD_MARKER = /Build ([0-9a-z]{5,12}) · ([^ <]+) · /gu;
+
+/**
+ * Decides, right before the write, whether the build may replace the build the
+ * public site shows now. The build is the commit the validation job checked
+ * out (never the event SHA). It writes only when it is the published commit or
+ * a descendant of it, so a re-run of an old event, or a build of a branch that
+ * diverged from main, never replaces a newer published build.
+ * @param {string} root
+ * @param {{ build: string, html: string | null }} input
+ * @returns {{ write: true | null, reason: string }} null stops the write
+ */
+export function publishedOrder(root, { build, html }) {
+  if (!FULL_SHA.test(build ?? '')) return { write: null, reason: 'the build SHA is not a full SHA' };
+  if (typeof html !== 'string') return { write: null, reason: 'the public site cannot be read, so the published build is unknown' };
+  const markers = [...new Set([...html.matchAll(BUILD_MARKER)].map((match) => `${match[1]}|${match[2]}`))];
+  if (markers.length !== 1) {
+    return { write: null, reason: `the public site shows ${markers.length === 0 ? 'no build marker' : `several build markers (${markers.join(', ')})`}, so the published build is unknown` };
+  }
+  const [short, branch] = markers[0].split('|');
+  if (branch !== 'main') return { write: null, reason: `the public site shows a build of ${branch}, not main` };
+  let published;
+  try {
+    published = git(root, ['rev-parse', '--verify', '--quiet', `${short}^{commit}`]).trim();
+  } catch {
+    return { write: null, reason: `the published build ${short} is not a single commit in this checkout` };
+  }
+  if (published === build) return { write: true, reason: `the build ${build} is the published build` };
+  if (isAncestor(root, published, build)) return { write: true, reason: `the build ${build} descends from the published build ${published}` };
+  if (isAncestor(root, build, published)) {
+    return { write: null, reason: `the build ${build} is older than the published build ${published}; it would roll the site back` };
+  }
+  return { write: null, reason: `the build ${build} does not descend from the published build ${published}` };
+}
+
+async function fetchSite(url) {
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    try {
+      const response = await fetch(url, { headers: { 'cache-control': 'no-cache' }, redirect: 'follow' });
+      if (response.ok) return await response.text();
+      console.error(`reading ${url}: HTTP ${response.status} (attempt ${attempt})`);
+    } catch (error) {
+      console.error(`reading ${url}: ${error instanceof Error ? error.message : String(error)} (attempt ${attempt})`);
+    }
+    await new Promise((done) => setTimeout(done, 2000 * attempt));
+  }
+  return null;
+}
+
 function parseArgs(argv) {
   const args = {};
   for (let index = 0; index < argv.length; index += 1) {
@@ -248,7 +305,7 @@ function summary(text) {
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${text}\n`);
 }
 
-function main() {
+async function main() {
   const [command, ...rest] = process.argv.slice(2);
   const args = parseArgs(rest);
   const root = process.cwd();
@@ -278,9 +335,25 @@ function main() {
     process.stdout.write('true\n');
     return;
   }
-  throw new Error('Usage: docs-deploy-decision.mjs classify --before SHA --after SHA | newer --build SHA [--main REF]');
+  if (command === 'published') {
+    const url = args.url || 'https://brainbase.pages.dev/';
+    const html = await fetchSite(url);
+    const decision = publishedOrder(root, { build: args.build, html });
+    summary(`## Published build order\n\n- Write this build: ${decision.write}\n- Reason: ${decision.reason}\n`);
+    if (decision.write === null) {
+      output(['write=false']);
+      console.error(`::error::Pages write stopped: ${decision.reason}. ${MANUAL_ROUTE}`);
+      process.exitCode = 3;
+      return;
+    }
+    output(['write=true']);
+    console.error(`Pages write proceeds: ${decision.reason}`);
+    process.stdout.write('true\n');
+    return;
+  }
+  throw new Error('Usage: docs-deploy-decision.mjs classify --before SHA --after SHA | newer --build SHA [--main REF] | published --build SHA [--url URL]');
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  main();
+  await main();
 }

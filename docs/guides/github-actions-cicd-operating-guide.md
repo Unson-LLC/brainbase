@@ -24,13 +24,15 @@
 
 3つの値はpushの前後のどちらでも一致し、バージョンは上がっていなければならない。バージョンの読み方と大小は、npm公開と同じ`scripts/npm-release.mjs`の比較を使う。手引きのリリース節の中の変更、依存、`description`などmanifestのほかの値、混合のpushは、今までどおりdeployの候補になる。
 
-判定は、本番Pagesの列に入る前の`classify`ジョブが、push前後の差分だけで行う。公開サイト、runの記録、資格情報は読まない。前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違う、manifestがJSONとして読めない、3つの値が一致しない、バージョンが上がらない、のどれかに当たると、自動のdeployを止める。止めたことは`Automatic Pages write stopped`ジョブの失敗で示し、検証の結果を示す`validate-and-publish`とは分ける。止めたあとに通常のdocsを公開するときは、確認してから`gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true`で手動実行する。
+判定は、本番Pagesの列に入る前の`classify`ジョブが、push前後の差分だけで行う。このジョブは公開サイト、runの記録、資格情報を読まない。前のcommitがない、祖先でない、チェックアウトがpushされたcommitと違う、manifestがJSONとして読めない、3つの値が一致しない、バージョンが上がらない、のどれかに当たると、自動のdeployを止める。止めたことは`Automatic Pages write stopped`ジョブの失敗で示し、検証の結果を示す`validate-and-publish`とは分ける。止めたあとに通常のdocsを公開するときは、確認してから`gh workflow run docs-cloudflare-pages.yml --ref main -f deploy=true`で手動実行する。
 
 書き込みは`deploy-pages`ジョブだけが行い、資格情報もこのジョブの書き込みのstepだけが読む。`main`へのpushとdeployを有効にした手動実行は、このジョブで1つの列（`concurrency.queue: max`、`cancel-in-progress: false`）に入り、1つずつ書き込む。バージョン上げだけのpushはこのジョブに入らないので、実行中や待機中の前のrunを取り消さず、押し出しもしない。pull requestとdevelopへのpushは、今までどおり同じrefの古いrunを取り消す。
 
 列は、入った順に進み、pushの順には進まない。そこで書き込む直前に、そのbuildより後の`main`のcommitを1つずつ見る。Pagesのrunを起動するpathを含むcommitは、差分の全体を`classify`ジョブと同じ規則で判定し、npmのバージョン上げだけでなければ、そのbuildは書き込まずにstepを失敗させる。変更をあとで戻したcommitも、変更として数える。1回のpushに複数のcommitがあると、gitだけではpushの区切りが分からないので、この確認はcommitごとに判定する。後のrunが書き込んだかは確かめないので、必要なら手動実行で公開する。Pagesのrunを起動しないpathだけの変更は、書き込みを止めない。
 
 buildの識別子は、チェックアウトした実際のcommitの40桁のSHAと取得元のブランチである。手動実行は、選んだrefではなく実行時の`main`をbuildする。検証したbuildは、識別子、run、attemptと一緒にまとめて`deploy-pages`ジョブへ渡す。`deploy-pages`ジョブは、同じrun、同じattempt、同じSHA、同じ内容であることを確かめてから書き込み、公開後に同じSHAを読み戻す。`deploy-pages`ジョブだけを再実行すると、新しいattemptのbuildが無いので止まる。書き直すときは、すべてのジョブを再実行するか、手動実行で検証からやり直す。判定は`scripts/docs-deploy-decision.mjs`と`scripts/docs-build-identity.mjs`が行う。
+
+フッターのbuild SHA、公開後の読み戻し、書き込みの判定は、どれもこの識別子だけを使い、イベントのSHA（`GITHUB_SHA`）は使わない。手動実行や再実行では、イベントのSHAとチェックアウトしたcommitが違うことがあるためである。書き込む直前には、公開サイトのフッターに出ている公開済みのbuildを読み、チェックアウトしたcommitがそのbuildと同じか、その子孫であることを確かめる。古いbuild、分岐したbuild、公開済みのbuildが分からないとき（サイトが読めない、フッターが無いか複数ある、`main`以外のbuild、このcheckoutに無いcommit）は書き込まずに止める。古いイベントを再実行しても、新しい公開を古いbuildで置き換えない。deployを有効にした手動実行は`main`からだけ受け付け、ほかのref（たとえば`develop`）から始めると`classify`ジョブで止める。
 
 取消やタイムアウトのあとに、Cloudflareが前の書き込みを遅れて反映するかは確かめていない。変更前の定義で動いた古いrunを再実行すると、古い定義のまま書き込みうる。ローカルのWranglerによる直接の配備も残る。これらを閉じる手順は別に決める。
 
