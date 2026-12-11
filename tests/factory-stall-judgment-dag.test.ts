@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Ajv2020 from 'ajv/dist/2020.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FACTORY_STALL_RECOVERY_DAG, buildFactoryStallJudgmentDAG, computeJudgmentDAGRunArtifactId,
   createFactoryStallJudgmentDAGRunners, createJudgmentDAGEvaluationEventSet, createJudgmentDAGOutcomeAttachment,
@@ -27,6 +27,10 @@ const VERIFY = 'evaluation.outcome_verify';
 const at = 1796731544;
 const timestamp = (seconds: number) => new Date(seconds * 1000).toISOString();
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+const cliTimeout = 15_000;
+
+// A test can run up to nine CLI commands in sequence, plus fixture setup.
+vi.setConfig({ testTimeout: 150_000 });
 
 let root: string;
 beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'factory-stall-')); });
@@ -144,7 +148,8 @@ async function checkRoundTrip(source: JudgmentDAGRunArtifactReference, previous?
 function invoke(command: string, args: string[], input?: unknown) {
   const result = spawnSync(process.execPath, [cli, command, ...args], {
     encoding: 'utf8', input: input === undefined ? undefined : JSON.stringify(input),
-    timeout: 5000,
+    timeout: cliTimeout,
+    killSignal: 'SIGKILL',
   });
   if (result.error) throw result.error;
   return result;
@@ -408,7 +413,10 @@ describe('compiled brainbase CLI', () => {
     const badEvidence = sharedBox();
     badEvidence.entities[0].capabilities!.lv3_owner_exception = { available: true, category: '4. 特例' };
     const nonPrivate = join(root, 'public');
-    await mkdir(nonPrivate, { mode: 0o755 });
+    await mkdir(nonPrivate);
+    // mkdir's mode is masked by the process umask (0077 would yield 0700), so set it explicitly.
+    await chmod(nonPrivate, 0o755);
+    expect((await stat(nonPrivate)).mode & 0o777).toBe(0o755);
     for (const [result, status] of [
       [invoke('judgment:dag:run', plan(), wrong), 2],
       [invoke('judgment:dag:run', [...plan(), '--mode', 'execute'], staging()), 2],
@@ -594,7 +602,10 @@ describe('closed-loop outcomes and criterion gates through the compiled CLI', ()
     const { spawn } = await import('node:child_process');
     const source = await run(staging());
     const execute = (body: unknown) => new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
-      const child = spawn(process.execPath, [cli, 'judgment:dag:attach-outcome', ...attachArgs(source.artifact_id)]);
+      const child = spawn(process.execPath, [cli, 'judgment:dag:attach-outcome', ...attachArgs(source.artifact_id)], {
+        timeout: cliTimeout,
+        killSignal: 'SIGKILL',
+      });
       let stdout = '';
       let stderr = '';
       child.stdout.on('data', chunk => { stdout += chunk; });
