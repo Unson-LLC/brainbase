@@ -693,6 +693,9 @@ export function createMeetingMinutesUI({
   canCreateMeeting,
   createProjectOptions,
   createProjectValue,
+  // Optional guidance for the create form body field. Blank or missing values keep the defaults.
+  createBodyLabel,
+  createBodyPlaceholder,
   createMeeting,
   // The optional host callback receives a createMeeting or saveVersion intent and a view signal.
   // It returns confirmed with canonical detail, rejected with a display message, or unknown
@@ -2069,7 +2072,9 @@ export function createMeetingMinutesUI({
     const date = labelInput(doc, '日時（任意）', { type: 'datetime-local', name: 'scheduled_at' });
     const participants = labelInput(doc, '参加者（任意・カンマ区切り）', { name: 'participant_ids' });
     const minutesTitle = labelInput(doc, '最初の議事録名', { name: 'minutes_title', value: '議事録' });
-    const body = labelInput(doc, '本文（任意）', { type: 'textarea', name: 'initial_body', placeholder: '会議の本文を入力' });
+    const body = labelInput(doc, text(createBodyLabel, '本文（任意）'), {
+      type: 'textarea', name: 'initial_body', placeholder: text(createBodyPlaceholder, '会議の本文を入力'),
+    });
     body.input.rows = 8;
     const save = makeElement(doc, 'button', { className: 'bb-minutes-button is-primary', textContent: '会議を保存', type: 'submit' });
     title.input.required = true;
