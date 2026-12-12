@@ -73,6 +73,13 @@ describe('public CI self-hosted runner policy', () => {
     expect(docsJob).toMatch(
       /if: \$\{\{ github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository \}\}/u
     );
+    // The classify job runs first, under the same fork guard; the later jobs need it.
+    const classifyJob = docsWorkflow.slice(docsWorkflow.indexOf('  classify:\n'), docsWorkflow.indexOf('  validate-and-publish:\n'));
+    expect(classifyJob).toMatch(
+      /if: \$\{\{ github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository \}\}/u
+    );
+    expect(docsWorkflow).toMatch(/  pages-write-stopped:\n[\s\S]*?    needs: classify\n/u);
+    expect(docsWorkflow).toMatch(/  deploy-pages:\n[\s\S]*?    needs: \[classify, validate-and-publish\]\n/u);
     const adrWorkflow = await readRepoFile('.github/workflows/adr-index.yml');
     expect(adrWorkflow).toContain("if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}");
     expect(adrWorkflow).not.toMatch(/pull_request_target:|paths:/u);
@@ -152,16 +159,30 @@ describe('public CI self-hosted runner policy', () => {
     }
 
     const docsWorkflow = workflows[workflowPaths.indexOf('.github/workflows/docs-cloudflare-pages.yml')];
-    const jobHeader = docsWorkflow.slice(docsWorkflow.indexOf('  validate-and-publish:'), docsWorkflow.indexOf('    steps:'));
-    expect(jobHeader).not.toMatch(/^\s*env:/mu);
+    // Item #1843: the docs workflow has four jobs. No job header carries env, and
+    // the Cloudflare and Worker secrets stay on the steps that use them.
+    for (const job of ['classify', 'validate-and-publish', 'pages-write-stopped', 'deploy-pages']) {
+      const start = docsWorkflow.indexOf(`  ${job}:\n`);
+      expect(start, job).toBeGreaterThan(0);
+      const jobHeader = docsWorkflow.slice(start, docsWorkflow.indexOf('    steps:', start));
+      expect(jobHeader, job).not.toMatch(/^\s*env:/mu);
+      expect(jobHeader, job).not.toMatch(/secrets\./u);
+    }
+    const classifyJob = docsWorkflow.slice(docsWorkflow.indexOf('  classify:\n'), docsWorkflow.indexOf('  validate-and-publish:\n'));
+    const stoppedJob = docsWorkflow.slice(docsWorkflow.indexOf('  pages-write-stopped:\n'), docsWorkflow.indexOf('  deploy-pages:\n'));
+    expect(classifyJob).not.toMatch(/secrets\./u);
+    expect(stoppedJob).not.toMatch(/secrets\./u);
     const validateStep = sliceStep(docsWorkflow, 'Validate bounded Worker secret target', 'Sync and verify Worker service token');
-    const syncStep = sliceStep(docsWorkflow, 'Sync and verify Worker service token', 'Decide whether to deploy');
+    const syncStep = sliceStep(docsWorkflow, 'Sync and verify Worker service token', 'Pack the validated site for the deploy job');
     const requireStep = sliceStep(docsWorkflow, 'Require Cloudflare deployment credentials', 'Deploy verified build to Cloudflare Pages');
     const deployStep = sliceStep(docsWorkflow, 'Deploy verified build to Cloudflare Pages', 'Read back the public site');
+    for (const step of [validateStep, syncStep, requireStep, deployStep]) expect(step.length).toBeGreaterThan(0);
     for (const step of [validateStep, syncStep, requireStep]) {
       expect(step).toMatch(/CLOUDFLARE_ACCOUNT_ID: \$\{\{ secrets\.CLOUDFLARE_ACCOUNT_ID \}\}/u);
       expect(step).toMatch(/CLOUDFLARE_API_TOKEN: \$\{\{ secrets\.CLOUDFLARE_API_TOKEN \}\}/u);
     }
+    expect(validateStep).toMatch(/if: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.sync_service_jwt == true \}\}/u);
+    expect(syncStep).toMatch(/if: \$\{\{ github\.event_name == 'workflow_dispatch' && inputs\.sync_service_jwt == true \}\}/u);
     expect(validateStep).toMatch(/BRAINBASE_SERVICE_JWT: \$\{\{ secrets\.BRAINBASE_SERVICE_JWT \}\}/u);
     expect(syncStep).toMatch(/BRAINBASE_SERVICE_JWT: \$\{\{ secrets\.BRAINBASE_SERVICE_JWT \}\}/u);
     expect(requireStep).not.toMatch(/BRAINBASE_SERVICE_JWT/u);
@@ -173,7 +194,8 @@ describe('public CI self-hosted runner policy', () => {
   it('AC-006 sets persist-credentials false on every checkout', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     const checkouts = workflows.flatMap((workflow) => checkoutSections(workflow));
-    expect(checkouts).toHaveLength(7);
+    // docs-cloudflare-pages.yml checks out in its classify, validate and deploy jobs (Item #1843).
+    expect(checkouts).toHaveLength(9);
     for (const section of checkouts) {
       expect(section).toMatch(/persist-credentials: false/u);
     }
