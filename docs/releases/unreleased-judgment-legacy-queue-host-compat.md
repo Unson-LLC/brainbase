@@ -1,6 +1,7 @@
 # Legacy knowledge-event queue upgrade and Host compatibility port (ADR-003 D1 Phase 1)
 
-Unreleased; publish needs separate approval. Additive only: two new subpaths.
+Unreleased; candidate for Brainbase MCP 0.52.17 together with #1281 (local MCP
+runtime compatibility); publish needs separate approval. Additive only: two new subpaths.
 No existing export, default path, error code, result field, or delivery
 behaviour of `@unson/brainbase-mcp/judgment-event-outbox` changes. No new
 entity kinds, and no auth, permission, DB, or workflow changes.
