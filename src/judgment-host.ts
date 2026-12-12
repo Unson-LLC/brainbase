@@ -71,6 +71,7 @@ import {
 } from './judgment-session-world-model.js';
 
 import { taskProgressScopeSchema, taskProgressObservationSchema, type JudgmentTaskProgressAdapter } from './judgment-task-progress.js';
+import { withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
 import {
   assertExplicitOrResolvedJournalRoot,
   DEFAULT_JUDGMENT_HOST_BINDING,
@@ -161,6 +162,12 @@ export {
   type SessionWorldModelUpdaterV2,
   type SessionWorldModelWriteResult
 };
+
+export {
+  openJudgmentScopeRecords,
+  openJudgmentTurnRecords,
+  type JudgmentRecordStore
+} from './judgment-journal-records.js';
 
 type Environment = Record<string, string | undefined>;
 
@@ -1233,57 +1240,8 @@ function readJsonArtifact(path: string): Record<string, unknown> {
   }
 }
 
-function writeImmutableJson(path: string, value: Record<string, unknown>): void {
-  const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temp = join(directory, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
-  let descriptor: number | null = null;
-  try {
-    descriptor = openSync(temp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
-    writeFileSync(descriptor, `${JSON.stringify(value)}\n`);
-    fsyncSync(descriptor);
-    closeSync(descriptor);
-    descriptor = null;
-    linkSync(temp, path);
-  } finally {
-    if (descriptor !== null) {
-      try { closeSync(descriptor); } catch { /* Preserve the primary error. */ }
-    }
-    try { unlinkSync(temp); } catch { /* The immutable target is authoritative. */ }
-  }
-}
-
-async function withTurnLock<T>(lockPath: string, operation: () => Promise<T>): Promise<T> {
-  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
-  let descriptor: number | null = null;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      descriptor = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
-      writeFileSync(descriptor, `${process.pid}\n`);
-      break;
-    } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
-      await new Promise((resolveWait) => setTimeout(resolveWait, 10));
-    }
-  }
-  if (descriptor === null) throw new Error('judgment_episode_lock_timeout');
-  let operationError: unknown;
-  try {
-    return await operation();
-  } catch (error) {
-    operationError = error;
-    throw error;
-  } finally {
-    let releaseError: unknown;
-    try { closeSync(descriptor); } catch (error) { releaseError = error; }
-    try { unlinkSync(lockPath); } catch (error) {
-      releaseError ??= error;
-    }
-    if (releaseError && operationError === undefined) {
-      throw new Error('judgment_episode_lock_release_failed', { cause: releaseError });
-    }
-  }
-}
+const writeImmutableJson = writeImmutableJsonFile;
+const withTurnLock = withJournalLock;
 
 function readEpisode(path: string): JudgmentEpisode {
   const value = readJsonArtifact(path);
