@@ -4,7 +4,11 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.15（npm公開前）
+## Candidate — v0.52.16（npm公開前）
+
+判断フックで、Personal KG を `search_personal_kg` で読んだのに、読んだ記録が質問に答えているかの判定（`brainbase_personal_kg_answer_record`）を記録せずに終わるターンを、Stop で 1 回だけモデルへ差し戻して記録させます。Host は `block_kind: 'personal_kg_answer_record'` の block を返し、同じターンでは 2 回目を返しません。Claude Code のアダプターはこの block だけをモデルへの差し戻し（`decision: 'block'`）にし、ほかの block は従来どおり通知のままです。answer_record は知識イベントとは別に記録するので、監査行と `event_set_digest` は変わりません。Personal KG を読まないターンと、記録があるターンの Stop は変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.15（npm公開済み）
 
 議事録の画面で、利用側が書き込み関数（`runMinutesWrite`）を渡したときだけ、会議の作成と新しい版の保存の間に「保存しています。」の仮表示を出し、保存先で確定した結果を読み直してから詳細を表示します。結果を確かめられないときは「保存結果を確認できませんでした。」と出し、利用側が確認の手段を渡していれば「保存結果を確認」で読み直せます。会議の作成は、利用側の作成範囲（`createWriteScope`）で前の作成結果が確かめられるまで次の作成を受け付けません。渡さない利用側の動作は変わりません。判断の履歴では、管理ターンの中で読んだ過去判断（`judgment_history_read` の事象で `status=found` の記録）を、判断記録の参照に `kind=judgment_history`・`usage=consulted` として載せ、画面の「判断の根拠」に「読んだ過去判断」として件数だけを出します。読んだことを「活かした」とは扱いません。DB・認証・権限ポリシーの変更はありません。
 
