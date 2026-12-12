@@ -136,13 +136,14 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     ['slot count', { flow: { enabled_slots: 59 } }, 'flow_map_slots_changed'],
     ['source URL', { flow: { source_url: 'http://127.0.0.1:9999/api/flow-map' } }, 'flow_map_source_changed'],
     ['stale Flow-map age', { flow: { age_sec: 181 } }, 'flow_map_stale'],
-    ['Flow-map far from the tick', { flow: { collected_at_epoch: at + 150 * MIN - 400 } }, 'flow_map_stale'],
+    ['Flow-map far from the tick', { flow: { collected_at_epoch: at + 30 * MIN - 400 } }, 'flow_map_stale'],
     ['missing source URL', { flow: { source_url: null } }, 'flow_map_incomplete'],
-    ['expired maintenance window', { until: at + 150 * MIN }, 'planned_maintenance_expired'],
+    ['expired maintenance window', { until: at + 30 * MIN }, 'planned_maintenance_expired'],
     ['planned maintenance', { planned: true }, 'zero_outside_stop_fill_stall'],
   ] as const)('holds the outcome when the %s makes the counts incomparable', async (_name, options, reason) => {
+    // One incomparable tick of a still stalled factory within the TTL holds the source.
     const source = await runFactoryTick(root, observation(at));
-    const later = await runFactoryTick(root, observation(at + 150 * MIN, options as Options));
+    const later = await runFactoryTick(root, observation(at + 30 * MIN, options as Options));
     expect(later).toMatchObject({ status: 'pending', source_artifact_id: source.artifact_id });
     expect(later.comparability.reasons).toContain(reason);
     expect(await bindings()).toEqual([]);
@@ -159,8 +160,8 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
 
   it('keeps an incomparable tick pending when its run is passed to attach-outcome --from-run', async () => {
     const source = await runFactoryTick(root, observation(at));
-    const moved = await runFactoryTick(root, observation(at + 121 * MIN, {
-      running: 2, flow: { enabled_runners: ['other-runner'] },
+    const moved = await runFactoryTick(root, observation(at + 100 * MIN, {
+      running: 0, flow: { enabled_runners: ['other-runner'] },
     }));
     expect(moved).toMatchObject({ status: 'pending', source_artifact_id: source.artifact_id });
     const shared = await attachFactoryStallOutcome(root, source.artifact_id!, { fromRun: moved.artifact_id! });
