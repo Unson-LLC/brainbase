@@ -72,6 +72,11 @@ import {
 
 import { taskProgressScopeSchema, taskProgressObservationSchema, type JudgmentTaskProgressAdapter } from './judgment-task-progress.js';
 import {
+  normalizeJudgmentToolEventClassification,
+  type JudgmentOrganizationToolEvent,
+  type JudgmentToolEventClassifier
+} from './judgment-tool-events.js';
+import {
   assertJudgmentStopPolicies,
   judgmentStopPolicyExhaustedWarning,
   normalizeJudgmentStopPolicyDecision,
@@ -236,6 +241,15 @@ export {
   type JudgmentStopPolicyDecision,
   type JudgmentStopPolicySnapshot
 } from './judgment-stop-policy.js';
+
+export {
+  MAX_ORGANIZATION_EVENT_METADATA_BYTES,
+  normalizeJudgmentToolEventClassification,
+  type JudgmentOrganizationToolEvent,
+  type JudgmentToolEventClassification,
+  type JudgmentToolEventClassifier,
+  type JudgmentToolEventClassifierContext
+} from './judgment-tool-events.js';
 
 type Environment = Record<string, string | undefined>;
 
@@ -416,6 +430,12 @@ export interface JudgmentHostOptions {
    * Stop hook is unchanged.
    */
   stopPolicies?: readonly JudgmentStopPolicy[];
+  /**
+   * Optional PostToolUse classifier for organization tools. The Host's own
+   * tools are never offered to it; its events are kept in a separate stream
+   * with only bounded safe metadata. Without it PostToolUse is unchanged.
+   */
+  toolEvents?: JudgmentToolEventClassifier;
 }
 
 /**
@@ -536,6 +556,11 @@ export interface JudgmentAutonomyReceipt {
   question_digest: string | null;
   basis_entity_ids: string[];
   autonomy_digest: string;
+}
+
+export interface JudgmentPostToolUseOutput {
+  systemMessage?: string;
+  hookSpecificOutput?: { hookEventName: 'PostToolUse'; additionalContext: string };
 }
 
 export interface JudgmentStopBlock {
@@ -815,6 +840,7 @@ function journalPaths(sessionRef: string, turnId: string, journalRootPath: strin
   answerRecords: string;
   personalKgRepair: string;
   taskCompletionRepair: string;
+  organizationEvents: string;
   lock: string;
 } {
   const directory = join(journalRootPath, sessionRef);
@@ -830,6 +856,7 @@ function journalPaths(sessionRef: string, turnId: string, journalRootPath: strin
     answerRecords: join(directory, `${turnRef}.personal-kg-answer-records`),
     personalKgRepair: join(directory, `${turnRef}.personal-kg-repair.json`),
     taskCompletionRepair: join(directory, `${turnRef}.task-completion-repair.json`),
+    organizationEvents: join(directory, `${turnRef}.organization-events`),
     lock: join(directory, `${turnRef}.lock`)
   };
 }
@@ -1416,6 +1443,32 @@ function readEvents(directory: string): JudgmentToolEvent[] {
     if (event.sequence !== index + 1) throw new Error('judgment_tool_event_sequence_invalid');
   });
   return events;
+}
+
+function readOrganizationEvents(directory: string): JudgmentOrganizationToolEvent[] {
+  let names: string[];
+  try {
+    names = readdirSync(directory).filter((name) => name.endsWith('.json')).sort();
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
+    throw error;
+  }
+  return names.map((name, index) => {
+    const value = readJsonArtifact(join(directory, name));
+    if (value.schema_version !== 'brainbase-organization-tool-event-v1'
+      || value.sequence !== index + 1
+      || typeof value.tool_use_id !== 'string'
+      || typeof value.kind !== 'string'
+      || typeof value.success !== 'boolean'
+      || !record(value.safe_metadata)
+      || typeof value.event_fingerprint !== 'string') {
+      throw new Error(`judgment_journal_invalid:${name}`);
+    }
+    if (value.event_digest !== artifactDigest(value, 'event_digest')) {
+      throw new Error(`judgment_organization_event_digest_mismatch:${name}`);
+    }
+    return value as unknown as JudgmentOrganizationToolEvent;
+  });
 }
 
 function readFinal(path: string): JudgmentFinalReceipt {
@@ -2118,6 +2171,7 @@ async function evaluateTaskCompletionStop(
         project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
         final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
         events,
+        organization_events: readOrganizationEvents(paths.organizationEvents),
         repair_requested: repairRequested
       }));
     } catch {
@@ -2187,6 +2241,7 @@ async function evaluateStopPolicyChain(
           selected_dag_ids: Object.freeze([...episode.adoption.receipt.selected_dag_ids]),
           final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
           events,
+          organization_events: readOrganizationEvents(paths.organizationEvents),
           sent_back: Object.freeze(sentBack),
           continuation
         }));
@@ -2787,7 +2842,8 @@ async function evaluatePreToolUse(
         request: episode.adoption.request,
         receipt: episode.adoption.receipt
       }) : null,
-      events: episode ? readEvents(paths.events) : []
+      events: episode ? readEvents(paths.events) : [],
+      organization_events: episode ? readOrganizationEvents(paths.organizationEvents) : []
     });
   } catch {
     return degradedJudgmentPreToolUseOutput('judgment_episode_unavailable');
@@ -2805,10 +2861,102 @@ async function evaluatePreToolUse(
   }
 }
 
+/**
+ * Offers an organization tool to the injected classifier and keeps the
+ * classification as an organization event of the turn. The Host's own tools
+ * never reach this path.
+ */
+async function recordOrganizationToolEvent(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  classifier: JudgmentToolEventClassifier
+): Promise<JudgmentOrganizationToolEvent | null> {
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
+  const rawToolName = payload.tool_name ?? payload.toolName;
+  const toolName = typeof rawToolName === 'string' ? rawToolName.trim() : '';
+  if (!toolUseId || !toolName) return null;
+  const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
+  if (!existsSync(paths.episode) || existsSync(paths.final)) return null;
+  return withTurnLock(paths.lock, async () => {
+    if (existsSync(paths.final)) return null;
+    const episode = readEpisode(paths.episode);
+    verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
+    const failed = (payload.hook_event_name ?? payload.hookEventName) === 'PostToolUseFailure';
+    const organizationEvents = readOrganizationEvents(paths.organizationEvents);
+    let raw: unknown;
+    try {
+      raw = await classifier.classify(Object.freeze({
+        session_ref: sessionRef,
+        turn_id: turnId,
+        tool: Object.freeze({
+          name: toolName,
+          use_id: toolUseId,
+          input: payload.tool_input ?? null,
+          response: failed ? null : payload.tool_response ?? null,
+          failed
+        }),
+        episode: Object.freeze({
+          episode_digest: episode.episode_digest,
+          request: episode.adoption.request,
+          receipt: episode.adoption.receipt
+        }),
+        events: readEvents(paths.events),
+        organization_events: organizationEvents
+      }));
+    } catch {
+      throw new Error('judgment_tool_event_classifier_unavailable');
+    }
+    const classification = normalizeJudgmentToolEventClassification(raw);
+    if (!classification) return null;
+    const content = {
+      tool_use_id: toolUseId,
+      tool_name: toolName,
+      kind: classification.kind,
+      success: classification.success,
+      safe_metadata: classification.safe_metadata ?? {},
+      display_line: classification.display_line ?? null,
+      model_context: classification.model_context ?? null
+    };
+    const eventFingerprint = sha256(canonicalJson(content));
+    const replay = organizationEvents.find((event) => event.tool_use_id === toolUseId);
+    if (replay) {
+      if (replay.event_fingerprint !== eventFingerprint) throw new Error('judgment_organization_event_conflict');
+      return replay;
+    }
+    const eventWithoutDigest = {
+      schema_version: 'brainbase-organization-tool-event-v1' as const,
+      session_ref: sessionRef,
+      turn_id: turnId,
+      sequence: organizationEvents.length + 1,
+      recorded_at: new Date().toISOString(),
+      ...content,
+      event_fingerprint: eventFingerprint
+    };
+    const event: JudgmentOrganizationToolEvent = {
+      ...eventWithoutDigest,
+      event_digest: sha256(canonicalJson(eventWithoutDigest))
+    };
+    writeImmutableJson(
+      join(paths.organizationEvents, `${String(event.sequence).padStart(8, '0')}-${sha256(toolUseId)}.json`),
+      event as unknown as Record<string, unknown>
+    );
+    return event;
+  });
+}
+
+function hostRecordsTool(payload: JudgmentHookPayload): boolean {
+  const rawToolName = payload.tool_name ?? payload.toolName;
+  const toolName = typeof rawToolName === 'string' ? rawToolName.trim() : '';
+  return portableKnowledgeTool(toolName) !== null
+    || normalizedToolName(toolName) === PERSONAL_KG_ANSWER_RECORD_TOOL
+    || normalizedToolName(toolName) === 'brainbase_resolve_turn';
+}
+
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
-): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | { systemMessage: string } | Record<string, never>> {
+): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | JudgmentPostToolUseOutput | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
   const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
@@ -2817,7 +2965,16 @@ export async function processJudgmentHook(
   }
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
     const event = await recordToolUse(payload, coreConfig);
-    return event ? { systemMessage: event.display_line } : {};
+    if (event) return { systemMessage: event.display_line };
+    if (!options.toolEvents || hostRecordsTool(payload)) return {};
+    const organizationEvent = await recordOrganizationToolEvent(payload, coreConfig, options.toolEvents);
+    if (!organizationEvent) return {};
+    return {
+      ...(organizationEvent.display_line ? { systemMessage: organizationEvent.display_line } : {}),
+      ...(organizationEvent.model_context ? {
+        hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: organizationEvent.model_context }
+      } : {})
+    };
   }
   if (eventName === 'Stop') {
     const progressBlock = await evaluateTaskProgressStop(payload, coreConfig, options);

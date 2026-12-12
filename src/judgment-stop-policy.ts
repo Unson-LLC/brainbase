@@ -21,6 +21,7 @@
  * Policies read only the snapshot the Host gives them, never the Stop payload.
  */
 import type { JudgmentToolEvent } from './judgment-host.js';
+import type { JudgmentOrganizationToolEvent } from './judgment-tool-events.js';
 
 type MaybePromise<T> = T | PromiseLike<T>;
 
@@ -34,6 +35,8 @@ export interface JudgmentStopPolicySnapshot {
   readonly selected_dag_ids: readonly string[];
   readonly final_answer: string;
   readonly events: readonly JudgmentToolEvent[];
+  /** Organization events recorded by the injected PostToolUse classifier. */
+  readonly organization_events: readonly JudgmentOrganizationToolEvent[];
   /** Policy ids that already sent this turn back once. */
   readonly sent_back: readonly string[];
   /** True when this Stop is already a continuation of a block. */

@@ -16,6 +16,7 @@
  *   mechanism of its own.
  */
 import type { JudgmentReceipt, JudgmentRequest, JudgmentToolEvent } from './judgment-host.js';
+import type { JudgmentOrganizationToolEvent } from './judgment-tool-events.js';
 
 type MaybePromise<T> = T | PromiseLike<T>;
 
@@ -36,6 +37,8 @@ export interface JudgmentPreToolUseContext {
   } | null;
   /** Tool events already recorded for this turn, in journal order. */
   readonly events: readonly JudgmentToolEvent[];
+  /** Organization events recorded by the injected PostToolUse classifier. */
+  readonly organization_events: readonly JudgmentOrganizationToolEvent[];
 }
 
 export type JudgmentPreToolUseDecision =

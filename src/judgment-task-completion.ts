@@ -20,6 +20,7 @@
  * Stop payload, so a model cannot declare its own completion.
  */
 import type { JudgmentToolEvent } from './judgment-host.js';
+import type { JudgmentOrganizationToolEvent } from './judgment-tool-events.js';
 
 type MaybePromise<T> = T | PromiseLike<T>;
 
@@ -32,6 +33,8 @@ export interface JudgmentTaskCompletionSnapshot {
   readonly project_code: string | null;
   readonly final_answer: string;
   readonly events: readonly JudgmentToolEvent[];
+  /** Organization events recorded by the injected PostToolUse classifier. */
+  readonly organization_events: readonly JudgmentOrganizationToolEvent[];
   /** True when the Host already sent this turn back once for Task completion. */
   readonly repair_requested: boolean;
 }
