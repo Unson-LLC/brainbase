@@ -3,7 +3,8 @@ import {
   createServer as createHttpServer,
   type IncomingMessage,
   type Server as HttpServer,
-  type ServerResponse
+  type ServerResponse,
+  validateHeaderValue
 } from 'node:http';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
@@ -247,7 +248,25 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   }
 
   const sessions = new Map<string, Session>();
-  const challenge = (request: IncomingMessage): string => dependencies.authChallenge?.(request) ?? 'Bearer';
+  // Host hooks below run outside the request's try blocks. A throwing hook must
+  // neither crash the listener nor stop the single response from being sent.
+  const challenge = (request: IncomingMessage): string => {
+    try {
+      const value = dependencies.authChallenge?.(request);
+      if (typeof value !== 'string' || value.length === 0) return 'Bearer';
+      validateHeaderValue('WWW-Authenticate', value);
+      return value;
+    } catch {
+      return 'Bearer';
+    }
+  };
+  const reportError = (error: unknown, request: IncomingMessage): void => {
+    try {
+      dependencies.onError?.(error, request);
+    } catch {
+      // Reporting must never change the response.
+    }
+  };
 
   const closeServer = async (session: Session): Promise<void> => {
     if (session.serverClosePromise) return session.serverClosePromise;
@@ -354,7 +373,14 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       return;
     }
 
-    const isMcpRoute = dependencies.isMcpPath ? dependencies.isMcpPath(path) : path === mcpPath;
+    let isMcpRoute: boolean;
+    try {
+      isMcpRoute = dependencies.isMcpPath ? dependencies.isMcpPath(path) === true : path === mcpPath;
+    } catch (error) {
+      reportError(error, request);
+      writeJson(response, 500, jsonRpcError(-32603, 'Internal server error'));
+      return;
+    }
     if (!isMcpRoute && !dependencies.handleAuthenticatedHostRoute) {
       writeJson(response, 404, { error: 'Not Found' });
       return;
@@ -394,7 +420,7 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       try {
         if (await dependencies.handleAuthenticatedHostRoute?.(request, response, auth)) return;
       } catch (error) {
-        dependencies.onError?.(error, request);
+        reportError(error, request);
         if (response.headersSent) {
           if (!response.writableEnded) response.destroy();
           return;
@@ -454,7 +480,7 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
         }
       }
       if (response.headersSent) {
-        dependencies.onError?.(error, request);
+        reportError(error, request);
         if (!response.writableEnded) response.destroy();
         return;
       }
@@ -466,7 +492,7 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
         writeJson(response, 400, jsonRpcError(-32700, error.message));
         return;
       }
-      dependencies.onError?.(error, request);
+      reportError(error, request);
       writeJson(response, 500, jsonRpcError(-32603, 'Internal server error'));
     }
   };
@@ -488,7 +514,14 @@ export function createStreamableHttpServer<Auth = AuthInfo>(
 ): HttpServer {
   const handler = createStreamableHttpHandler(dependencies);
   const server = createHttpServer((request, response) => {
-    void handler.handle(request, response);
+    handler.handle(request, response).catch(() => {
+      // Last resort: answer once if nothing was sent, otherwise close the response.
+      if (response.headersSent) {
+        if (!response.writableEnded) response.destroy();
+        return;
+      }
+      writeJson(response, 500, jsonRpcError(-32603, 'Internal server error'));
+    });
   });
   server.once('close', () => {
     void handler.close().catch(() => undefined);

@@ -275,6 +275,84 @@ describe('startMcpHttpServer host injection', () => {
     expect(elsewhere.response.status).toBe(404);
   });
 
+  describe('throwing host hooks answer once and keep the listener alive', () => {
+    const malformedPath = '/%E0%A4%A';
+    const decodingIsMcpPath = (path: string) => decodeURIComponent(path) === '/mcp';
+
+    it('answers 500 when isMcpPath throws and serves the next request', async () => {
+      vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
+      const reported: unknown[] = [];
+      const baseUrl = await listen({
+        port: 0,
+        isMcpPath: decodingIsMcpPath,
+        onError: (error) => { reported.push(error); },
+        createServer: () => createServer()
+      });
+      const failed = await post(baseUrl, malformedPath, listRequest);
+      expect(failed.response.status).toBe(500);
+      expect(failed.body).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null });
+      expect(reported).toHaveLength(1);
+      expect(reported[0]).toBeInstanceOf(URIError);
+      expect(servers[0]?.listening).toBe(true);
+      const next = await post(baseUrl, '/mcp', listRequest);
+      expect(next.response.status).toBe(200);
+    });
+
+    it('falls back to the Bearer challenge when authChallenge throws or returns an invalid header value', async () => {
+      vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
+      let mode: 'throw' | 'invalid' = 'throw';
+      const baseUrl = await listen<Caller, OrgScope>({
+        port: 0,
+        authenticate: (request) => (request.headers.authorization === 'Bearer member'
+          ? { personId: 'person-a', organizationId: 'org-a', scopes: [] }
+          : null),
+        authChallenge: () => {
+          if (mode === 'throw') throw new Error('challenge boom');
+          return 'Bearer resource_metadata="x"\r\nSet-Cookie: injected=1';
+        },
+        createServer: () => createServer()
+      });
+      for (const next of ['throw', 'invalid'] as const) {
+        mode = next;
+        const get = await fetch(`${baseUrl}/mcp`, { headers: { Accept: 'application/json, text/event-stream' } });
+        expect(get.status).toBe(401);
+        expect(get.headers.get('www-authenticate')).toBe('Bearer');
+        expect(get.headers.get('set-cookie')).toBeNull();
+        const posted = await post(baseUrl, '/mcp', listRequest);
+        expect(posted.response.status).toBe(401);
+        expect(posted.response.headers.get('www-authenticate')).toBe('Bearer');
+      }
+      expect(servers[0]?.listening).toBe(true);
+      const authenticated = await post(baseUrl, '/mcp', listRequest, { Authorization: 'Bearer member' });
+      expect(authenticated.response.status).toBe(200);
+    });
+
+    it('keeps the original response when onError throws and serves the next request', async () => {
+      vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
+      let failServer = true;
+      const onError = vi.fn(() => { throw new Error('onError boom'); });
+      const baseUrl = await listen({
+        port: 0,
+        isMcpPath: decodingIsMcpPath,
+        onError,
+        createServer: () => {
+          if (failServer) throw new Error('server boom');
+          return createServer();
+        }
+      });
+      const badPath = await post(baseUrl, malformedPath, listRequest);
+      expect(badPath.response.status).toBe(500);
+      const badServer = await post(baseUrl, '/mcp', listRequest);
+      expect(badServer.response.status).toBe(500);
+      expect(badServer.body).toEqual({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal server error' }, id: null });
+      expect(onError).toHaveBeenCalledTimes(2);
+      expect(servers[0]?.listening).toBe(true);
+      failServer = false;
+      const next = await post(baseUrl, '/mcp', listRequest);
+      expect(next.response.status).toBe(200);
+    });
+  });
+
   it('answers 405 to GET /mcp without injected authentication, as before', async () => {
     const baseUrl = await listen({ port: 0, createServer: () => createServer() });
     const response = await fetch(`${baseUrl}/mcp`, { headers: { Accept: 'application/json, text/event-stream' } });
