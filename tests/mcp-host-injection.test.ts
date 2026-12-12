@@ -275,6 +275,40 @@ describe('startMcpHttpServer host injection', () => {
     expect(elsewhere.response.status).toBe(404);
   });
 
+  it('answers 405 to GET /mcp without injected authentication, as before', async () => {
+    const baseUrl = await listen({ port: 0, createServer: () => createServer() });
+    const response = await fetch(`${baseUrl}/mcp`, { headers: { Accept: 'application/json, text/event-stream' } });
+    expect(response.status).toBe(405);
+    expect(response.headers.get('allow')).toBe('POST, DELETE');
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(await response.json()).toEqual({ jsonrpc: '2.0', error: { code: -32000, message: 'GET is not supported' }, id: null });
+  });
+
+  it('answers 401 with the resource_metadata challenge to unauthenticated GET and POST /mcp when authentication is injected', async () => {
+    const challenge = 'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/mcp"';
+    const createHostServer = vi.fn(() => createServer());
+    const baseUrl = await listen<Caller, OrgScope>({
+      port: 0,
+      authenticate: (request) => (request.headers.authorization === 'Bearer member'
+        ? { personId: 'person-a', organizationId: 'org-a', scopes: [] }
+        : null),
+      authChallenge: () => challenge,
+      createServer: createHostServer
+    });
+    const get = await fetch(`${baseUrl}/mcp`, { headers: { Accept: 'application/json, text/event-stream' } });
+    expect(get.status).toBe(401);
+    expect(get.headers.get('www-authenticate')).toBe(challenge);
+    const posted = await post(baseUrl, '/mcp', listRequest);
+    expect(posted.response.status).toBe(401);
+    expect(posted.response.headers.get('www-authenticate')).toBe(challenge);
+    expect(createHostServer).not.toHaveBeenCalled();
+    // An authenticated GET still gets the stateless method answer.
+    const authenticatedGet = await fetch(`${baseUrl}/mcp`, {
+      headers: { Accept: 'application/json, text/event-stream', Authorization: 'Bearer member' }
+    });
+    expect(authenticatedGet.status).toBe(405);
+  });
+
   it('echoes a host-chosen session ID in stateless mode without keeping the session', async () => {
     vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
     const created: string[] = [];

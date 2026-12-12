@@ -63,6 +63,11 @@ export interface StreamableHttpDependencies<Auth = AuthInfo> {
   /** Handle a dedicated host route before standard MCP routing. The host authenticates that route. */
   handleHostRoute?: (request: IncomingMessage, response: ServerResponse) => MaybePromise<boolean>;
   /**
+   * The WWW-Authenticate value sent with the default 401, for example
+   * `Bearer resource_metadata="<url>"`. Defaults to `Bearer`.
+   */
+  authChallenge?: (request: IncomingMessage) => string;
+  /**
    * Return null to reject the request. Undefined means anonymous access.
    * Throw StreamableHttpRejection to choose the rejection response.
    */
@@ -242,6 +247,7 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   }
 
   const sessions = new Map<string, Session>();
+  const challenge = (request: IncomingMessage): string => dependencies.authChallenge?.(request) ?? 'Bearer';
 
   const closeServer = async (session: Session): Promise<void> => {
     if (session.serverClosePromise) return session.serverClosePromise;
@@ -353,21 +359,15 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       writeJson(response, 404, { error: 'Not Found' });
       return;
     }
-    if (isMcpRoute && request.method === 'GET') {
-      writeJson(response, 405, jsonRpcError(-32000, 'GET is not supported'), { Allow: 'POST, DELETE' });
-      return;
-    }
-    if (isMcpRoute && request.method !== 'POST' && request.method !== 'DELETE') {
-      writeJson(response, 405, jsonRpcError(-32000, 'Method not allowed'), { Allow: 'POST, DELETE' });
-      return;
-    }
-
+    // With authentication injected, an unauthenticated caller gets 401 and the
+    // challenge on every MCP method, including GET, so OAuth clients can start
+    // sign-in. Without it, the method checks below answer as before.
     let auth: Auth | undefined;
     if (dependencies.authenticate) {
       try {
         const authenticated = await dependencies.authenticate(request);
         if (authenticated === null) {
-          writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': 'Bearer' });
+          writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': challenge(request) });
           return;
         }
         auth = authenticated;
@@ -376,9 +376,18 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
           writeJson(response, error.status, error.body, error.headers);
           return;
         }
-        writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': 'Bearer' });
+        writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': challenge(request) });
         return;
       }
+    }
+
+    if (isMcpRoute && request.method === 'GET') {
+      writeJson(response, 405, jsonRpcError(-32000, 'GET is not supported'), { Allow: 'POST, DELETE' });
+      return;
+    }
+    if (isMcpRoute && request.method !== 'POST' && request.method !== 'DELETE') {
+      writeJson(response, 405, jsonRpcError(-32000, 'Method not allowed'), { Allow: 'POST, DELETE' });
+      return;
     }
 
     if (!isMcpRoute) {
