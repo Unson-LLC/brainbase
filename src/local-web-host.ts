@@ -1429,7 +1429,7 @@ export function createWorldModelReadModule(context: LocalWebModuleContext): Loca
 
   return {
     id: 'world-model',
-    uiFiles: ['world-model-view.js', 'world-model-view.css'],
+    uiFiles: ['world-model-view.js', 'world-model-view.css', 'world-model-resources.js'],
     async handle(request, response) {
       const path = requestUrl(request).pathname;
       if (path !== LOCAL_WEB_WORLD_MODEL_PREFIX && !path.startsWith(`${LOCAL_WEB_WORLD_MODEL_PREFIX}/`)) return false;
