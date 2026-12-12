@@ -108,6 +108,11 @@ const importSpecs = [
   ['@unson/brainbase-mcp/judgment-event-outbox', 'enqueueJudgmentKnowledgeEvent'],
   ['@unson/brainbase-mcp/judgment-reasoning-audit', 'auditJudgmentReasoning']
 ];
+for (const exportKey of ['readJudgmentTurnJournal', 'handleJudgmentHookFailure', 'normalizeJudgmentToolCompletions', 'normalizeJudgmentSubagentBinding', 'judgmentStopInterrupted']) {
+  if (typeof host[exportKey] !== 'function') {
+    throw new Error(\`missing export \${exportKey} from @unson/brainbase-mcp/judgment-host\`);
+  }
+}
 const imports = [];
 for (const [subpath, exportKey] of importSpecs) {
   imports.push(await assertSubpath(subpath, exportKey));

@@ -109,6 +109,16 @@ import {
   type JudgmentTurnRequestPort
 } from './judgment-delegation.js';
 import {
+  JUDGMENT_START_FAILED_STOP_WARNING,
+  judgmentHookContinueWarning,
+  judgmentHookFailureReasonCode,
+  normalizeJudgmentHookFailureAction,
+  normalizeJudgmentTurnInstructions,
+  type JudgmentHookFailurePort,
+  type JudgmentStartFailureDiagnostic,
+  type JudgmentTurnContextPort
+} from './judgment-hook-failure.js';
+import {
   judgmentTaskCompletionMessage,
   judgmentTaskCompletionUnverified,
   judgmentTaskCompletionWarning,
@@ -268,6 +278,21 @@ export {
   type JudgmentStopPolicyDecision,
   type JudgmentStopPolicySnapshot
 } from './judgment-stop-policy.js';
+
+export {
+  JUDGMENT_START_FAILED_STOP_WARNING,
+  MAX_TURN_INSTRUCTIONS_LENGTH,
+  judgmentHookContinueWarning,
+  judgmentHookFailureReasonCode,
+  normalizeJudgmentHookFailureAction,
+  normalizeJudgmentTurnInstructions,
+  type JudgmentHookFailureAction,
+  type JudgmentHookFailureContext,
+  type JudgmentHookFailurePort,
+  type JudgmentStartFailureDiagnostic,
+  type JudgmentTurnContextInput,
+  type JudgmentTurnContextPort
+} from './judgment-hook-failure.js';
 
 export {
   JUDGMENT_SUBAGENT_CONTEXT,
@@ -524,6 +549,16 @@ export interface JudgmentHostOptions {
    * delegated evidence of the parent turn, and its Stop never finalizes.
    */
   subagent?: JudgmentSubagentPort;
+  /**
+   * Optional organization instruction block appended to the UserPromptSubmit
+   * context after the Host's own lines.
+   */
+  turnContext?: JudgmentTurnContextPort;
+  /**
+   * Optional choice between blocking the turn (the default) and continuing it
+   * without Brainbase when a hook fails. Used by `handleJudgmentHookFailure`.
+   */
+  hookFailure?: JudgmentHookFailurePort;
 }
 
 /**
@@ -3173,6 +3208,117 @@ export async function processJudgmentHook(
   return output;
 }
 
+function startFailurePath(journalRoot: string, sessionRef: string, turnId: string): string {
+  return join(journalRoot, 'diagnostics', sessionRef, `${sha256(turnId)}.start-failure.json`);
+}
+
+function startFailed(payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeCoreConfig): boolean {
+  const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
+  const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
+  if (!sessionId || !turnId) return false;
+  const sessionRef = sha256(sessionId);
+  // A later UserPromptSubmit of the same turn that did start wins.
+  return existsSync(startFailurePath(runtimeConfig.journalRoot, sessionRef, turnId))
+    && !existsSync(journalPaths(sessionRef, turnId, runtimeConfig.journalRoot).episode);
+}
+
+async function appendTurnInstructions(
+  payload: JudgmentHookPayload,
+  output: JudgmentHookOutput,
+  port: JudgmentTurnContextPort
+): Promise<JudgmentHookOutput> {
+  const { sessionRef, turnId } = hookIdentity(payload);
+  let raw: unknown;
+  try {
+    raw = await port.instructions(Object.freeze({
+      session_id: payload.session_id as string,
+      session_ref: sessionRef,
+      turn_id: turnId,
+      cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+      request: typeof payload.prompt === 'string' ? payload.prompt.trim() : '',
+      receipt: output.receipt
+    }));
+  } catch {
+    throw new Error('judgment_turn_context_unavailable');
+  }
+  const instructions = normalizeJudgmentTurnInstructions(raw);
+  if (!instructions) return output;
+  return {
+    ...output,
+    hookSpecificOutput: {
+      ...output.hookSpecificOutput,
+      additionalContext: `${output.hookSpecificOutput.additionalContext}\n${instructions}`
+    }
+  };
+}
+
+export type JudgmentHookFailureResult =
+  | { readonly kind: 'output'; readonly output: Record<string, unknown> }
+  | { readonly kind: 'exit'; readonly code: 1; readonly stderr: string };
+
+/**
+ * What a hook entry point does with an error from `processJudgmentHook`.
+ * Without `hookFailure` (or when it answers `block`) this is the default:
+ * block the turn, or exit 1 for a Stop that is already a continuation. On
+ * `continue` the turn goes on with a warning; a failed UserPromptSubmit also
+ * leaves a start-failure diagnostic so the rest of the turn neither records
+ * nor finalizes a judgment.
+ */
+export async function handleJudgmentHookFailure(
+  payload: JudgmentHookPayload,
+  error: unknown,
+  options: SupportedJudgmentHostOptions = {}
+): Promise<JudgmentHookFailureResult> {
+  const reason = error instanceof Error ? error.message : String(error);
+  const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
+  const blocked = (): JudgmentHookFailureResult => (eventName === 'Stop' && payload.stop_hook_active === true
+    ? { kind: 'exit', code: 1, stderr: `${reason}\n` }
+    : { kind: 'output', output: blockedJudgmentOutput(reason) });
+  if (!options.hookFailure) return blocked();
+  const reasonCode = judgmentHookFailureReasonCode(error);
+  const sessionId = typeof payload.session_id === 'string' && payload.session_id ? payload.session_id : null;
+  const turnId = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id.trim() : null;
+  const sessionRef = sessionId ? sha256(sessionId) : null;
+  let action: unknown;
+  try {
+    action = await options.hookFailure.decide(Object.freeze({
+      hook_event_name: eventName,
+      reason_code: reasonCode,
+      session_ref: sessionRef,
+      turn_id: turnId
+    }));
+  } catch {
+    return blocked();
+  }
+  if (normalizeJudgmentHookFailureAction(action) === 'block') return blocked();
+  if (eventName === 'UserPromptSubmit') {
+    // Without an identity or a journal root there is nowhere to keep the
+    // diagnostic, and the rest of the turn could not see it: block instead.
+    if (!sessionRef || !turnId) return blocked();
+    let path: string;
+    try {
+      path = startFailurePath(resolveJudgmentCoreConfig(options, options.env ?? process.env).journalRoot, sessionRef, turnId);
+      if (!existsSync(path)) {
+        const diagnostic: JudgmentStartFailureDiagnostic = {
+          schema_version: 'brainbase-judgment-start-failure-v1',
+          session_ref: sessionRef,
+          turn_id: turnId,
+          failed_at: new Date().toISOString(),
+          reason_code: reasonCode
+        };
+        writeImmutableJson(path, diagnostic as unknown as Record<string, unknown>);
+      }
+    } catch (diagnosticError) {
+      if (!(diagnosticError instanceof Error && 'code' in diagnosticError && diagnosticError.code === 'EEXIST')) return blocked();
+    }
+    return { kind: 'output', output: { systemMessage: judgmentHookContinueWarning(eventName, reasonCode) } };
+  }
+  if (eventName === 'PreToolUse') {
+    return { kind: 'output', output: degradedJudgmentPreToolUseOutput(reasonCode) as unknown as Record<string, unknown> };
+  }
+  return { kind: 'output', output: { systemMessage: judgmentHookContinueWarning(eventName, reasonCode) } };
+}
+
 /** The transcript path, only when it is a file inside the configured roots. */
 function verifiedTranscriptPath(payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeCoreConfig): string | null {
   if (typeof payload.transcript_path !== 'string' || !payload.transcript_path) return null;
@@ -3392,11 +3538,18 @@ async function processJudgmentHookEvent(
 ): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | JudgmentPostToolUseOutput | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   if (eventName === 'UserPromptSubmit') {
-    if (!options.turnRequest) return runJudgmentHost(payload, options);
+    if (!options.turnRequest && !options.turnContext) return runJudgmentHost(payload, options);
     const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
-    return runJudgmentHost(await resolveTurnRequest(payload, coreConfig, options.turnRequest), options);
+    const request = options.turnRequest ? await resolveTurnRequest(payload, coreConfig, options.turnRequest) : payload;
+    const output = await runJudgmentHost(request, options);
+    return options.turnContext ? appendTurnInstructions(request, output, options.turnContext) : output;
   }
   const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
+  if (options.hookFailure && startFailed(payload, coreConfig)) {
+    if (eventName === 'PreToolUse') return degradedJudgmentPreToolUseOutput('judgment_start_failed');
+    if (eventName === 'Stop') return { systemMessage: JUDGMENT_START_FAILED_STOP_WARNING };
+    return {};
+  }
   if (options.subagent && ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop'].includes(eventName)) {
     let binding: JudgmentSubagentBinding | null;
     try {
