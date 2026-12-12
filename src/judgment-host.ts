@@ -1541,6 +1541,10 @@ function readOrganizationEvents(directory: string): JudgmentOrganizationToolEven
       || typeof value.event_fingerprint !== 'string') {
       throw new Error(`judgment_journal_invalid:${name}`);
     }
+    if ((value.input_digest !== undefined && !SHA256_HEX.test(String(value.input_digest)))
+      || (value.response_digest !== undefined && value.response_digest !== null && !SHA256_HEX.test(String(value.response_digest)))) {
+      throw new Error(`judgment_journal_invalid:${name}`);
+    }
     if (value.event_digest !== artifactDigest(value, 'event_digest')) {
       throw new Error(`judgment_organization_event_digest_mismatch:${name}`);
     }
@@ -1565,6 +1569,50 @@ function readFinal(path: string): JudgmentFinalReceipt {
     throw new Error(`judgment_final_digest_mismatch:${basename(path)}`);
   }
   return value as unknown as JudgmentFinalReceipt;
+}
+
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
+
+export interface JudgmentTurnJournal {
+  /** `null` when the turn has no episode. */
+  readonly episode: JudgmentEpisode | null;
+  readonly events: readonly JudgmentToolEvent[];
+  readonly organization_events: readonly JudgmentOrganizationToolEvent[];
+  /** `null` until the turn is finalized. */
+  readonly final: JudgmentFinalReceipt | null;
+}
+
+/**
+ * Reads one turn's journal for an adapter, with the same checks the Host
+ * uses: every digest, the event sequence, and the episode's adoption against
+ * the expected binding. A malformed artifact fails loudly; a missing turn is
+ * an empty journal. Read-only and lock-free: every artifact is immutable.
+ */
+export function readJudgmentTurnJournal(input: {
+  readonly journalRoot: string;
+  readonly session_ref: string;
+  readonly turn_id: string;
+  readonly expectedHostBinding?: JudgmentHostBinding;
+}): JudgmentTurnJournal {
+  if (!isAbsolute(input.journalRoot)) throw new TypeError('judgment_turn_journal_root_invalid');
+  if (!SHA256_HEX.test(input.session_ref)) throw new TypeError('judgment_turn_journal_session_ref_invalid');
+  const turnId = typeof input.turn_id === 'string' ? input.turn_id.trim() : '';
+  if (!turnId) throw new TypeError('judgment_turn_journal_turn_id_invalid');
+  const paths = journalPaths(input.session_ref, turnId, input.journalRoot);
+  if (!existsSync(paths.episode)) {
+    return Object.freeze({ episode: null, events: [], organization_events: [], final: null });
+  }
+  const episode = readEpisode(paths.episode);
+  verifyEpisodeAdoption(episode, paths.target, input.expectedHostBinding ?? DEFAULT_HOST_BINDING);
+  if (episode.session_ref !== input.session_ref || episode.turn_id !== turnId) {
+    throw new Error('judgment_episode_binding_mismatch');
+  }
+  return Object.freeze({
+    episode,
+    events: Object.freeze(readEvents(paths.events)),
+    organization_events: Object.freeze(readOrganizationEvents(paths.organizationEvents)),
+    final: existsSync(paths.final) ? readFinal(paths.final) : null
+  });
 }
 
 function readContinuation(path: string): JudgmentContinuation {
@@ -3008,6 +3056,10 @@ async function recordOrganizationToolEvent(
       sequence: organizationEvents.length + 1,
       recorded_at: new Date().toISOString(),
       ...content,
+      // Outside the fingerprint, so a replay of an event recorded before the
+      // digests existed is still the same event.
+      input_digest: sha256(canonicalJson(payload.tool_input ?? null)),
+      response_digest: failed ? null : sha256(canonicalJson(payload.tool_response ?? null)),
       event_fingerprint: eventFingerprint
     };
     const event: JudgmentOrganizationToolEvent = {
@@ -3212,6 +3264,8 @@ async function recordDelegatedToolEvent(
       sequence: organizationEvents.length + 1,
       recorded_at: new Date().toISOString(),
       ...content,
+      input_digest: content.safe_metadata.input_digest,
+      response_digest: null,
       event_fingerprint: eventFingerprint
     };
     const event: JudgmentOrganizationToolEvent = {

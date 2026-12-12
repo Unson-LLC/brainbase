@@ -75,6 +75,13 @@ export interface JudgmentOrganizationToolEvent {
   safe_metadata: Record<string, unknown>;
   display_line: string | null;
   model_context: string | null;
+  /**
+   * Host-computed digests of the raw tool input and response (`null` for a
+   * failed call's response). Present on events recorded since journal format
+   * v1.1; the raw values themselves are never kept.
+   */
+  input_digest?: string;
+  response_digest?: string | null;
   event_fingerprint: string;
   event_digest: string;
 }
