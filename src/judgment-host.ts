@@ -73,6 +73,14 @@ import {
 import { taskProgressScopeSchema, taskProgressObservationSchema, type JudgmentTaskProgressAdapter } from './judgment-task-progress.js';
 import { withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
 import {
+  judgmentTaskCompletionMessage,
+  judgmentTaskCompletionUnverified,
+  judgmentTaskCompletionWarning,
+  normalizeJudgmentTaskCompletionResult,
+  type JudgmentTaskCompletionPort,
+  type JudgmentTaskCompletionResult
+} from './judgment-task-completion.js';
+import {
   assertExplicitOrResolvedJournalRoot,
   DEFAULT_JUDGMENT_HOST_BINDING,
   JUDGMENT_AUTONOMY_MODES,
@@ -186,6 +194,16 @@ export {
   openJudgmentTurnRecords,
   type JudgmentRecordStore
 } from './judgment-journal-records.js';
+
+export {
+  judgmentTaskCompletionMessage,
+  judgmentTaskCompletionUnverified,
+  judgmentTaskCompletionWarning,
+  normalizeJudgmentTaskCompletionResult,
+  type JudgmentTaskCompletionPort,
+  type JudgmentTaskCompletionResult,
+  type JudgmentTaskCompletionSnapshot
+} from './judgment-task-completion.js';
 
 type Environment = Record<string, string | undefined>;
 
@@ -348,6 +366,12 @@ export interface JudgmentHostOptions {
   trustedConversationMessages?: ConversationMessage[];
   /** Optional adapter-owned queue. The default Host lifecycle remains unchanged. */
   knowledgeEventSink?: JudgmentKnowledgeEventSink;
+  /**
+   * Optional organization Task completion check at Stop. Without it the Stop
+   * hook is unchanged. An unverified required completion is sent back once per
+   * turn; afterwards the Host finalizes with a warning and never blocks again.
+   */
+  taskCompletion?: JudgmentTaskCompletionPort;
 }
 
 /**
@@ -472,7 +496,7 @@ export interface JudgmentAutonomyReceipt {
 
 export interface JudgmentStopBlock {
   decision: 'block';
-  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record';
+  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | 'task_completion';
   reason: string;
 }
 
@@ -744,6 +768,7 @@ function journalPaths(sessionRef: string, turnId: string, journalRootPath: strin
   autonomy: string;
   answerRecords: string;
   personalKgRepair: string;
+  taskCompletionRepair: string;
   lock: string;
 } {
   const directory = join(journalRootPath, sessionRef);
@@ -758,6 +783,7 @@ function journalPaths(sessionRef: string, turnId: string, journalRootPath: strin
     autonomy: join(directory, `${turnRef}.autonomy`),
     answerRecords: join(directory, `${turnRef}.personal-kg-answer-records`),
     personalKgRepair: join(directory, `${turnRef}.personal-kg-repair.json`),
+    taskCompletionRepair: join(directory, `${turnRef}.task-completion-repair.json`),
     lock: join(directory, `${turnRef}.lock`)
   };
 }
@@ -2009,6 +2035,65 @@ async function evaluatePersonalKgAnswerStop(
   });
 }
 
+type TaskCompletionStopDecision =
+  | { kind: 'block'; block: JudgmentStopBlock }
+  | { kind: 'warn'; result: JudgmentTaskCompletionResult }
+  | null;
+
+/**
+ * Asks the injected Task completion port before finalization. A required but
+ * unverified completion sends the answer back at most once per turn; the Host
+ * keeps that marker, so a port that keeps reporting failure cannot loop Stop.
+ */
+async function evaluateTaskCompletionStop(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  options: SupportedJudgmentHostOptions
+): Promise<TaskCompletionStopDecision> {
+  const port = options.taskCompletion;
+  if (!port) return null;
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
+  if (!existsSync(paths.episode) || existsSync(paths.final)) return null;
+  return withTurnLock(paths.lock, async () => {
+    if (existsSync(paths.final)) return null;
+    const episode = readEpisode(paths.episode);
+    verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
+    const events = readEvents(paths.events);
+    const repairRequested = existsSync(paths.taskCompletionRepair);
+    let raw: unknown;
+    try {
+      raw = await port.evaluate(Object.freeze({
+        session_ref: sessionRef,
+        turn_id: turnId,
+        episode_digest: episode.episode_digest,
+        event_set_digest: sha256(canonicalJson(events)),
+        request: episode.adoption.request.request,
+        project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
+        final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
+        events,
+        repair_requested: repairRequested
+      }));
+    } catch {
+      throw new Error('judgment_task_completion_unavailable');
+    }
+    const result = normalizeJudgmentTaskCompletionResult(raw);
+    if (!result || !judgmentTaskCompletionUnverified(result)) return null;
+    if (repairRequested || payload.stop_hook_active === true) return { kind: 'warn', result };
+    writeImmutableJson(paths.taskCompletionRepair, {
+      schema_version: 'brainbase-task-completion-repair-v1',
+      session_ref: sessionRef,
+      turn_id: turnId,
+      requested_at: new Date().toISOString(),
+      task_completion_check: result as unknown as Record<string, unknown>
+    });
+    return {
+      kind: 'block',
+      block: { decision: 'block', block_kind: 'task_completion', reason: judgmentTaskCompletionMessage(result) }
+    };
+  });
+}
+
 interface JudgmentAutonomyStopSnapshot {
   episode_digest: string;
   event_set_digest: string;
@@ -2542,7 +2627,7 @@ async function enqueueFinalizedKnowledgeEvent(
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
-): Promise<JudgmentHookOutput | JudgmentFinalReceipt | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
+): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
   const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
@@ -2557,9 +2642,14 @@ export async function processJudgmentHook(
     if (autonomyBlock) return autonomyBlock;
     const personalKgBlock = await evaluatePersonalKgAnswerStop(payload, coreConfig);
     if (personalKgBlock) return personalKgBlock;
+    const taskCompletion = await evaluateTaskCompletionStop(payload, coreConfig, options);
+    if (taskCompletion?.kind === 'block') return taskCompletion.block;
     const output = await finalizeEpisode(payload, coreConfig, options);
     if ('decision' in output && output.decision === 'block' && payload.stop_hook_active === true) {
       throw new Error('judgment_stop_repair_exhausted');
+    }
+    if (taskCompletion?.kind === 'warn' && !('decision' in output)) {
+      return { ...output, systemMessage: judgmentTaskCompletionWarning(taskCompletion.result) };
     }
     return output;
   }
