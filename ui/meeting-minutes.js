@@ -1820,7 +1820,10 @@ export function createMeetingMinutesUI({
       const confirmedCreate = create && result?.operationKey === intent.operationKey && result.meetingId === meetingId;
       const confirmed = result?.outcome === 'confirmed' && hasDetail && (create ? confirmedCreate : newerVersion);
       const rejected = result?.outcome === 'rejected' && (!create || result.operationKey === intent.operationKey);
-      if (create && (confirmed || rejected)) createWriteScope.finish(intent.operationKey);
+      // A canceled result is final for this attempt: release the create scope so a later create can start.
+      const canceledCreate = create && result?.outcome === 'canceled'
+        && (result.operationKey === undefined || result.operationKey === intent.operationKey);
+      if (create && (confirmed || rejected || canceledCreate)) createWriteScope.finish(intent.operationKey);
       if (!current()) return;
       if (confirmed) {
         pendingWrite = null;
