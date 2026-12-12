@@ -81,6 +81,13 @@ import {
   type JudgmentTaskCompletionResult
 } from './judgment-task-completion.js';
 import {
+  degradedJudgmentPreToolUseOutput,
+  judgmentPreToolUseOutput,
+  normalizeJudgmentPreToolUseDecision,
+  type JudgmentPreToolUseOutput,
+  type JudgmentPreToolUsePort
+} from './judgment-pre-tool-use.js';
+import {
   assertExplicitOrResolvedJournalRoot,
   DEFAULT_JUDGMENT_HOST_BINDING,
   JUDGMENT_AUTONOMY_MODES,
@@ -204,6 +211,16 @@ export {
   type JudgmentTaskCompletionResult,
   type JudgmentTaskCompletionSnapshot
 } from './judgment-task-completion.js';
+
+export {
+  degradedJudgmentPreToolUseOutput,
+  judgmentPreToolUseOutput,
+  normalizeJudgmentPreToolUseDecision,
+  type JudgmentPreToolUseContext,
+  type JudgmentPreToolUseDecision,
+  type JudgmentPreToolUseOutput,
+  type JudgmentPreToolUsePort
+} from './judgment-pre-tool-use.js';
 
 type Environment = Record<string, string | undefined>;
 
@@ -372,6 +389,12 @@ export interface JudgmentHostOptions {
    * turn; afterwards the Host finalizes with a warning and never blocks again.
    */
   taskCompletion?: JudgmentTaskCompletionPort;
+  /**
+   * Optional PreToolUse port for agent hook surfaces. Without it PreToolUse
+   * returns `{}`. It may deny, ask, or add context, never allow; a failure
+   * returns a non-denying warning.
+   */
+  preToolUse?: JudgmentPreToolUsePort;
 }
 
 /**
@@ -2624,13 +2647,71 @@ async function enqueueFinalizedKnowledgeEvent(
   return event;
 }
 
+/**
+ * Reads the turn without taking its lock: PreToolUse must not wait on a
+ * resolver or a finalization. A missing episode is passed on as `null`.
+ */
+async function evaluatePreToolUse(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  port: JudgmentPreToolUsePort
+): Promise<JudgmentPreToolUseOutput | Record<string, never>> {
+  let context: Parameters<JudgmentPreToolUsePort['decide']>[0];
+  try {
+    const { sessionRef, turnId } = hookIdentity(payload);
+    const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
+    let episode: JudgmentEpisode | null = null;
+    try {
+      episode = readEpisode(paths.episode);
+      verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      episode = null;
+    }
+    const toolName = typeof payload.tool_name === 'string' ? payload.tool_name
+      : typeof payload.toolName === 'string' ? payload.toolName : '';
+    context = Object.freeze({
+      session_ref: sessionRef,
+      turn_id: turnId,
+      cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+      tool: Object.freeze({
+        name: toolName,
+        use_id: typeof payload.tool_use_id === 'string' ? payload.tool_use_id : null,
+        input: payload.tool_input
+      }),
+      episode: episode ? Object.freeze({
+        episode_digest: episode.episode_digest,
+        request: episode.adoption.request,
+        receipt: episode.adoption.receipt
+      }) : null,
+      events: episode ? readEvents(paths.events) : []
+    });
+  } catch {
+    return degradedJudgmentPreToolUseOutput('judgment_episode_unavailable');
+  }
+  let decision: unknown;
+  try {
+    decision = await port.decide(context);
+  } catch {
+    return degradedJudgmentPreToolUseOutput('judgment_pre_tool_use_port_failed');
+  }
+  try {
+    return judgmentPreToolUseOutput(normalizeJudgmentPreToolUseDecision(decision));
+  } catch {
+    return degradedJudgmentPreToolUseOutput('judgment_pre_tool_use_decision_invalid');
+  }
+}
+
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
-): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
+): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
   const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
+  if (eventName === 'PreToolUse') {
+    return options.preToolUse ? evaluatePreToolUse(payload, coreConfig, options.preToolUse) : {};
+  }
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
     const event = await recordToolUse(payload, coreConfig);
     return event ? { systemMessage: event.display_line } : {};
