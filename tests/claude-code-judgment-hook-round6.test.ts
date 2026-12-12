@@ -137,6 +137,73 @@ describe('a saved repository list reads back the same', () => {
 });
 
 describe('removing through a link to the hook config', () => {
+  // UNS-5209 (#1053): --remove deletes the real file and keeps the link, so
+  // the next install through the same --config meets a link to a missing file.
+  async function removedThroughLink() {
+    const dir = await tempDir();
+    const settings = join(dir, 'settings.json');
+    const real = join(dir, 'real', 'hook.json');
+    const link = join(dir, 'links', 'hook.json');
+    const base = ['judgment:install', '--target', 'claude-code', '--settings', settings];
+    const install = [...base, '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net'];
+    expect(await runCli([...install, '--config', real], capture().io)).toBe(0);
+    const id = readClaudeCodeHookConfig(real)!.registration.id;
+    await mkdir(join(dir, 'links'));
+    await symlink('../real/hook.json', link);
+    expect(await runCli([...base, '--remove', '--config', link], capture().io)).toBe(0);
+    expect(readClaudeCodeHookConfig(real)).toBeNull();
+    return { dir, settings, real, link, install, id };
+  }
+
+  it('registers again through the same config link after removal', async () => {
+    const { settings, real, link, install, id } = await removedThroughLink();
+    expect(await runCli([...install, '--config', link], capture().io)).toBe(0);
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    const config = readClaudeCodeHookConfig(real);
+    expect(config).not.toBeNull();
+    expect(config!.registration.id).not.toBe(id);
+    const saved = await readFile(settings, 'utf8');
+    expect(saved).toContain(config!.registration.id);
+    expect(saved).not.toContain(id);
+  });
+
+  it('takes the lock of the file the link leads to', async () => {
+    const { real, link, install } = await removedThroughLink();
+    let finished = false;
+    await withCredentialsLock(real, async () => {
+      const running = runCli([...install, '--config', link], capture().io)
+        .then((code) => { finished = true; return code; });
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      expect(finished).toBe(false);
+      expect(readClaudeCodeHookConfig(real)).toBeNull();
+      void running;
+    }, { suffix: '.brainbase-install.lock' });
+    await expect.poll(() => finished, { timeout: 5000 }).toBe(true);
+    expect(readClaudeCodeHookConfig(real)).not.toBeNull();
+  });
+
+  it('removes the new file and keeps the link when the settings cannot be written', async () => {
+    const { settings, real, link, install } = await removedThroughLink();
+    const before = await readFile(settings, 'utf8');
+    // A backup left by an earlier run stops the settings write after the config is written.
+    await writeFile(`${settings}.brainbase-install-previous`, '{}\n');
+    const out = capture();
+    expect(await runCli([...install, '--config', link], out.io)).not.toBe(0);
+    await expect(lstat(real)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await lstat(link)).isSymbolicLink()).toBe(true);
+    expect(await readFile(settings, 'utf8')).toBe(before);
+  });
+
+  it('refuses a config link that leads to the settings backup', async () => {
+    const { dir, settings, install } = await removedThroughLink();
+    const link = join(dir, 'links', 'backup.json');
+    await symlink(`${settings}.brainbase-install-previous`, link);
+    const out = capture();
+    expect(await runCli([...install, '--config', link], out.io)).not.toBe(0);
+    expect(out.stderr()).toContain('must not be the settings backup file');
+    await expect(lstat(`${settings}.brainbase-install-previous`)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
   it('invalidates the registration in the real file', async () => {
     const dir = await tempDir();
     const settings = join(dir, 'settings.json');
