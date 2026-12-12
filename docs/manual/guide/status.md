@@ -4,6 +4,10 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.52.17（npm公開前）
+
+判断の古い送信キューを、新しい送信キューへ記録を消さずに引き継げるようになります。`@unson/brainbase-mcp/judgment-event-outbox-compat` は、版名（`schema_version`）のない旧形式のキューファイルを読み、配送状態が正しいものだけを正規形式へ書き換えて、既存の `judgment-event-outbox` の配送規則に渡します。送信済みかどうかを確かめられない旧記録は、ネットワークに送らずバイト単位でそのまま dead-letter へ移します。`@unson/brainbase-mcp/judgment-host-compat` は、Host の `--read-audit` / `--read-repair` / `--deliver-knowledge-events` の呼び出し形を保つ互換ポートです。あわせて、同梱の stdio CLI が `brainbase_knowledge_event_record`・`brainbase_knowledge_retrieve`・`list_my_tasks` を公開し、接続がないときは `unavailable` を返します。`@unson/brainbase-mcp/local-mcp-runtime` から `runServer`・`toolsForMcpHttpAuth`・`startLocalKnowledgeDeliveryRecovery` を使えます。既存のexport・既定の動作・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## Candidate — v0.52.16（npm公開前）
 
 判断フックで、Personal KG を `search_personal_kg` で読んだのに、読んだ記録が質問に答えているかの判定（`brainbase_personal_kg_answer_record`）を記録せずに終わるターンを、Stop で 1 回だけモデルへ差し戻して記録させます。Host は `block_kind: 'personal_kg_answer_record'` の block を返し、同じターンでは 2 回目を返しません。Claude Code のアダプターはこの block だけをモデルへの差し戻し（`decision: 'block'`）にし、ほかの block は従来どおり通知のままです。answer_record は知識イベントとは別に記録するので、監査行と `event_set_digest` は変わりません。Personal KG を読まないターンと、記録があるターンの Stop は変わりません。DB・認証・権限ポリシーの変更はありません。

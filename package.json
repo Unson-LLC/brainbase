@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.52.16",
+  "version": "0.52.17",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -143,6 +143,10 @@
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
     },
+    "./judgment-host-compat": {
+      "types": "./dist/judgment-host-compat.d.ts",
+      "import": "./dist/judgment-host-compat.js"
+    },
     "./judgment-lifecycle-core": {
       "types": "./dist/judgment-lifecycle-core.d.ts",
       "import": "./dist/judgment-lifecycle-core.js"
@@ -174,6 +178,10 @@
     "./judgment-event-outbox": {
       "types": "./dist/judgment-event-outbox.d.ts",
       "import": "./dist/judgment-event-outbox.js"
+    },
+    "./judgment-event-outbox-compat": {
+      "types": "./dist/judgment-event-outbox-compat.d.ts",
+      "import": "./dist/judgment-event-outbox-compat.js"
     },
     "./judgment-verified-module-loader": {
       "types": "./dist/judgment-verified-module-loader.d.ts",
@@ -786,6 +794,10 @@
     "./philosophy-revision-reader": {
       "types": "./dist/philosophy-revision-reader.d.ts",
       "import": "./dist/philosophy-revision-reader.js"
+    },
+    "./local-mcp-runtime": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
     },
     "./server": {
       "types": "./dist/server.d.ts",
