@@ -290,6 +290,8 @@ export function createPeopleAndCompaniesView({
   let disposed = false;
   const search = directory ? makeElement(doc, 'input', { attrs: { type: 'search', 'aria-label': '名前や会社名で探す', placeholder: '名前や会社名で探す' } }) : null;
   let searchComposing = false;
+  // A fallback render during IME composition would detach the input and drop the composition.
+  let renderDeferred = false;
   const updateSearch = event => {
     if (searchComposing || event?.isComposing || disposed) return;
     const next = search.value.trim().toLocaleLowerCase();
@@ -297,7 +299,10 @@ export function createPeopleAndCompaniesView({
     query = next; controller.render();
   };
   search?.addEventListener('compositionstart', () => { searchComposing = true; });
-  search?.addEventListener('compositionend', () => { searchComposing = false; updateSearch(); });
+  search?.addEventListener('compositionend', () => {
+    searchComposing = false; updateSearch();
+    if (renderDeferred) controller.render();
+  });
   search?.addEventListener('input', updateSearch);
   const cleanupControls = () => { for (const control of directoryControls) control.destroy(); directoryControls = []; };
 
@@ -647,7 +652,9 @@ export function createPeopleAndCompaniesView({
       drawerClosing = true;
       const id = state.detail?.id;
       state.detail = null; creating = false; pendingScroll = id ? { row: id } : null;
-      correction.close();
+      // Closing an open form redraws; without one, redraw here so the row collapses now.
+      if (correction.form) correction.close();
+      else controller.render();
       drawerClosing = false;
     } });
     const content = makeElement(doc, 'div', { className: 'bb-graph bb-pc bb-pc-directory-detail' });
@@ -993,6 +1000,8 @@ export function createPeopleAndCompaniesView({
     },
     render() {
       if (disposed) return;
+      if (directory && !onSearchControl && searchComposing) { renderDeferred = true; return; }
+      renderDeferred = false;
       // Reparenting a focused fallback input removes native focus. The header
       // slot keeps its input in place; standalone hosts restore only that input.
       const restoreSearch = directory && !onSearchControl && doc.activeElement === search;
