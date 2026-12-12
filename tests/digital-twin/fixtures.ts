@@ -9,6 +9,20 @@ export const clientSecret = 'fixture-client-secret';
 const slackCode = { token: 'fixture-slack', clientId: authorization.clientId, clientSecret, redirectUri, nonce: 'fixture-nonce' };
 const meeting = { id: 'fixture-meeting', title: 'Fixture meeting', startedAt: now };
 const transcript = [{ speaker: 'Speaker 1', text: 'Fixture transcript', startMs: 1000, endMs: 2000 }];
+export const calendarEvent = {
+  kind: 'calendar#event',
+  id: 'fixture-existing-event',
+  status: 'confirmed',
+  summary: 'Existing meeting',
+  start: { dateTime: now },
+  end: { dateTime: '2026-12-02T01:00:00Z' },
+  etag: '"fixture-existing-etag"',
+  description: 'Existing meeting description',
+  organizer: { self: true },
+  guestsCanModify: false,
+  extendedProperties: { private: { brainbase_minutes: 'fixture-publication', fixture_key: 'fixture-value' } },
+  htmlLink: 'https://calendar.example.invalid/event?eid=fixture-existing-event',
+};
 export const seed: DigitalTwinSeed = {
   clock: { now },
   slack: { workspaces: [
@@ -32,6 +46,7 @@ export const seed: DigitalTwinSeed = {
       files: [{ id: 'fixture-doc', name: 'Fixture document', mimeType: 'application/vnd.google-apps.document',
         exports: { 'text/plain': 'Fixture document' } }],
       documents: { 'fixture-doc': { title: 'Fixture document', body: { content: [] } } },
+      events: { primary: [calendarEvent] },
     }],
   },
   tactiq: { users: [{ id: 'fixture-user', meetings: [meeting], transcripts: { [meeting.id]: transcript }, notes: { [meeting.id]: 'Fixture note' } }] },

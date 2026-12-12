@@ -3,8 +3,8 @@
   "provider": "google",
   "method": "events.get",
   "source": "vendor-docs",
-  "source_url": "https://developers.google.com/workspace/calendar/api/v3/reference/events/get",
-  "captured_at": "2026-12-02",
+  "source_url": "https://developers.google.com/workspace/calendar/api/v3/reference/events",
+  "captured_at": "2026-12-12",
   "masking": "v1",
   "request": {
     "content_type": "",
@@ -23,9 +23,18 @@
         "end": {
           "dateTime": "string"
         },
-        "etag": "string"
+        "etag": "string",
+        "description?": "string",
+        "organizer?": {
+          "self?": "boolean"
+        },
+        "guestsCanModify?": "boolean",
+        "extendedProperties?": {
+          "private?": "object"
+        },
+        "htmlLink?": "string"
       }
     }
   },
-  "sha256": "6a8714c9831fefc211a0908f7b9e30b3041668f949a7f6c536e0e02728e3eae2"
+  "sha256": "3f5889a13374f4fb636814bc02b66cff8c4ef83a37eb34960f0a9947e2d40489"
 }
