@@ -59,6 +59,13 @@ describe('business-neutral workspace compositions',()=>{
     expect(row.children[0].tagName).toBe('LABEL');expect(row.children[0].getAttribute('for')).toBe(input.id);
     const action=doc.createElement('button');const section=workspaceSettingsSection(doc,{title:'Settings',action,content:row});
     expect(section.children[0].children[1]).toBe(action);expect(section.children[1]).toBe(row);
+    const quiet=workspaceSettingsSection(doc,{title:'History',count:3}).children[0].children[0].children[0];
+    expect(quiet.tagName).toBe('SMALL');expect(quiet.textContent).toBe('3件');
+    const badge=workspaceSettingsSection(doc,{title:'Alpha',count:2,countAppearance:'badge',label:'Alpha 2件'});
+    const pill=badge.children[0].children[0].children[0];
+    expect(pill.className).toBe('bb-ws-status-pill is-neutral bb-ws-status-pill--compact bb-ws-settings-count');expect(pill.textContent).toBe('2件');
+    expect(badge.getAttribute('aria-label')).toBe('Alpha 2件');
+    expect(workspaceSettingsSection(doc,{title:'Empty',count:0,countAppearance:'badge'}).children[0].children[0].children).toHaveLength(0);
     const frame=workspaceInputFrame(doc,{title:'Settings',showFooter:false});expect(frame.footer.hidden).toBe(true);frame.dispose();
   });
   it('reports pill choices without silently taking ownership of state',()=>{

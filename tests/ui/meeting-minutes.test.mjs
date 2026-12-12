@@ -1117,6 +1117,24 @@ describe('meeting minutes page review', () => {
     expect(collectText(root)).not.toContain('保存された会議はありません');
   });
 
+  it('uses host guidance for the create form body field and keeps the defaults when omitted', async () => {
+    const bodyField = async (options) => {
+      const { root } = mount([], { canCreateMeeting: () => true, ...options });
+      await flush();
+      findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0].listeners.get('click')();
+      const form = findAll(root, node => node.className === 'bb-minutes-create-form')[0];
+      const input = findAll(form, node => node.getAttribute?.('name') === 'initial_body')[0];
+      const label = findAll(input.parentNode, node => node.className === 'bb-minutes-label')[0];
+      return { label: label.textContent, placeholder: input.getAttribute('placeholder') };
+    };
+    expect(await bodyField({})).toEqual({ label: '本文（任意）', placeholder: '会議の本文を入力' });
+    expect(await bodyField({ createBodyLabel: '  ', createBodyPlaceholder: '' })).toEqual({ label: '本文（任意）', placeholder: '会議の本文を入力' });
+    expect(await bodyField({
+      createBodyLabel: '要約（決定・宿題・未決）',
+      createBodyPlaceholder: 'ここには要約（決定・宿題・未決）を入れる',
+    })).toEqual({ label: '要約（決定・宿題・未決）', placeholder: 'ここには要約（決定・宿題・未決）を入れる' });
+  });
+
   function listTitles(root) {
     const list = findAll(root, (node) => node.className === 'bb-minutes-meeting-list')[0];
     return list ? list.children.filter((child) => child.tagName === 'BUTTON').map((child) => child.children[0].textContent) : [];
