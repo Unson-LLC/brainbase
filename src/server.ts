@@ -9,14 +9,21 @@ import { createOrganizationGraphConfig, createOrganizationGraphClient } from './
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
 import { readRuntimeVersion, type RuntimeVersionReadback } from './runtime-version.js';
-import { createStreamableHttpServer, type StreamableHttpDependencies } from './streamable-http.js';
+import { createStreamableHttpServer, type StreamableHttpDependencies, type StreamableHttpRequestScope } from './streamable-http.js';
 import { retrieveGraph } from './graph-retrieval.js';
 import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from './embedding-provider.js';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import {
+  defaultToolErrorResult,
+  hasHostInjection,
+  LOCAL_GRAPH_SCOPE,
+  type BrainbaseHostInjection,
+  type LocalGraphScope
+} from './mcp-host-injection.js';
 import {
   applyMcpToolSchemaProfile,
   resolveMcpToolSchemaProfile,
@@ -25,6 +32,16 @@ import {
 } from './mcp-tool-schema-portability.js';
 
 export { normalizeMcpToolInputSchemaForPortability };
+export {
+  LOCAL_GRAPH_SCOPE,
+  type BrainbaseGraphScopeResolver,
+  type BrainbaseHostInjection,
+  type BrainbaseOrganizationTools,
+  type BrainbaseServerAuth,
+  type BrainbaseToolCallContext,
+  type BrainbaseToolListContext,
+  type LocalGraphScope
+} from './mcp-host-injection.js';
 import { z } from 'zod';
 import { ConnectedOnboardingRuntime, type ConnectedOnboardingRun } from './connected-onboarding.js';
 import { validateCanonicalGraph } from './canonical-graph.js';
@@ -992,12 +1009,17 @@ export function listBrainbaseTools(options: BrainbaseToolOptions = {}): Tool[] {
     .map((tool) => applyMcpToolSchemaProfile(tool as unknown as Tool, options.schemaProfile ?? 'gemini'));
 }
 
-export function createServer(options: BrainbaseToolOptions = {}): Server {
+export interface BrainbaseServerOptions<Auth = unknown, GraphScope = LocalGraphScope>
+  extends BrainbaseToolOptions, BrainbaseHostInjection<Auth, GraphScope> {}
+
+export function createServer<Auth = unknown, GraphScope = LocalGraphScope>(
+  options: BrainbaseServerOptions<Auth, GraphScope> = {}
+): Server {
   const toolProfile = options.toolProfile === undefined
     ? parseMcpToolProfile(process.env.BRAINBASE_MCP_TOOL_PROFILE)
     : options.toolProfile;
   const server = new Server(
-    {
+    options.serverInfo ?? {
       name: 'brainbase-mcp',
       version: '0.1.0'
     },
@@ -1007,6 +1029,11 @@ export function createServer(options: BrainbaseToolOptions = {}): Server {
       }
     }
   );
+
+  if (hasHostInjection(options as BrainbaseHostInjection<unknown, unknown>)) {
+    registerInjectedToolHandlers(server, options, toolProfile);
+    return server;
+  }
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: listBrainbaseTools({ ...options, toolProfile })
@@ -1028,6 +1055,68 @@ export function createServer(options: BrainbaseToolOptions = {}): Server {
   });
 
   return server;
+}
+
+class CoreToolFailure {
+  constructor(readonly cause: unknown) {}
+}
+
+function registerInjectedToolHandlers<Auth, GraphScope>(
+  server: Server,
+  options: BrainbaseServerOptions<Auth, GraphScope>,
+  toolProfile: McpToolProfile | null
+): void {
+  const schemaProfile = options.schemaProfile ?? 'gemini';
+  const auth = options.auth?.principal;
+  const organizationTools = options.organizationTools;
+  const includeCore = organizationTools?.coreTools !== 'exclude';
+  const listContext = { auth, toolProfile, schemaProfile };
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    const tools = new Map<string, Tool>();
+    if (includeCore) {
+      for (const tool of listBrainbaseTools({ ...options, toolProfile })) tools.set(tool.name, tool);
+    }
+    for (const tool of await organizationTools?.list(listContext) ?? []) {
+      tools.set(tool.name, applyMcpToolSchemaProfile(tool, schemaProfile));
+    }
+    return { tools: [...tools.values()] };
+  });
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const name = request.params.name;
+    const args = request.params.arguments ?? {};
+    try {
+      const injectedAuth = options.auth;
+      if (injectedAuth?.authorizeToolCall) {
+        await injectedAuth.authorizeToolCall({ name, args, auth: injectedAuth.principal });
+      }
+      const graphScope = options.graphScope
+        ? await options.graphScope.resolve({ name, args, auth })
+        : LOCAL_GRAPH_SCOPE;
+      const context = { ...listContext, graphScope };
+      const dispatch = async (): Promise<CallToolResult> => {
+        const hostResult = await organizationTools?.call(name, args, context);
+        if (hostResult !== undefined) return hostResult;
+        if (!includeCore || !toolInMcpToolProfile(name, toolProfile)) {
+          return { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
+        }
+        try {
+          const result = await callBrainbaseTool(name, args, options);
+          return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+        } catch (error) {
+          // Built-in tools keep their uninjected failure contract: a JSON-RPC error.
+          throw new CoreToolFailure(error);
+        }
+      };
+      return options.graphScope?.run
+        ? await options.graphScope.run(graphScope as GraphScope, dispatch)
+        : await dispatch();
+    } catch (error) {
+      if (error instanceof CoreToolFailure) throw error.cause;
+      return options.toolErrorResult?.(error, { name, auth }) ?? defaultToolErrorResult(error);
+    }
+  });
 }
 
 /**
@@ -1199,15 +1288,37 @@ export function handleHealthVersionRequest(
   return true;
 }
 
-export interface McpHttpStartupOptions<Auth> extends Omit<StreamableHttpDependencies<Auth>, 'stateless'> {
+export interface McpHttpStartupOptions<Auth, GraphScope = LocalGraphScope>
+  extends Omit<StreamableHttpDependencies<Auth>, 'stateless' | 'createServer'> {
   port: number;
   host?: string;
+  /** Build the MCP server for each request. Omit it to build the OSS server with serverOptions. */
+  createServer?: StreamableHttpDependencies<Auth>['createServer'];
+  /**
+   * Host injections for the OSS server, used only when createServer is omitted.
+   * The authenticated caller becomes `auth.principal` unless the options set `auth`.
+   */
+  serverOptions?: (
+    scope: StreamableHttpRequestScope<Auth>
+  ) => BrainbaseServerOptions<Auth, GraphScope> | Promise<BrainbaseServerOptions<Auth, GraphScope>>;
 }
 
 /** Start an HTTP MCP listener with the embedding host's request and server factories. */
-export async function startMcpHttpServer<Auth>(options: McpHttpStartupOptions<Auth>): Promise<HttpServer> {
-  const { host = '127.0.0.1', port, ...dependencies } = options;
-  const server = createStreamableHttpServer({ ...dependencies, stateless: true });
+export async function startMcpHttpServer<Auth, GraphScope = LocalGraphScope>(
+  options: McpHttpStartupOptions<Auth, GraphScope>
+): Promise<HttpServer> {
+  const { host = '127.0.0.1', port, createServer: createHostServer, serverOptions, ...dependencies } = options;
+  const server = createStreamableHttpServer({
+    ...dependencies,
+    stateless: true,
+    createServer: createHostServer ?? (async (scope) => {
+      const injected = await serverOptions?.(scope) ?? {};
+      return createServer<Auth, GraphScope>({
+        ...injected,
+        auth: injected.auth ?? (scope.auth === undefined ? undefined : { principal: scope.auth })
+      });
+    })
+  });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
     server.listen(port, host, () => {
