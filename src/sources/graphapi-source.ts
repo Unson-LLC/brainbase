@@ -80,6 +80,8 @@ export interface GraphPersonMembership {
   org_ids: string[];
   /** Display names of `org_ids`, same order. */
   org_names: string[];
+  /** Current company membership roles, in organization display order. */
+  roles?: Person['membership_roles'];
   /**
    * One entry per current edge behind `org_ids`, in the same org order, with
    * the edge's own body and source reference. Empty unless `resolved`.
@@ -200,11 +202,24 @@ export function applyPersonMembership(
         updated_at: edge.updated_at,
         payload: edge.payload,
       }));
+    const rolesByOrg = new Map<string, Set<string>>();
+    for (const edge of currentEdges) {
+      const roles = rolesByOrg.get(edge.to_id) ?? new Set<string>();
+      rolesByOrg.set(edge.to_id, roles);
+      const role = [edge.payload?.role, edge.payload?.role_code]
+        .map(value => typeof value === 'string' ? value.trim() : '')
+        .find(Boolean);
+      if (role) roles.add(role.length > 200 ? `${role.slice(0, 199)}…` : role);
+    }
+    const roles = orgIds.flatMap(org_id => Array.from(rolesByOrg.get(org_id) ?? [], role => ({
+      org_id, org_name: orgName(org_id), role,
+    })));
     person.membership = {
       status: orgIds.length > 0 ? 'resolved' : 'none',
       org_ids: orgIds,
       org_names: orgIds.map(orgName),
       evidence,
+      ...(roles.length ? { roles } : {}),
     };
   }
   return entities;
@@ -1241,6 +1256,8 @@ export class GraphAPISource implements EntitySource {
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
       member_of_evidence: membership?.status === 'resolved' ? (membership.evidence ?? []).map(item => structuredClone(item)) : [],
+      ...(membership?.status === 'resolved' && membership.roles?.length
+        ? { membership_roles: membership.roles.map(role => ({ ...role })) } : {}),
       ...(orgNote ? { org_note: orgNote } : {}),
       ...(entity.projectRoles ? {
         project_membership_status: entity.projectRoles.status,

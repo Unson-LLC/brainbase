@@ -79,6 +79,13 @@ export interface Project extends BaseEntity {
   beta_partners?: number;
 }
 
+export interface MembershipRole {
+  org_id: string;
+  org_name: string;
+  /** Display value from the edge's role, falling back to its role_code. */
+  role: string;
+}
+
 export interface Person extends BaseEntity {
   type: 'person';
   name: string;
@@ -94,6 +101,8 @@ export interface Person extends BaseEntity {
   org_source?: 'member_of' | 'payload' | 'none';
   /** Org entity ids of the active `member_of` edges, in display order. */
   org_ids?: string[];
+  /** Roles recorded on visible, current company memberships. */
+  membership_roles?: MembershipRole[];
   /** Whether the `member_of` read ran: resolved / none / unavailable (legacy text only). */
   membership_status?: 'resolved' | 'none' | 'unavailable';
   /**
