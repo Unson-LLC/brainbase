@@ -11,6 +11,8 @@ export const JUDGMENT_HISTORY_FEEDBACK_SCHEMA = 'brainbase-judgment-history-feed
 export const JUDGMENT_HISTORY_ENTRYPOINTS = Object.freeze([
   'codex',
   'claude_code',
+  // Antigravity IDE / CLI. The organization judgment-history API reports it as a host source.
+  'antigravity',
   'opencode',
   'mana',
   'company_os',
