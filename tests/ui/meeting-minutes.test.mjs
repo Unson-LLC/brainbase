@@ -1723,7 +1723,7 @@ describe('meeting minutes connections', () => {
 });
 
 describe('explicit creation project', () => {
-  it.each(['confirmed-off-page', 'rejected', 'detached', 'unknown', 'wrong-id', 'wrong-key'])(
+  it.each(['confirmed-off-page', 'rejected', 'detached', 'unknown', 'wrong-id', 'wrong-key', 'canceled', 'canceled-no-key', 'canceled-wrong-key'])(
     'keeps creation confirmed-only when the host reports %s', async outcome => {
       const root = new FakeElement('div');
       const write = deferred();
@@ -1772,8 +1772,9 @@ describe('explicit creation project', () => {
       }
       const created = { ...detail, meeting: { ...detail.meeting, title: '正本の会議名' } };
       write.resolve({
-        outcome: ['rejected', 'unknown'].includes(outcome) ? outcome : 'confirmed',
-        operationKey: outcome === 'wrong-key' ? 'some-other-operation' : intent.operationKey,
+        outcome: ['rejected', 'unknown'].includes(outcome) ? outcome : outcome.startsWith('canceled') ? 'canceled' : 'confirmed',
+        operationKey: ['wrong-key', 'canceled-wrong-key'].includes(outcome) ? 'some-other-operation'
+          : outcome === 'canceled-no-key' ? undefined : intent.operationKey,
         meetingId: outcome === 'wrong-id' ? 'some-other-meeting' : created.meeting.meeting_id,
         detail: created,
         message: '会議を作成できませんでした。',
@@ -1797,7 +1798,7 @@ describe('explicit creation project', () => {
       const reopened = createMeetingMinutesUI({ root: nextRoot, ...config });
       await flush();
       createButton(nextRoot).listeners.get('click')();
-      if (['unknown', 'wrong-id', 'wrong-key'].includes(outcome)) {
+      if (['unknown', 'wrong-id', 'wrong-key', 'canceled-wrong-key'].includes(outcome)) {
         expect(createForm(nextRoot)).toBeUndefined();
         expect(collectText(nextRoot)).toContain('前の作成結果を確認できるまで');
         await submit();
