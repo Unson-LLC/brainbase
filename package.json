@@ -811,6 +811,8 @@
     },
     "./ui/native-scrollbars": "./ui/native-scrollbars.js",
     "./ui/native-scrollbars.css": "./ui/native-scrollbars.css",
+    "./ui/surface-cache": "./ui/surface-cache.js",
+    "./ui/optimistic-action": "./ui/optimistic-action.js",
     "./queue-task-tools": {
       "types": "./dist/queue-task-tools.d.ts",
       "import": "./dist/queue-task-tools.js"
