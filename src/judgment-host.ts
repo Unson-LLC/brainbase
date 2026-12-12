@@ -72,6 +72,14 @@ import {
 
 import { taskProgressScopeSchema, taskProgressObservationSchema, type JudgmentTaskProgressAdapter } from './judgment-task-progress.js';
 import {
+  assertJudgmentFinalizeObservers,
+  judgmentFinalizeObserverFailureNotice,
+  judgmentHookTelemetryEvent,
+  normalizeJudgmentFinalizeObserverResult,
+  type JudgmentFinalizeObserver,
+  type JudgmentHookTelemetryEvent
+} from './judgment-finalize-observers.js';
+import {
   normalizeJudgmentToolEventClassification,
   type JudgmentOrganizationToolEvent,
   type JudgmentToolEventClassifier
@@ -250,6 +258,18 @@ export {
   type JudgmentToolEventClassifier,
   type JudgmentToolEventClassifierContext
 } from './judgment-tool-events.js';
+
+export {
+  assertJudgmentFinalizeObservers,
+  judgmentFinalizeObserverFailureNotice,
+  judgmentHookTelemetryEvent,
+  normalizeJudgmentFinalizeObserverResult,
+  type JudgmentFinalizeObserver,
+  type JudgmentFinalizeObserverContext,
+  type JudgmentFinalizeObserverResult,
+  type JudgmentHookTelemetryEvent,
+  type JudgmentHookTelemetryStage
+} from './judgment-finalize-observers.js';
 
 type Environment = Record<string, string | undefined>;
 
@@ -436,6 +456,14 @@ export interface JudgmentHostOptions {
    * with only bounded safe metadata. Without it PostToolUse is unchanged.
    */
   toolEvents?: JudgmentToolEventClassifier;
+  /**
+   * Optional observers run in order after a final receipt is written (after
+   * `knowledgeEventSink`). They must be idempotent by `final_digest`; a failure
+   * becomes a warning line and never changes the final receipt.
+   */
+  finalizeObservers?: readonly JudgmentFinalizeObserver[];
+  /** Optional fail-open hook telemetry with fixed stage names and reason codes only. */
+  onHookTelemetry?: (event: JudgmentHookTelemetryEvent) => void;
 }
 
 /**
@@ -2953,7 +2981,68 @@ function hostRecordsTool(payload: JudgmentHookPayload): boolean {
     || normalizedToolName(toolName) === 'brainbase_resolve_turn';
 }
 
+async function runFinalizeObservers(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  configured: readonly JudgmentFinalizeObserver[] | undefined,
+  final: JudgmentFinalReceipt
+): Promise<string[]> {
+  if (configured === undefined) return [];
+  const observers = assertJudgmentFinalizeObservers(configured);
+  if (observers.length === 0) return [];
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
+  const episode = readEpisode(paths.episode);
+  const context = Object.freeze({
+    session_ref: sessionRef,
+    turn_id: turnId,
+    final: Object.freeze({ ...final }),
+    request: episode.adoption.request.request,
+    project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
+    final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
+    events: readEvents(paths.events),
+    organization_events: readOrganizationEvents(paths.organizationEvents)
+  });
+  const notices: string[] = [];
+  for (const observer of observers) {
+    try {
+      const notice = normalizeJudgmentFinalizeObserverResult(await observer.observe(context));
+      if (notice) notices.push(notice);
+    } catch {
+      notices.push(judgmentFinalizeObserverFailureNotice(observer.id));
+    }
+  }
+  return notices;
+}
+
+type ProcessJudgmentHookOutput = Awaited<ReturnType<typeof processJudgmentHookEvent>>;
+
 export async function processJudgmentHook(
+  payload: JudgmentHookPayload,
+  options: SupportedJudgmentHostOptions = {}
+): Promise<ProcessJudgmentHookOutput> {
+  const telemetry = options.onHookTelemetry;
+  if (!telemetry) return processJudgmentHookEvent(payload, options);
+  const hookEventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
+  invokeFailOpenObserver(telemetry, judgmentHookTelemetryEvent({ hookEventName, stage: 'arrived', turnId: payload.turn_id }));
+  let output: ProcessJudgmentHookOutput;
+  try {
+    output = await processJudgmentHookEvent(payload, options);
+  } catch (error) {
+    invokeFailOpenObserver(telemetry, judgmentHookTelemetryEvent({ hookEventName, stage: 'failed', turnId: payload.turn_id, reason: error }));
+    throw error;
+  }
+  const blocked = record(output) && 'decision' in output && output.decision === 'block';
+  invokeFailOpenObserver(telemetry, judgmentHookTelemetryEvent({
+    hookEventName,
+    stage: blocked ? 'blocked' : 'completed',
+    turnId: payload.turn_id,
+    reason: blocked ? (output as JudgmentStopBlock).block_kind : undefined
+  }));
+  return output;
+}
+
+async function processJudgmentHookEvent(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
 ): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | JudgmentPostToolUseOutput | { systemMessage: string } | Record<string, never>> {
@@ -2993,7 +3082,8 @@ export async function processJudgmentHook(
     }
     const warnings = [
       ...(taskCompletion?.kind === 'warn' ? [judgmentTaskCompletionWarning(taskCompletion.result)] : []),
-      ...(policyChain?.kind === 'finalize' ? policyChain.notes : [])
+      ...(policyChain?.kind === 'finalize' ? policyChain.notes : []),
+      ...('decision' in output ? [] : await runFinalizeObservers(payload, coreConfig, options.finalizeObservers, output))
     ];
     if (warnings.length > 0 && !('decision' in output)) {
       return { ...output, systemMessage: warnings.join('\n') };
