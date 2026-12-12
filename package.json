@@ -787,6 +787,10 @@
       "types": "./dist/philosophy-revision-reader.d.ts",
       "import": "./dist/philosophy-revision-reader.js"
     },
+    "./local-mcp-runtime": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    },
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
