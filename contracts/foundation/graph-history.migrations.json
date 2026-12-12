@@ -1,0 +1,18 @@
+{
+  "schema_version": "brainbase_foundation_graph_history_migrations.v1",
+  "apply_order": "Apply every entry in this order. Each entry runs in one host transaction with its ledger record and readback. Never edit a recorded file; add a new entry instead.",
+  "migrations": [
+    {
+      "id": "foundation-graph-history.v1",
+      "path": "contracts/foundation/graph-history.sql",
+      "sha256": "8da97266ffaac2a99e212d4212b32cd42150bfda33d0a8f6aaf1d88aacd0cae5"
+    },
+    {
+      "id": "foundation-graph-history.retired-draft-candidate.v1",
+      "path": "contracts/foundation/graph-history-retired-draft-candidate.sql",
+      "sha256": "00c9e1c98bdcd91a8a287f6f48d396417f410f420f0cb7465ce3a79108d22851",
+      "requires": ["foundation-graph-history.v1"],
+      "replaces_functions": ["public.assert_graph_foundation_payload(text,text,jsonb)"]
+    }
+  ]
+}

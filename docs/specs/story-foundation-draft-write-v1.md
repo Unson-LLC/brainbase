@@ -27,6 +27,10 @@
 
 `adoptionState` がDraft以外、またはDraftの `storage` / `authorizedUses` 契約を満たさない場合は、履歴側も型固有の必須項目を要求する。これにより保存されたDraftを判断用途へ暗黙に昇格させず、非Draftの欠落や承認境界の緩和を防ぐ。
 
+退役契約はDraftの `adoptionState` を `retired` に変え、`storage=candidate` と `authorizedUses=["draft"]` を残す。この退役済みcandidate Draftは、Draftと同じ緩和で履歴に保存する。`storage=ontology` の行（承認済みと、承認済みから退役した行）と、`authorizedUses` が `["draft"]` ちょうどでない行は、退役後も型固有の必須項目を要求する。退役した定義は判断・評価・実行に使えない（canonical validatorが `UNAUTHORIZED_USE` を返す）ため、この緩和は利用権限を広げない。
+
+`graph-history.sql`（台帳 `foundation-graph-history.v1`）は適用済みのSHA-256で記録されるため書き換えない。この緩和は追加マイグレーション `contracts/foundation/graph-history-retired-draft-candidate.sql`（台帳 `foundation-graph-history.retired-draft-candidate.v1`）が `assert_graph_foundation_payload` だけを差し替えて入れる。適用順とSHA-256は `contracts/foundation/graph-history.migrations.json` を正とし、Hostは各エントリを台帳記録と読み戻しと同じトランザクションで順に適用する。追加マイグレーションは自身の末尾で、退役済みcandidate Draftの許可と各厳格境界の拒否を読み戻す。
+
 ## 変更境界
 
 このSpecはOSSの純粋契約とpackage export、および配布するGraph history SQLのDraft形状契約とそのテストを扱う。認証解決、transaction/lock/RLS、canonical Graph upsert、Ontology publicationはHostまたは別Storyの責務とする。
