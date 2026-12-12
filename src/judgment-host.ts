@@ -71,6 +71,12 @@ import {
 } from './judgment-session-world-model.js';
 
 import { taskProgressScopeSchema, taskProgressObservationSchema, type JudgmentTaskProgressAdapter } from './judgment-task-progress.js';
+import {
+  assertJudgmentStopPolicies,
+  judgmentStopPolicyExhaustedWarning,
+  normalizeJudgmentStopPolicyDecision,
+  type JudgmentStopPolicy
+} from './judgment-stop-policy.js';
 import { withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
 import {
   judgmentTaskCompletionMessage,
@@ -221,6 +227,15 @@ export {
   type JudgmentPreToolUseOutput,
   type JudgmentPreToolUsePort
 } from './judgment-pre-tool-use.js';
+
+export {
+  assertJudgmentStopPolicies,
+  judgmentStopPolicyExhaustedWarning,
+  normalizeJudgmentStopPolicyDecision,
+  type JudgmentStopPolicy,
+  type JudgmentStopPolicyDecision,
+  type JudgmentStopPolicySnapshot
+} from './judgment-stop-policy.js';
 
 type Environment = Record<string, string | undefined>;
 
@@ -395,6 +410,12 @@ export interface JudgmentHostOptions {
    * returns a non-denying warning.
    */
   preToolUse?: JudgmentPreToolUsePort;
+  /**
+   * Optional ordered organization Stop policies, run after the Host's own Stop
+   * checks. Each policy sends a turn back at most once; without policies the
+   * Stop hook is unchanged.
+   */
+  stopPolicies?: readonly JudgmentStopPolicy[];
 }
 
 /**
@@ -519,7 +540,9 @@ export interface JudgmentAutonomyReceipt {
 
 export interface JudgmentStopBlock {
   decision: 'block';
-  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | 'task_completion';
+  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | 'task_completion' | 'stop_policy';
+  /** Set when `block_kind` is `stop_policy`. */
+  policy_id?: string;
   reason: string;
 }
 
@@ -2117,6 +2140,86 @@ async function evaluateTaskCompletionStop(
   });
 }
 
+type StopPolicyChainResult =
+  | { kind: 'block'; block: JudgmentStopBlock }
+  | { kind: 'finalize'; notes: string[] };
+
+function stopPolicyMarkerPath(directory: string, turnId: string, policyId: string): string {
+  return join(directory, `${sha256(turnId)}.stop-policy.${policyId}.json`);
+}
+
+/**
+ * Runs the injected Stop policies in order. The first policy that asks to
+ * continue and has not sent this turn back yet blocks once; the Host keeps a
+ * marker per policy so a policy cannot loop the Stop hook.
+ */
+async function evaluateStopPolicyChain(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  configured: readonly JudgmentStopPolicy[] | undefined
+): Promise<StopPolicyChainResult | null> {
+  if (configured === undefined) return null;
+  const policies = assertJudgmentStopPolicies(configured);
+  if (policies.length === 0) return null;
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
+  if (!existsSync(paths.episode) || existsSync(paths.final)) return null;
+  return withTurnLock(paths.lock, async () => {
+    if (existsSync(paths.final)) return null;
+    const episode = readEpisode(paths.episode);
+    verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
+    const events = readEvents(paths.events);
+    const continuation = payload.stop_hook_active === true;
+    const notes: string[] = [];
+    for (const policy of policies) {
+      const marker = stopPolicyMarkerPath(paths.directory, turnId, policy.id);
+      const sentBack = policies.filter((candidate) => existsSync(stopPolicyMarkerPath(paths.directory, turnId, candidate.id)))
+        .map((candidate) => candidate.id);
+      let raw: unknown;
+      try {
+        raw = await policy.evaluate(Object.freeze({
+          session_ref: sessionRef,
+          turn_id: turnId,
+          episode_digest: episode.episode_digest,
+          event_set_digest: sha256(canonicalJson(events)),
+          request: episode.adoption.request.request,
+          project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
+          selected_dag_ids: Object.freeze([...episode.adoption.receipt.selected_dag_ids]),
+          final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
+          events,
+          sent_back: Object.freeze(sentBack),
+          continuation
+        }));
+      } catch {
+        throw new Error('judgment_stop_policy_unavailable');
+      }
+      const decision = normalizeJudgmentStopPolicyDecision(raw);
+      if (decision === null) continue;
+      if (decision.action === 'note') {
+        notes.push(decision.message);
+        continue;
+      }
+      if (continuation || sentBack.includes(policy.id)) {
+        notes.push(judgmentStopPolicyExhaustedWarning(policy.id, decision.reason));
+        continue;
+      }
+      writeImmutableJson(marker, {
+        schema_version: 'brainbase-stop-policy-repair-v1',
+        session_ref: sessionRef,
+        turn_id: turnId,
+        policy_id: policy.id,
+        requested_at: new Date().toISOString(),
+        reason_digest: sha256(decision.reason)
+      });
+      return {
+        kind: 'block',
+        block: { decision: 'block', block_kind: 'stop_policy', policy_id: policy.id, reason: decision.reason }
+      };
+    }
+    return { kind: 'finalize', notes };
+  });
+}
+
 interface JudgmentAutonomyStopSnapshot {
   episode_digest: string;
   event_set_digest: string;
@@ -2725,12 +2828,18 @@ export async function processJudgmentHook(
     if (personalKgBlock) return personalKgBlock;
     const taskCompletion = await evaluateTaskCompletionStop(payload, coreConfig, options);
     if (taskCompletion?.kind === 'block') return taskCompletion.block;
+    const policyChain = await evaluateStopPolicyChain(payload, coreConfig, options.stopPolicies);
+    if (policyChain?.kind === 'block') return policyChain.block;
     const output = await finalizeEpisode(payload, coreConfig, options);
     if ('decision' in output && output.decision === 'block' && payload.stop_hook_active === true) {
       throw new Error('judgment_stop_repair_exhausted');
     }
-    if (taskCompletion?.kind === 'warn' && !('decision' in output)) {
-      return { ...output, systemMessage: judgmentTaskCompletionWarning(taskCompletion.result) };
+    const warnings = [
+      ...(taskCompletion?.kind === 'warn' ? [judgmentTaskCompletionWarning(taskCompletion.result)] : []),
+      ...(policyChain?.kind === 'finalize' ? policyChain.notes : [])
+    ];
+    if (warnings.length > 0 && !('decision' in output)) {
+      return { ...output, systemMessage: warnings.join('\n') };
     }
     return output;
   }
