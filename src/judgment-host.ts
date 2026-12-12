@@ -85,8 +85,11 @@ import {
   type JudgmentToolEventClassifier
 } from './judgment-tool-events.js';
 import {
+  MAX_STOP_POLICY_SEND_BACKS,
   assertJudgmentStopPolicies,
+  judgmentStopInterrupted,
   judgmentStopPolicyExhaustedWarning,
+  judgmentStopPolicyLimit,
   normalizeJudgmentStopPolicyDecision,
   type JudgmentStopPolicy
 } from './judgment-stop-policy.js';
@@ -256,7 +259,9 @@ export {
 } from './judgment-pre-tool-use.js';
 
 export {
+  MAX_STOP_POLICY_SEND_BACKS,
   assertJudgmentStopPolicies,
+  judgmentStopInterrupted,
   judgmentStopPolicyExhaustedWarning,
   normalizeJudgmentStopPolicyDecision,
   type JudgmentStopPolicy,
@@ -328,6 +333,12 @@ export interface JudgmentHookPayload {
   tool_response?: unknown;
   last_assistant_message?: string;
   stop_hook_active?: boolean;
+  /** Stop only: the agent reports that the person interrupted the turn. */
+  is_interrupt?: boolean;
+  isInterrupt?: boolean;
+  /** Stop only: why the agent stopped, e.g. `cancelled`. */
+  stop_reason?: string;
+  stopReason?: string;
 }
 
 export interface JudgmentRequest {
@@ -2323,8 +2334,15 @@ type StopPolicyChainResult =
   | { kind: 'block'; block: JudgmentStopBlock }
   | { kind: 'finalize'; notes: string[] };
 
-function stopPolicyMarkerPath(directory: string, turnId: string, policyId: string): string {
-  return join(directory, `${sha256(turnId)}.stop-policy.${policyId}.json`);
+/** The marker of a policy's `count`-th send-back; the first keeps the v1 name. */
+function stopPolicyMarkerPath(directory: string, turnId: string, policyId: string, count = 1): string {
+  return join(directory, `${sha256(turnId)}.stop-policy.${policyId}${count === 1 ? '' : `.${count}`}.json`);
+}
+
+function stopPolicySendBacks(directory: string, turnId: string, policyId: string): number {
+  let count = 0;
+  while (count < MAX_STOP_POLICY_SEND_BACKS && existsSync(stopPolicyMarkerPath(directory, turnId, policyId, count + 1))) count += 1;
+  return count;
 }
 
 /**
@@ -2350,10 +2368,13 @@ async function evaluateStopPolicyChain(
     const events = readEvents(paths.events);
     const continuation = payload.stop_hook_active === true;
     const notes: string[] = [];
+    const interrupted = judgmentStopInterrupted(payload as unknown as Record<string, unknown>);
     for (const policy of policies) {
-      const marker = stopPolicyMarkerPath(paths.directory, turnId, policy.id);
-      const sentBack = policies.filter((candidate) => existsSync(stopPolicyMarkerPath(paths.directory, turnId, candidate.id)))
-        .map((candidate) => candidate.id);
+      const counts = Object.fromEntries(policies
+        .map((candidate) => [candidate.id, stopPolicySendBacks(paths.directory, turnId, candidate.id)] as const)
+        .filter(([, count]) => count > 0));
+      const sentBack = Object.keys(counts);
+      const sentBackCount = counts[policy.id] ?? 0;
       let raw: unknown;
       try {
         raw = await policy.evaluate(Object.freeze({
@@ -2368,7 +2389,10 @@ async function evaluateStopPolicyChain(
           events,
           organization_events: readOrganizationEvents(paths.organizationEvents),
           sent_back: Object.freeze(sentBack),
-          continuation
+          sent_back_counts: Object.freeze(counts),
+          continuation,
+          receipt: episode.adoption.receipt,
+          interrupted
         }));
       } catch {
         throw new Error('judgment_stop_policy_unavailable');
@@ -2379,15 +2403,17 @@ async function evaluateStopPolicyChain(
         notes.push(decision.message);
         continue;
       }
-      if (continuation || sentBack.includes(policy.id)) {
+      const limit = judgmentStopPolicyLimit(policy);
+      if (sentBackCount >= limit || (limit === 1 && continuation)) {
         notes.push(judgmentStopPolicyExhaustedWarning(policy.id, decision.reason));
         continue;
       }
-      writeImmutableJson(marker, {
+      writeImmutableJson(stopPolicyMarkerPath(paths.directory, turnId, policy.id, sentBackCount + 1), {
         schema_version: 'brainbase-stop-policy-repair-v1',
         session_ref: sessionRef,
         turn_id: turnId,
         policy_id: policy.id,
+        send_back: sentBackCount + 1,
         requested_at: new Date().toISOString(),
         reason_digest: sha256(decision.reason)
       });
@@ -3013,7 +3039,9 @@ async function recordOrganizationToolEvent(
     try {
       raw = await classifier.classify(Object.freeze({
         session_ref: sessionRef,
+        session_id: payload.session_id as string,
         turn_id: turnId,
+        cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
         tool: Object.freeze({
           name: toolName,
           use_id: toolUseId,
@@ -3096,6 +3124,8 @@ async function runFinalizeObservers(
   const episode = readEpisode(paths.episode);
   const context = Object.freeze({
     session_ref: sessionRef,
+    session_id: payload.session_id as string,
+    cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
     turn_id: turnId,
     final: Object.freeze({ ...final }),
     request: episode.adoption.request.request,

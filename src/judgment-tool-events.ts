@@ -27,6 +27,13 @@ type MaybePromise<T> = T | PromiseLike<T>;
 
 export interface JudgmentToolEventClassifierContext {
   readonly session_ref: string;
+  /**
+   * The agent's own session id and working directory, so a classifier can
+   * match the call against the agent's local records. Never written to the
+   * journal.
+   */
+  readonly session_id: string;
+  readonly cwd: string | null;
   readonly turn_id: string;
   readonly tool: {
     readonly name: string;

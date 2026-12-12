@@ -25,6 +25,9 @@ type MaybePromise<T> = T | PromiseLike<T>;
 
 export interface JudgmentFinalizeObserverContext {
   readonly session_ref: string;
+  /** The agent's own session id and working directory. Never written to the journal. */
+  readonly session_id: string;
+  readonly cwd: string | null;
   readonly turn_id: string;
   readonly final: JudgmentFinalReceipt;
   readonly request: string;
