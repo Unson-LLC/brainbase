@@ -162,6 +162,24 @@ export {
   type SessionWorldModelWriteResult
 };
 
+export {
+  createInlineJudgmentResolver,
+  createRemoteJudgmentResolver,
+  DEFAULT_JUDGMENT_RESOLVER_MAX_ATTEMPTS,
+  DEFAULT_JUDGMENT_RESOLVER_TIMEOUT_MS,
+  isCredentialTransportSafe,
+  JudgmentResolverError,
+  NO_JUDGMENT_HOST_AUTH,
+  TRANSIENT_JUDGMENT_RESOLVER_REASONS,
+  type InlineJudgmentResolverCallback,
+  type InlineJudgmentResolverOptions,
+  type JudgmentHostAuthContext,
+  type JudgmentHostAuthorization,
+  type JudgmentHostAuthPort,
+  type JudgmentResolver,
+  type RemoteJudgmentResolverOptions
+} from './judgment-host-remote-resolver.js';
+
 type Environment = Record<string, string | undefined>;
 
 export interface ConversationMessage {
