@@ -766,6 +766,8 @@
       "import": "./dist/graph-foundation-reader.js"
     },
     "./contracts/foundation/graph-history.sql": "./contracts/foundation/graph-history.sql",
+    "./contracts/foundation/graph-history-retired-draft-candidate.sql": "./contracts/foundation/graph-history-retired-draft-candidate.sql",
+    "./contracts/foundation/graph-history.migrations.json": "./contracts/foundation/graph-history.migrations.json",
     "./ui/project-workspace": "./ui/project-workspace.js",
     "./ui/project-overview": "./ui/project-overview.js",
     "./ui/project-graph": "./ui/project-graph.js",
