@@ -533,6 +533,10 @@
       "types": "./dist/connected-onboarding.d.ts",
       "import": "./dist/connected-onboarding.js"
     },
+    "./stage3b-common-candidates": {
+      "types": "./dist/stage3b-common-candidates.d.ts",
+      "import": "./dist/stage3b-common-candidates.js"
+    },
     "./mcp-runtime": {
       "types": "./dist/mcp-runtime.d.ts",
       "import": "./dist/mcp-runtime.js"
