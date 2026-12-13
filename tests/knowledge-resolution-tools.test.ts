@@ -2,6 +2,8 @@ import { describe, it } from 'vitest';
 import assert from 'node:assert/strict';
 
 import { handleKnowledgeResolutionToolCall, knowledgeResolutionTools } from '../src/knowledge-resolution-tools.js';
+import { fetchAuthenticatedJson } from '../src/host-tools/authenticated-api-tool.js';
+import { GraphAPISource } from '../src/sources/graphapi-source.js';
 
 function jwt(payload: Record<string, unknown>): string {
   const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -34,7 +36,43 @@ it('knowledge.resolveをtool listへ登録しAPI receiptを返す', async () => 
     },
   });
   assert.equal(calls[0].url, 'http://brainbase.test/api/knowledge/resolve');
+  const headers = new Headers(calls[0].init?.headers);
+  assert.equal(headers.get('x-brainbase-projects'), 'brainbase');
+  assert.equal(headers.has('x-brainbase-personal-context'), false);
   assert.equal(result?.status, 'ok');
+});
+
+it('uses the host-authenticated scope and personal context header for exact retrieval', async () => {
+  const args = { project_code: 'host-project', refs: [{ id: 'decision-1', version: '3' }] };
+  const result = await handleKnowledgeResolutionToolCall('brainbase_knowledge_retrieve', args, {
+    apiUrl: 'http://brainbase.test',
+    configuredProjectCodes: ['static-project'],
+    tokenManager: { getToken: async () => { throw new Error('unexpected static token lookup'); } },
+    authenticatedApi: {
+      authenticateProject: async (input, _dependencies, options) => {
+        assert.deepEqual(input, args);
+        assert.deepEqual(options, { requireProject: true, principalOverridesHost: true });
+        return { token: 'host-token', scope: ['host-project'] };
+      },
+      fetchAuthenticatedJson: (dependencies, context, request) => fetchAuthenticatedJson(dependencies, context, {
+        ...request,
+        headers: { 'x-brainbase-personal-context': 'host-context' },
+      }),
+    },
+    fetch: async (url, init) => {
+      assert.equal(String(url), 'http://brainbase.test/api/knowledge/retrieve-principal');
+      const headers = new Headers(init?.headers);
+      assert.equal(headers.get('authorization'), 'Bearer host-token');
+      assert.equal(headers.get('x-brainbase-projects'), 'host-project');
+      assert.equal(headers.get('x-brainbase-personal-context'), 'host-context');
+      return Response.json({
+        project_code: 'host-project',
+        results: [{ id: 'decision-1', requested_version: '3', status: 'not_found' }],
+      });
+    },
+  });
+  assert.equal(result?.status, 'ok');
+  assert.deepEqual(result.scope.project_codes, ['host-project']);
 });
 
 it('knowledge.retrieveをtool listへ登録し、厳密版の取得結果だけを返す', async () => {
@@ -396,6 +434,34 @@ async function searchAndRead(entity: Record<string, unknown>, requiredFields: st
     text: JSON.stringify([search, read]),
   };
 }
+
+it('projects an exact lookup result through the host Graph source factory', async () => {
+  const entity = {
+    entity_id: 'decision_fixture', entity_type: 'decision', project_code: 'brainbase',
+    payload: { title: 'Graph title' },
+  };
+  const dependencies = lookupFixture(entity);
+  const result = await handleKnowledgeResolutionToolCall('brainbase_knowledge_lookup', {
+    question: '登録内容の要点', target_hint: 'fixture', required_fields: ['title'],
+    next_action: { kind: 'read', entity_id: entity.entity_id, entity_type: entity.entity_type },
+  }, {
+    ...dependencies,
+    graphSourceFactory: (apiUrl, tokenManager, projectCodes) => {
+      assert.equal(apiUrl, dependencies.apiUrl);
+      assert.equal(tokenManager, dependencies.tokenManager);
+      assert.deepEqual(projectCodes, ['brainbase']);
+      const source = new GraphAPISource(apiUrl, tokenManager, projectCodes);
+      return {
+        convertEntity: (raw) => {
+          assert.deepEqual(raw, entity);
+          return { ...source.convertEntity(raw), title: 'Host projection' };
+        },
+      };
+    },
+  });
+  assert.equal(result?.status, 'ok');
+  assert.equal((result.data as { body: { title: string } }).body.title, 'Host projection');
+});
 
 it('story-knowledge-lookup-finish-acceptance:ac:4 knowledge.lookupのreadは、同じ実体のsearchで出た欄を返す', async () => {
   const entities = [

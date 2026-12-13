@@ -22,6 +22,17 @@ import { BODY_EVIDENCE_FIELDS } from './retrieval/evidence.js';
 import { GraphAPISource, publicProfileString, type GraphEntity } from './sources/graphapi-source.js';
 
 export type KnowledgeResolutionToolDependencies = AuthenticatedApiDependencies & {
+  /** Host authentication and transport for the project-scoped resolve and retrieve routes. */
+  authenticatedApi?: {
+    authenticateProject: typeof authenticateProject;
+    fetchAuthenticatedJson: typeof fetchAuthenticatedJson;
+  };
+  /** Host Graph source for projecting an authorized exact lookup result. */
+  graphSourceFactory?: (
+    apiUrl: string,
+    tokenManager: AuthenticatedApiDependencies['tokenManager'],
+    projectCodes?: string[],
+  ) => Pick<GraphAPISource, 'convertEntity'>;
   companyAuthorityResponse?: string;
   runtimeApiUrl?: string;
   runtimeServiceToken?: string;
@@ -29,6 +40,8 @@ export type KnowledgeResolutionToolDependencies = AuthenticatedApiDependencies &
     normalizeKnowledgeEvent?: (value: unknown) => unknown;
   };
 };
+
+const defaultAuthenticatedApi = { authenticateProject, fetchAuthenticatedJson };
 
 const LOOKUP_EXCERPT_LIMIT = 1_000;
 
@@ -137,7 +150,10 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
         ...(typeof raw.lifecycle_state === 'string' ? { lifecycle_state: raw.lifecycle_state } : {}),
         ...(typeof raw.semantic_state === 'string' ? { semantic_state: raw.semantic_state } : {}),
       };
-      const source = new GraphAPISource(dependencies.apiUrl, dependencies.tokenManager, dependencies.configuredProjectCodes);
+      const { apiUrl, tokenManager, configuredProjectCodes, graphSourceFactory } = dependencies;
+      const source = graphSourceFactory
+        ? graphSourceFactory(apiUrl, tokenManager, configuredProjectCodes)
+        : new GraphAPISource(apiUrl, tokenManager, configuredProjectCodes);
       const body = source.convertEntity(graphEntity) as unknown as Record<string, unknown>;
       // A read supplies every field a search showed for the same entity, with
       // the same values. Values the projection already returns are kept.
@@ -335,9 +351,10 @@ export async function handleKnowledgeResolutionToolCall(
     }
   }
 
-  const context = await authenticateProject(args, dependencies, { requireProject: retrieving, principalOverridesHost: true });
+  const authenticatedApi = dependencies.authenticatedApi ?? defaultAuthenticatedApi;
+  const context = await authenticatedApi.authenticateProject(args, dependencies, { requireProject: retrieving, principalOverridesHost: true });
   if ('status' in context) return context;
-  const fetched = await fetchAuthenticatedJson(dependencies, context, {
+  const fetched = await authenticatedApi.fetchAuthenticatedJson(dependencies, context, {
     path: retrieving ? '/api/knowledge/retrieve-principal' : '/api/knowledge/resolve',
     method: 'POST',
     body: args,

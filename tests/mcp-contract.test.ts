@@ -4,11 +4,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createFixturePersonalOs } from './fixtures.js';
 import { canonicalResolutionGraph } from './canonical-resolution-fixture.js';
-import { callBrainbaseTool, createServer, toolDefinitions } from '../src/server.js';
+import { callBrainbaseTool, createServer, toolDefinitions, toolsForMcpHttpAuth } from '../src/server.js';
 
 const dirs: string[] = [];
 
@@ -129,11 +130,55 @@ describe('MCP contract', () => {
         'audit_ontology',
         'infer_decisions',
         'ontology_impact',
-        'resolve_entity'
+        'resolve_entity',
+        'brainbase_knowledge_retrieve',
+        'brainbase_knowledge_event_record',
+        'list_my_tasks'
       ]);
     } finally {
       await client.close();
     }
+  });
+
+  it('dispatches list_my_tasks with the caller agent token through the existing queue API', async () => {
+    vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
+    const fetch = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      expect(String(url)).toBe('https://tasks.example/api/companion/agent-mcp/queue/tasks?limit=2');
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer caller-token');
+      return Response.json({ items: [], next_cursor: null });
+    });
+    const result = await callBrainbaseTool('list_my_tasks', { limit: 2 }, {
+      taskReadback: {
+        apiUrl: 'https://tasks.example',
+        getAgentTaskToken: async () => 'caller-token',
+        token: 'unused-service-token',
+        fetch,
+      },
+    });
+    expect(result).toMatchObject({ status: 'ok', queue: { items: [], next_cursor: null } });
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  it('uses the host grant to select tools before applying the requested schema profile', () => {
+    const publicTool: Tool = { name: 'read', inputSchema: { type: 'object', additionalProperties: false } };
+    const draftTool: Tool = {
+      name: 'draft',
+      inputSchema: { type: 'object', properties: { note: { type: ['string', 'null'] } } },
+    };
+    const hostCatalog = {
+      publishedTools: [publicTool],
+      oauthAdditionalTools: [draftTool],
+      oauthToolNames: vi.fn((scopes?: readonly string[], contract?: string) =>
+        new Set(contract === 'verified' ? scopes : [])),
+      selectBotTools: () => [],
+    };
+    expect(toolsForMcpHttpAuth(hostCatalog, 'oauth', ['draft'])).toEqual([]);
+    expect(toolsForMcpHttpAuth(hostCatalog, 'oauth', ['draft'], 'standard', null, 'verified')).toEqual([draftTool]);
+    const gemini = toolsForMcpHttpAuth(hostCatalog, 'oauth', ['draft'], 'gemini', null, 'verified');
+    expect(gemini.map(({ name }) => name)).toEqual(['draft']);
+    expect(gemini[0].inputSchema.properties?.note).toMatchObject({ type: 'string', nullable: true });
+    expect(draftTool.inputSchema.properties?.note).toEqual({ type: ['string', 'null'] });
+    expect(toolsForMcpHttpAuth(hostCatalog, 'shared-bearer')).toEqual([publicTool]);
   });
 
   it('managed_cloud advertises only the four personal-knowledge tools', async () => {
