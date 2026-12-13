@@ -150,6 +150,83 @@ describe('authenticated Graph retrieval', () => {
   });
 });
 
+/**
+ * Growin 3-C: RACI search. The Graph store keeps RACI rows as
+ * `raci_assignment`, so the public `raci` type must be translated before it is
+ * forwarded, and the reply must stay inside the requested types and the
+ * caller's project scope. Synthetic fixture only.
+ */
+describe('Graph search type translation and upstream checks', () => {
+  const raci = (id: string, project_code = 'p') => ({id, entity_type: 'raci_assignment', project_code, payload: {role_code: 'accountable', summary: id}});
+  function searchDeps(records: unknown[], edges: unknown[] = []) {
+    const fetch = vi.fn(async (input: any, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/search')) {
+        const body = JSON.parse(String(init?.body));
+        const rows = body.ids ? records.filter((r: any) => body.ids.includes(r.id)) : records;
+        return new Response(JSON.stringify({records: rows.map((r: any) => ({...r, score: 0.8})), coverage: 'complete', partial_reasons: [], index: {model: 'fixture-model', ready: rows.length, pending: 0}}));
+      }
+      if (url.pathname.endsWith('/edges')) return new Response(JSON.stringify({records: url.searchParams.get('from') === 'prj_seed' ? edges : []}));
+      const ids = (url.searchParams.get('ids') ?? '').split(',');
+      return new Response(JSON.stringify({records: [{id: 'prj_seed', entity_type: 'project', project_code: 'p', payload: {name: 'seed'}}, ...records].filter((r: any) => ids.includes(r.id))}));
+    });
+    return {apiUrl: 'https://fixture.invalid', tokenManager: {getToken: async () => `x.${Buffer.from(JSON.stringify({projectCodes:['p']})).toString('base64url')}.x`}, fetch: fetch as typeof globalThis.fetch};
+  }
+  const searchBody = (fetch: any) => JSON.parse(String(fetch.mock.calls.find((call: any) => String(call[0]).endsWith('/search'))[1].body));
+
+  it('forwards the public raci type as the stored raci_assignment type', async () => {
+    const d = searchDeps([raci('raci_1')]);
+    const result = await handleGraphRetrievalToolCall('search', {query: '責任者', types: ['raci', 'person'], inspect_relations: false}, d);
+    assert.deepEqual(searchBody(d.fetch).types, ['raci_assignment', 'person']);
+    expect(result).toMatchObject({status: 'ok', data: {searched_scope: {types: ['raci', 'person']}}});
+    assert.deepEqual((result as any).data.candidates.map((c: any) => [c.id, c.entity_type]), [['raci_1', 'raci_assignment']]);
+  });
+
+  it('sends each stored type once when public and stored names are both given', async () => {
+    const d = searchDeps([]);
+    await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci', 'raci_assignment'], inspect_relations: false}, d);
+    assert.deepEqual(searchBody(d.fetch).types, ['raci_assignment']);
+  });
+
+  it('rejects a reply that holds a type the request did not ask for', async () => {
+    const d = searchDeps([{id: 'dec_1', entity_type: 'decision', project_code: 'p', payload: {statement: 'x'}}]);
+    const result = await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci'], inspect_relations: false}, d);
+    expect(result).toMatchObject({status: 'error', error: {code: 'graph_retrieval_response_invalid'}});
+  });
+
+  it('drops an upstream RACI row from a project outside the caller scope', async () => {
+    const d = searchDeps([raci('raci_in'), raci('raci_out', 'other')]);
+    const result = await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci'], inspect_relations: false}, d) as any;
+    assert.deepEqual(result.data.candidates.map((c: any) => c.id), ['raci_in']);
+    assert.ok(result.data.partial_reasons.includes('inaccessible_node'));
+    assert.doesNotMatch(JSON.stringify(result), /raci_out/);
+  });
+
+  it('reports a pending index as partial and starts no reindex or full scan from the search', async () => {
+    const fetch = vi.fn(async (input: any) => {
+      const url = new URL(String(input));
+      if (!url.pathname.endsWith('/search')) throw new Error(`no other Graph read may run: ${url.pathname}`);
+      return new Response(JSON.stringify({records: [{...raci('raci_1'), score: 0.7}], coverage: 'partial', partial_reasons: ['embedding_index_pending'], index: {model: 'fixture-model', ready: 1, pending: 3}}));
+    });
+    const d = {apiUrl: 'https://fixture.invalid', tokenManager: {getToken: async () => `x.${Buffer.from(JSON.stringify({projectCodes:['p']})).toString('base64url')}.x`}, fetch: fetch as typeof globalThis.fetch,
+      embed: async () => { throw new Error('local embedding must not run'); }};
+    const result = await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci'], inspect_relations: false}, d) as any;
+    expect(result).toMatchObject({status: 'ok', data: {coverage: 'partial', absence_confirmed: false, index: {pending: 3}}});
+    assert.ok(result.data.partial_reasons.includes('embedding_index_pending'));
+    assert.ok(result.data.partial_reasons.includes('index_pending'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    assert.equal((fetch.mock.calls[0] as any)[1].method, 'POST');
+  });
+
+  it('matches a relation plan target_type of raci against stored raci_assignment nodes', async () => {
+    const d = searchDeps([raci('raci_1')], [{id: 'e1', from_id: 'prj_seed', to_id: 'raci_1', rel_type: 'has_raci', lifecycle_status: 'active'}]);
+    const result = await handleGraphRetrievalToolCall('search', {query: 'q', types: ['raci'], plan: {seed_ids: ['prj_seed'], steps: [{relation: 'has_raci', direction: 'outgoing', target_type: 'raci'}]}}, d) as any;
+    expect(result).toMatchObject({status: 'ok'});
+    assert.deepEqual(result.data.candidates.map((c: any) => c.id), ['raci_1']);
+    assert.deepEqual(searchBody(d.fetch).types, ['raci_assignment']);
+  });
+});
+
 function projectHeader(fetch) {
   const init = fetch.mock.calls[0][1];
   return new Headers(init.headers).get('x-brainbase-projects');

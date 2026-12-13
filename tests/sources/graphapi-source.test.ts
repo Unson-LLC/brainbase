@@ -263,8 +263,13 @@ describe('GraphAPISource', () => {
       const source = new GraphAPISource('http://localhost:31013', mockTokenManager);
       await source.initialize();
 
-      // Entity reads, then one member_of read for the person batch.
-      assert.strictEqual(mockFetch.mock.callCount(), getGraphFetchTypes().length + GRAPH_ALIAS_TYPES.length + 1);
+      // Entity reads, then one member_of read to orgs and one to projects for the person batch.
+      assert.strictEqual(mockFetch.mock.callCount(), getGraphFetchTypes().length + GRAPH_ALIAS_TYPES.length + 2);
+      const edgeTargets = mockFetch.mock.calls
+        .map(call => new URL(call.arguments[0]))
+        .filter(edgeUrl => edgeUrl.pathname === '/api/info/graph/edges')
+        .map(edgeUrl => edgeUrl.searchParams.get('to_ids'));
+      assert.deepStrictEqual(edgeTargets, ['org_001,org_002', 'project_001,project_002']);
       const [url, options] = mockFetch.mock.calls[0].arguments;
       assert.strictEqual(url, 'http://localhost:31013/api/info/graph/entities?type=project&limit=500');
       assert.strictEqual(options.headers['Authorization'], 'Bearer mock-token');

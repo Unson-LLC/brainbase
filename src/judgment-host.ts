@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   closeSync,
+  existsSync,
   constants as fsConstants,
   fsyncSync,
   linkSync,
@@ -409,7 +410,7 @@ export interface JudgmentAutonomyReceipt {
 
 export interface JudgmentStopBlock {
   decision: 'block';
-  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan';
+  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record';
   reason: string;
 }
 
@@ -420,6 +421,7 @@ const PORTABLE_KNOWLEDGE_TOOLS = {
   search: { auditKind: 'search', label: 'Brainbase検索' },
   search_personal_kg: { auditKind: 'retrieval', label: 'Brainbase取得' }
 } as const;
+const PERSONAL_KG_ANSWER_RECORD_TOOL = 'brainbase_personal_kg_answer_record';
 
 const NODES: Record<string, JudgmentNodeDefinition> = {
   entry: { id: 'entry', kind: 'common', instruction: 'Enter once for this managed turn.' },
@@ -712,6 +714,8 @@ function journalPaths(sessionRef: string, turnId: string, env: Environment): {
   final: string;
   continuation: string;
   autonomy: string;
+  answerRecords: string;
+  personalKgRepair: string;
   lock: string;
 } {
   const directory = join(journalRoot(env), sessionRef);
@@ -724,6 +728,8 @@ function journalPaths(sessionRef: string, turnId: string, env: Environment): {
     final: join(directory, `${turnRef}.final.json`),
     continuation: join(directory, `${turnRef}.continuation.json`),
     autonomy: join(directory, `${turnRef}.autonomy`),
+    answerRecords: join(directory, `${turnRef}.personal-kg-answer-records`),
+    personalKgRepair: join(directory, `${turnRef}.personal-kg-repair.json`),
     lock: join(directory, `${turnRef}.lock`)
   };
 }
@@ -1750,8 +1756,12 @@ function hookIdentity(payload: JudgmentHookPayload): { sessionRef: string; turnI
 
 type PortableKnowledgeTool = keyof typeof PORTABLE_KNOWLEDGE_TOOLS;
 
+function normalizedToolName(toolName: string): string {
+  return toolName.split(/__|[/.]/u).filter(Boolean).at(-1) ?? '';
+}
+
 function portableKnowledgeTool(toolName: string): PortableKnowledgeTool | null {
-  const normalized = toolName.split(/__|[/.]/u).filter(Boolean).at(-1) ?? '';
+  const normalized = normalizedToolName(toolName);
   return normalized in PORTABLE_KNOWLEDGE_TOOLS ? normalized as PortableKnowledgeTool : null;
 }
 
@@ -1850,6 +1860,10 @@ async function recordToolUse(
   const eventName = payload.hook_event_name ?? payload.hookEventName;
   const resolverFailure = eventName === 'PostToolUseFailure'
     && (toolName === 'brainbase_resolve_turn' || toolName === 'mcp__brainbase__brainbase_resolve_turn');
+  if (normalizedToolName(toolName) === PERSONAL_KG_ANSWER_RECORD_TOOL) {
+    if (eventName !== 'PostToolUseFailure') await recordPersonalKgAnswer(paths, sessionRef, turnId, toolUseId, payload, expectedHostBinding);
+    return null;
+  }
   const portableTool = portableKnowledgeTool(toolName);
   if (!portableTool && !resolverFailure) return null;
   return withTurnLock(paths.lock, async () => {
@@ -1927,6 +1941,104 @@ function resolveAutonomyMode(options: SupportedJudgmentHostOptions, env: Environ
     throw new Error('judgment_autonomy_canary_project_missing');
   }
   return { mode: rawMode as JudgmentAutonomyMode, canaryProjects };
+}
+
+/** A tool result that the answer-record tool rejected (`{"status":"error"}` text) is not a record. */
+function answerRecordAccepted(response: unknown): boolean {
+  if (callResultStatus(response) !== 'success') return false;
+  const result = record(response);
+  return !(result?.content as unknown[]).some((value) => {
+    const block = record(value);
+    if (!block || block.type !== 'text' || typeof block.text !== 'string') return false;
+    try {
+      return record(JSON.parse(block.text))?.status === 'error';
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Keeps an accepted `brainbase_personal_kg_answer_record` call beside the turn's
+ * events. It is not a knowledge event: it adds no audit line and does not change
+ * the event set that the final receipt binds.
+ */
+async function recordPersonalKgAnswer(
+  paths: ReturnType<typeof journalPaths>,
+  sessionRef: string,
+  turnId: string,
+  toolUseId: string,
+  payload: JudgmentHookPayload,
+  expectedHostBinding: JudgmentHostBinding
+): Promise<void> {
+  if (!answerRecordAccepted(payload.tool_response)) return;
+  await withTurnLock(paths.lock, async () => {
+    let episode: JudgmentEpisode;
+    try {
+      episode = readEpisode(paths.episode);
+      verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+        throw new Error('judgment_orphan_post_tool_use');
+      }
+      throw error;
+    }
+    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) {
+      throw new Error('judgment_episode_binding_mismatch');
+    }
+    const target = join(paths.answerRecords, `${sha256(toolUseId)}.json`);
+    if (existsSync(target)) return;
+    writeImmutableJson(target, {
+      schema_version: 'brainbase-personal-kg-answer-record-event-v1',
+      session_ref: sessionRef,
+      turn_id: turnId,
+      tool_use_id: toolUseId,
+      recorded_at: new Date().toISOString()
+    });
+  });
+}
+
+function hasPersonalKgAnswerRecord(directory: string): boolean {
+  try {
+    return readdirSync(directory).some((name) => name.endsWith('.json'));
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+/**
+ * When the turn actually read the Personal KG and no answer record was kept,
+ * the answer is sent back to the model once, so it records its judgment of
+ * whether the records answer the question. The Host marks the repair, so a
+ * turn is sent back at most once, whatever the adapter reports.
+ */
+async function evaluatePersonalKgAnswerStop(
+  payload: JudgmentHookPayload,
+  env: Environment
+): Promise<JudgmentStopBlock | null> {
+  if (payload.stop_hook_active === true) return null;
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const paths = journalPaths(sessionRef, turnId, env);
+  if (!existsSync(paths.episode) || existsSync(paths.final) || existsSync(paths.personalKgRepair)) return null;
+  return withTurnLock(paths.lock, async () => {
+    if (existsSync(paths.final) || existsSync(paths.personalKgRepair)) return null;
+    const read = readEvents(paths.events).some((event) => event.success
+      && portableKnowledgeTool(event.tool_name) === 'search_personal_kg');
+    if (!read || hasPersonalKgAnswerRecord(paths.answerRecords)) return null;
+    writeImmutableJson(paths.personalKgRepair, {
+      schema_version: 'brainbase-personal-kg-answer-repair-v1',
+      session_ref: sessionRef,
+      turn_id: turnId,
+      requested_at: new Date().toISOString()
+    });
+    return {
+      decision: 'block',
+      block_kind: 'personal_kg_answer_record',
+      reason: 'このターンではsearch_personal_kgでPersonal KGを読みましたが、brainbase_personal_kg_answer_recordが記録されていません。'
+        + 'brainbase_personal_kg_answer_recordを呼び、読んだ記録が質問に直接答えているか（resolved / ambiguous / no_answer / conflicting / stale / unavailable）と参照したreference_idsを記録してから、回答を終えてください。'
+    };
+  });
 }
 
 interface JudgmentAutonomyStopSnapshot {
@@ -2474,6 +2586,8 @@ export async function processJudgmentHook(
     if (progressBlock) return progressBlock;
     const autonomyBlock = await evaluateAutonomyStop(payload, env, options);
     if (autonomyBlock) return autonomyBlock;
+    const personalKgBlock = await evaluatePersonalKgAnswerStop(payload, env);
+    if (personalKgBlock) return personalKgBlock;
     const output = await finalizeEpisode(payload, env, options, expectedHostBinding);
     if ('decision' in output && output.decision === 'block' && payload.stop_hook_active === true) {
       throw new Error('judgment_stop_repair_exhausted');
