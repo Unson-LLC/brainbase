@@ -41,6 +41,11 @@ describe('resolveHostedTwinConfig', () => {
     expect(() => resolveHostedTwinConfig({ TWIN_PUBLIC_ORIGIN: PUBLIC, TWIN_BIND_HOST: '::' })).toThrow(/TWIN_BIND_HOST/);
   });
 
+  it.each(['', '0', '-1', '201', '1.5', '1e2', ' 10', 'ten'])('rejects meeting count %j', count => {
+    expect(() => resolveHostedTwinConfig({ TWIN_SEED_MEETINGS_PER_PROVIDER: count }))
+      .toThrow(/TWIN_SEED_MEETINGS_PER_PROVIDER/);
+  });
+
   it.each(['-1', '65536', '80.5', 'http'])('rejects PORT=%s', port => {
     expect(() => resolveHostedTwinConfig({ PORT: port })).toThrow(/PORT/);
   });
@@ -140,50 +145,62 @@ describe('startHostedTwin', () => {
     }
   });
 
-  it.each(providers)('%s connects, syncs and reads a transcript through the product OAuth adapter', async provider => {
-    const twin = await startHostedTwin({ host: '127.0.0.1', port: 0 });
-    try {
-      const credentials = new MemoryMeetingSourceCredentialStore();
-      const serverUrlFor = (name: string) => name === 'tactiq' ? twin.urls.tactiqMcp : twin.urls.plaudMcp;
-      const adapter = createMcpOAuthConnectionAdapter({
-        credentials, serverUrlFor, redirectUrl: 'http://127.0.0.1/callback', issueConnectionId: () => 'twin-connection',
-      });
-      const binding = { tenantId: 'fixture-tenant', personId: 'fixture-person' };
-      const state = 'fixture-state';
-      const { authorizationUrl } = await adapter.createAuthorization({ provider, binding, state, intent: {} });
-      expect(authorizationUrl.startsWith(`${twin.origin}/${provider}/authorize?`)).toBe(true);
-      const redirect = await fetch(authorizationUrl, { redirect: 'manual' });
-      expect(redirect.status).toBe(302);
-      const callback = new URL(redirect.headers.get('location')!);
-      expect(callback.searchParams.get('state')).toBe(state);
-      const stateHash = createHash('sha256').update(state, 'utf8').digest('hex');
-      await adapter.exchangeAuthorizationCode({
-        provider, binding, code: callback.searchParams.get('code')!,
-        state: { stateHash } as OrganizationConnectionStateRecord,
-      });
-      // The code is consumed by the exchange.
-      expect(twin.snapshot().meetingCodes).toEqual([]);
+  it.each(providers.flatMap(provider => [undefined, '1', '200'].map(count => ({ provider, count }))))(
+    '$provider syncs with seed count $count through the product OAuth adapter',
+    async ({ provider, count }) => {
+      const twin = await startHostedTwin(resolveHostedTwinConfig({ PORT: '0', TWIN_SEED_MEETINGS_PER_PROVIDER: count }));
+      try {
+        const credentials = new MemoryMeetingSourceCredentialStore();
+        const serverUrlFor = (name: string) => name === 'tactiq' ? twin.urls.tactiqMcp : twin.urls.plaudMcp;
+        const adapter = createMcpOAuthConnectionAdapter({
+          credentials, serverUrlFor, redirectUrl: 'http://127.0.0.1/callback', issueConnectionId: () => 'twin-connection',
+        });
+        const binding = { tenantId: 'fixture-tenant', personId: 'fixture-person' };
+        const state = 'fixture-state';
+        const { authorizationUrl } = await adapter.createAuthorization({ provider, binding, state, intent: {} });
+        expect(authorizationUrl.startsWith(`${twin.origin}/${provider}/authorize?`)).toBe(true);
+        const redirect = await fetch(authorizationUrl, { redirect: 'manual' });
+        expect(redirect.status).toBe(302);
+        const callback = new URL(redirect.headers.get('location')!);
+        expect(callback.searchParams.get('state')).toBe(state);
+        const stateHash = createHash('sha256').update(state, 'utf8').digest('hex');
+        await adapter.exchangeAuthorizationCode({
+          provider, binding, code: callback.searchParams.get('code')!,
+          state: { stateHash } as OrganizationConnectionStateRecord,
+        });
+        // The code is consumed by the exchange.
+        expect(twin.snapshot().meetingCodes).toEqual([]);
 
-      const connection: MeetingSourceConnectionRecord = {
-        connectionId: 'twin-connection', tenantId: binding.tenantId, provider, scope: 'personal',
-        ownerPersonId: binding.personId, orgId: null, backend: { kind: 'native', ref: null },
-        capabilities: [], status: 'connected', revision: 1, lastVerifiedAt: null,
-      };
-      const runtime = new NativeMcpRuntime({ credentials, serverUrlFor });
-      const callTool = (name: string, args: Record<string, unknown>) => runtime.callTool(connection, name, args);
-      const now = Date.now();
-      const listed = await listMeetings({
-        provider, callTool, since: new Date(now - 7 * 86_400_000).toISOString(), until: new Date(now + 86_400_000).toISOString(),
-      });
-      expect(listed).toMatchObject({ status: 'ok' });
-      expect(listed.status === 'ok' && listed.meetings.map(item => item.externalId).sort())
-        .toEqual(['twin-meeting-kickoff', 'twin-meeting-weekly']);
-      expect(await readTranscript({ provider, callTool, meetingId: 'twin-meeting-weekly' }))
-        .toMatchObject({ status: 'complete', segments: [{ text: expect.stringContaining('合成データ') }, {}, {}] });
-    } finally {
-      await twin.close();
-    }
-  });
+        const connection: MeetingSourceConnectionRecord = {
+          connectionId: 'twin-connection', tenantId: binding.tenantId, provider, scope: 'personal',
+          ownerPersonId: binding.personId, orgId: null, backend: { kind: 'native', ref: null },
+          capabilities: [], status: 'connected', revision: 1, lastVerifiedAt: null,
+        };
+        const runtime = new NativeMcpRuntime({ credentials, serverUrlFor });
+        const callTool = (name: string, args: Record<string, unknown>) => runtime.callTool(connection, name, args);
+        const now = Date.now();
+        const listed = await listMeetings({
+          provider, callTool, since: new Date(now - 7 * 86_400_000).toISOString(), until: new Date(now + 86_400_000).toISOString(),
+        });
+        expect(listed).toMatchObject({ status: 'ok', complete: true });
+        const expectedIds = ['twin-meeting-kickoff', 'twin-meeting-weekly'];
+        if (count === '1') expectedIds.shift();
+        if (count === '200') {
+          expectedIds.push(...Array.from({ length: 198 }, (_, index) => `twin-meeting-${index + 3}`));
+          if (provider === 'tactiq') {
+            const result = await callTool('list_recent_meetings', {});
+            expect(JSON.parse((result as { content: { text: string }[] }).content[0].text).meetings).toHaveLength(200);
+          }
+        }
+        expect(listed.status === 'ok' && listed.meetings.map(item => item.externalId).sort())
+          .toEqual(expectedIds.sort());
+        expect(await readTranscript({ provider, callTool, meetingId: 'twin-meeting-weekly' }))
+          .toMatchObject({ status: 'complete', segments: [{ text: expect.stringContaining('合成データ') }, {}, {}] });
+      } finally {
+        await twin.close();
+      }
+    },
+  );
 
   describe('limits on what anyone can create', () => {
     const redirect = 'http://127.0.0.1/callback';
