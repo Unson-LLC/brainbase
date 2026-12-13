@@ -155,7 +155,7 @@ export function createSurfaceCache(scope, {
         attach(listener) {
             if (disposed) return;
             attached = listener;
-            listener(read());
+            notify(listener, read());
         },
         detach() {
             attached = undefined;

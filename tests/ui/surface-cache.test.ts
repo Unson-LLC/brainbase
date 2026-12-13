@@ -190,6 +190,27 @@ describe('ui/surface-cache', () => {
     for (const cache of [source, peer, third]) cache.dispose();
   });
 
+  it('isolates a throwing initial attach notification and keeps the subscriber attached', () => {
+    const reported: unknown[] = [];
+    const tab = Object.assign(new EventTarget(), { reportError: (error: unknown) => reported.push(error) }) as Tab;
+    const cache = createSurfaceCache(scope, { window: tab });
+    const initialError = new Error('initial render failed');
+    const seen: string[] = [];
+    let first = true;
+    expect(() => cache.attach(({ state }: { state: string }) => {
+      seen.push(state);
+      if (first) { first = false; throw initialError; }
+    })).not.toThrow();
+    expect(reported).toEqual([initialError]);
+
+    cache.accept(cache.begin(), { data: ['x'], isComplete: true });
+    expect(seen).toEqual(['empty', 'loading_initial', 'ready']);
+    cache.detach();
+    cache.begin();
+    expect(seen).toHaveLength(3);
+    cache.dispose();
+  });
+
   it('INV-1 uses one channel name and clears on untyped (org Wave 1) and typed messages alike', () => {
     expect(SURFACE_INVALIDATION_CHANNEL).toBe('brainbase:surface-cache:invalidate');
     expect(SURFACE_INVALIDATION_TYPES).toEqual(['scope-invalidated', 'session-invalidated']);
