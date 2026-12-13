@@ -250,11 +250,15 @@ BEGIN
   END IF;
 
   /*
-   * Keep history capture aligned with the canonical draft writer.  A draft
-   * is relaxed only for the exact candidate contract; an approved/proposed
-   * row must continue through the strict type-specific checks below.
+   * Keep history capture aligned with the canonical draft and retirement
+   * writers.  Type-specific fields are relaxed only for the exact candidate
+   * contract (storage candidate, authorizedUses exactly ["draft"]): a draft,
+   * or a retired row produced from such a draft.  The retirement writer keeps
+   * the prior storage and narrows authorizedUses to ["draft"], so retiring a
+   * partial Foundation Draft lands here, while a retired ontology row or any
+   * proposed/approved row continues through the strict checks below.
    */
-  draft_candidate := foundation ->> 'adoptionState' = 'draft'
+  draft_candidate := foundation ->> 'adoptionState' IN ('draft', 'retired')
     AND foundation ->> 'storage' = 'candidate'
     AND (foundation -> 'authorizedUses') = '["draft"]'::jsonb;
 
