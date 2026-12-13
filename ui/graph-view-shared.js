@@ -859,7 +859,9 @@ export function createGraphLayout(doc, { root, rail, label, className, contractV
 /** Plain-Japanese provenance: kind, and the source record it resolves to. */
 /** Keys of a structured source the page may show; anything else in a host's source record stays hidden. */
 const SOURCE_ENTRY_TEXT_KEYS = Object.freeze(['label', 'title', 'kind', 'ref', 'path']);
+/** The most characters one shown source value may take, the ellipsis included. */
 const SOURCE_TEXT_LIMIT = 160;
+const SOURCE_TEXT_KEEP = SOURCE_TEXT_LIMIT - 1;
 
 /** A source value on one line, or null; control characters (newlines included) never reach the page. */
 function flatSourceText(value) {
@@ -868,9 +870,9 @@ function flatSourceText(value) {
   return textOrNull(text.replace(/[\u0000-\u001f\u007f]+/gu, ' '));
 }
 
-/** A shown text cut to the source limit, with an ellipsis when it was longer. */
+/** A shown text within the source limit: longer text keeps 159 characters and gains the ellipsis. */
 function clipSourceText(text) {
-  return text.length > SOURCE_TEXT_LIMIT ? `${text.slice(0, SOURCE_TEXT_LIMIT)}…` : text;
+  return text.length > SOURCE_TEXT_LIMIT ? `${text.slice(0, SOURCE_TEXT_KEEP)}…` : text;
 }
 
 /** A short, single-line text of a source value, or null; objects and other types are never dumped. */
@@ -883,8 +885,9 @@ function sourceText(value) {
  * An `http:` / `https:` URL as shown text, or null; any other scheme
  * (javascript:, data:, file:) is dropped.  The whole value is parsed and
  * normalized first (non-ASCII is percent-encoded), and only the final text is
- * cut to the source limit, never inside a `%XX` escape, so what is shown stays
- * within the limit and is never a link.
+ * cut: a URL of 160 characters or fewer stays whole; a longer one keeps at most
+ * 159 characters, dropping a `%XX` escape that would straddle that boundary,
+ * and gains the ellipsis, so what is shown is at most 160 and is never a link.
  */
 export function safeSourceUrl(value) {
   const text = flatSourceText(value);
@@ -898,7 +901,7 @@ export function safeSourceUrl(value) {
     return null;
   }
   if (href.length <= SOURCE_TEXT_LIMIT) return href;
-  let cut = SOURCE_TEXT_LIMIT;
+  let cut = SOURCE_TEXT_KEEP;
   const escape = href.lastIndexOf('%', cut - 1);
   if (escape >= 0 && escape > cut - 3) cut = escape;
   return `${href.slice(0, cut)}…`;

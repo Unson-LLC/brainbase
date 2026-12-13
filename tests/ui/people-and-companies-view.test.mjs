@@ -861,25 +861,55 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
   it('cuts a source URL after it is parsed and percent-encoded, so what is shown stays within the limit (verify AC-07 URL)', async () => {
     const long = `https://example.test/${'日'.repeat(200)}`;
     const shown = sourceEntryText({ url: long });
-    expect(shown.length).toBeLessThanOrEqual(161);
+    expect(shown.length).toBeLessThanOrEqual(160);
     expect(shown.endsWith('…')).toBe(true);
     expect(shown.startsWith('https://example.test/%E6%97%A5')).toBe(true);
     // The cut never splits a %XX escape.
     expect(shown).not.toMatch(/%[0-9A-F]?…$/u);
-    expect(safeSourceUrl(long).length).toBeLessThanOrEqual(161);
-    expect(sourceEntryText({ label: '資料', url: long }).length).toBeLessThanOrEqual('資料（'.length + 161 + 1);
+    expect(safeSourceUrl(long).length).toBeLessThanOrEqual(160);
+    expect(sourceEntryText({ label: '資料', url: long }).length).toBeLessThanOrEqual('資料（'.length + 160 + 1);
     // Short safe URLs stay whole and normalized; other schemes are still dropped.
     expect(safeSourceUrl('https://example.com/a?b=1')).toBe('https://example.com/a?b=1');
     expect(safeSourceUrl(`javascript:${'a'.repeat(300)}`)).toBeNull();
     expect(sourceEntryText({ url: 'data:text/html,x' })).toBeNull();
     // Long plain values keep their limit too.
-    expect(sourceEntryText({ label: 'あ'.repeat(400) })).toBe(`${'あ'.repeat(160)}…`);
+    expect(sourceEntryText({ label: 'あ'.repeat(400) })).toBe(`${'あ'.repeat(159)}…`);
     // The URL is shown as text, never as a link.
     const { root } = await bffView({ projectRoles: [{ projectId: 'demo', kind: 'participation', provenance: { sourceKind: 'organization_graph', sourceStatus: 'present', reference: { status: 'resolved', kind: 'organization_graph_record', sources: [{ label: '資料', url: long }] } } }], projectRolesStatus: 'complete' });
     const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
     expect(text).toContain('資料（https://example.test/%E6%97%A5');
     expect(text).not.toContain('日日');
     expect(findAll(root, (node) => node.tagName === 'A' && String(node.attributes?.href ?? '').includes('example.test'))).toEqual([]);
+  });
+
+  it('keeps every shown source value within 160 characters, the ellipsis included (verify AC-07 limit)', () => {
+    // The formal reproduction: a non-ASCII path that grows far past the limit once encoded.
+    const reported = safeSourceUrl(`https://example.com/aa${'あ'.repeat(200)}`);
+    expect(reported.length).toBeLessThanOrEqual(160);
+    expect(reported.endsWith('…')).toBe(true);
+    expect(reported).not.toMatch(/%[0-9A-F]?…$/u);
+    expect(safeSourceUrl(`https://example.test/${'日'.repeat(200)}`).length).toBeLessThanOrEqual(160);
+    // A normalized ASCII URL of exactly 160 characters stays whole; one of 161 is cut to 159 plus the ellipsis.
+    const base = 'https://example.com/';
+    const at160 = `${base}${'a'.repeat(160 - base.length)}`;
+    const at161 = `${base}${'a'.repeat(161 - base.length)}`;
+    expect(safeSourceUrl(at160)).toBe(at160);
+    expect(safeSourceUrl(at161)).toBe(`${at161.slice(0, 159)}…`);
+    expect(safeSourceUrl(at161).length).toBe(160);
+    // An escape that would straddle the 159-character boundary is dropped whole.
+    for (let pad = 0; pad < 3; pad += 1) {
+      const shown = safeSourceUrl(`${base}${'a'.repeat(137 + pad)}${'あ'.repeat(10)}`);
+      expect(shown.length).toBeLessThanOrEqual(160);
+      expect(shown).not.toMatch(/%[0-9A-F]?…$/u);
+      expect(shown.slice(0, -1)).toMatch(/(?:%[0-9A-F]{2}|[a-z])$/u);
+    }
+    // A long plain value is held to the same 160, ellipsis included; 160 or fewer stays whole.
+    expect(sourceEntryText({ label: 'あ'.repeat(400) })).toBe(`${'あ'.repeat(159)}…`);
+    expect(sourceEntryText({ label: 'あ'.repeat(160) })).toBe('あ'.repeat(160));
+    expect(sourceEntryText({ label: 'あ'.repeat(161) }).length).toBe(160);
+    for (const key of ['title', 'kind', 'ref', 'path']) {
+      expect(sourceEntryText({ [key]: 'x'.repeat(500) }).length).toBeLessThanOrEqual(160);
+    }
   });
 
   it('normalizes the optional answers as absent for an older host', () => {

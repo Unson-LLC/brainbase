@@ -31,7 +31,7 @@ BB-225（P0-PREQ 3-2）の OSS 共通UI分。組織版 BFF（`brainbase-organiza
 - [x] AC-05b（Codex R1）: `projectRoles` と比較の役割の `kind`、案件の出典の `sourceKind`（既知の出典の種類）・`sourceStatus`（`present` / `missing`）は、文字列かつ許可した値だけを受ける。配列や `constructor` のような値はその1ブロックだけを「形式が不正」とし、ページの他の部分と別のブロックは残す。描画中の想定外の失敗もそのブロックで止める。
 - [x] AC-05c（Codex R1）: 比較の役割に登録済みと未登録が混ざるときは「説明責任・役割未登録」のように未登録も出す。役割を答える BFF（`roleCode` を返す）の会社所属で役割が無ければ「役割: 未登録」。旧応答では役割の行を出さない。
 - [x] AC-06: 辺の `reason` があれば「理由: …」、`null` なら「理由: 未登録」。キーが無い旧応答では出さない。
-- [x] AC-07: 出典の `sourceStatus: 'missing'` は「出典: 未登録（組織のGraph記録）」。`organization_graph_record` の `sources` は許可したキー（`label`・`title`・`kind`・`ref`・`path`・`url`・`recorded_at`）だけを1行の文字で出す。日付は `recorded_at` だけから読み、`recordedAt` は使わない。URL は `http:` / `https:` だけ、リンクにはしない。URL は値全体を解析・正規化（非 ASCII はパーセントエンコード）してから、表示する文字列を160字で切る（`%XX` の途中では切らない）。制御文字は空白に、長い値は160字で切る。入れ子や他のキーは出さない。
+- [x] AC-07: 出典の `sourceStatus: 'missing'` は「出典: 未登録（組織のGraph記録）」。`organization_graph_record` の `sources` は許可したキー（`label`・`title`・`kind`・`ref`・`path`・`url`・`recorded_at`）だけを1行の文字で出す。日付は `recorded_at` だけから読み、`recordedAt` は使わない。URL は `http:` / `https:` だけ、リンクにはしない。URL は値全体を解析・正規化（非 ASCII はパーセントエンコード）してから、表示する文字列を切る。表示する値は、URL もそれ以外の値も、省略記号「…」を含めて1つあたり160字以内にする（160字以内ならそのまま。超えるときは159字以内に切って省略記号を付け、URL では境界にかかる `%XX` を丸ごと外す）。複数の値をつないだ行全体には別の上限を設けない。制御文字は空白にする。入れ子や他のキーは出さない。
 - [ ] AC-08（BFF・配備後）: 権限外案件・期限切れ辺・別記録の本文が画面と BFF の JSON の両方に出ない。3-C の Claude Code 自然文と同じ対象で一致する。
 
 ## BFF が返す形（サンプル）
