@@ -861,25 +861,47 @@ export function createGraphLayout(doc, { root, rail, label, className, contractV
 const SOURCE_ENTRY_TEXT_KEYS = Object.freeze(['label', 'title', 'kind', 'ref', 'path']);
 const SOURCE_TEXT_LIMIT = 160;
 
-/** A short, single-line text of a source value, or null; objects and other types are never dumped. */
-function sourceText(value) {
+/** A source value on one line, or null; control characters (newlines included) never reach the page. */
+function flatSourceText(value) {
   const text = textOrNull(value);
   if (!text) return null;
-  // Control characters (newlines included) never reach the page.
-  const flat = text.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim();
-  return flat.length > SOURCE_TEXT_LIMIT ? `${flat.slice(0, SOURCE_TEXT_LIMIT)}…` : flat;
+  return textOrNull(text.replace(/[\u0000-\u001f\u007f]+/gu, ' '));
 }
 
-/** An `http:` / `https:` URL as text, or null; any other scheme (javascript:, data:, file:) is dropped. */
+/** A shown text cut to the source limit, with an ellipsis when it was longer. */
+function clipSourceText(text) {
+  return text.length > SOURCE_TEXT_LIMIT ? `${text.slice(0, SOURCE_TEXT_LIMIT)}…` : text;
+}
+
+/** A short, single-line text of a source value, or null; objects and other types are never dumped. */
+function sourceText(value) {
+  const flat = flatSourceText(value);
+  return flat ? clipSourceText(flat) : null;
+}
+
+/**
+ * An `http:` / `https:` URL as shown text, or null; any other scheme
+ * (javascript:, data:, file:) is dropped.  The whole value is parsed and
+ * normalized first (non-ASCII is percent-encoded), and only the final text is
+ * cut to the source limit, never inside a `%XX` escape, so what is shown stays
+ * within the limit and is never a link.
+ */
 export function safeSourceUrl(value) {
-  const text = sourceText(value);
+  const text = flatSourceText(value);
   if (!text) return null;
+  let href;
   try {
     const url = new URL(text);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    href = url.href;
   } catch {
     return null;
   }
+  if (href.length <= SOURCE_TEXT_LIMIT) return href;
+  let cut = SOURCE_TEXT_LIMIT;
+  const escape = href.lastIndexOf('%', cut - 1);
+  if (escape >= 0 && escape > cut - 3) cut = escape;
+  return `${href.slice(0, cut)}…`;
 }
 
 function sourceDay(value) {

@@ -858,6 +858,30 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(provenanceSummary(ORG_SOURCE([{ label: 'fixture', recordedAt: '2025-01-01', recorded_at: '2026-12-13' }])).reference).toBe('fixture（2026-12-13）');
   });
 
+  it('cuts a source URL after it is parsed and percent-encoded, so what is shown stays within the limit (verify AC-07 URL)', async () => {
+    const long = `https://example.test/${'日'.repeat(200)}`;
+    const shown = sourceEntryText({ url: long });
+    expect(shown.length).toBeLessThanOrEqual(161);
+    expect(shown.endsWith('…')).toBe(true);
+    expect(shown.startsWith('https://example.test/%E6%97%A5')).toBe(true);
+    // The cut never splits a %XX escape.
+    expect(shown).not.toMatch(/%[0-9A-F]?…$/u);
+    expect(safeSourceUrl(long).length).toBeLessThanOrEqual(161);
+    expect(sourceEntryText({ label: '資料', url: long }).length).toBeLessThanOrEqual('資料（'.length + 161 + 1);
+    // Short safe URLs stay whole and normalized; other schemes are still dropped.
+    expect(safeSourceUrl('https://example.com/a?b=1')).toBe('https://example.com/a?b=1');
+    expect(safeSourceUrl(`javascript:${'a'.repeat(300)}`)).toBeNull();
+    expect(sourceEntryText({ url: 'data:text/html,x' })).toBeNull();
+    // Long plain values keep their limit too.
+    expect(sourceEntryText({ label: 'あ'.repeat(400) })).toBe(`${'あ'.repeat(160)}…`);
+    // The URL is shown as text, never as a link.
+    const { root } = await bffView({ projectRoles: [{ projectId: 'demo', kind: 'participation', provenance: { sourceKind: 'organization_graph', sourceStatus: 'present', reference: { status: 'resolved', kind: 'organization_graph_record', sources: [{ label: '資料', url: long }] } } }], projectRolesStatus: 'complete' });
+    const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+    expect(text).toContain('資料（https://example.test/%E6%97%A5');
+    expect(text).not.toContain('日日');
+    expect(findAll(root, (node) => node.tagName === 'A' && String(node.attributes?.href ?? '').includes('example.test'))).toEqual([]);
+  });
+
   it('normalizes the optional answers as absent for an older host', () => {
     expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });
