@@ -2,9 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.17 candidate — npm公開前
+## 0.52.19 candidate — npm公開前
 
 議事録の画面で、会議作成フォームの本文欄の見出しと入力案内を、利用側が `createBodyLabel` と `createBodyPlaceholder` で渡せるようにします。未指定または空白だけなら従来の「本文（任意）」「会議の本文を入力」のままで、送信する項目（`initial_body`）は変わりません。表形式の議事録画面（`pagePresentation: 'table'`）では、利用側が `recommendGrouping: 'project'` を渡したときだけ、おすすめタブの会議をプロジェクトごとの見出し（件数バッジつき）で括り、プロジェクトの無い会議は「未分類」として末尾にまとめます。他のタブと、指定しない利用側の表示は変わりません。共通部品 `workspaceSettingsSection` に、件数をバッジで出す `countAppearance: 'badge'` を足しました（未指定は従来の「n件」）。DB・認証・権限ポリシーの変更はありません。
+
+## 0.52.17 — 公開済み
 
 判断の古い送信キューを、新しい送信キューへ記録を消さずに引き継げるようになります。`@unson/brainbase-mcp/judgment-event-outbox-compat` は、版名（`schema_version`）のない旧形式のキューファイルを読み、配送状態が正しいものだけを正規形式へ書き換えて、既存の `judgment-event-outbox` の配送規則に渡します。送信済みかどうかを確かめられない旧記録は、ネットワークに送らずバイト単位でそのまま dead-letter へ移します。`@unson/brainbase-mcp/judgment-host-compat` は、Host の `--read-audit` / `--read-repair` / `--deliver-knowledge-events` の呼び出し形を保つ互換ポートです。あわせて、同梱の stdio CLI が `brainbase_knowledge_event_record`・`brainbase_knowledge_retrieve`・`list_my_tasks` を公開し、接続がないときは `unavailable` を返します。`@unson/brainbase-mcp/local-mcp-runtime` から `runServer`・`toolsForMcpHttpAuth`・`startLocalKnowledgeDeliveryRecovery` を使えます。既存のexport・既定の動作・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
