@@ -4,14 +4,14 @@ import { constants, realpathSync } from 'node:fs';
 import { access, chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { GraphDiagnosis } from './graph-diagnosis.js';
 import type { ApplyResult, ExtractedCandidateSet, SourceRecord } from './import-extract.js';
 import type { RoutineDefinition } from './routines.js';
 import type { SkillBundle } from './skills.js';
 import type { ProjectRegistrationPlan } from './projects.js';
 import type { GuidedTarget } from './guided-onboarding.js';
-import type { JudgmentAutonomyMode, JudgmentHookPayload } from './judgment-host.js';
+import type { JudgmentAutonomyMode, JudgmentHookPayload, JudgmentHostOptions, SupportedJudgmentHostOptions } from './judgment-host.js';
 import type { SupportedReasoningGateHostConfig, SupportedReasoningGateMode } from './judgment-reasoning-gate-prompt.js';
 import type { ClaudeCodeHookConfig } from './claude-code-judgment-hook.js';
 import type { AntigravityHookConfig } from './antigravity-judgment-hook.js';
@@ -206,25 +206,51 @@ async function judgmentReasoningGateOptions(parsed: ParsedArgs): Promise<Support
   };
 }
 
+/**
+ * Loads `--options-module`: an absolute path to an ES module that exports
+ * `createJudgmentHostOptions({ env })`, returning the organization's Host
+ * options (ports). A missing or malformed module fails the hook loudly.
+ */
+export async function loadJudgmentHostOptionsModule(path: string, env: NodeJS.ProcessEnv = process.env): Promise<JudgmentHostOptions> {
+  if (!isAbsolute(path)) throw new Error('judgment_options_module_invalid: --options-module must be an absolute path');
+  let module: Record<string, unknown>;
+  try {
+    module = await import(pathToFileURL(path).href) as Record<string, unknown>;
+  } catch (error) {
+    throw new Error('judgment_options_module_unavailable', { cause: error });
+  }
+  if (typeof module.createJudgmentHostOptions !== 'function') {
+    throw new Error('judgment_options_module_invalid: createJudgmentHostOptions is not exported');
+  }
+  const options = await (module.createJudgmentHostOptions as (input: { env: NodeJS.ProcessEnv }) => unknown)({ env });
+  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+    throw new Error('judgment_options_module_invalid: createJudgmentHostOptions must return an object');
+  }
+  return options as JudgmentHostOptions;
+}
+
 async function judgmentHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const { processJudgmentHook, blockedJudgmentOutput } = await import('./judgment-host.js');
+  const { processJudgmentHook, handleJudgmentHookFailure } = await import('./judgment-host.js');
   let payload: JudgmentHookPayload = {};
+  let hookOptions: SupportedJudgmentHostOptions = {};
   try {
     const input = await readHookStdin(io.stdin ?? process.stdin);
     payload = JSON.parse(input || '{}') as JudgmentHookPayload;
-    const hookOptions = {
+    const optionsModule = first(parsed, 'options-module');
+    const organizationOptions = optionsModule ? await loadJudgmentHostOptionsModule(optionsModule) : {};
+    hookOptions = {
+      ...organizationOptions,
       ...await judgmentAutonomyOptions(parsed),
       ...await judgmentReasoningGateOptions(parsed)
     };
     write(io, `${JSON.stringify(await processJudgmentHook(payload, hookOptions))}\n`);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
-    const eventName = payload.hook_event_name ?? payload.hookEventName;
-    if (eventName === 'Stop' && payload.stop_hook_active === true) {
-      writeError(io, `${reason}\n`);
-      return 1;
+    const result = await handleJudgmentHookFailure(payload, error, hookOptions);
+    if (result.kind === 'exit') {
+      writeError(io, result.stderr);
+      return result.code;
     }
-    write(io, `${JSON.stringify(blockedJudgmentOutput(reason))}\n`);
+    write(io, `${JSON.stringify(result.output)}\n`);
   }
   return 0;
 }
@@ -2784,7 +2810,7 @@ function usage(): string {
   brainbase judgment:dag:factory-tick --observation <path|stdin> --artifact-root <dir> [--scope-id <id>]
   brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--candidate-dag <path> [--candidate-outcomes <path>]])
   brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) --artifact-root <dir> --baseline-artifacts <dir> --attached-since <epoch-seconds|initial> [--attached-until <epoch-seconds>] [--seal-handled-artifacts-json <path>]
-  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
+  brainbase judgment:hook [--options-module /abs/path.mjs] [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
   brainbase login:status [--credentials path]
   brainbase logout [--credentials path]

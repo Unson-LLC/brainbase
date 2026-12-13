@@ -74,6 +74,7 @@ const REFERENCE_KIND_LABELS = Object.freeze({
   model: '世界モデル',
   problem_snapshot: '問題の記録',
   evidence: '根拠の記録',
+  judgment_history: '読んだ過去判断',
 });
 // Graph ids carry their type as a fixed prefix.  This is read only when the
 // record left `kind` empty; an unknown prefix stays "その他".
@@ -91,6 +92,7 @@ const MISSING_FIELD_LABELS = Object.freeze({
   entrypoint: '記録元',
   project_code: 'プロジェクト',
   'judgment.status': '判断の状態',
+  'judgment.contract_unresolved': '判断契約の確定',
   'judgment.summary': '判断の内容',
   'judgment.reason': '判断の理由',
   'judgment.selected_references': '使った参照',
@@ -972,7 +974,8 @@ function referenceKindCounts(references) {
 function makeReferenceSummary(doc, references, labels = null, prioritizePrinciples = false) {
   if (references === null || references === undefined) return makeWorkspaceElement(doc, 'span', { className: 'bb-jh-unrecorded', text: '参照は記録されていません' });
   // Personal KG records are summarized by the owner badge only, never by name.
-  const shown = references.filter((ref) => judgmentReferenceKind(ref) !== PERSONAL_KNOWLEDGE_KIND);
+  // Past judgments read are not part of the frame and have no Graph name.
+  const shown = references.filter((ref) => ![PERSONAL_KNOWLEDGE_KIND, JUDGMENT_HISTORY_KIND].includes(judgmentReferenceKind(ref)));
   if (prioritizePrinciples) {
     const principles = judgmentPrinciples(shown);
     shown.splice(0, shown.length, ...principles.values(), ...shown.filter((ref) => judgmentReferenceKind(ref) !== 'philosophy'));
@@ -1019,11 +1022,22 @@ function judgmentStatusDetail(status) {
   return labels[text(status)] ?? null;
 }
 
+// The record API marks a turn whose judgment contract never resolved with
+// judgment.contract_unresolved. Its summary is withheld on purpose, so say why
+// instead of reporting that nothing was recorded.
+const CONTRACT_UNRESOLVED_FIELD = 'judgment.contract_unresolved';
+
+export function missingJudgmentSummaryText(missingFields) {
+  return Array.isArray(missingFields) && missingFields.includes(CONTRACT_UNRESOLVED_FIELD)
+    ? '判断契約が確定しなかったため内容を表示できません'
+    : '判断の内容は記録されていません';
+}
+
 function makeDecisionSummary(doc, row) {
   if (row.mode === 'normal') {
     const summary = text(row.judgment?.summary);
     const wrap = makeWorkspaceElement(doc, 'span', { className: 'bb-jh-decision is-normal' });
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || '判断の内容は記録されていません' }));
+    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || missingJudgmentSummaryText(row.missingFields) }));
     wrap.append(makeOwnerJudgmentBadge(doc, row.references));
     return wrap;
   }
@@ -1049,6 +1063,9 @@ const FRAME_ROLE_DETAIL_LABELS = Object.freeze({
   prediction: { held: 'データで当たった', failed: 'データで外れた', unchecked: 'まだデータで確かめていない' },
 });
 const PERSONAL_KNOWLEDGE_KIND = 'personal_knowledge';
+// Past judgments the turn read.  The writer records only that they were read
+// (usage `consulted`), never that they were applied, so the screen says "read".
+const JUDGMENT_HISTORY_KIND = 'judgment_history';
 
 /** Kind of a selected reference: the recorded kind, or the Graph id prefix for older records. */
 export function judgmentReferenceKind(reference) {
@@ -1075,12 +1092,17 @@ export function parseJudgmentFrameUsage(usage) {
 export function describeJudgmentBasis(references) {
   const groups = { philosophy: [], objective: [], model: [] };
   const others = [];
+  const history = [];
   let personal = 0;
   let usageRecorded = false;
   for (const reference of Array.isArray(references) ? references : []) {
     const kind = judgmentReferenceKind(reference);
     if (kind === PERSONAL_KNOWLEDGE_KIND) {
       personal += 1;
+      continue;
+    }
+    if (kind === JUDGMENT_HISTORY_KIND) {
+      history.push(reference);
       continue;
     }
     const usage = parseJudgmentFrameUsage(reference?.usage);
@@ -1094,7 +1116,7 @@ export function describeJudgmentBasis(references) {
   const owner = personal > 0
     ? { state: 'applied', count: personal }
     : usageRecorded ? { state: 'not_applied', count: 0 } : { state: 'unrecorded', count: 0 };
-  return { groups, others, owner, recorded: Array.isArray(references) };
+  return { groups, others, history, owner, recorded: Array.isArray(references) };
 }
 
 const OWNER_JUDGMENT_BADGES = Object.freeze({
@@ -1102,6 +1124,8 @@ const OWNER_JUDGMENT_BADGES = Object.freeze({
   not_applied: '本人の考えなし',
   unrecorded: '本人の考え：記録なし',
 });
+
+const REFERENCE_USAGE_LABELS = Object.freeze({ consulted: '読んだ' });
 
 // "recorded" is the normal case and "unknown" means nobody checked; neither
 // needs the person's attention, so only the two blocking states are shown.
@@ -1136,7 +1160,7 @@ function appendReferenceList(doc, references) {
     if (application) item.append(makeWorkspaceElement(doc, 'span', { text: application }));
     if (availability) item.append(makeWorkspaceElement(doc, 'span', { className: 'bb-jh-reference-availability', text: availability }));
     if (ref.why) item.append(makeWorkspaceElement(doc, 'span', { text: `選んだ理由: ${ref.why}` }));
-    if (ref.usage && !REFERENCE_KIND_LABELS[text(ref.usage)]) item.append(makeWorkspaceElement(doc, 'span', { text: `使い方: ${ref.usage}` }));
+    if (ref.usage && !REFERENCE_KIND_LABELS[text(ref.usage)]) item.append(makeWorkspaceElement(doc, 'span', { text: `使い方: ${REFERENCE_USAGE_LABELS[text(ref.usage)] ?? ref.usage}` }));
     const alternateLabels = (ref.labels ?? []).filter((value) => value && value !== ref.label);
     if (alternateLabels.length) item.append(makeWorkspaceElement(doc, 'span', { text: `別名: ${alternateLabels.join('、')}` }));
     list.append(item);
@@ -1198,6 +1222,13 @@ function appendJudgmentBasis(doc, references, labels) {
       }
       section.append(list);
     }
+    wrap.append(section);
+  }
+  if (basis.history.length) {
+    const section = makeWorkspaceElement(doc, 'section', { className: 'bb-jh-basis-group is-history' });
+    section.append(makeWorkspaceElement(doc, 'h4', { text: '読んだ過去判断' }));
+    section.append(makeWorkspaceElement(doc, 'p', { text: `この判断の前に、過去の判断を${basis.history.length}件読みました。` }));
+    section.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: '読んだことだけを記録しています。この判断にどう使ったかは記録していません。' }));
     wrap.append(section);
   }
   if (basis.others.length) {
@@ -1551,7 +1582,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   const record = detail ?? homeRecord ?? row;
   rail.append(workspaceRailHead(doc, {
     kicker: `${judgmentActorLabel(record)}の判断`,
-    title: text(record.judgment?.summary) || '判断の内容は記録されていません',
+    title: text(record.judgment?.summary) || missingJudgmentSummaryText(record.missingFields),
     sub: formatDate(record.recordedAt),
   }));
   if (typeof onClose === 'function') {
@@ -1573,7 +1604,10 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '判断の理由',
-    content: appendTextParts(doc, [text(record.judgment?.reason) || '理由は記録されていません。']),
+    content: appendTextParts(doc, [text(record.judgment?.reason)
+      || (record.missingFields?.includes(CONTRACT_UNRESOLVED_FIELD)
+        ? '判断契約が確定しなかったため理由を表示できません。'
+        : '理由は記録されていません。')]),
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '比べた案',
@@ -2627,7 +2661,7 @@ export function createJudgmentHistoryUI({
       for (const reference of row.references) {
         const ref = text(reference?.ref);
         const kind = judgmentReferenceKind(reference);
-        if (!ref || kind === PERSONAL_KNOWLEDGE_KIND || referenceLabel(reference) || state.sourceReads.has(ref)) continue;
+        if (!ref || kind === PERSONAL_KNOWLEDGE_KIND || kind === JUDGMENT_HISTORY_KIND || referenceLabel(reference) || state.sourceReads.has(ref)) continue;
         state.sourceReads.set(ref, { status: typeof resolveReferenceLabels === 'function' ? 'loading' : 'missing' });
         pending.push({ ref, kind });
       }
