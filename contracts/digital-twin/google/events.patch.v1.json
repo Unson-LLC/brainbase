@@ -3,8 +3,8 @@
   "provider": "google",
   "method": "events.patch",
   "source": "vendor-docs",
-  "source_url": "https://developers.google.com/workspace/calendar/api/v3/reference/events/patch",
-  "captured_at": "2026-12-02",
+  "source_url": "https://developers.google.com/workspace/calendar/api/guides/errors",
+  "captured_at": "2026-12-12",
   "masking": "v1",
   "request": {
     "content_type": "application/json",
@@ -25,7 +25,43 @@
         },
         "etag": "string"
       }
+    },
+    "401": {
+      "shape": {
+        "error": {
+          "code": "literal:401",
+          "message": "string",
+          "status": "enum:UNAUTHENTICATED"
+        }
+      }
+    },
+    "404": {
+      "shape": {
+        "error": {
+          "code": "literal:404",
+          "message": "string",
+          "status": "enum:NOT_FOUND"
+        }
+      }
+    },
+    "412": {
+      "shape": {
+        "error": {
+          "code": "literal:412",
+          "message": "string",
+          "status": "enum:FAILED_PRECONDITION"
+        }
+      }
+    },
+    "500": {
+      "shape": {
+        "error": {
+          "code": "literal:500",
+          "message": "string",
+          "status": "enum:INTERNAL"
+        }
+      }
     }
   },
-  "sha256": "881e86d14f0fd6a5764afd7d22a8f69b5b35110dc21dc3f8b4f4ec74ef13080f"
+  "sha256": "9e265348879b5da64a4667fbc719f99cfc86421b4f18a2528fa97fc3003f4ed0"
 }
