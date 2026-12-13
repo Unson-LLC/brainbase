@@ -1,4 +1,9 @@
 import {
+  isJudgmentHostCompatRepairId,
+  isJudgmentHostCompatTurnRef,
+  type JudgmentHostCompatRepairRead
+} from './judgment-host-compat.js';
+import {
   normalizeJudgmentPostToolUseResult,
   type JudgmentPostToolUseEvent,
   type JudgmentPostToolUsePort
@@ -673,6 +678,8 @@ export interface JudgmentStopBlock {
   block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | 'task_completion' | 'stop_policy';
   /** Set when `block_kind` is `stop_policy`. */
   policy_id?: string;
+  /** Turn-scoped readback reference for a Stop policy repair. */
+  repair_id?: string;
   reason: string;
 }
 
@@ -2346,6 +2353,65 @@ function stopPolicyMarkerPath(directory: string, turnId: string, policyId: strin
   return join(directory, `${sha256(turnId)}.stop-policy.${policyId}${count === 1 ? '' : `.${count}`}.json`);
 }
 
+function stopPolicyRepairPaths(directory: string, turnHash: string): string[] {
+  const prefix = `${turnHash}.stop-policy.`;
+  return readdirSync(directory)
+    .filter((name) => name.startsWith(prefix) && /^[a-z][a-z0-9_]{1,39}(?:\.\d+)?\.json$/u.test(name.slice(prefix.length)))
+    .map((name) => join(directory, name));
+}
+
+function stopPolicyRepairId(turnRef: string, instruction: string): string {
+  return `r-${sha256(canonicalJson({ turn_ref: turnRef, instruction })).slice(0, 16)}`;
+}
+
+/** Read the latest compatible Stop policy repair of a verified, open turn. */
+export async function readJudgmentStopPolicyRepair(
+  turnRef: string,
+  repairId: string,
+  options: SupportedJudgmentHostOptions = {}
+): Promise<JudgmentHostCompatRepairRead> {
+  if (!isJudgmentHostCompatTurnRef(turnRef) || !isJudgmentHostCompatRepairId(repairId)) {
+    throw new Error('judgment_repair_reference_invalid');
+  }
+  const config = resolveJudgmentCoreConfig(options, options.env ?? process.env);
+  const root = realpathSync(config.journalRoot);
+  const [sessionRef, turnHash] = turnRef.split('/');
+  const directory = join(root, sessionRef);
+  if (realpathSync(directory) !== directory) throw new Error('judgment_repair_path_outside_journal');
+  const path = `${join(directory, turnHash)}.episode.json`;
+  return withTurnLock(join(directory, `${turnHash}.lock`), async () => {
+    if (realpathSync(path) !== path) throw new Error('judgment_repair_path_outside_journal');
+    const episode = readEpisode(path);
+    const paths = journalPaths(sessionRef, episode.turn_id, root);
+    if (episode.session_ref !== sessionRef || sha256(episode.turn_id) !== turnHash) {
+      throw new Error('judgment_repair_turn_binding_invalid');
+    }
+    if (realpathSync(paths.target) !== paths.target) throw new Error('judgment_repair_path_outside_journal');
+    verifyEpisodeAdoption(episode, paths.target, config.expectedHostBinding);
+    if (existsSync(paths.final)) throw new Error('judgment_repair_already_finalized');
+    const latest = stopPolicyRepairPaths(directory, turnHash).map((marker) => {
+      if (realpathSync(marker) !== marker) throw new Error('judgment_repair_path_outside_journal');
+      return readJsonArtifact(marker);
+    }).filter((marker) => marker.stop_attempt !== undefined)
+      .sort((left, right) => Number(right.stop_attempt) - Number(left.stop_attempt))[0];
+    if (!latest || latest.schema_version !== 'brainbase-stop-policy-repair-v1'
+      || latest.session_ref !== sessionRef || latest.turn_id !== episode.turn_id
+      || latest.episode_digest !== episode.episode_digest
+      || !Number.isSafeInteger(latest.stop_attempt) || Number(latest.stop_attempt) < 1
+      || typeof latest.instruction !== 'string' || sha256(latest.instruction) !== latest.reason_digest
+      || latest.repair_id !== repairId || stopPolicyRepairId(turnRef, latest.instruction) !== repairId) {
+      throw new Error('judgment_repair_binding_invalid');
+    }
+    return {
+      schema_version: 'brainbase-judgment-repair-v1',
+      turn_ref: turnRef,
+      repair_id: repairId,
+      stop_attempt: Number(latest.stop_attempt),
+      instruction: latest.instruction
+    };
+  });
+}
+
 function stopPolicySendBacks(directory: string, turnId: string, policyId: string): number {
   let count = 0;
   while (count < MAX_STOP_POLICY_SEND_BACKS && existsSync(stopPolicyMarkerPath(directory, turnId, policyId, count + 1))) count += 1;
@@ -2429,18 +2495,28 @@ async function evaluateStopPolicyChain(
         notes.push(judgmentStopPolicyExhaustedWarning(policy.id, decision.reason));
         continue;
       }
+      const turnHash = sha256(turnId);
+      const repairId = stopPolicyRepairId(`${sessionRef}/${turnHash}`, decision.reason);
+      const stopAttempt = stopPolicyRepairPaths(paths.directory, turnHash).length + 1;
       writeImmutableJson(stopPolicyMarkerPath(paths.directory, turnId, policy.id, sentBackCount + 1), {
         schema_version: 'brainbase-stop-policy-repair-v1',
         session_ref: sessionRef,
         turn_id: turnId,
         policy_id: policy.id,
         send_back: sentBackCount + 1,
+        stop_attempt: stopAttempt,
+        episode_digest: episode.episode_digest,
+        repair_id: repairId,
+        instruction: decision.reason,
         requested_at: new Date().toISOString(),
         reason_digest: sha256(decision.reason)
       });
       return {
         kind: 'block',
-        block: { decision: 'block', block_kind: 'stop_policy', policy_id: policy.id, reason: decision.reason }
+        block: {
+          decision: 'block', block_kind: 'stop_policy', policy_id: policy.id, repair_id: repairId,
+          reason: `作業を継続します（${repairId}）。\n${decision.reason}`
+        }
       };
     }
     if (taskCompletion && judgmentTaskCompletionUnverified(taskCompletion) && taskCompletion.repair !== 'policy') {

@@ -48,6 +48,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
       write(io, usage());
       return 0;
     }
+    if (argv[0] === '--read-repair') return await judgmentHook(parsed, io);
     switch (parsed.command) {
       case 'graph:upgrade': {
         const {
@@ -221,7 +222,21 @@ export async function loadJudgmentHostOptionsModule(path: string, env: NodeJS.Pr
 }
 
 async function judgmentHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const { processJudgmentHook, handleJudgmentHookFailure } = await import('./judgment-host.js');
+  const { processJudgmentHook, handleJudgmentHookFailure, readJudgmentStopPolicyRepair } = await import('./judgment-host.js');
+  if (parsed.flags.has('read-repair') || parsed.values.has('read-repair')) {
+    try {
+      const turnRef = first(parsed, 'read-repair');
+      const [repairId] = parsed.positionals;
+      if (!turnRef || !repairId || parsed.positionals.length !== 1) throw new Error('judgment_repair_reference_invalid');
+      const optionsModule = first(parsed, 'options-module');
+      const options = optionsModule ? await loadJudgmentHostOptionsModule(optionsModule) : {};
+      write(io, `${JSON.stringify(await readJudgmentStopPolicyRepair(turnRef, repairId, options))}\n`);
+      return 0;
+    } catch {
+      writeError(io, 'judgment_repair_read_failed\n');
+      return 1;
+    }
+  }
   let payload: JudgmentHookPayload = {};
   let hookOptions: SupportedJudgmentHostOptions = {};
   try {
@@ -2508,6 +2523,7 @@ function usage(): string {
   brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
   brainbase judgment:antigravity-hook [--config path] [--registration id]
+  brainbase judgment:hook --read-repair <turn-ref> <repair-id> [--options-module /abs/path.mjs]
   brainbase judgment:hook [--options-module /abs/path.mjs] [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path]
   brainbase login:status [--credentials path]

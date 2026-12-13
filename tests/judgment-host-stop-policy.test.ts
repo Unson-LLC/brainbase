@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   normalizeJudgmentStopPolicyDecision,
   processJudgmentHook,
+  readJudgmentStopPolicyRepair,
   type JudgmentStopPolicy,
   type JudgmentStopPolicySnapshot
 } from '../src/judgment-host.js';
@@ -31,7 +33,7 @@ async function turn(stopPolicies?: readonly JudgmentStopPolicy[]) {
     hook_event_name: 'Stop', ...identity, stop_hook_active: stopHookActive, last_assistant_message: answer
   }, options);
   const finals = async () => (await readdir(journal, { recursive: true })).filter((name) => String(name).endsWith('.final.json'));
-  return { stop, finals, answer };
+  return { stop, finals, answer, identity, options };
 }
 
 const policy = (id: string, evaluate: JudgmentStopPolicy['evaluate']): JudgmentStopPolicy => ({ id, evaluate });
@@ -64,9 +66,20 @@ describe('Stop policy chain: injected', () => {
 
   it('sends the turn back once per policy, then finalizes with a warning', async () => {
     const evaluate = vi.fn(() => ({ action: 'continue' as const, reason: '確認せずに続けられる作業が残っています' }));
-    const { stop, finals } = await turn([policy('autonomy', evaluate)]);
-    expect(await stop()).toEqual({
-      decision: 'block', block_kind: 'stop_policy', policy_id: 'autonomy', reason: '確認せずに続けられる作業が残っています'
+    const { stop, finals, options } = await turn([policy('autonomy', evaluate)]);
+    const output = await stop();
+    expect(output).toMatchObject({
+      decision: 'block', block_kind: 'stop_policy', policy_id: 'autonomy',
+      repair_id: expect.stringMatching(/^r-[a-f0-9]{16}$/u),
+      reason: expect.stringContaining('確認せずに続けられる作業が残っています')
+    });
+    if (!('repair_id' in output) || !output.repair_id) throw new Error('missing repair id');
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    const turnRef = `${hash('session-policy')}/${hash('turn-1')}`;
+    expect(output.reason).toContain(output.repair_id);
+    await expect(readJudgmentStopPolicyRepair(turnRef, output.repair_id, options)).resolves.toMatchObject({
+      turn_ref: turnRef, repair_id: output.repair_id, stop_attempt: 1,
+      instruction: '確認せずに続けられる作業が残っています'
     });
     expect(await finals()).toEqual([]);
     const second = await stop(false);
