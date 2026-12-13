@@ -9,6 +9,7 @@ import {
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 
 const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
 const DEFAULT_MCP_PATH = '/mcp';
@@ -93,8 +94,15 @@ export interface StreamableHttpDependencies<Auth = AuthInfo> {
   /** Run the MCP request inside host context, such as a per-caller Graph scope. */
   runRequest?: (scope: StreamableHttpRequestScope<Auth>, handle: () => Promise<void>) => Promise<void>;
   /**
-   * In stateless mode, return the session ID echoed to the client on this
-   * request. The session is still disposed after the request.
+   * In stateless mode, return the session ID to issue to the client on its
+   * `initialize` request. This hook is called only for a POST whose body is an
+   * MCP `initialize` request (alone or inside a JSON-RPC batch); the returned
+   * ID is sent back in the `Mcp-Session-Id` response header. Every later POST
+   * is handled statelessly even when it carries that ID: the hook is not
+   * called, no session ID is enforced, and the request never answers
+   * 400 "Server not initialized". The session is still disposed after each
+   * request, so the ID is a host-side correlation value, not an MCP session
+   * the server keeps. Return undefined to issue no session ID.
    */
   statelessSessionId?: (scope: StreamableHttpRequestScope<Auth>, body: unknown) => string | undefined;
   /** Observe a request failure that answered 500 or reset the response. */
@@ -141,6 +149,10 @@ class InvalidJsonError extends Error {
     super('Parse error: Invalid JSON');
     this.name = 'InvalidJsonError';
   }
+}
+
+function isInitializeBody(body: unknown): boolean {
+  return Array.isArray(body) ? body.some((message) => isInitializeRequest(message)) : isInitializeRequest(body);
 }
 
 function jsonRpcError(code: number, message: string): Record<string, unknown> {
@@ -292,7 +304,12 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const createSession = async (scope: StreamableHttpRequestScope<Auth>, body: unknown): Promise<Session> => {
     const server = await dependencies.createServer(scope);
     let session!: Session;
-    const echoedSessionId = dependencies.stateless ? dependencies.statelessSessionId?.(scope, body) : undefined;
+    // Issue a host session ID only on initialize. Giving the SDK transport a
+    // sessionIdGenerator turns on session validation, and a fresh stateless
+    // transport would then reject every later request as uninitialized.
+    const echoedSessionId = dependencies.stateless && isInitializeBody(body)
+      ? dependencies.statelessSessionId?.(scope, body)
+      : undefined;
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: dependencies.stateless
         ? (echoedSessionId ? () => echoedSessionId : undefined)
