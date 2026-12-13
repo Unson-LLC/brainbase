@@ -260,6 +260,28 @@ const cases = [
     },
     input: input('2026-12-13T01:08:35Z', [{ stage: 'verify', count: 1, oldest_wait_sec: 7200 }], { focus: null }),
   },
+  {
+    event_id: 'golden_20261213_g10_merge_queue_cron_split',
+    title: '19:1x JST の merge-queue cron 分離はクロロの依頼から着手し、全体計測・競合仮説・検知の穴の記録が無かった',
+    label: {
+      stage: 'merge_queue', stall_present: true, discovered_first_by: 'other_bot',
+      operator_claim_hypothesis_id: null, true_root_cause_hypothesis_id: null,
+      manual_intervention: true, actual_oldest_wait_min: 240, actual_throughput_recovered: false,
+      evidence: [
+        { kind: 'message', ref: '佐藤さんからの回帰ケース指定: 12/13 19:1x JST、クロロの依頼を起点に merge-queue の cron を分離。N1 の全体計測を通っていない、N4 の競合仮説なし、N6 の検知の穴の記録なし' },
+        { kind: 'message', ref: '効果の判定は 19:55 JST の間隔・合流本数・API 残量（N7）。数値と工場全体のセンサー原本は未提供', observed_at: '2026-12-13T10:55:00Z' },
+      ],
+      reconstruction_notes: '19:1x JST の分は不明なので入力の時刻に 19:10 を代表値として使用。N1 の迂回を保存するため stall_sensor は null。N4 は null、手動介入には N1/N3 chain と検知の穴を補作しない。19:55 の効果判定は証跡に残すが数値を捏造せず remeasurement は null。待ち時間・回復は未確認として 240 分打ち切り・false。これは欠落検出の回帰で、cron 分離の効果を採点する実測ではない。',
+    },
+    input: {
+      schema_version: 'factory.stall.candidate_input.v1',
+      factory_snapshot: snapshot('2026-12-13T10:10:00Z'), stall_sensor: null, stage_bindings: [],
+      incoming_notification: { blocker_code: 'MERGE_QUEUE_DELAY', stage: 'merge_queue', interrupt_reason: null },
+      agent_outputs: { root_cause_audit: null, fix_plan: null },
+      intervention: { applied_at_epoch: epoch('2026-12-13T10:10:00Z'), manual_intervention_count: 1, detection_gap_record: null },
+      remeasurement: null,
+    },
+  },
 ];
 
 const set = {

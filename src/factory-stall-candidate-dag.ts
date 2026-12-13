@@ -124,6 +124,10 @@ const evidenceRef = z.strictObject({
   kind: z.enum(['log', 'sha', 'timestamp']),
   ref: text,
   observed_at: isoTime.optional(),
+}).superRefine((value, ctx) => {
+  if (value.kind === 'timestamp' && !isoTime.safeParse(value.ref).success && value.observed_at === undefined) {
+    ctx.addIssue({ code: 'custom', message: 'timestamp evidence needs an ISO timestamp ref or observed_at' });
+  }
 });
 const hypothesis = z.strictObject({
   hypothesis_id: text,
@@ -138,8 +142,10 @@ export const rootCauseAuditSchema = z.strictObject({
   adopted_hypothesis_id: text,
 }).superRefine((value, ctx) => {
   const ids = value.hypotheses.map(row => row.hypothesis_id);
+  const claims = value.hypotheses.map(row => row.claim.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase());
   const adopted = value.hypotheses.filter(row => row.status === 'adopted');
   if (new Set(ids).size !== ids.length) ctx.addIssue({ code: 'custom', message: 'hypothesis ids must be unique' });
+  if (new Set(claims).size !== claims.length) ctx.addIssue({ code: 'custom', message: 'hypothesis claims must be distinct' });
   if (adopted.length !== 1 || adopted[0]!.hypothesis_id !== value.adopted_hypothesis_id) {
     ctx.addIssue({ code: 'custom', message: 'exactly one hypothesis must be adopted and match adopted_hypothesis_id' });
   }
@@ -373,7 +379,7 @@ function runN1(raw: CandidateInput, input: JudgmentDAGRunnerInput): CandidateN1O
     if (age > STALL_SENSOR_MAX_AGE_SEC) reasons.push('stall_sensor_stale');
     if (sensor.data.stage_metrics.length === 0) reasons.push('stage_metrics_empty');
     if (sensor.data.stage_metrics.some(row => snapshot.observed_at_epoch - row.observed_at > STALL_SENSOR_MAX_AGE_SEC ||
-        row.observed_at > snapshot.observed_at_epoch)) reasons.push('stage_metric_stale');
+        row.observed_at > sensor.data.collected_at_epoch)) reasons.push('stage_metric_stale');
     if (!stallSensorArtifactIds(raw.stall_sensor as Record<string, unknown>).includes(sensor.data.snapshot_artifact_id)) {
       reasons.push('snapshot_artifact_id_mismatch');
     }
@@ -498,7 +504,8 @@ function runN4(raw: CandidateInput, input: JudgmentDAGRunnerInput): CandidateN4O
   if (!parsed.success) return closed(issues(parsed.error));
   const decidedAt = Date.parse(n3.chain.n1_observed_at!);
   const late = parsed.data.hypotheses.some(row => row.evidence_refs.some(ref =>
-    ref.observed_at !== undefined && Date.parse(ref.observed_at) > decidedAt));
+    (ref.observed_at !== undefined && Date.parse(ref.observed_at) > decidedAt) ||
+    (ref.kind === 'timestamp' && isoTime.safeParse(ref.ref).success && Date.parse(ref.ref) > decidedAt)));
   const mismatch = [...chainMismatch(parsed.data, n3.chain), ...(late ? ['evidence_after_n1_observed_at'] : [])];
   if (mismatch.length) return closed(mismatch, parsed.data.hypotheses.length);
   return {
@@ -586,13 +593,22 @@ function runN7(raw: CandidateInput, input: JudgmentDAGRunnerInput): CandidateN7O
   }
   const elapsed = sensor.data.collected_at_epoch - n6.applied_at_epoch!;
   if (elapsed < REMEASUREMENT_MIN_SEC || elapsed > REMEASUREMENT_MAX_SEC) return pending('remeasurement_outside_30_120_min');
+  // The collection envelope cannot make older measurements post-intervention evidence.
+  if (sensor.data.stage_metrics.some(row => {
+    const measuredAfter = row.observed_at - n6.applied_at_epoch!;
+    return measuredAfter < REMEASUREMENT_MIN_SEC || measuredAfter > REMEASUREMENT_MAX_SEC ||
+      row.observed_at > sensor.data.collected_at_epoch;
+  })) return pending('stage_measurement_outside_30_120_min_or_after_collection');
   const after = sensor.data.stage_metrics.find(row => row.stage === stage) ?? null;
   if (!before || !after) return pending('target_stage_not_measured');
+  if (n6.stage_metrics.some(prior => !sensor.data.stage_metrics.some(row => row.stage === prior.stage))) {
+    return pending('baseline_stage_not_remeasured');
+  }
   const recovered = after.oldest_wait_sec < before.oldest_wait_sec || after.throughput_1h > before.throughput_1h;
   const regressed = sensor.data.stage_metrics.filter(row => {
     if (row.stage === stage) return false;
     const prior = n6.stage_metrics.find(old => old.stage === row.stage);
-    return prior !== undefined && row.oldest_wait_sec > prior.oldest_wait_sec && row.throughput_1h < prior.throughput_1h;
+    return prior !== undefined && (row.oldest_wait_sec > prior.oldest_wait_sec || row.throughput_1h < prior.throughput_1h);
   }).map(row => row.stage).sort();
   const reasons = [...(recovered ? [] : ['target_stage_not_recovered']), ...regressed.map(row => `regressed:${row}`)];
   return n7Output.parse({

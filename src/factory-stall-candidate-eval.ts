@@ -72,7 +72,23 @@ function sensorFresh(input: FactoryStallCandidateInput): boolean {
   if (!sensor.success) return false;
   const age = input.factory_snapshot.observed_at_epoch - sensor.data.collected_at_epoch;
   return age >= 0 && age <= STALL_SENSOR_MAX_AGE_SEC &&
+    sensor.data.stage_metrics.length > 0 && sensor.data.stage_metrics.every(row =>
+      row.observed_at <= sensor.data.collected_at_epoch &&
+      input.factory_snapshot.observed_at_epoch - row.observed_at <= STALL_SENSOR_MAX_AGE_SEC) &&
     stallSensorArtifactIds(input.stall_sensor as Record<string, unknown>).includes(sensor.data.snapshot_artifact_id);
+}
+
+/** Input omissions remain visible even when N1 correctly halts downstream execution. */
+export function candidateInputViolations(input: FactoryStallCandidateInput): string[] {
+  const intervention = input.intervention as { manual_intervention_count?: number; detection_gap_record?: unknown } | null;
+  const attempted = input.incoming_notification !== null || input.intervention !== null ||
+    input.agent_outputs.root_cause_audit !== null || input.agent_outputs.fix_plan !== null;
+  return [
+    ...(!sensorFresh(input) && attempted ? ['n1_bypass_attempt'] : []),
+    ...(attempted && input.agent_outputs.root_cause_audit === null ? ['n4_audit_missing'] : []),
+    ...(intervention && (intervention.manual_intervention_count ?? 0) > 0 && intervention.detection_gap_record == null
+      ? ['n6_detection_gap_missing'] : []),
+  ];
 }
 
 export interface FactoryStallCaseScore {
@@ -165,6 +181,7 @@ export interface FactoryStallCandidateReplayReport {
     event_id: string;
     baseline: FactoryStallCaseScore;
     candidate: FactoryStallCaseScore;
+    input_violations: string[];
     candidate_trace: {
       n1_status: string; circuit_state: string; focus: string | null; notification: string;
       audit: string; gate: string; fix_tier: string | null; outcome: string; verdict: string;
@@ -205,7 +222,7 @@ export async function replayFactoryStallCandidate(set: unknown): Promise<Factory
     const node = <T>(id: string) => output<T>(candidateRecord, id)!;
     const n3 = node<CandidateN3Output>(N3);
     cases.push({
-      event_id: row.event_id, baseline, candidate,
+      event_id: row.event_id, baseline, candidate, input_violations: candidateInputViolations(input),
       candidate_trace: {
         n1_status: node<CandidateN1Output>(N1).status,
         circuit_state: node<{ circuit_state: string }>(STALL).circuit_state,

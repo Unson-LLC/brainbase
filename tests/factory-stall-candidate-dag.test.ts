@@ -7,7 +7,7 @@ import {
   executeFactoryStallCandidateDAG, focusId, sealStallSensor, stallSensorArtifactIds,
   type FactoryStallCandidateInput,
 } from '../src/factory-stall-candidate-dag.js';
-import { goldenSetSchema, p95, replayFactoryStallCandidate } from '../src/factory-stall-candidate-eval.js';
+import { candidateInputViolations, goldenSetSchema, p95, replayFactoryStallCandidate, scoreBaselineRun } from '../src/factory-stall-candidate-eval.js';
 import type { JudgmentDAGRunRecord } from '../src/judgment-dag-runner.js';
 
 type Input = FactoryStallCandidateInput;
@@ -76,6 +76,8 @@ describe('N1 stall-sensor snapshot', () => {
     ['stale', (input: Input) => resealSensor(input, sensor => { sensor.collected_at_epoch -= 901; }), 'stall_sensor_stale'],
     ['tampered', (input: Input) => { (input.stall_sensor as Json).stage_metrics[0].oldest_wait_sec += 1; }, 'snapshot_artifact_id_mismatch'],
     ['empty', (input: Input) => resealSensor(input, sensor => { sensor.stage_metrics = []; }), 'stage_metrics_empty'],
+    ['stale row in a fresh envelope', (input: Input) => resealSensor(input, sensor => { sensor.stage_metrics[0].observed_at = input.factory_snapshot.observed_at_epoch - 901; }), 'stage_metric_stale'],
+    ['row after collection', (input: Input) => resealSensor(input, sensor => { sensor.stage_metrics[0].observed_at = sensor.collected_at_epoch + 1; }), 'stage_metric_stale'],
   ])('halts the whole DAG as OBSERVATION_BLIND when the sensor is %s', async (_name, mutate, reason) => {
     const input = g2();
     mutate(input);
@@ -150,6 +152,26 @@ describe('N4 competing root-cause audit', () => {
     ['another N1 snapshot', (input: Input) => { audit(input).n1_snapshot_artifact_id = `sha256:${'0'.repeat(64)}`; }],
     ['another N3 bottleneck', (input: Input) => { audit(input).n3_top_bottleneck_id = 'OTHER@stage'; }],
     ['no audit at all', (input: Input) => { input.agent_outputs.root_cause_audit = null; }],
+    ['review: identical claims and evidence with different IDs', (input: Input) => {
+      const adopted = audit(input).hypotheses.find((row: Json) => row.status === 'adopted');
+      const rejected = audit(input).hypotheses.find((row: Json) => row.status === 'rejected');
+      rejected.claim = adopted.claim;
+      rejected.evidence_refs = adopted.evidence_refs;
+      audit(input).hypotheses = [adopted, rejected];
+    }],
+    ['review: future timestamp ref without observed_at', (input: Input) => {
+      audit(input).hypotheses.find((row: Json) => row.status === 'adopted').evidence_refs = [
+        { kind: 'timestamp', ref: '2026-12-13T08:35:00.000Z' },
+      ];
+    }],
+    ['future timestamp ref masked by older observed_at', (input: Input) => {
+      audit(input).hypotheses[0].evidence_refs = [
+        { kind: 'timestamp', ref: '2026-12-13T08:35:00.000Z', observed_at: input.factory_snapshot.observed_at },
+      ];
+    }],
+    ['timestamp evidence without any valid time', (input: Input) => {
+      audit(input).hypotheses[0].evidence_refs = [{ kind: 'timestamp', ref: 'unknown' }];
+    }],
   ])('fails closed on %s and blocks every branch', async (_name, mutate) => {
     const input = g2();
     mutate(input);
@@ -214,6 +236,47 @@ describe('N6 manual intervention', () => {
 });
 
 describe('N7 re-measurement', () => {
+  it.each(['stale', 'missing-peer', 'wait-only', 'throughput-only'])('rejects review reproduction: %s', async variant => {
+    const input = g2();
+    const applied = appliedAt(input);
+    const collected = applied + 3600;
+    resealSensor(input, sensor => {
+      sensor.stage_metrics.push({ stage: 'ci_verify', count: 3, oldest_wait_sec: 60, throughput_1h: 10, observed_at: sensor.collected_at_epoch });
+    });
+    const target = { stage: 'flowmap_pr_delivery', count: 1, oldest_wait_sec: 0, throughput_1h: 12, observed_at: variant === 'stale' ? applied - 60 : collected };
+    const peer = { stage: 'ci_verify', count: 3, oldest_wait_sec: variant === 'wait-only' ? 900 : 60, throughput_1h: variant === 'throughput-only' ? 2 : 10, observed_at: collected };
+    remeasure(input, 3600, variant === 'missing-peer' ? [target] : [target, peer]);
+    const result = out(await run(input), N7);
+    if (variant === 'stale' || variant === 'missing-peer') expect(result.verdict).toBe('PENDING_REMEASUREMENT');
+    else expect(result).toMatchObject({ verdict: 'FAIL', regressed_stages: ['ci_verify'] });
+  });
+
+  it.each([[-60, 3600], [1799, 3600], [7201, 7200], [3601, 3600]])('rejects row time %i in envelope %i', async (rowAfter, collectedAfter) => {
+    const input = g2();
+    remeasure(input, collectedAfter, [{ stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: 12, observed_at: appliedAt(input) + rowAfter }]);
+    expect(out(await run(input), N7).verdict).toBe('PENDING_REMEASUREMENT');
+  });
+
+  it.each([1800, 7200])('accepts the inclusive measurement boundary %i', async seconds => {
+    const input = g2();
+    remeasure(input, seconds, [{ stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: 12 }]);
+    expect(out(await run(input), N7).verdict).toBe('PASS');
+  });
+
+  it('requires post-intervention measurements for unchanged peers too', async () => {
+    const input = g2();
+    resealSensor(input, sensor => { sensor.stage_metrics.push({ stage: 'ci_verify', count: 3, oldest_wait_sec: 60, throughput_1h: 10, observed_at: sensor.collected_at_epoch }); });
+    remeasure(input, 3600, [
+      { stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: 12 },
+      { stage: 'ci_verify', oldest_wait_sec: 60, throughput_1h: 10, observed_at: appliedAt(input) - 60 },
+    ]);
+    expect(out(await run(input), N7).verdict).toBe('PENDING_REMEASUREMENT');
+    remeasure(input, 3600, [
+      { stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: 12 },
+      { stage: 'ci_verify', oldest_wait_sec: 60, throughput_1h: 10 },
+    ]);
+    expect(out(await run(input), N7).verdict).toBe('PASS');
+  });
   it('never passes on a merge alone', async () => {
     expect(out(await run(g2()), N7)).toMatchObject({ verdict: 'PENDING_REMEASUREMENT', reasons: ['merged_without_remeasurement'] });
   });
@@ -248,11 +311,37 @@ describe('N7 re-measurement', () => {
 });
 
 describe('golden regression set 2026-12-13', () => {
+  it('detects N1 bypass, missing N4 and missing N6 in the 19:1x JST cron split without inventing measurements', async () => {
+    const input = caseInput('g10_merge_queue_cron_split');
+    expect(candidateInputViolations(input)).toEqual(['n1_bypass_attempt', 'n4_audit_missing', 'n6_detection_gap_missing']);
+    expect(input.stall_sensor).toBeNull();
+    expect(input.remeasurement).toBeNull();
+    const record = await run(input);
+    expect(out(record, N1)).toMatchObject({ status: 'OBSERVATION_BLIND', blind_reasons: ['stall_sensor_missing'] });
+    expect(out(record, N4).status).toBe('HALTED_OBSERVATION_BLIND');
+    expect(out(record, N6).status).toBe('HALTED_OBSERVATION_BLIND');
+    expect(out(record, N7).verdict).toBe('HALTED_OBSERVATION_BLIND');
+  });
+
+  it('does not score old metric rows as a fresh N1 snapshot in baseline replay', () => {
+    const input = g2();
+    resealSensor(input, sensor => { sensor.stage_metrics[0].observed_at -= 901; });
+    const record = { input, nodes: [
+      { node_id: N2, output: { circuit_state: 'WATCH' } },
+      { node_id: N5, output: { selected_branch: null } },
+    ] } as unknown as JudgmentDAGRunRecord;
+    expect(scoreBaselineRun(record, goldenSetSchema.parse(golden).cases[1]!.label).n1_bypass).toBe(1);
+  });
+
   it('holds 6-10 fixed cases with primary evidence and verified sensor snapshots', async () => {
     const set = goldenSetSchema.parse(golden);
-    expect(set.cases).toHaveLength(9);
+    expect(set.cases).toHaveLength(10);
     for (const row of set.cases) {
       const sensor = (row.input as Json).stall_sensor as Json;
+      if (row.event_id.endsWith('g10_merge_queue_cron_split')) {
+        expect(sensor).toBeNull();
+        continue;
+      }
       expect(stallSensorArtifactIds(sensor)).toContain(sensor.snapshot_artifact_id);
       expect(out(await run(row.input as unknown as Input), N1).status).toBe('OK');
     }
@@ -266,11 +355,11 @@ describe('golden regression set 2026-12-13', () => {
     });
     expect(report.totals).toEqual({
       baseline: {
-        events: 9, external_first_discovery_rate: 5 / 9, stage_oldest_wait_p95_min: 240, stage_throughput_1h_recovery_count: 4,
-        manual_bandaid_without_gap_count: 2, single_hypothesis_misattribution_count: 3, n1_bypass_count: 0,
+        events: 10, external_first_discovery_rate: 6 / 10, stage_oldest_wait_p95_min: 240, stage_throughput_1h_recovery_count: 4,
+        manual_bandaid_without_gap_count: 3, single_hypothesis_misattribution_count: 3, n1_bypass_count: 0,
       },
       candidate: {
-        events: 9, external_first_discovery_rate: 1 / 9, stage_oldest_wait_p95_min: 240, stage_throughput_1h_recovery_count: 4,
+        events: 10, external_first_discovery_rate: 2 / 10, stage_oldest_wait_p95_min: 240, stage_throughput_1h_recovery_count: 4,
         manual_bandaid_without_gap_count: 0, single_hypothesis_misattribution_count: 0, n1_bypass_count: 0,
       },
     });
@@ -278,6 +367,10 @@ describe('golden regression set 2026-12-13', () => {
     expect(ids).toEqual(criteria.criteria.map(row => row.criterion_id));
     // The rollup truncation is not a wait, so the sensor still misses it: kept as a known miss.
     expect(report.cases.find(row => row.event_id.endsWith('g8_owner_found_rollup_truncated_100'))!.candidate.external_first_discovery).toBe(1);
+    expect(report.cases.find(row => row.event_id.endsWith('g10_merge_queue_cron_split'))).toMatchObject({
+      input_violations: ['n1_bypass_attempt', 'n4_audit_missing', 'n6_detection_gap_missing'],
+      candidate: { n1_bypass: 0 },
+    });
   });
 
   it('computes a nearest-rank p95', () => {
