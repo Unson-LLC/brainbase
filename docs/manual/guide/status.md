@@ -8,6 +8,12 @@
 
 議事録の画面で、会議作成フォームの本文欄の見出しと入力案内を、利用側が `createBodyLabel` と `createBodyPlaceholder` で渡せるようにします。未指定または空白だけなら従来の「本文（任意）」「会議の本文を入力」のままで、送信する項目（`initial_body`）は変わりません。表形式の議事録画面（`pagePresentation: 'table'`）では、利用側が `recommendGrouping: 'project'` を渡したときだけ、おすすめタブの会議をプロジェクトごとの見出し（件数バッジつき）で括り、プロジェクトの無い会議は「未分類」として末尾にまとめます。他のタブと、指定しない利用側の表示は変わりません。共通部品 `workspaceSettingsSection` に、件数をバッジで出す `countAppearance: 'badge'` を足しました（未指定は従来の「n件」）。DB・認証・権限ポリシーの変更はありません。
 
+判断の古い送信キューを、新しい送信キューへ記録を消さずに引き継げるようになります。`@unson/brainbase-mcp/judgment-event-outbox-compat` は、版名（`schema_version`）のない旧形式のキューファイルを読み、配送状態が正しいものだけを正規形式へ書き換えて、既存の `judgment-event-outbox` の配送規則に渡します。送信済みかどうかを確かめられない旧記録は、ネットワークに送らずバイト単位でそのまま dead-letter へ移します。`@unson/brainbase-mcp/judgment-host-compat` は、Host の `--read-audit` / `--read-repair` / `--deliver-knowledge-events` の呼び出し形を保つ互換ポートです。あわせて、同梱の stdio CLI が `brainbase_knowledge_event_record`・`brainbase_knowledge_retrieve`・`list_my_tasks` を公開し、接続がないときは `unavailable` を返します。`@unson/brainbase-mcp/local-mcp-runtime` から `runServer`・`toolsForMcpHttpAuth`・`startLocalKnowledgeDeliveryRecovery` を使えます。既存のexport・既定の動作・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.16（npm公開前）
+
+判断フックで、Personal KG を `search_personal_kg` で読んだのに、読んだ記録が質問に答えているかの判定（`brainbase_personal_kg_answer_record`）を記録せずに終わるターンを、Stop で 1 回だけモデルへ差し戻して記録させます。Host は `block_kind: 'personal_kg_answer_record'` の block を返し、同じターンでは 2 回目を返しません。Claude Code のアダプターはこの block だけをモデルへの差し戻し（`decision: 'block'`）にし、ほかの block は従来どおり通知のままです。answer_record は知識イベントとは別に記録するので、監査行と `event_set_digest` は変わりません。Personal KG を読まないターンと、記録があるターンの Stop は変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## Released — v0.52.15（npm公開済み）
 
 議事録の画面で、利用側が書き込み関数（`runMinutesWrite`）を渡したときだけ、会議の作成と新しい版の保存の間に「保存しています。」の仮表示を出し、保存先で確定した結果を読み直してから詳細を表示します。結果を確かめられないときは「保存結果を確認できませんでした。」と出し、利用側が確認の手段を渡していれば「保存結果を確認」で読み直せます。会議の作成は、利用側の作成範囲（`createWriteScope`）で前の作成結果が確かめられるまで次の作成を受け付けません。渡さない利用側の動作は変わりません。判断の履歴では、管理ターンの中で読んだ過去判断（`judgment_history_read` の事象で `status=found` の記録）を、判断記録の参照に `kind=judgment_history`・`usage=consulted` として載せ、画面の「判断の根拠」に「読んだ過去判断」として件数だけを出します。読んだことを「活かした」とは扱いません。DB・認証・権限ポリシーの変更はありません。

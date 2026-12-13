@@ -76,6 +76,54 @@ describe('Personal Knowledge MCP runtime', () => {
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['GET', 'POST']);
   });
 
+  it('reconciles live legacy candidates against verified managed readback', async () => {
+    const managed: PersonalKnowledgeContext = { ...context, scope: 'organization_private', organization_id: 'org-1' };
+    configureManaged(encodePersonalKnowledgeContextHeader(managed));
+    const canonical = { event_id: 'canonical-event', body: 'Canonical decision' };
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => Response.json(
+      init.method === 'GET' ? { context: managed } : { context: managed, results: [canonical] },
+    )));
+    const legacy = {
+      id: 'legacy-only',
+      body: 'Legacy decision',
+      owner_person_id: managed.owner_person_id,
+      organization_id: managed.organization_id!,
+      semantic_state: 'active',
+      visibility: 'private',
+      promotion_status: 'candidate',
+      redaction_status: 'none',
+    };
+    const hasCanonicalEvent = vi.fn(async (eventId: string, readbackContext: PersonalKnowledgeContext) => {
+      expect(readbackContext).toEqual(managed);
+      return eventId === 'withdrawn-canonical-event';
+    });
+    const options = { legacyPersonalKnowledge: {
+      search: vi.fn(async () => [
+        { ...legacy, id: 'canonical-event' },
+        { ...legacy, id: 'reverse-linked' },
+        { ...legacy, id: 'withdrawn', linkedEventIds: ['withdrawn-canonical-event'] },
+        { ...legacy, id: 'other-tenant', organization_id: 'org-other' },
+        { ...legacy, id: 'expired', expires_at: '2020-01-01' },
+        { ...legacy, id: 'redacted', redaction_status: 'redacted' },
+        legacy,
+        legacy,
+      ]),
+      linkedCandidateIds: () => ['reverse-linked'],
+      hasCanonicalEvent,
+    } };
+
+    expect(await callBrainbaseTool('personal_knowledge_search', { query: 'decision', limit: 3 }, options)).toMatchObject({
+      context: managed,
+      results: [canonical],
+      legacy_results: [{ id: 'legacy-only', body: legacy.body }],
+    });
+    expect(options.legacyPersonalKnowledge.search).toHaveBeenCalledWith({ query: 'decision', limit: 3, context: managed });
+    expect(hasCanonicalEvent.mock.calls.map(([id]) => id)).toEqual(['withdrawn', 'withdrawn-canonical-event', 'legacy-only']);
+    hasCanonicalEvent.mockRejectedValueOnce(new Error('Canonical lookup failed'));
+    await expect(callBrainbaseTool('personal_knowledge_search', { query: 'decision', limit: 3 }, options))
+      .rejects.toThrow('Canonical lookup failed');
+  });
+
   it.each([
     { owner_person_id: 'another-person' },
     { organization_id: 'another-org' },
