@@ -85,12 +85,39 @@ import {
   type JudgmentToolEventClassifier
 } from './judgment-tool-events.js';
 import {
+  MAX_STOP_POLICY_SEND_BACKS,
   assertJudgmentStopPolicies,
+  judgmentStopInterrupted,
   judgmentStopPolicyExhaustedWarning,
+  judgmentStopPolicyLimit,
   normalizeJudgmentStopPolicyDecision,
   type JudgmentStopPolicy
 } from './judgment-stop-policy.js';
 import { withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
+import {
+  JUDGMENT_SUBAGENT_CONTEXT,
+  JUDGMENT_SUBAGENT_CONTROL_DENIAL,
+  completionPayload,
+  judgmentControlToolCall,
+  normalizeJudgmentSubagentBinding,
+  normalizeJudgmentToolCompletions,
+  normalizeJudgmentTurnRequest,
+  type JudgmentSubagentBinding,
+  type JudgmentSubagentPort,
+  type JudgmentToolCompletionPort,
+  type JudgmentTranscriptContext,
+  type JudgmentTurnRequestPort
+} from './judgment-delegation.js';
+import {
+  JUDGMENT_START_FAILED_STOP_WARNING,
+  judgmentHookContinueWarning,
+  judgmentHookFailureReasonCode,
+  normalizeJudgmentHookFailureAction,
+  normalizeJudgmentTurnInstructions,
+  type JudgmentHookFailurePort,
+  type JudgmentStartFailureDiagnostic,
+  type JudgmentTurnContextPort
+} from './judgment-hook-failure.js';
 import {
   judgmentTaskCompletionMessage,
   judgmentTaskCompletionUnverified,
@@ -242,13 +269,46 @@ export {
 } from './judgment-pre-tool-use.js';
 
 export {
+  MAX_STOP_POLICY_SEND_BACKS,
   assertJudgmentStopPolicies,
+  judgmentStopInterrupted,
   judgmentStopPolicyExhaustedWarning,
   normalizeJudgmentStopPolicyDecision,
   type JudgmentStopPolicy,
   type JudgmentStopPolicyDecision,
   type JudgmentStopPolicySnapshot
 } from './judgment-stop-policy.js';
+
+export {
+  JUDGMENT_START_FAILED_STOP_WARNING,
+  MAX_TURN_INSTRUCTIONS_LENGTH,
+  judgmentHookContinueWarning,
+  judgmentHookFailureReasonCode,
+  normalizeJudgmentHookFailureAction,
+  normalizeJudgmentTurnInstructions,
+  type JudgmentHookFailureAction,
+  type JudgmentHookFailureContext,
+  type JudgmentHookFailurePort,
+  type JudgmentStartFailureDiagnostic,
+  type JudgmentTurnContextInput,
+  type JudgmentTurnContextPort
+} from './judgment-hook-failure.js';
+
+export {
+  JUDGMENT_SUBAGENT_CONTEXT,
+  JUDGMENT_SUBAGENT_CONTROL_DENIAL,
+  judgmentControlToolCall,
+  normalizeJudgmentSubagentBinding,
+  normalizeJudgmentToolCompletions,
+  normalizeJudgmentTurnRequest,
+  type JudgmentSubagentBinding,
+  type JudgmentSubagentPort,
+  type JudgmentToolCompletion,
+  type JudgmentToolCompletionContext,
+  type JudgmentToolCompletionPort,
+  type JudgmentTranscriptContext,
+  type JudgmentTurnRequestPort
+} from './judgment-delegation.js';
 
 export {
   MAX_ORGANIZATION_EVENT_METADATA_BYTES,
@@ -298,6 +358,12 @@ export interface JudgmentHookPayload {
   tool_response?: unknown;
   last_assistant_message?: string;
   stop_hook_active?: boolean;
+  /** Stop only: the agent reports that the person interrupted the turn. */
+  is_interrupt?: boolean;
+  isInterrupt?: boolean;
+  /** Stop only: why the agent stopped, e.g. `cancelled`. */
+  stop_reason?: string;
+  stopReason?: string;
 }
 
 export interface JudgmentRequest {
@@ -464,6 +530,35 @@ export interface JudgmentHostOptions {
   finalizeObservers?: readonly JudgmentFinalizeObserver[];
   /** Optional fail-open hook telemetry with fixed stage names and reason codes only. */
   onHookTelemetry?: (event: JudgmentHookTelemetryEvent) => void;
+  /**
+   * Optional request of a delegated or automated turn, read from the
+   * transcript by an adapter. Without it, or on `null`, the prompt is the
+   * request. A failure fails UserPromptSubmit.
+   */
+  turnRequest?: JudgmentTurnRequestPort;
+  /**
+   * Optional completed tool calls the agent did not report through
+   * PostToolUse. The Host records each one through the ordinary PostToolUse
+   * path before the reporting call; a replay is idempotent and a conflicting
+   * one fails.
+   */
+  toolCompletions?: JudgmentToolCompletionPort;
+  /**
+   * Optional binding of a child agent's hooks to its parent's open turn. A
+   * bound child is denied the Host's control tools, its tool calls become
+   * delegated evidence of the parent turn, and its Stop never finalizes.
+   */
+  subagent?: JudgmentSubagentPort;
+  /**
+   * Optional organization instruction block appended to the UserPromptSubmit
+   * context after the Host's own lines.
+   */
+  turnContext?: JudgmentTurnContextPort;
+  /**
+   * Optional choice between blocking the turn (the default) and continuing it
+   * without Brainbase when a hook fails. Used by `handleJudgmentHookFailure`.
+   */
+  hookFailure?: JudgmentHookFailurePort;
 }
 
 /**
@@ -1492,6 +1587,10 @@ function readOrganizationEvents(directory: string): JudgmentOrganizationToolEven
       || typeof value.event_fingerprint !== 'string') {
       throw new Error(`judgment_journal_invalid:${name}`);
     }
+    if ((value.input_digest !== undefined && !SHA256_HEX.test(String(value.input_digest)))
+      || (value.response_digest !== undefined && value.response_digest !== null && !SHA256_HEX.test(String(value.response_digest)))) {
+      throw new Error(`judgment_journal_invalid:${name}`);
+    }
     if (value.event_digest !== artifactDigest(value, 'event_digest')) {
       throw new Error(`judgment_organization_event_digest_mismatch:${name}`);
     }
@@ -1516,6 +1615,50 @@ function readFinal(path: string): JudgmentFinalReceipt {
     throw new Error(`judgment_final_digest_mismatch:${basename(path)}`);
   }
   return value as unknown as JudgmentFinalReceipt;
+}
+
+const SHA256_HEX = /^[a-f0-9]{64}$/u;
+
+export interface JudgmentTurnJournal {
+  /** `null` when the turn has no episode. */
+  readonly episode: JudgmentEpisode | null;
+  readonly events: readonly JudgmentToolEvent[];
+  readonly organization_events: readonly JudgmentOrganizationToolEvent[];
+  /** `null` until the turn is finalized. */
+  readonly final: JudgmentFinalReceipt | null;
+}
+
+/**
+ * Reads one turn's journal for an adapter, with the same checks the Host
+ * uses: every digest, the event sequence, and the episode's adoption against
+ * the expected binding. A malformed artifact fails loudly; a missing turn is
+ * an empty journal. Read-only and lock-free: every artifact is immutable.
+ */
+export function readJudgmentTurnJournal(input: {
+  readonly journalRoot: string;
+  readonly session_ref: string;
+  readonly turn_id: string;
+  readonly expectedHostBinding?: JudgmentHostBinding;
+}): JudgmentTurnJournal {
+  if (!isAbsolute(input.journalRoot)) throw new TypeError('judgment_turn_journal_root_invalid');
+  if (!SHA256_HEX.test(input.session_ref)) throw new TypeError('judgment_turn_journal_session_ref_invalid');
+  const turnId = typeof input.turn_id === 'string' ? input.turn_id.trim() : '';
+  if (!turnId) throw new TypeError('judgment_turn_journal_turn_id_invalid');
+  const paths = journalPaths(input.session_ref, turnId, input.journalRoot);
+  if (!existsSync(paths.episode)) {
+    return Object.freeze({ episode: null, events: [], organization_events: [], final: null });
+  }
+  const episode = readEpisode(paths.episode);
+  verifyEpisodeAdoption(episode, paths.target, input.expectedHostBinding ?? DEFAULT_HOST_BINDING);
+  if (episode.session_ref !== input.session_ref || episode.turn_id !== turnId) {
+    throw new Error('judgment_episode_binding_mismatch');
+  }
+  return Object.freeze({
+    episode,
+    events: Object.freeze(readEvents(paths.events)),
+    organization_events: Object.freeze(readOrganizationEvents(paths.organizationEvents)),
+    final: existsSync(paths.final) ? readFinal(paths.final) : null
+  });
 }
 
 function readContinuation(path: string): JudgmentContinuation {
@@ -2226,8 +2369,15 @@ type StopPolicyChainResult =
   | { kind: 'block'; block: JudgmentStopBlock }
   | { kind: 'finalize'; notes: string[] };
 
-function stopPolicyMarkerPath(directory: string, turnId: string, policyId: string): string {
-  return join(directory, `${sha256(turnId)}.stop-policy.${policyId}.json`);
+/** The marker of a policy's `count`-th send-back; the first keeps the v1 name. */
+function stopPolicyMarkerPath(directory: string, turnId: string, policyId: string, count = 1): string {
+  return join(directory, `${sha256(turnId)}.stop-policy.${policyId}${count === 1 ? '' : `.${count}`}.json`);
+}
+
+function stopPolicySendBacks(directory: string, turnId: string, policyId: string): number {
+  let count = 0;
+  while (count < MAX_STOP_POLICY_SEND_BACKS && existsSync(stopPolicyMarkerPath(directory, turnId, policyId, count + 1))) count += 1;
+  return count;
 }
 
 /**
@@ -2253,10 +2403,13 @@ async function evaluateStopPolicyChain(
     const events = readEvents(paths.events);
     const continuation = payload.stop_hook_active === true;
     const notes: string[] = [];
+    const interrupted = judgmentStopInterrupted(payload as unknown as Record<string, unknown>);
     for (const policy of policies) {
-      const marker = stopPolicyMarkerPath(paths.directory, turnId, policy.id);
-      const sentBack = policies.filter((candidate) => existsSync(stopPolicyMarkerPath(paths.directory, turnId, candidate.id)))
-        .map((candidate) => candidate.id);
+      const counts = Object.fromEntries(policies
+        .map((candidate) => [candidate.id, stopPolicySendBacks(paths.directory, turnId, candidate.id)] as const)
+        .filter(([, count]) => count > 0));
+      const sentBack = Object.keys(counts);
+      const sentBackCount = counts[policy.id] ?? 0;
       let raw: unknown;
       try {
         raw = await policy.evaluate(Object.freeze({
@@ -2271,7 +2424,10 @@ async function evaluateStopPolicyChain(
           events,
           organization_events: readOrganizationEvents(paths.organizationEvents),
           sent_back: Object.freeze(sentBack),
-          continuation
+          sent_back_counts: Object.freeze(counts),
+          continuation,
+          receipt: episode.adoption.receipt,
+          interrupted
         }));
       } catch {
         throw new Error('judgment_stop_policy_unavailable');
@@ -2282,15 +2438,17 @@ async function evaluateStopPolicyChain(
         notes.push(decision.message);
         continue;
       }
-      if (continuation || sentBack.includes(policy.id)) {
+      const limit = judgmentStopPolicyLimit(policy);
+      if (sentBackCount >= limit || (limit === 1 && continuation)) {
         notes.push(judgmentStopPolicyExhaustedWarning(policy.id, decision.reason));
         continue;
       }
-      writeImmutableJson(marker, {
+      writeImmutableJson(stopPolicyMarkerPath(paths.directory, turnId, policy.id, sentBackCount + 1), {
         schema_version: 'brainbase-stop-policy-repair-v1',
         session_ref: sessionRef,
         turn_id: turnId,
         policy_id: policy.id,
+        send_back: sentBackCount + 1,
         requested_at: new Date().toISOString(),
         reason_digest: sha256(decision.reason)
       });
@@ -2916,7 +3074,9 @@ async function recordOrganizationToolEvent(
     try {
       raw = await classifier.classify(Object.freeze({
         session_ref: sessionRef,
+        session_id: payload.session_id as string,
         turn_id: turnId,
+        cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
         tool: Object.freeze({
           name: toolName,
           use_id: toolUseId,
@@ -2959,6 +3119,10 @@ async function recordOrganizationToolEvent(
       sequence: organizationEvents.length + 1,
       recorded_at: new Date().toISOString(),
       ...content,
+      // Outside the fingerprint, so a replay of an event recorded before the
+      // digests existed is still the same event.
+      input_digest: sha256(canonicalJson(payload.tool_input ?? null)),
+      response_digest: failed ? null : sha256(canonicalJson(payload.tool_response ?? null)),
       event_fingerprint: eventFingerprint
     };
     const event: JudgmentOrganizationToolEvent = {
@@ -2995,6 +3159,8 @@ async function runFinalizeObservers(
   const episode = readEpisode(paths.episode);
   const context = Object.freeze({
     session_ref: sessionRef,
+    session_id: payload.session_id as string,
+    cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
     turn_id: turnId,
     final: Object.freeze({ ...final }),
     request: episode.adoption.request.request,
@@ -3042,28 +3208,369 @@ export async function processJudgmentHook(
   return output;
 }
 
+function startFailurePath(journalRoot: string, sessionRef: string, turnId: string): string {
+  return join(journalRoot, 'diagnostics', sessionRef, `${sha256(turnId)}.start-failure.json`);
+}
+
+function startFailed(payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeCoreConfig): boolean {
+  const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
+  const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
+  if (!sessionId || !turnId) return false;
+  const sessionRef = sha256(sessionId);
+  // A later UserPromptSubmit of the same turn that did start wins.
+  return existsSync(startFailurePath(runtimeConfig.journalRoot, sessionRef, turnId))
+    && !existsSync(journalPaths(sessionRef, turnId, runtimeConfig.journalRoot).episode);
+}
+
+async function appendTurnInstructions(
+  payload: JudgmentHookPayload,
+  output: JudgmentHookOutput,
+  port: JudgmentTurnContextPort
+): Promise<JudgmentHookOutput> {
+  const { sessionRef, turnId } = hookIdentity(payload);
+  let raw: unknown;
+  try {
+    raw = await port.instructions(Object.freeze({
+      session_id: payload.session_id as string,
+      session_ref: sessionRef,
+      turn_id: turnId,
+      cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+      request: typeof payload.prompt === 'string' ? payload.prompt.trim() : '',
+      receipt: output.receipt
+    }));
+  } catch {
+    throw new Error('judgment_turn_context_unavailable');
+  }
+  const instructions = normalizeJudgmentTurnInstructions(raw);
+  if (!instructions) return output;
+  return {
+    ...output,
+    hookSpecificOutput: {
+      ...output.hookSpecificOutput,
+      additionalContext: `${output.hookSpecificOutput.additionalContext}\n${instructions}`
+    }
+  };
+}
+
+export type JudgmentHookFailureResult =
+  | { readonly kind: 'output'; readonly output: Record<string, unknown> }
+  | { readonly kind: 'exit'; readonly code: 1; readonly stderr: string };
+
+/**
+ * What a hook entry point does with an error from `processJudgmentHook`.
+ * Without `hookFailure` (or when it answers `block`) this is the default:
+ * block the turn, or exit 1 for a Stop that is already a continuation. On
+ * `continue` the turn goes on with a warning; a failed UserPromptSubmit also
+ * leaves a start-failure diagnostic so the rest of the turn neither records
+ * nor finalizes a judgment.
+ */
+export async function handleJudgmentHookFailure(
+  payload: JudgmentHookPayload,
+  error: unknown,
+  options: SupportedJudgmentHostOptions = {}
+): Promise<JudgmentHookFailureResult> {
+  const reason = error instanceof Error ? error.message : String(error);
+  const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
+  const blocked = (): JudgmentHookFailureResult => (eventName === 'Stop' && payload.stop_hook_active === true
+    ? { kind: 'exit', code: 1, stderr: `${reason}\n` }
+    : { kind: 'output', output: blockedJudgmentOutput(reason) });
+  if (!options.hookFailure) return blocked();
+  const reasonCode = judgmentHookFailureReasonCode(error);
+  const sessionId = typeof payload.session_id === 'string' && payload.session_id ? payload.session_id : null;
+  const turnId = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id.trim() : null;
+  const sessionRef = sessionId ? sha256(sessionId) : null;
+  let action: unknown;
+  try {
+    action = await options.hookFailure.decide(Object.freeze({
+      hook_event_name: eventName,
+      reason_code: reasonCode,
+      session_ref: sessionRef,
+      turn_id: turnId
+    }));
+  } catch {
+    return blocked();
+  }
+  if (normalizeJudgmentHookFailureAction(action) === 'block') return blocked();
+  if (eventName === 'UserPromptSubmit') {
+    // Without an identity or a journal root there is nowhere to keep the
+    // diagnostic, and the rest of the turn could not see it: block instead.
+    if (!sessionRef || !turnId) return blocked();
+    let path: string;
+    try {
+      path = startFailurePath(resolveJudgmentCoreConfig(options, options.env ?? process.env).journalRoot, sessionRef, turnId);
+      if (!existsSync(path)) {
+        const diagnostic: JudgmentStartFailureDiagnostic = {
+          schema_version: 'brainbase-judgment-start-failure-v1',
+          session_ref: sessionRef,
+          turn_id: turnId,
+          failed_at: new Date().toISOString(),
+          reason_code: reasonCode
+        };
+        writeImmutableJson(path, diagnostic as unknown as Record<string, unknown>);
+      }
+    } catch (diagnosticError) {
+      if (!(diagnosticError instanceof Error && 'code' in diagnosticError && diagnosticError.code === 'EEXIST')) return blocked();
+    }
+    return { kind: 'output', output: { systemMessage: judgmentHookContinueWarning(eventName, reasonCode) } };
+  }
+  if (eventName === 'PreToolUse') {
+    return { kind: 'output', output: degradedJudgmentPreToolUseOutput(reasonCode) as unknown as Record<string, unknown> };
+  }
+  return { kind: 'output', output: { systemMessage: judgmentHookContinueWarning(eventName, reasonCode) } };
+}
+
+/** The transcript path, only when it is a file inside the configured roots. */
+function verifiedTranscriptPath(payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeCoreConfig): string | null {
+  if (typeof payload.transcript_path !== 'string' || !payload.transcript_path) return null;
+  try {
+    const canonicalPath = realpathSync(payload.transcript_path);
+    if (!statSync(canonicalPath).isFile()) return null;
+    return transcriptRoots(runtimeConfig).some((root) => pathInside(canonicalPath, root)) ? canonicalPath : null;
+  } catch {
+    return null;
+  }
+}
+
+function transcriptContext(payload: JudgmentHookPayload, runtimeConfig: JudgmentRuntimeCoreConfig): JudgmentTranscriptContext {
+  const { sessionRef, turnId } = hookIdentity(payload);
+  return Object.freeze({
+    hook_event_name: payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit',
+    session_id: payload.session_id as string,
+    session_ref: sessionRef,
+    turn_id: turnId,
+    transcript_path: verifiedTranscriptPath(payload, runtimeConfig),
+    cwd: typeof payload.cwd === 'string' ? payload.cwd : null
+  });
+}
+
+async function resolveTurnRequest(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  port: JudgmentTurnRequestPort
+): Promise<JudgmentHookPayload> {
+  const prompt = typeof payload.prompt === 'string' ? payload.prompt : '';
+  let raw: unknown;
+  try {
+    raw = await port.resolve(Object.freeze({ ...transcriptContext(payload, runtimeConfig), prompt }));
+  } catch {
+    throw new Error('judgment_turn_request_unavailable');
+  }
+  const request = normalizeJudgmentTurnRequest(raw);
+  return request === null ? payload : { ...payload, prompt: request };
+}
+
+/**
+ * Binds a child agent's hook to its parent's turn. The parent turn must have
+ * a verified episode and no final receipt; the child must have no turn of its
+ * own. Returns `null` when the port does not bind the hook.
+ */
+async function bindSubagent(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  port: JudgmentSubagentPort
+): Promise<JudgmentSubagentBinding | null> {
+  const context = transcriptContext(payload, runtimeConfig);
+  let raw: unknown;
+  try {
+    raw = await port.bind(context);
+  } catch {
+    throw new Error('judgment_subagent_binding_unavailable');
+  }
+  const binding = normalizeJudgmentSubagentBinding(raw, { session_id: context.session_id, turn_id: context.turn_id });
+  if (!binding) return null;
+  if (existsSync(journalPaths(context.session_ref, context.turn_id, runtimeConfig.journalRoot).episode)) {
+    throw new Error('judgment_subagent_binding_conflict');
+  }
+  const parent = journalPaths(sha256(binding.parent_session_id), binding.parent_turn_id, runtimeConfig.journalRoot);
+  try {
+    const episode = readEpisode(parent.episode);
+    verifyEpisodeAdoption(episode, parent.target, runtimeConfig.expectedHostBinding);
+  } catch {
+    throw new Error('judgment_subagent_parent_unavailable');
+  }
+  if (existsSync(parent.final)) throw new Error('judgment_subagent_parent_unavailable');
+  return binding;
+}
+
+/**
+ * Keeps a bound child's tool call as delegated evidence of the parent turn:
+ * the tool name, success and an input digest only, never the child's output.
+ */
+async function recordDelegatedToolEvent(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  binding: JudgmentSubagentBinding
+): Promise<JudgmentOrganizationToolEvent> {
+  const { turnId: childTurnId } = hookIdentity(payload);
+  const toolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
+  const rawToolName = payload.tool_name ?? payload.toolName;
+  const toolName = typeof rawToolName === 'string' ? rawToolName.trim() : '';
+  if (!toolUseId || !toolName) throw new TypeError('PostToolUse requires tool_use_id and tool_name');
+  const parentSessionRef = sha256(binding.parent_session_id);
+  const paths = journalPaths(parentSessionRef, binding.parent_turn_id, runtimeConfig.journalRoot);
+  return withTurnLock(paths.lock, async () => {
+    if (existsSync(paths.final)) throw new Error('judgment_subagent_parent_unavailable');
+    const episode = readEpisode(paths.episode);
+    verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
+    const failed = (payload.hook_event_name ?? payload.hookEventName) === 'PostToolUseFailure';
+    const delegatedId = `delegated:${binding.child_ref}:${sha256(childTurnId).slice(0, 16)}:${toolUseId}`;
+    const content = {
+      tool_use_id: delegatedId,
+      tool_name: `delegated.${toolName}`,
+      kind: 'delegated',
+      success: !failed,
+      safe_metadata: {
+        child_ref: binding.child_ref,
+        input_digest: sha256(canonicalJson(payload.tool_input ?? null))
+      },
+      display_line: null,
+      model_context: null
+    };
+    const eventFingerprint = sha256(canonicalJson(content));
+    const organizationEvents = readOrganizationEvents(paths.organizationEvents);
+    const replay = organizationEvents.find((event) => event.tool_use_id === delegatedId);
+    if (replay) {
+      if (replay.event_fingerprint !== eventFingerprint) throw new Error('judgment_organization_event_conflict');
+      return replay;
+    }
+    const eventWithoutDigest = {
+      schema_version: 'brainbase-organization-tool-event-v1' as const,
+      session_ref: parentSessionRef,
+      turn_id: binding.parent_turn_id,
+      sequence: organizationEvents.length + 1,
+      recorded_at: new Date().toISOString(),
+      ...content,
+      input_digest: content.safe_metadata.input_digest,
+      response_digest: null,
+      event_fingerprint: eventFingerprint
+    };
+    const event: JudgmentOrganizationToolEvent = {
+      ...eventWithoutDigest,
+      event_digest: sha256(canonicalJson(eventWithoutDigest))
+    };
+    writeImmutableJson(
+      join(paths.organizationEvents, `${String(event.sequence).padStart(8, '0')}-${sha256(delegatedId)}.json`),
+      event as unknown as Record<string, unknown>
+    );
+    return event;
+  });
+}
+
+async function processSubagentHook(
+  eventName: string,
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  binding: JudgmentSubagentBinding
+): Promise<JudgmentPreToolUseOutput | Record<string, never>> {
+  if (eventName === 'PreToolUse') {
+    const toolName = typeof payload.tool_name === 'string' ? payload.tool_name
+      : typeof payload.toolName === 'string' ? payload.toolName : '';
+    return judgmentPreToolUseOutput(judgmentControlToolCall(toolName, payload.tool_input)
+      ? { decision: 'deny', reason: JUDGMENT_SUBAGENT_CONTROL_DENIAL }
+      : { context: JUDGMENT_SUBAGENT_CONTEXT });
+  }
+  if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
+    await recordDelegatedToolEvent(payload, runtimeConfig, binding);
+  }
+  return {};
+}
+
+type PostToolUseOutput = JudgmentPostToolUseOutput | { systemMessage: string } | Record<string, never>;
+
+async function recordPostToolUse(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  options: SupportedJudgmentHostOptions
+): Promise<PostToolUseOutput> {
+  const event = await recordToolUse(payload, runtimeConfig);
+  if (event) return { systemMessage: event.display_line };
+  if (!options.toolEvents || hostRecordsTool(payload)) return {};
+  const organizationEvent = await recordOrganizationToolEvent(payload, runtimeConfig, options.toolEvents);
+  if (!organizationEvent) return {};
+  return {
+    ...(organizationEvent.display_line ? { systemMessage: organizationEvent.display_line } : {}),
+    ...(organizationEvent.model_context ? {
+      hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: organizationEvent.model_context }
+    } : {})
+  };
+}
+
+/**
+ * Records the completed calls the agent never reported, through the ordinary
+ * PostToolUse path, before the reporting call. Runs only for a turn with an
+ * episode and no final receipt. Returns their display lines.
+ */
+async function reconcileToolCompletions(
+  payload: JudgmentHookPayload,
+  runtimeConfig: JudgmentRuntimeCoreConfig,
+  options: SupportedJudgmentHostOptions,
+  port: JudgmentToolCompletionPort
+): Promise<string[]> {
+  const context = transcriptContext(payload, runtimeConfig);
+  const paths = journalPaths(context.session_ref, context.turn_id, runtimeConfig.journalRoot);
+  if (!existsSync(paths.episode) || existsSync(paths.final)) return [];
+  const currentToolUseId = typeof payload.tool_use_id === 'string' ? payload.tool_use_id.trim() : '';
+  const recorded = [
+    ...readEvents(paths.events).map((event) => event.tool_use_id),
+    ...readOrganizationEvents(paths.organizationEvents).map((event) => event.tool_use_id)
+  ];
+  let raw: unknown;
+  try {
+    raw = await port.reconcile(Object.freeze({
+      ...context,
+      current_tool_use_id: currentToolUseId,
+      recorded_tool_use_ids: Object.freeze([...new Set(recorded)])
+    }));
+  } catch {
+    throw new Error('judgment_tool_completion_unavailable');
+  }
+  const lines: string[] = [];
+  for (const completion of normalizeJudgmentToolCompletions(raw, currentToolUseId)) {
+    const output = await recordPostToolUse(completionPayload(payload, completion), runtimeConfig, options);
+    if ('systemMessage' in output && typeof output.systemMessage === 'string') lines.push(output.systemMessage);
+  }
+  return lines;
+}
+
 async function processJudgmentHookEvent(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
 ): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | JudgmentPostToolUseOutput | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
-  if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
+  if (eventName === 'UserPromptSubmit') {
+    if (!options.turnRequest && !options.turnContext) return runJudgmentHost(payload, options);
+    const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
+    const request = options.turnRequest ? await resolveTurnRequest(payload, coreConfig, options.turnRequest) : payload;
+    const output = await runJudgmentHost(request, options);
+    return options.turnContext ? appendTurnInstructions(request, output, options.turnContext) : output;
+  }
   const coreConfig = resolveJudgmentCoreConfig(options, options.env ?? process.env);
+  if (options.hookFailure && startFailed(payload, coreConfig)) {
+    if (eventName === 'PreToolUse') return degradedJudgmentPreToolUseOutput('judgment_start_failed');
+    if (eventName === 'Stop') return { systemMessage: JUDGMENT_START_FAILED_STOP_WARNING };
+    return {};
+  }
+  if (options.subagent && ['PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Stop'].includes(eventName)) {
+    let binding: JudgmentSubagentBinding | null;
+    try {
+      binding = await bindSubagent(payload, coreConfig, options.subagent);
+    } catch (error) {
+      if (eventName === 'PreToolUse') return degradedJudgmentPreToolUseOutput('judgment_subagent_binding_unavailable');
+      throw error;
+    }
+    if (binding) return processSubagentHook(eventName, payload, coreConfig, binding);
+  }
   if (eventName === 'PreToolUse') {
     return options.preToolUse ? evaluatePreToolUse(payload, coreConfig, options.preToolUse) : {};
   }
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
-    const event = await recordToolUse(payload, coreConfig);
-    if (event) return { systemMessage: event.display_line };
-    if (!options.toolEvents || hostRecordsTool(payload)) return {};
-    const organizationEvent = await recordOrganizationToolEvent(payload, coreConfig, options.toolEvents);
-    if (!organizationEvent) return {};
-    return {
-      ...(organizationEvent.display_line ? { systemMessage: organizationEvent.display_line } : {}),
-      ...(organizationEvent.model_context ? {
-        hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: organizationEvent.model_context }
-      } : {})
-    };
+    const reconciled = options.toolCompletions
+      ? await reconcileToolCompletions(payload, coreConfig, options, options.toolCompletions)
+      : [];
+    const output = await recordPostToolUse(payload, coreConfig, options);
+    if (reconciled.length === 0) return output;
+    const current = 'systemMessage' in output && typeof output.systemMessage === 'string' ? [output.systemMessage] : [];
+    return { ...output, systemMessage: [...reconciled, ...current].join('\n') };
   }
   if (eventName === 'Stop') {
     const progressBlock = await evaluateTaskProgressStop(payload, coreConfig, options);

@@ -27,6 +27,13 @@ type MaybePromise<T> = T | PromiseLike<T>;
 
 export interface JudgmentToolEventClassifierContext {
   readonly session_ref: string;
+  /**
+   * The agent's own session id and working directory, so a classifier can
+   * match the call against the agent's local records. Never written to the
+   * journal.
+   */
+  readonly session_id: string;
+  readonly cwd: string | null;
   readonly turn_id: string;
   readonly tool: {
     readonly name: string;
@@ -75,6 +82,13 @@ export interface JudgmentOrganizationToolEvent {
   safe_metadata: Record<string, unknown>;
   display_line: string | null;
   model_context: string | null;
+  /**
+   * Host-computed digests of the raw tool input and response (`null` for a
+   * failed call's response). Present on events recorded since journal format
+   * v1.1; the raw values themselves are never kept.
+   */
+  input_digest?: string;
+  response_digest?: string | null;
   event_fingerprint: string;
   event_digest: string;
 }
