@@ -25,7 +25,9 @@
 
 `contracts/foundation/graph-history.sql` の履歴捕捉は、canonical writerが受け付けるDraft契約と同じ境界を持つ。4型のDraftは、型固有項目がまだ解決していなくても保存できる。Draft payloadに項目が存在する場合は、その項目のコンテナまたは値のJSON型（文字列・配列・オブジェクト）を検証し、不正な値は拒否する。配列要素、列挙値、期間や参照の詳細な形状・整合性はcanonical validatorの責務とし、履歴側でObjectiveの受益者・基準・評価期間、Modelの入出力・適用範囲などを補完してはならない。
 
-`adoptionState` がDraft以外、またはDraftの `storage` / `authorizedUses` 契約を満たさない場合は、履歴側も型固有の必須項目を要求する。これにより保存されたDraftを判断用途へ暗黙に昇格させず、非Draftの欠落や承認境界の緩和を防ぐ。
+退役（`adoptionState: retired`）は、canonical retirement writerが元の `storage` を保ち `authorizedUses` を `["draft"]` に狭めて書く。このため `storage: candidate` かつ `authorizedUses: ["draft"]` の退役行は、Draftと同じく型固有項目の欠落を許し、共通項目だけのFoundation Draftも退役できる。存在する項目のJSON型検証はDraftと同じく行う。
+
+`adoptionState` がDraft・退役以外（proposed / approved）、または `storage` / `authorizedUses` がDraft候補の契約（`candidate` / `["draft"]`）を満たさない場合は、履歴側も型固有の必須項目を要求する。これにより保存されたDraftを判断用途へ暗黙に昇格させず、採用済み・判断用途の行や `ontology` に置かれた退役行の欠落、承認境界の緩和を防ぐ。
 
 ## 変更境界
 

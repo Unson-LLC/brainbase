@@ -373,13 +373,25 @@ function measure(current: Entity, before: Entity | undefined, raw: Snapshot, pri
   return comparable ? progress : null;
 }
 
-const circuit = z.enum(['HEALTHY', 'WATCH', 'TRIPPED']);
+/**
+ * OBSERVATION_BLIND: the primary factory sensors of a factory observation are
+ * missing, so the tick cannot claim HEALTHY. Detection (WATCH / TRIPPED) and
+ * the authority to act are separate: a measurement-only factory entity can
+ * open the circuit, while the action node suppresses it in shadow mode.
+ */
+const circuit = z.enum(['HEALTHY', 'WATCH', 'TRIPPED', 'OBSERVATION_BLIND']);
+const observationHealth = z.enum([
+  'OK', 'OK_WITH_ACTIVE_STALL', 'DEGRADED_AUXILIARY', 'DEGRADED_WITH_ACTIVE_STALL', 'BLIND_PRIMARY_SENSOR_MISSING',
+]);
 const detectionSchema = z.strictObject({
   circuit_state: circuit, output_delta: z.number().nullable(), consecutive_stalled_ticks: count,
   ignored_claimed_activity_count: count, justified_wait_ignored: z.boolean(),
   consecutive_by_blocker: z.record(text, consecutive),
   observations: z.array(z.strictObject({ entity_id: text, blocker_code: text.nullable(), output_delta: z.number().nullable() })),
   tripped_entity_ids: z.array(text),
+  // Present only for factory observation snapshots, so other artifacts keep their shape.
+  observation_health: observationHealth.optional(),
+  shadow_entity_ids: z.array(text).optional(),
 });
 type Detection = z.infer<typeof detectionSchema>;
 
@@ -449,6 +461,35 @@ function thresholds(dag: JudgmentDAG) {
   };
 }
 
+/** Source errors that mean a primary factory sensor was not read. */
+export const FACTORY_CRITICAL_SENSOR_ERRORS: readonly string[] = [
+  'observation_sources.flow_map.collection_error',
+  'shared_box_emergency.stop_fill_active_unavailable',
+  'remote_unavailable',
+];
+
+/**
+ * Primary sensors of a factory observation snapshot: a fresh Flow-map, the
+ * running count and STOP_FILL. Returns null for snapshots that carry no
+ * factory observation, which keep their original behavior.
+ */
+function factorySensors(raw: Snapshot) {
+  const observation = raw.factory_observation;
+  if (observation === undefined) return null;
+  const errors = raw.source_errors.filter((entry): entry is string => typeof entry === 'string');
+  const critical = errors.some(entry => FACTORY_CRITICAL_SENSOR_ERRORS.includes(entry));
+  const metrics = raw.factory_metrics;
+  const blind = observation.flow_map === null || !freshFlowMap(raw) || metrics.running_now == null ||
+    metrics.stop_fill_active == null || critical;
+  const stalled = !blind && metrics.running_now === 0 && metrics.stop_fill_active === true &&
+    metrics.planned_maintenance !== true;
+  const auxiliary = errors.some(entry => !FACTORY_CRITICAL_SENSOR_ERRORS.includes(entry));
+  const health: z.infer<typeof observationHealth> = blind ? 'BLIND_PRIMARY_SENSOR_MISSING' :
+    stalled ? auxiliary ? 'DEGRADED_WITH_ACTIVE_STALL' : 'OK_WITH_ACTIVE_STALL' :
+    auxiliary ? 'DEGRADED_AUXILIARY' : 'OK';
+  return { factory_id: observation.factory_id, blind, stalled, health };
+}
+
 function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thresholds>): Detection {
   const priorRows = new Map(history?.input.entities.map(row => [row.entity_id, row]));
   const groups = new Map<string, Entity[]>();
@@ -481,10 +522,33 @@ function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thres
       .map(row => [row.entity_id, row.outcome_metric ?? null, code === FACTORY ? raw.factory_metrics.running_now : null]));
     return [code, { ticks, first_seen_epoch, last_outcome_digest }] as const;
   });
+  // A measurement-only factory entity (no priority, stage or stall start) is
+  // never a Branch Cut candidate, but a measured STOP_FILL stall still opens
+  // the circuit. Its trip is reported in shadow_entity_ids only.
+  const sensors = factorySensors(raw);
+  const shadow = sensors?.stalled && !groups.has(FACTORY)
+    ? raw.entities.find(row => row.entity_id === sensors.factory_id && row.blocker_code === FACTORY)
+    : undefined;
+  let shadowTripped = false;
+  if (shadow) {
+    const limit = limits.by_blocker.get(FACTORY) ?? limits.default;
+    const previous = Object.hasOwn(history?.detection.consecutive_by_blocker ?? {}, FACTORY)
+      ? history?.detection.consecutive_by_blocker[FACTORY] : undefined;
+    const continuous = previous !== undefined && history!.detection.shadow_entity_ids?.includes(shadow.entity_id) === true;
+    const ticks = continuous ? previous.ticks + 1 : 1;
+    const first_seen_epoch = continuous ? previous.first_seen_epoch : raw.observed_at_epoch;
+    shadowTripped = ticks >= limit.ticks || raw.observed_at_epoch - first_seen_epoch >= limit.seconds;
+    entries.push([FACTORY, {
+      ticks, first_seen_epoch,
+      last_outcome_digest: digest([[shadow.entity_id, shadow.outcome_metric ?? null, raw.factory_metrics.running_now]]),
+    }] as const);
+  }
   const metrics = observations.flatMap(row => row.output_delta === null ? [] : [row.output_delta]);
   const ignored = raw.entities.reduce((sum, row) => sum + row.claimed_activity.length, 0);
   return {
-    circuit_state: tripped.size > 0 ? 'TRIPPED' : groups.size > 0 ? 'WATCH' : 'HEALTHY',
+    // Fail closed: a factory observation without its primary sensors is never HEALTHY.
+    circuit_state: tripped.size > 0 || shadowTripped ? 'TRIPPED' : groups.size > 0 || shadow ? 'WATCH' :
+      sensors?.blind ? 'OBSERVATION_BLIND' : 'HEALTHY',
     output_delta: metrics.length ? metrics.reduce((sum, value) => sum + value, 0) : null,
     consecutive_stalled_ticks: Math.max(0, ...entries.map(([, row]) => row.ticks)),
     ignored_claimed_activity_count: ignored,
@@ -492,6 +556,7 @@ function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thres
     consecutive_by_blocker: Object.fromEntries(entries),
     observations,
     tripped_entity_ids: [...tripped].sort(lexical),
+    ...(sensors ? { observation_health: sensors.health, shadow_entity_ids: shadow ? [shadow.entity_id] : [] } : {}),
   };
 }
 
@@ -771,8 +836,17 @@ export function createFactoryStallJudgmentDAGRunners(
         const history = resolveHistory(raw, historyDAG ?? input.dag, historyArtifact);
         return choiceSchema.parse(choose(raw, top.top_bottleneck, detect(raw, history, thresholds(input.dag)), history, input.dag));
       }
-      case ACTION:
-        return buildAction(raw, input.node.scope.id, choiceSchema.parse(dependency(input, CUT)));
+      case ACTION: {
+        const choice = choiceSchema.parse(dependency(input, CUT));
+        if (choice.selected_branch === null && raw.factory_observation !== undefined) {
+          // Detection stays live; acting on a measurement-only trip is suppressed here.
+          const stall = detect(raw, resolveHistory(raw, historyDAG ?? input.dag, historyArtifact), thresholds(input.dag));
+          if (stall.shadow_entity_ids?.length) {
+            return { status: 'suppressed_shadow_mode', circuit_state: stall.circuit_state, entity_ids: stall.shadow_entity_ids };
+          }
+        }
+        return buildAction(raw, input.node.scope.id, choice);
+      }
       case CARD: {
         const choice = choiceSchema.parse(dependency(input, CUT));
         const code = choice.top_bottleneck?.blocker_code;
@@ -833,6 +907,7 @@ export function factoryStallCliResult(artifact: JudgmentDAGRunArtifactReference)
     artifact_id,
     run_id: record.run_id,
     circuit_state: stall.circuit_state,
+    ...(stall.observation_health ? { observation_health: stall.observation_health } : {}),
     authority_level: choice.authority_level,
     selected_branch: choice.selected_branch,
     top_bottleneck: choice.top_bottleneck,

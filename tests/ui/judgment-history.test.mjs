@@ -3,6 +3,7 @@ import {
   aggregateJudgmentHistory,
   createJudgmentHistoryUI,
   describeJudgmentBasis,
+  missingJudgmentSummaryText,
   normalizeJudgmentHistoryHome,
   parseJudgmentFrameUsage,
 } from '../../ui/judgment-history.js';
@@ -1785,6 +1786,28 @@ describe('judgment basis (story-judgment-history-frame-basis-v1)', () => {
     view.dispose();
   });
 
+  it('shows past judgments read as read, never as applied (QA-07-3)', async () => {
+    const historyReference = { ref: 'a'.repeat(64), kind: 'judgment_history', version: null, digest: null, why: null, usage: 'consulted', availability: 'unknown' };
+    const resolveReferenceLabels = vi.fn(async () => ({}));
+    const { view, rowText, rail } = await openRecord([...frameReferences, historyReference], { resolveReferenceLabels });
+
+    expect(describeJudgmentBasis([historyReference]).history).toEqual([historyReference]);
+    expect(describeJudgmentBasis([historyReference]).others).toEqual([]);
+    expect(describeJudgmentBasis([historyReference]).owner.state).toBe('unrecorded');
+    expect(resolveReferenceLabels.mock.calls.flatMap(([refs]) => refs.map((entry) => entry.ref))).not.toContain(historyReference.ref);
+    expect(rowText).toContain('本人の考えなし');
+    const history = findAll(rail, (node) => node.tagName === 'SECTION' && String(node.className).includes('is-history'))[0];
+    expect(collectText(history)).toContain('読んだ過去判断');
+    expect(collectText(history)).toContain('過去の判断を1件読みました。');
+    const text = collectText(rail);
+    expect(text).not.toContain('活かした');
+    expect(text).not.toContain('そのほかの参照');
+    const outsideDetails = (node) => (node.tagName === 'DETAILS' ? '' : `${node.textContent ?? ''}${(node.children ?? []).map(outsideDetails).join('')}`);
+    expect(outsideDetails(rail)).not.toContain(historyReference.ref);
+    expect(text).toContain(`${historyReference.ref}（読んだ過去判断`);
+    view.dispose();
+  });
+
   it('does not call a Personal KG-only record free of references', async () => {
     const { view, rowText } = await openRecord([personalReference]);
     expect(rowText).toContain('本人の考えあり');
@@ -2178,6 +2201,56 @@ describe('judgment history scoped revalidation', () => {
     await reload;
     expect(view.state.aggregate.countComplete).toBe(false);
     expect(view.state.selectedKey).toBe('selected');
+    view.dispose();
+  });
+});
+
+// Item 2956: a turn whose judgment contract never resolved carries
+// judgment.contract_unresolved and no summary/reason. Say why, and keep the
+// resolved row with a summary unchanged (BB-135 目安1).
+describe('judgment history row whose judgment contract did not resolve', () => {
+  const unresolved = () => normalRecord({
+    record_id: 'contract-unresolved',
+    judgment: { status: 'unknown', summary: null, reason: null, selected_references: null, alternatives: null },
+    missing_fields: ['judgment.contract_unresolved', 'judgment.summary', 'judgment.reason'],
+  });
+
+  it('chooses the text from missing_fields', () => {
+    expect(missingJudgmentSummaryText(['judgment.contract_unresolved', 'judgment.summary']))
+      .toBe('判断契約が確定しなかったため内容を表示できません');
+    expect(missingJudgmentSummaryText(['judgment.summary'])).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentSummaryText(undefined)).toBe('判断の内容は記録されていません');
+  });
+
+  it('says the contract did not resolve, in the row and the detail, and keeps the resolved row', async () => {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const resolved = normalRecord();
+    const view = createJudgmentHistoryUI({
+      root, rail, document: new FakeDocument(), autoLoad: false, now: OWNER_NOW,
+      fetcher: async (path) => ({
+        ok: true,
+        status: 200,
+        json: async () => (String(path).includes('/records/')
+          ? { record: String(path).includes('contract-unresolved') ? unresolved() : resolved }
+          : normalHome([resolved, unresolved()])),
+      }),
+    });
+    await view.load();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const mainLedger = findAll(root, (node) => node.attributes['aria-label'] === '判断履歴')[0];
+    expect(collectText(mainLedger)).toContain('既存の項目で進める');
+    expect(collectText(mainLedger)).not.toContain('判断契約が確定しなかった');
+    const disclosure = findAll(root, (node) => node.attributes['data-judgment-diagnostics'] === '')[0];
+    expect(collectText(disclosure)).toContain('判断契約が確定しなかったため内容を表示できません');
+    expect(collectText(disclosure)).not.toContain('判断の内容は記録されていません');
+
+    const row = findAll(disclosure, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')[0];
+    row.listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('判断契約が確定しなかったため内容を表示できません');
+    expect(collectText(rail)).toContain('判断契約が確定しなかったため理由を表示できません。');
+    expect(collectText(rail)).not.toContain('判断の内容は記録されていません');
     view.dispose();
   });
 });
