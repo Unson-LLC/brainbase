@@ -2,7 +2,7 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.18 candidate — npm公開前
+## 0.52.19 candidate — npm公開前
 
 ADR-003 D1 の残り 2 本（組織版の MCP 起動部と判断 Host）を公開版へ寄せるための 4 点を足します。`startMcpHttpServer` / `runServer` の HTTP 起動で、`protectedResource`（`createMcpProtectedResourceConfig`、または `MCP_HTTP_OAUTH_RESOURCE`・`MCP_HTTP_OAUTH_ISSUER` などの環境変数）を渡すと、OAuth の保護リソース情報（RFC 9728、`/.well-known/oauth-protected-resource`）を認証前に 200 で返し、未認証の 401 に `resource_metadata` 付きの `WWW-Authenticate` を付けます。設定がなければ従来どおり何も返さず、既定の値は持ちません。`startLocalKnowledgeDeliveryRecovery` は、Host の送信器へ任せる入力（`host`・`port`・`authMode`・`loadHost`）も受け、本人用ブリッジの判定（ポートなどの値は利用側が `ownerBridge` で渡す）に合うときだけ送信器を起動します。キューを自分で配る入力では `paths` を省いて `outboxDir` / `varDir` から送信ロックを導き、初回の配送失敗では起動を止めません。同梱の stdio MCP が `brainbase_resolve_turn` を一覧に出し、Host の解決接続（`judgmentResolution`）がなければ `judgment_resolution_unavailable` を返します。判断 CLI（`brainbase judgment:hook`）は、採用したターン入力を journal に `<turnRef>.turn-input.json` として保存し、Stop で消えていれば戻します。読み書きは `@unson/brainbase-mcp/judgment-turn-input` から使えます。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 

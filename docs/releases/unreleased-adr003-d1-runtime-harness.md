@@ -1,6 +1,6 @@
 # Local MCP runtime and judgment harness parity (ADR-003 D1, last two host paths)
 
-Unreleased; candidate for Brainbase MCP 0.52.18; publish needs separate
+Unreleased; candidate for Brainbase MCP 0.52.19; publish needs separate
 approval. Additive: two new subpaths and optional inputs. No existing export,
 default path, error code, or result field changes. No new entity kinds, and no
 auth, permission, DB, or workflow changes.
