@@ -131,6 +131,10 @@
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
     },
+    "./judgment-host-remote-resolver": {
+      "types": "./dist/judgment-host-remote-resolver.d.ts",
+      "import": "./dist/judgment-host-remote-resolver.js"
+    },
     "./judgment-runtime-config": {
       "types": "./dist/judgment-runtime-config.d.ts",
       "import": "./dist/judgment-runtime-config.js"
