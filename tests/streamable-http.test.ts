@@ -118,7 +118,7 @@ describe('public Streamable HTTP MCP transport', () => {
     expect(authenticateCalls).toBe(4);
   });
 
-  it('rejects unauthorized requests and rejects GET /mcp', async () => {
+  it('rejects unauthorized requests, including GET, and rejects anonymous GET /mcp', async () => {
     const createServer = vi.fn(() => createMcpServer());
     const handler = createStreamableHttpHandler({
       authenticate: () => null,
@@ -134,9 +134,15 @@ describe('public Streamable HTTP MCP transport', () => {
     expect(unauthorized.body?.error?.message).toBe('Unauthorized');
     expect(createServer).not.toHaveBeenCalled();
 
+    // Injected authentication runs before the method check, so OAuth clients get the challenge.
     const get = await request(baseUrl, '/mcp', { method: 'GET' });
-    expect(get.response.status).toBe(405);
-    expect(get.response.headers.get('allow')).toBe('POST, DELETE');
+    expect(get.response.status).toBe(401);
+    expect(get.response.headers.get('www-authenticate')).toBe('Bearer');
+
+    const { baseUrl: anonymousUrl } = await start(createStreamableHttpHandler({ createServer }));
+    const anonymousGet = await request(anonymousUrl, '/mcp', { method: 'GET' });
+    expect(anonymousGet.response.status).toBe(405);
+    expect(anonymousGet.response.headers.get('allow')).toBe('POST, DELETE');
   });
 
   it('returns parse errors and enforces the request body limit before creating a server', async () => {
