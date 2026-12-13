@@ -43,7 +43,7 @@ function toolContent(value: unknown, isError = false) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value) }], ...(isError ? { isError } : {}) };
 }
 
-function runTool(provider: MeetingProvider, user: MeetingUserSeed, name: string, args: Body, fault?: FaultResponse) {
+function runTool(provider: MeetingProvider, user: MeetingUserSeed, name: string, args: Body, defaultTactiqLimit: number, fault?: FaultResponse) {
   if (fault && 'mcpToolError' in fault) return toolContent({ error: fault.mcpToolError }, true);
   if (name === 'get_access_options') {
     return toolContent({ access: { action: 'upgrade_plan', title: 'Upgrade plan', message: 'Enable transcript access' } });
@@ -69,7 +69,7 @@ function runTool(provider: MeetingProvider, user: MeetingUserSeed, name: string,
       const files = page(result, String(offset), String(size)).items;
       return toolContent({ files: files.map(item => ({ id: item.id, name: item.title, start_at: item.startedAt })) });
     }
-    const meetings = page(result, '', String(args.limit ?? 50)).items
+    const meetings = page(result, '', String(args.limit ?? defaultTactiqLimit)).items
       .map(item => ({ id: item.id, title: item.title, createdAt: item.startedAt }));
     return toolContent(name === 'search_meetings' ? { results: meetings } : { meetings });
   }
@@ -100,6 +100,7 @@ function runTool(provider: MeetingProvider, user: MeetingUserSeed, name: string,
 
 export async function handleMeeting(
   state: TwinState, provider: MeetingProvider, origin: string, url: URL, req: IncomingMessage, res: ServerResponse,
+  defaultTactiqLimit = 50,
 ) {
   const issuer = `${origin}/${provider}`;
   const resource = `${issuer}/mcp`;
@@ -177,7 +178,7 @@ export async function handleMeeting(
     tools: tools[provider].map(name => ({ name, inputSchema: { type: 'object' as const } })),
   }));
   server.setRequestHandler(CallToolRequestSchema, ({ params }) => supported
-    ? runTool(provider, user, params.name, params.arguments ?? {}, fault)
+    ? runTool(provider, user, params.name, params.arguments ?? {}, defaultTactiqLimit, fault)
     : toolContent({ error: 'unknown_tool' }, true));
   const transport = new StreamableHTTPServerTransport({ enableJsonResponse: true });
   res.once('close', () => { void server.close(); });
