@@ -23,7 +23,8 @@ import {
   workspacePageHeader,
   workspaceRailBlock,
   workspaceRailHead,
-} from './workspace-kit.js';
+  workspaceSkeleton,
+} from './workspace-kit.js?capability=workspace-skeleton-v1';
 
 export const PERSONAL_MEMORY_UI_CONTRACT_VERSION = 'brainbase.personal-memory-ui.v1';
 
@@ -570,7 +571,7 @@ export function createPersonalMemoryUI({
     }
     const close = workspaceButton(doc, { text: '詳細を閉じる', variant: 'quiet', attrs: { 'aria-label': '記憶の詳細を閉じる' }, onClick: () => go({ memoryId: null }, { back: true }) });
     if (detail.phase === 'loading' && !detail.item) {
-      box.append(el(doc, 'p', { className: 'bb-pm-muted', text: '記憶を読み込んでいます。', attrs: { role: 'status' } }));
+      box.append(workspaceSkeleton(doc, { variant: 'drawer', ariaLabel: '記憶の詳細を読み込み中' }));
       return;
     }
     if (detail.phase === 'not_found') {
@@ -629,11 +630,15 @@ export function createPersonalMemoryUI({
     }
     view.append(el(doc, 'p', { className: 'bb-pm-privacy', text: PRIVACY_LINE }));
     const { list } = state;
-    if (list.phase === 'loading') view.append(el(doc, 'div', { className: 'bb-pm-loading', text: '読み込んでいます', attrs: { role: 'status' } }));
+    if (list.phase === 'loading' && list.items) {
+      view.append(el(doc, 'p', { className: 'bb-pm-muted', text: '読み込んでいます', attrs: { role: 'status' } }));
+    }
     if (list.items) view.append(renderSummary(list.items));
     view.append(renderFilters());
     if (list.phase === 'error') {
       view.append(workspaceErrorCard(doc, { title: '記憶を読めませんでした', message: `理由: ${reasonText(list.reason)}。0件ではありません。`, onRetry: () => void load() }));
+    } else if (list.phase === 'loading' && !list.items) {
+      view.append(workspaceSkeleton(doc, { variant: 'rows', ariaLabel: '記憶の一覧を読み込み中' }));
     } else if (list.items) {
       const filtered = filterPersonalMemories(list.items, { states: state.route.states });
       const unfiltered = list.items.length === 0 && state.route.kinds.length === 0 && !state.route.organization && !state.query;
