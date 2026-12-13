@@ -67,7 +67,7 @@ import {
   judgmentFoundationContract
 } from '@unson/brainbase-mcp/ontology-foundation';
 
-import { runServer, toolsForMcpHttpAuth } from '@unson/brainbase-mcp/local-mcp-runtime';
+import { createMcpProtectedResourceConfig, runServer, toolsForMcpHttpAuth } from '@unson/brainbase-mcp/local-mcp-runtime';
 import { toolInMcpToolProfile } from '@unson/brainbase-mcp/mcp-tool-profile';
 
 const httpServer = await runServer({
@@ -87,6 +87,42 @@ try {
   await denied.text();
 } finally {
   await new Promise((resolve, reject) => httpServer.close(error => error ? reject(error) : resolve()));
+}
+
+// RFC 9728 discovery: metadata before authentication, and a 401 that points at it.
+const protectedResource = createMcpProtectedResourceConfig({
+  resource: 'https://mcp.example.test/runtime/mcp',
+  authorizationServers: ['https://auth.example.test'],
+  scopesSupported: ['brainbase.read']
+});
+const oauthServer = await runServer({
+  transport: 'http',
+  port: 0,
+  protectedResource,
+  authenticate: () => null,
+  createServer: () => { throw new Error('unauthenticated request reached the host server factory'); }
+});
+try {
+  const { port } = oauthServer.address();
+  const metadata = await fetch('http://127.0.0.1:' + port + '/.well-known/oauth-protected-resource/runtime/mcp');
+  assert.equal(metadata.status, 200);
+  assert.deepEqual(await metadata.json(), {
+    resource: 'https://mcp.example.test/runtime/mcp',
+    authorization_servers: ['https://auth.example.test'],
+    scopes_supported: ['brainbase.read'],
+    bearer_methods_supported: ['header']
+  });
+  const challenged = await fetch('http://127.0.0.1:' + port + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  });
+  assert.equal(challenged.status, 401);
+  assert.equal(challenged.headers.get('www-authenticate'),
+    'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/runtime/mcp"');
+  await challenged.text();
+} finally {
+  await new Promise((resolve, reject) => oauthServer.close(error => error ? reject(error) : resolve()));
 }
 const hostContract = ${JSON.stringify(hostToolContract)};
 const definitions = (names) => names.map(name => ({
