@@ -201,6 +201,35 @@ function jsonResponse(status, body) {
 }
 
 describe('value proof review UI contract', () => {
+  it('replaces the initial review skeletons and keeps the loaded home on refresh', async () => {
+    const doc = new FakeDocument();
+    const root = doc.createElement('main');
+    const rail = doc.createElement('aside');
+    let resolveHome;
+    const ui = createValueProofReviewUI({
+      root,
+      rail,
+      document: doc,
+      fetcher: () => new Promise((resolve) => { resolveHome = resolve; }),
+      autoLoad: false,
+    });
+
+    const loading = ui.load();
+    expect(byClass(root, 'bb-ws-skeleton--rows')).toHaveLength(1);
+    expect(byClass(rail, 'bb-ws-skeleton--drawer')).toHaveLength(1);
+    resolveHome(jsonResponse(200, home()));
+    await loading;
+    expect(byClass(root, 'bb-vpr-map-ledger')).toHaveLength(1);
+    expect(byClass(root, 'bb-ws-skeleton')).toHaveLength(0);
+    expect(byClass(rail, 'bb-ws-skeleton')).toHaveLength(0);
+
+    const refreshing = ui.load();
+    expect(byClass(root, 'bb-vpr-map-ledger')).toHaveLength(1);
+    expect(byClass(root, 'bb-ws-skeleton')).toHaveLength(0);
+    resolveHome(jsonResponse(200, home()));
+    await refreshing;
+  });
+
   it('opens a judgment named by another screen, waiting for the home to load first', async () => {
     const doc = new FakeDocument();
     const root = doc.createElement('main');
