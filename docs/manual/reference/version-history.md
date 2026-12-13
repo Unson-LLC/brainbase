@@ -2,11 +2,15 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.17 candidate — npm公開前
+## 0.52.18 candidate — npm公開前
+
+退役 API が、型ごとの項目をまだ埋めていない Foundation Draft（目的・世界モデルなど）も退役できるようになります。Graph の履歴トリガー（`contracts/foundation/graph-history.sql` の `foundation-graph-history.v1`）は、これまで型ごとの項目の省略を `adoptionState` が `draft` の行にしか許さず、退役の書き込み（保管先 `candidate`、`authorizedUses` を `["draft"]` に絞る）で共通項目だけの Draft を SQLSTATE 23514 で拒否していました（Host では 503）。退役した行も、保管先 `candidate` かつ `authorizedUses` が `["draft"]` のときに限り Draft と同じ扱いにします。提案中・承認済みの行、判断に使う許可を持つ行、オントロジー側に保管された退役行は従来どおり厳格で、書かれている項目の型検査も変わりません。既存のexport・エラーコードは変わりません。認証・権限ポリシーの変更はありません。
+
+## 0.52.17 — npm公開済み
 
 判断の古い送信キューを、新しい送信キューへ記録を消さずに引き継げるようになります。`@unson/brainbase-mcp/judgment-event-outbox-compat` は、版名（`schema_version`）のない旧形式のキューファイルを読み、配送状態が正しいものだけを正規形式へ書き換えて、既存の `judgment-event-outbox` の配送規則に渡します。送信済みかどうかを確かめられない旧記録は、ネットワークに送らずバイト単位でそのまま dead-letter へ移します。`@unson/brainbase-mcp/judgment-host-compat` は、Host の `--read-audit` / `--read-repair` / `--deliver-knowledge-events` の呼び出し形を保つ互換ポートです。あわせて、同梱の stdio CLI が `brainbase_knowledge_event_record`・`brainbase_knowledge_retrieve`・`list_my_tasks` を公開し、接続がないときは `unavailable` を返します。`@unson/brainbase-mcp/local-mcp-runtime` から `runServer`・`toolsForMcpHttpAuth`・`startLocalKnowledgeDeliveryRecovery` を使えます。既存のexport・既定の動作・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
-## 0.52.16 candidate — npm公開前
+## 0.52.16 — npm公開済み
 
 判断フックで、Personal KG を `search_personal_kg` で読んだのに、読んだ記録が質問に答えているかの判定（`brainbase_personal_kg_answer_record`）を記録せずに終わるターンを、Stop で 1 回だけモデルへ差し戻して記録させます。Host は `block_kind: 'personal_kg_answer_record'` の block を返し、同じターンでは 2 回目を返しません。Claude Code のアダプターはこの block だけをモデルへの差し戻し（`decision: 'block'`）にし、ほかの block は従来どおり通知のままです。answer_record は知識イベントとは別に記録するので、監査行と `event_set_digest` は変わりません。Personal KG を読まないターンと、記録があるターンの Stop は変わりません。DB・認証・権限ポリシーの変更はありません。
 
