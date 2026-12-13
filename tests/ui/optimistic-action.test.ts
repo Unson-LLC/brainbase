@@ -149,6 +149,37 @@ describe('ui/optimistic-action', () => {
     });
   }
 
+  for (const status of [401, 403]) {
+    it(`INV-7 a readback that throws HTTP ${status} ends the session even after a newer refresh`, async () => {
+      const cache = createSurfaceCache(scope);
+      const reasons: unknown[] = [];
+      cache.accept(cache.begin(), { data: ['private'], isComplete: true });
+      cache.onInvalidate((event: unknown) => reasons.push(event));
+      const lookupStarted = deferred<void>();
+      let rejectLookup!: (error: unknown) => void;
+      const action = createOptimisticAction({
+        cache, recordKey: 'row', version: 1, mode: 'optimistic', overlay: { pending: true },
+        submit: async () => ({ status: 200 }),
+        lookup: () => new Promise((_, reject) => {
+          rejectLookup = reject;
+          lookupStarted.resolve();
+        }),
+      });
+      const started = action.run();
+      await lookupStarted.promise;
+      const revision = cache.scopeRevision;
+      // An ordinary refresh moves the generation past the readback.
+      cache.accept(cache.begin(), { data: ['private'], isComplete: true });
+      rejectLookup(Object.assign(new Error('Unauthorized'), { status }));
+      const settled = await started;
+      expect(settled.state).not.toBe('reconciling_unknown');
+      expect(settled.pendingOverlay).toBeUndefined();
+      expect(cache.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(cache.scopeRevision).toBe(revision + 1);
+      expect(reasons).toEqual([{ type: 'session-invalidated' }]);
+    });
+  }
+
   for (const error of [new TypeError('network disconnected'), new DOMException('timed out', 'TimeoutError')]) {
     it(`INV-8 reconciles a ${error.name} through reconciling_unknown without replaying the mutation`, async () => {
       const mutations: string[] = [];

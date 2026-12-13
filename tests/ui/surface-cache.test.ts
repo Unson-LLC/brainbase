@@ -127,6 +127,37 @@ describe('ui/surface-cache', () => {
     });
   }
 
+  it('INV-1 storage fallback also clears other surfaces in the same document that sent the signal', () => {
+    // A browser never fires the storage event in the document that wrote the value.
+    const tab = Object.assign(new EventTarget(), {
+      localStorage: { setItem() {}, removeItem() {} },
+    }) as Tab;
+    const source = createSurfaceCache(scope, { window: tab });
+    const peer = createSurfaceCache(scope, { window: tab });
+    const otherScope = createSurfaceCache({ ...scope, orgId: 'org-b' }, { window: tab });
+    const reasons: unknown[] = [];
+    peer.onInvalidate((event: unknown) => reasons.push(event));
+    peer.accept(peer.begin(), { data: ['private'], isComplete: true });
+    otherScope.accept(otherScope.begin(), { data: ['kept'], isComplete: true });
+
+    expect(source.fail(source.begin(), { status: 401 })).toBe(true);
+
+    expect(source.read().state).toBe('empty');
+    expect(peer.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(reasons).toEqual([{ type: 'session-invalidated' }]);
+    expect(otherScope.read()).toMatchObject({ state: 'ready', data: ['kept'] });
+
+    // A disposed cache no longer receives same-document signals.
+    peer.dispose();
+    otherScope.dispose();
+    const late = createSurfaceCache(scope, { window: tab });
+    late.accept(late.begin(), { data: ['again'], isComplete: true });
+    source.invalidate();
+    expect(late.read().state).toBe('empty');
+    source.dispose();
+    late.dispose();
+  });
+
   it('INV-1 uses one channel name and clears on untyped (org Wave 1) and typed messages alike', () => {
     expect(SURFACE_INVALIDATION_CHANNEL).toBe('brainbase:surface-cache:invalidate');
     expect(SURFACE_INVALIDATION_TYPES).toEqual(['scope-invalidated', 'session-invalidated']);
@@ -200,6 +231,33 @@ describe('ui/surface-cache', () => {
     // Only a new complete response clears the warning.
     cache.accept(cache.begin(), { data: ['fresh'], isComplete: true });
     expect(cache.read()).toMatchObject({ state: 'ready', data: ['fresh'], error: null });
+  });
+
+  it('INV-2 a retry superseded before its response keeps stale_error instead of claiming ready', () => {
+    const cache = createSurfaceCache(scope);
+    const delivered: Array<{ state: string; data: unknown }> = [];
+    cache.attach(({ state, data }: { state: string; data: unknown }) => delivered.push({ state, data }));
+    cache.accept(cache.begin(), { data: { version: 1 }, isComplete: true });
+    const error = new Error('refresh failure');
+    cache.fail(cache.begin(), error);
+    expect(cache.read()).toMatchObject({ state: 'stale_error', error });
+
+    const retry = cache.begin();
+    cache.supersede();
+    expect(cache.read()).toMatchObject({ state: 'stale_error', data: { version: 1 }, error });
+    expect(delivered.at(-1)).toEqual({ state: 'stale_error', data: { version: 1 } });
+    expect(delivered.slice(3).some(({ state }) => state === 'ready')).toBe(false);
+    expect(cache.accept(retry, { data: { version: 2 }, isComplete: true })).toBe(false);
+
+    // A partial retry response does not clear the warning either.
+    const partialRetry = cache.begin();
+    cache.accept(partialRetry, { data: { version: 2 }, isComplete: false });
+    cache.supersede();
+    expect(cache.read()).toMatchObject({ state: 'stale_error', data: { version: 1 }, error });
+
+    cache.accept(cache.begin(), { data: { version: 2 }, isComplete: true });
+    cache.supersede();
+    expect(cache.read()).toMatchObject({ state: 'ready', data: { version: 2 }, error: null });
   });
 
   it('INV-3 partial_streaming is never complete and is never compared', () => {

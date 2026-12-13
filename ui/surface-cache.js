@@ -17,6 +17,9 @@
 export const SURFACE_INVALIDATION_CHANNEL = 'brainbase:surface-cache:invalidate';
 export const SURFACE_INVALIDATION_TYPES = Object.freeze(['scope-invalidated', 'session-invalidated']);
 const INVALIDATION_CHANNEL = SURFACE_INVALIDATION_CHANNEL;
+// Live caches per window. The storage event never reaches the document that wrote
+// the value, so the storage fallback delivers to caches in the same document here.
+const receiversByHost = new WeakMap();
 
 export function surfaceScopeKey({ orgId, personId, sessionEpoch }) {
     const parts = [orgId || 'personal', personId, sessionEpoch];
@@ -42,6 +45,8 @@ export function createSurfaceCache(scope, {
     const channel = host?.BroadcastChannel ? new host.BroadcastChannel(INVALIDATION_CHANNEL) : null;
     let snapshot = { state: 'empty', requestGen: 0, data: undefined, isComplete: false, error: null };
     let completeSnapshot;
+    // The failure behind stale_error, kept until a complete response or a clear.
+    let staleError = null;
     let attached;
     let active = false;
     let disposed = false;
@@ -59,6 +64,7 @@ export function createSurfaceCache(scope, {
         scopeRevision++;
         active = false;
         completeSnapshot = undefined;
+        staleError = null;
         for (const listener of invalidationListeners) listener({ type });
         invalidationListeners.clear();
         publish({
@@ -99,6 +105,9 @@ export function createSurfaceCache(scope, {
             channel.postMessage(message);
             return;
         }
+        for (const peer of [...(receiversByHost.get(host) ?? [])]) {
+            if (peer !== receive) peer(message);
+        }
         try {
             // Remove the signal so a later invalidation can send the same value again.
             host?.localStorage.setItem(INVALIDATION_CHANNEL, JSON.stringify(message));
@@ -110,6 +119,10 @@ export function createSurfaceCache(scope, {
 
     channel?.addEventListener('message', onMessage);
     host?.addEventListener('storage', onStorage);
+    if (host && !channel) {
+        if (!receiversByHost.has(host)) receiversByHost.set(host, new Set());
+        receiversByHost.get(host).add(receive);
+    }
 
     return {
         scopeKey,
@@ -134,10 +147,13 @@ export function createSurfaceCache(scope, {
         supersede() {
             if (disposed) return;
             active = false;
+            // A retry that was superseded before any complete response keeps the warning.
+            const stale = completeSnapshot && staleError;
             publish({
-                state: snapshot.state === 'stale_error' ? 'stale_error' : completeSnapshot ? 'ready' : 'empty',
+                state: stale ? 'stale_error' : completeSnapshot ? 'ready' : 'empty',
                 requestGen: snapshot.requestGen + 1,
-                data: completeSnapshot?.data, isComplete: Boolean(completeSnapshot), error: snapshot.error,
+                data: completeSnapshot?.data, isComplete: Boolean(completeSnapshot),
+                error: stale ? staleError : snapshot.error,
             });
         },
         begin() {
@@ -158,8 +174,9 @@ export function createSurfaceCache(scope, {
             }
             const previous = completeSnapshot;
             completeSnapshot = { data: previous && equal(previous.data, data) ? previous.data : data };
+            staleError = null;
             active = false;
-            publish({ state: 'ready', data: completeSnapshot.data, isComplete: true });
+            publish({ state: 'ready', data: completeSnapshot.data, isComplete: true, error: null });
             return true;
         },
         fail(requestGen, error) {
@@ -169,6 +186,7 @@ export function createSurfaceCache(scope, {
                 return true;
             }
             active = false;
+            if (completeSnapshot) staleError = error;
             publish({
                 state: completeSnapshot ? 'stale_error' : 'error',
                 data: completeSnapshot?.data, isComplete: Boolean(completeSnapshot), error,
@@ -181,6 +199,7 @@ export function createSurfaceCache(scope, {
             attached = undefined;
             channel?.close();
             host?.removeEventListener('storage', onStorage);
+            receiversByHost.get(host)?.delete(receive);
             clear();
         },
     };

@@ -78,6 +78,11 @@ export function createOptimisticAction({
         try {
             result = await lookup({ ...request, requestGen, retry });
         } catch (error) {
+            // Check the session end before fail(): a newer request makes fail() ignore it.
+            if (error?.status === 401 || error?.status === 403) {
+                cache?.invalidate({ type: 'session-invalidated' });
+                return canceled ? 'canceled' : 'rolled_back';
+            }
             if (!canceled) cache?.fail(requestGen, error);
             return 'reconciling_unknown';
         }
