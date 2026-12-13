@@ -889,13 +889,14 @@ function sourceDay(value) {
 /**
  * One allowlisted source entry of an organization Graph record as plain text:
  * its label (or title), then kind / ref / path, a safe URL and the day it was
- * recorded.  Unknown keys and nested values are not read.
+ * recorded (`recorded_at` only; a camelCase `recordedAt` is not an allowed key
+ * and never replaces it).  Unknown keys and nested values are not read.
  */
 export function sourceEntryText(entry) {
   if (typeof entry === 'string') return sourceText(entry);
   if (!isRecord(entry)) return null;
   const [label, title, kind, ref, path] = SOURCE_ENTRY_TEXT_KEYS.map((key) => sourceText(entry[key]));
-  const parts = [kind, ref, path, safeSourceUrl(entry.url), sourceDay(entry.recordedAt ?? entry.recorded_at)].filter(Boolean);
+  const parts = [kind, ref, path, safeSourceUrl(entry.url), sourceDay(entry.recorded_at)].filter(Boolean);
   const head = label ?? title ?? parts.shift() ?? null;
   if (!head) return null;
   return parts.length > 0 ? `${head}（${parts.join('、')}）` : head;

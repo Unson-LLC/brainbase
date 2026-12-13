@@ -840,6 +840,24 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(visibleText(section(root, VIEWER_RELATION_TITLE))).toContain('あなた: 説明責任・役割未登録　田中 太郎: R・役割未登録');
   });
 
+  it('says the organization Graph record for a valid role without a source (verify AC-03)', async () => {
+    const { root } = await bffView({ projectRoles: [{ projectId: 'demo', kind: 'participation' }], projectRolesStatus: 'complete' });
+    const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+    expect(text).toContain('demo');
+    expect(text).toContain('出典: 未登録（組織のGraph記録）');
+    expect(text).not.toContain('記録なしの記録');
+    await api.close(); api = null;
+    // A source without a kind is the organization Graph record's; one with sources still shows them.
+    const withSources = await bffView({ projectRoles: [{ projectId: 'demo', kind: 'participation', provenance: { sourceStatus: 'present', reference: { status: 'resolved', kind: 'organization_graph_record', sources: [{ label: '定例' }] } } }], projectRolesStatus: 'complete' });
+    expect(visibleText(section(withSources.root, PERSON_PROJECTS_TITLE))).toContain('出典: 組織のGraph（定例）');
+  });
+
+  it('takes the day of a source only from recorded_at, never from recordedAt (verify AC-07)', () => {
+    expect(sourceEntryText({ label: 'fixture', recordedAt: '2025-01-01', recorded_at: '2026-12-13' })).toBe('fixture（2026-12-13）');
+    expect(sourceEntryText({ label: 'fixture', recordedAt: '2025-01-01' })).toBe('fixture');
+    expect(provenanceSummary(ORG_SOURCE([{ label: 'fixture', recordedAt: '2025-01-01', recorded_at: '2026-12-13' }])).reference).toBe('fixture（2026-12-13）');
+  });
+
   it('normalizes the optional answers as absent for an older host', () => {
     expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });

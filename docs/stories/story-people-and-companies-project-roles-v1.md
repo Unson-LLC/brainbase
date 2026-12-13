@@ -25,13 +25,13 @@ BB-225（P0-PREQ 3-2）の OSS 共通UI分。組織版 BFF（`brainbase-organiza
 
 - [x] AC-01: 人物の `member_of` を相手の種類で分ける。会社（`counterpart.type === 'org'`）は「所属（会社）」に出し、「所属を終える」は有効な会社所属にだけ出す。プロジェクト宛ては「関わるプロジェクト」に出す。相手の種類が会社でも案件でもない（未解決を含む）ものは「所属（会社）」に「相手が会社か確認できない記録です」と添えて出し、終えるボタンは出さない。
 - [x] AC-02: `projectRoles` / `projectRolesStatus` が無い旧応答では、これまでどおり関係から「関わるプロジェクト」を出す。
-- [x] AC-03: `projectRoles` があるとき「関わるプロジェクト・役割（RACI）」に、案件・種類（RACI / プロジェクト所属 / 参加）・有効期間・役割・責任範囲・理由・出典を出す。欠けたものは「役割: 未登録」「責任範囲: 未登録」「理由: 未登録」「出典: 未登録（組織のGraph記録）」と出す。`active: false` は「終了」として分ける。
+- [x] AC-03: `projectRoles` があるとき「関わるプロジェクト・役割（RACI）」に、案件・種類（RACI / プロジェクト所属 / 参加）・有効期間・役割・責任範囲・理由・出典を出す。欠けたものは「役割: 未登録」「責任範囲: 未登録」「理由: 未登録」「出典: 未登録（組織のGraph記録）」と出す。出典の無い項目と、種類の無い出典は組織のGraphの記録として扱う。`active: false` は「終了」として分ける。
 - [x] AC-04: `complete` で 0 件のときだけ「関わるプロジェクト・役割の記録はありません。」。`partial` / `unknown` / 状態なしは「一部を読み取れませんでした」と出し、0 件に見せない。形が不正なら表示できない旨を出し、ページの他の部分は残す。
 - [x] AC-05: `viewerRelation` の 5 状態を分けて出す。`self` は比較を出さない。`shared_projects` は同じ案件と両名の役割（欠けは「役割未登録」）。`no_shared_projects`・`viewer_unlinked`・`unavailable` はそれぞれ別の文言。未知の状態、空の `sharedProjects`、形の不正は「形式が不正」と出し、どの状態にも見せない。
 - [x] AC-05b（Codex R1）: `projectRoles` と比較の役割の `kind`、案件の出典の `sourceKind`（既知の出典の種類）・`sourceStatus`（`present` / `missing`）は、文字列かつ許可した値だけを受ける。配列や `constructor` のような値はその1ブロックだけを「形式が不正」とし、ページの他の部分と別のブロックは残す。描画中の想定外の失敗もそのブロックで止める。
 - [x] AC-05c（Codex R1）: 比較の役割に登録済みと未登録が混ざるときは「説明責任・役割未登録」のように未登録も出す。役割を答える BFF（`roleCode` を返す）の会社所属で役割が無ければ「役割: 未登録」。旧応答では役割の行を出さない。
 - [x] AC-06: 辺の `reason` があれば「理由: …」、`null` なら「理由: 未登録」。キーが無い旧応答では出さない。
-- [x] AC-07: 出典の `sourceStatus: 'missing'` は「出典: 未登録（組織のGraph記録）」。`organization_graph_record` の `sources` は許可したキー（`label`・`title`・`kind`・`ref`・`path`・`url`・`recorded_at`）だけを1行の文字で出す。URL は `http:` / `https:` だけ、リンクにはしない。制御文字は空白に、長い値は160字で切る。入れ子や他のキーは出さない。
+- [x] AC-07: 出典の `sourceStatus: 'missing'` は「出典: 未登録（組織のGraph記録）」。`organization_graph_record` の `sources` は許可したキー（`label`・`title`・`kind`・`ref`・`path`・`url`・`recorded_at`）だけを1行の文字で出す。日付は `recorded_at` だけから読み、`recordedAt` は使わない。URL は `http:` / `https:` だけ、リンクにはしない。制御文字は空白に、長い値は160字で切る。入れ子や他のキーは出さない。
 - [ ] AC-08（BFF・配備後）: 権限外案件・期限切れ辺・別記録の本文が画面と BFF の JSON の両方に出ない。3-C の Claude Code 自然文と同じ対象で一致する。
 
 ## BFF が返す形（サンプル）

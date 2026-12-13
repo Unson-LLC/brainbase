@@ -1115,6 +1115,16 @@ export function createPeopleAndCompaniesView({
     }
   }
 
+  /**
+   * A project role's source as the organization Graph record it comes from: a
+   * role without a source reads 出典: 未登録（組織のGraph記録）, and a source
+   * without a kind is taken as that record's.
+   */
+  function projectRoleSource(provenance) {
+    if (!isRecord(provenance)) return { sourceKind: 'organization_graph', sourceStatus: 'missing' };
+    return { ...provenance, sourceKind: provenance.sourceKind ?? 'organization_graph' };
+  }
+
   function projectRoleList(items) {
     const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
     for (const item of items) {
@@ -1130,7 +1140,7 @@ export function createPeopleAndCompaniesView({
           `役割: ${projectRoleText(item) ?? '未登録'}`,
           `責任範囲: ${textOrNull(item.authorityScope) ?? '未登録'}`,
           `理由: ${textOrNull(item.reason) ?? '未登録'}`,
-          sourceLine(provenanceSummary(item.provenance ?? { sourceStatus: 'missing' })),
+          sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
         ].join('　') }),
       );
       list.append(row);
