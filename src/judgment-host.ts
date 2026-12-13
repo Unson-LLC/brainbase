@@ -31,6 +31,7 @@ import {
 import type { JudgmentKnowledgeEventSink } from './judgment-event-outbox.js';
 import { containsJudgmentFrameCredential } from './judgment-frame.js';
 import { canonicalJson } from './judgment-resolution-contract.js';
+import { persistJudgmentTurnInput, resolveJudgmentJournalRoot } from './judgment-turn-input.js';
 import {
   AUDIT_LINE_STRIP_PREFIX,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V2,
@@ -701,9 +702,20 @@ function instructionBindings(cwd: string, discoveredRoot: string | null): Array<
 }
 
 function journalRoot(env: Environment): string {
-  if (env.BRAINBASE_JUDGMENT_JOURNAL_DIR) return resolve(env.BRAINBASE_JUDGMENT_JOURNAL_DIR);
-  const personalOs = resolve(env.BRAINBASE_PERSONAL_OS_DIR ?? join(homedir(), '.brainbase', 'personal-os'));
-  return join(personalOs, 'judgment-journal');
+  return resolveJudgmentJournalRoot(env);
+}
+
+/**
+ * Save the adopted request as this turn's turn_input so a delegated
+ * brainbase_resolve_turn reads it by turn_ref. Idempotent: replays and Stop
+ * restore a missing file, and different content for the turn fails loudly.
+ */
+function persistTurnInput(request: JudgmentRequest, env: Environment): string {
+  return persistJudgmentTurnInput({
+    journalRoot: journalRoot(env),
+    turnRef: `${request.conversation_context.session_ref}/${sha256(request.turn_id)}`,
+    turnInput: request as unknown as Record<string, unknown>
+  });
 }
 
 function journalPaths(sessionRef: string, turnId: string, env: Environment): {
@@ -1684,6 +1696,7 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       if (!requestText || episode.request_text_digest !== sha256(requestText)) {
         throw new Error('judgment_episode_binding_mismatch');
       }
+      persistTurnInput(episode.adoption.request, env);
       return successOutput(episode.adoption.request, episode.adoption.receipt, episode.adoption.owner_audit, options, env, { replay: true });
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
@@ -1743,8 +1756,27 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       episode_digest: sha256(canonicalJson(episodeWithoutDigest))
     };
     writeImmutableJson(paths.episode, episode as unknown as Record<string, unknown>);
+    persistTurnInput(adoption.request, env);
     return successOutput(adoption.request, adoption.receipt, adoption.owner_audit, options, env, { replay: false });
   });
+}
+
+/**
+ * A delegated turn can stop after its turn_input file was removed. Restore it
+ * from the episode's adopted request before Stop evaluation; a turn without an
+ * episode, or with an unreadable one, is left to the Stop path itself.
+ */
+function restoreTurnInputForStop(payload: JudgmentHookPayload, env: Environment): void {
+  let episode: JudgmentEpisode;
+  try {
+    const { sessionRef, turnId } = hookIdentity(payload);
+    episode = readEpisode(journalPaths(sessionRef, turnId, env).episode);
+    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) return;
+  } catch {
+    return;
+  }
+  if (!record(episode.adoption?.request)) return;
+  persistTurnInput(episode.adoption.request, env);
 }
 
 function hookIdentity(payload: JudgmentHookPayload): { sessionRef: string; turnId: string } {
@@ -2582,6 +2614,7 @@ export async function processJudgmentHook(
     return event ? { systemMessage: event.display_line } : {};
   }
   if (eventName === 'Stop') {
+    restoreTurnInputForStop(payload, env);
     const progressBlock = await evaluateTaskProgressStop(payload, env, options);
     if (progressBlock) return progressBlock;
     const autonomyBlock = await evaluateAutonomyStop(payload, env, options);
