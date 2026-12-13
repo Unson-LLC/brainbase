@@ -180,6 +180,53 @@ describe('ui/optimistic-action', () => {
     });
   }
 
+  for (const status of [401, 403]) {
+    it(`INV-7 a canceled readback that later throws HTTP ${status} leaves the session and cache alone`, async () => {
+      const cache = createSurfaceCache(scope);
+      const reasons: unknown[] = [];
+      cache.accept(cache.begin(), { data: ['private'], isComplete: true });
+      cache.onInvalidate((event: unknown) => reasons.push(event));
+      const lookupStarted = deferred<void>();
+      let rejectLookup!: (error: unknown) => void;
+      const action = createOptimisticAction({
+        cache, recordKey: 'row', version: 1,
+        submit: async () => ({ status: 200 }),
+        lookup: () => new Promise((_, reject) => {
+          rejectLookup = reject;
+          lookupStarted.resolve();
+        }),
+      });
+      const started = action.run();
+      await lookupStarted.promise;
+      action.cancel();
+      const revision = cache.scopeRevision;
+      cache.accept(cache.begin(), { data: ['fresh'], isComplete: true });
+      rejectLookup(Object.assign(new Error('Unauthorized'), { status }));
+
+      expect((await started).state).toBe('canceled');
+      expect(cache.read()).toMatchObject({ state: 'ready', data: ['fresh'] });
+      expect(cache.scopeRevision).toBe(revision);
+      expect(reasons).toEqual([]);
+    });
+  }
+
+  for (const reason of [undefined, null]) {
+    it(`INV-2 a readback rejected with ${reason} keeps stale_error until a complete response`, async () => {
+      const cache = createSurfaceCache(scope);
+      cache.accept(cache.begin(), { data: { value: 'last complete' }, isComplete: true });
+      const action = createOptimisticAction({
+        cache, recordKey: 'row', version: 1,
+        submit: async () => ({ status: 200 }),
+        lookup: () => Promise.reject(reason),
+      });
+      expect((await action.run()).state).toBe('reconciling_unknown');
+      expect(cache.read().state).toBe('stale_error');
+      cache.begin();
+      cache.supersede();
+      expect(cache.read()).toMatchObject({ state: 'stale_error', data: { value: 'last complete' } });
+    });
+  }
+
   for (const error of [new TypeError('network disconnected'), new DOMException('timed out', 'TimeoutError')]) {
     it(`INV-8 reconciles a ${error.name} through reconciling_unknown without replaying the mutation`, async () => {
       const mutations: string[] = [];

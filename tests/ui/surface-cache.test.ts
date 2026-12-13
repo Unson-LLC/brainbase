@@ -158,6 +158,38 @@ describe('ui/surface-cache', () => {
     late.dispose();
   });
 
+  it('INV-1 a throwing subscriber does not stop same-document delivery or the storage signal', () => {
+    const stored: string[] = [];
+    const reported: unknown[] = [];
+    const tab = Object.assign(new EventTarget(), {
+      localStorage: { setItem(key: string, value: string) { stored.push(`${key}=${value}`); }, removeItem() {} },
+      reportError: (error: unknown) => reported.push(error),
+    }) as Tab;
+    const source = createSurfaceCache(scope, { window: tab });
+    const peer = createSurfaceCache(scope, { window: tab });
+    const third = createSurfaceCache(scope, { window: tab });
+    for (const cache of [source, peer, third]) cache.accept(cache.begin(), { data: ['private'], isComplete: true });
+    const renderError = new Error('render error');
+    const listenerError = new Error('listener error');
+    peer.attach(({ state }: { state: string }) => { if (state === 'empty') throw renderError; });
+    peer.onInvalidate(() => { throw listenerError; });
+    const reasons: unknown[] = [];
+    peer.onInvalidate((event: unknown) => reasons.push(event));
+    source.attach(({ state }: { state: string }) => { if (state === 'empty') throw renderError; });
+
+    expect(source.fail(source.begin(), { status: 401 })).toBe(true);
+
+    expect(source.read().state).toBe('empty');
+    expect(peer.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(third.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(reasons).toEqual([{ type: 'session-invalidated' }]);
+    expect(stored).toEqual([
+      `${SURFACE_INVALIDATION_CHANNEL}=${JSON.stringify({ type: 'session-invalidated', scopeKey: source.scopeKey })}`,
+    ]);
+    expect(reported).toEqual([renderError, listenerError, renderError]);
+    for (const cache of [source, peer, third]) cache.dispose();
+  });
+
   it('INV-1 uses one channel name and clears on untyped (org Wave 1) and typed messages alike', () => {
     expect(SURFACE_INVALIDATION_CHANNEL).toBe('brainbase:surface-cache:invalidate');
     expect(SURFACE_INVALIDATION_TYPES).toEqual(['scope-invalidated', 'session-invalidated']);
@@ -259,6 +291,25 @@ describe('ui/surface-cache', () => {
     cache.supersede();
     expect(cache.read()).toMatchObject({ state: 'ready', data: { version: 2 }, error: null });
   });
+
+  for (const reason of [null, undefined]) {
+    it(`INV-2 a failure carrying ${reason} keeps stale_error through a superseded retry`, () => {
+      const cache = createSurfaceCache(scope);
+      cache.accept(cache.begin(), { data: { version: 1 }, isComplete: true });
+      expect(cache.fail(cache.begin(), reason)).toBe(true);
+      expect(cache.read()).toMatchObject({ state: 'stale_error', data: { version: 1 } });
+
+      cache.supersede();
+      expect(cache.read()).toMatchObject({ state: 'stale_error', data: { version: 1 }, isComplete: true });
+      cache.begin();
+      cache.supersede();
+      expect(cache.read()).toMatchObject({ state: 'stale_error', data: { version: 1 } });
+
+      cache.accept(cache.begin(), { data: { version: 2 }, isComplete: true });
+      cache.supersede();
+      expect(cache.read()).toMatchObject({ state: 'ready', data: { version: 2 }, error: null });
+    });
+  }
 
   it('INV-3 partial_streaming is never complete and is never compared', () => {
     const calls: unknown[] = [];

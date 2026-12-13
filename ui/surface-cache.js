@@ -45,7 +45,9 @@ export function createSurfaceCache(scope, {
     const channel = host?.BroadcastChannel ? new host.BroadcastChannel(INVALIDATION_CHANNEL) : null;
     let snapshot = { state: 'empty', requestGen: 0, data: undefined, isComplete: false, error: null };
     let completeSnapshot;
-    // The failure behind stale_error, kept until a complete response or a clear.
+    // Whether a revalidation failed since the last complete response, and with what.
+    // The flag is kept apart from the value: a failure may carry null or undefined.
+    let hasStaleError = false;
     let staleError = null;
     let attached;
     let active = false;
@@ -55,18 +57,32 @@ export function createSurfaceCache(scope, {
 
     const read = () => ({ ...snapshot });
 
+    // A subscriber that throws must not stop delivery to the others, as with
+    // browser event listeners: report the error and carry on.
+    function notify(listener, value) {
+        try {
+            listener(value);
+        } catch (error) {
+            const report = host?.reportError ?? globalThis.reportError;
+            if (typeof report === 'function') report(error);
+            else console.error(error);
+        }
+    }
+
     function publish(update) {
         snapshot = { ...snapshot, ...update };
-        attached?.(read());
+        if (attached) notify(attached, read());
     }
 
     function clear(type = 'scope-invalidated') {
         scopeRevision++;
         active = false;
         completeSnapshot = undefined;
+        hasStaleError = false;
         staleError = null;
-        for (const listener of invalidationListeners) listener({ type });
+        const listeners = [...invalidationListeners];
         invalidationListeners.clear();
+        for (const listener of listeners) notify(listener, { type });
         publish({
             state: 'empty', requestGen: snapshot.requestGen + 1,
             data: undefined, isComplete: false, error: null,
@@ -106,7 +122,7 @@ export function createSurfaceCache(scope, {
             return;
         }
         for (const peer of [...(receiversByHost.get(host) ?? [])]) {
-            if (peer !== receive) peer(message);
+            if (peer !== receive) notify(peer, message);
         }
         try {
             // Remove the signal so a later invalidation can send the same value again.
@@ -148,7 +164,7 @@ export function createSurfaceCache(scope, {
             if (disposed) return;
             active = false;
             // A retry that was superseded before any complete response keeps the warning.
-            const stale = completeSnapshot && staleError;
+            const stale = Boolean(completeSnapshot) && hasStaleError;
             publish({
                 state: stale ? 'stale_error' : completeSnapshot ? 'ready' : 'empty',
                 requestGen: snapshot.requestGen + 1,
@@ -174,6 +190,7 @@ export function createSurfaceCache(scope, {
             }
             const previous = completeSnapshot;
             completeSnapshot = { data: previous && equal(previous.data, data) ? previous.data : data };
+            hasStaleError = false;
             staleError = null;
             active = false;
             publish({ state: 'ready', data: completeSnapshot.data, isComplete: true, error: null });
@@ -186,7 +203,10 @@ export function createSurfaceCache(scope, {
                 return true;
             }
             active = false;
-            if (completeSnapshot) staleError = error;
+            if (completeSnapshot) {
+                hasStaleError = true;
+                staleError = error;
+            }
             publish({
                 state: completeSnapshot ? 'stale_error' : 'error',
                 data: completeSnapshot?.data, isComplete: Boolean(completeSnapshot), error,

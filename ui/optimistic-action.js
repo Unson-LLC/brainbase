@@ -78,12 +78,14 @@ export function createOptimisticAction({
         try {
             result = await lookup({ ...request, requestGen, retry });
         } catch (error) {
+            // A canceled action has ended: a late failure, even 401/403, changes nothing.
+            if (canceled) return 'canceled';
             // Check the session end before fail(): a newer request makes fail() ignore it.
             if (error?.status === 401 || error?.status === 403) {
                 cache?.invalidate({ type: 'session-invalidated' });
-                return canceled ? 'canceled' : 'rolled_back';
+                return 'rolled_back';
             }
-            if (!canceled) cache?.fail(requestGen, error);
+            cache?.fail(requestGen, error);
             return 'reconciling_unknown';
         }
         if (canceled) return 'canceled';
