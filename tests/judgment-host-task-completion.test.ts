@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   normalizeJudgmentTaskCompletionResult,
   processJudgmentHook,
+  type JudgmentStopPolicy,
   type JudgmentTaskCompletionPort,
   type JudgmentTaskCompletionSnapshot
 } from '../src/judgment-host.js';
@@ -23,12 +24,12 @@ const UNVERIFIED = {
   repair_instruction: 'get_task_outcomeでTaskの終了条件を読み戻す'
 };
 
-async function turn(taskCompletion?: JudgmentTaskCompletionPort) {
+async function turn(taskCompletion?: JudgmentTaskCompletionPort, stopPolicies?: readonly JudgmentStopPolicy[]) {
   const root = await mkdtemp(join(tmpdir(), 'task-completion-stop-'));
   dirs.push(root);
   const journal = join(root, 'journal');
   const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
-  const options = { env, ...(taskCompletion ? { taskCompletion } : {}) };
+  const options = { env, taskCompletion, stopPolicies };
   const identity = { session_id: 'session-task', turn_id: 'turn-1', cwd: root };
   const started = await processJudgmentHook({ hook_event_name: 'UserPromptSubmit', prompt: 'Alphaを検索して', ...identity }, options);
   const owner = (started.hookSpecificOutput?.additionalContext ?? '').split('\n').find((line) => line.startsWith('🧠')) ?? '';
@@ -102,6 +103,31 @@ describe('Task completion port: injected', () => {
     const output = await stop(true);
     expect(output).toMatchObject({ completion_status: 'complete' });
     expect(output).toHaveProperty('systemMessage');
+  });
+
+  it('passes unverified task evidence to the organization policy before choosing a repair', async () => {
+    const evaluate = vi.fn<JudgmentStopPolicy['evaluate']>(() => ({
+      action: 'note', message: '⚠️ 監査縮退: judgment_state_record', audit_degraded: true
+    }));
+    const { stop, finals } = await turn(
+      { evaluate: () => ({ ...UNVERIFIED, repair: 'policy' }) },
+      [{ id: 'organization', evaluate }]
+    );
+    const output = {
+      completion_status: 'audit_degraded', systemMessage: '⚠️ 監査縮退: judgment_state_record'
+    };
+    expect(await stop()).toMatchObject(output);
+    expect(await stop(true)).toMatchObject(output);
+    expect(evaluate).toHaveBeenCalledWith(expect.objectContaining({
+      task_completion: expect.objectContaining({ required: true, verified: false })
+    }));
+    expect(await finals()).toHaveLength(1);
+  });
+
+  it('fails closed when task repair is delegated without a policy', async () => {
+    const { stop, finals } = await turn({ evaluate: () => ({ ...UNVERIFIED, repair: 'policy' }) });
+    await expect(stop()).rejects.toThrow('judgment_task_completion_policy_missing');
+    expect(await finals()).toEqual([]);
   });
 
   it('fails loudly and writes no final receipt when the port throws', async () => {

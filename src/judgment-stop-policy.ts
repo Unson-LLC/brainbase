@@ -16,13 +16,15 @@
  *   the default limit of 1, a Stop that is already a continuation
  *   (`stop_hook_active`) cannot block either. Its reason is shown as a warning
  *   on the final receipt and the chain goes on.
- * - A `note` decision never blocks; it is shown on the final receipt.
+ * - A `note` decision never blocks. An explicit `audit_degraded` note
+ *   is persisted with the final receipt and shown on replay.
  * - A policy that throws, or returns a malformed decision, fails the Stop hook
  *   loudly with no final receipt.
  *
  * Policies read only the snapshot the Host gives them, never the Stop payload.
  */
 import type { JudgmentReceipt, JudgmentToolEvent } from './judgment-host.js';
+import type { JudgmentTaskCompletionResult } from './judgment-task-completion.js';
 import type { JudgmentOrganizationToolEvent } from './judgment-tool-events.js';
 
 type MaybePromise<T> = T | PromiseLike<T>;
@@ -39,6 +41,8 @@ export interface JudgmentStopPolicySnapshot {
   readonly events: readonly JudgmentToolEvent[];
   /** Organization events recorded by the injected PostToolUse classifier. */
   readonly organization_events: readonly JudgmentOrganizationToolEvent[];
+  /** The verified shape of the Task completion check for this Stop. */
+  readonly task_completion: JudgmentTaskCompletionResult | null;
   /** Policy ids that already sent this turn back at least once. */
   readonly sent_back: readonly string[];
   /** How many times each policy in `sent_back` sent this turn back. */
@@ -56,7 +60,7 @@ export interface JudgmentStopPolicySnapshot {
 
 export type JudgmentStopPolicyDecision =
   | { readonly action: 'continue'; readonly reason: string }
-  | { readonly action: 'note'; readonly message: string };
+  | { readonly action: 'note'; readonly message: string; readonly audit_degraded?: true };
 
 export interface JudgmentStopPolicy {
   /** Stable id, `[a-z][a-z0-9_]{1,39}`, unique within the chain. */
@@ -120,8 +124,13 @@ export function normalizeJudgmentStopPolicyDecision(value: unknown): JudgmentSto
     return Object.freeze({ action: 'continue', reason: value.reason });
   }
   if (value.action === 'note') {
-    if (keys.length !== 2 || !boundedText(value.message)) throw invalid();
-    return Object.freeze({ action: 'note', message: value.message });
+    if (!boundedText(value.message) || keys.some((key) => !['action', 'message', 'audit_degraded'].includes(key))
+      || ('audit_degraded' in value && value.audit_degraded !== true)) throw invalid();
+    return Object.freeze({
+      action: 'note',
+      message: value.message,
+      ...(value.audit_degraded === true ? { audit_degraded: true as const } : {})
+    });
   }
   throw invalid();
 }

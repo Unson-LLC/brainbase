@@ -51,6 +51,8 @@ export interface JudgmentTaskCompletionResult {
   readonly unmet_criterion_ids: readonly string[];
   /** Instruction shown to the model when the Host sends the answer back. */
   readonly repair_instruction?: string;
+  /** Leave the repair decision and warning to the configured Stop policies. */
+  readonly repair?: 'policy';
 }
 
 export interface JudgmentTaskCompletionPort {
@@ -71,7 +73,7 @@ export function normalizeJudgmentTaskCompletionResult(value: unknown): JudgmentT
   if (value === null || value === undefined) return null;
   const invalid = () => new Error('judgment_task_completion_invalid');
   if (!record(value)) throw invalid();
-  const allowed = new Set(['required', 'verified', 'reason', 'task_ref', 'unmet_criterion_ids', 'repair_instruction']);
+  const allowed = new Set(['required', 'verified', 'reason', 'task_ref', 'unmet_criterion_ids', 'repair_instruction', 'repair']);
   if (Object.keys(value).some((key) => !allowed.has(key))) throw invalid();
   const { required, verified, reason, task_ref: taskRef, unmet_criterion_ids: unmet, repair_instruction: repair } = value;
   if (typeof required !== 'boolean' || typeof verified !== 'boolean') throw invalid();
@@ -79,6 +81,7 @@ export function normalizeJudgmentTaskCompletionResult(value: unknown): JudgmentT
   if (taskRef !== undefined && (typeof taskRef !== 'string' || !REF_PATTERN.test(taskRef))) throw invalid();
   if (!Array.isArray(unmet) || unmet.length > MAX_UNMET_CRITERIA
     || !unmet.every((id) => typeof id === 'string' && REF_PATTERN.test(id))) throw invalid();
+  if (value.repair !== undefined && value.repair !== 'policy') throw invalid();
   if (repair !== undefined && (typeof repair !== 'string' || repair.trim().length === 0
     || repair.length > MAX_REPAIR_INSTRUCTION_LENGTH)) throw invalid();
   return Object.freeze({
@@ -87,6 +90,7 @@ export function normalizeJudgmentTaskCompletionResult(value: unknown): JudgmentT
     reason,
     ...(taskRef !== undefined ? { task_ref: taskRef } : {}),
     unmet_criterion_ids: Object.freeze([...unmet as string[]]),
+    ...(value.repair === 'policy' ? { repair: 'policy' as const } : {}),
     ...(repair !== undefined ? { repair_instruction: repair } : {})
   });
 }

@@ -477,8 +477,8 @@ export interface JudgmentHostOptions extends JudgmentRuntimeCoreConfigOptions {
   knowledgeEventSink?: JudgmentKnowledgeEventSink;
   /**
    * Optional organization Task completion check at Stop. Without it the Stop
-   * hook is unchanged. An unverified required completion is sent back once per
-   * turn; afterwards the Host finalizes with a warning and never blocks again.
+   * hook is unchanged. By default an unverified completion can send the turn
+   * back once. A check may explicitly leave repair and warning to Stop policies.
    */
   taskCompletion?: JudgmentTaskCompletionPort;
   /**
@@ -625,7 +625,8 @@ export interface JudgmentFinalReceipt {
   event_count: number;
   event_set_digest: string;
   answer_digest: string;
-  completion_status?: 'complete';
+  completion_status?: 'complete' | 'audit_degraded';
+  audit_warnings?: readonly string[];
   owner_audit_complete?: boolean;
   owner_audit_line_count?: number;
   final_digest: string;
@@ -1591,7 +1592,12 @@ function readFinal(path: string): JudgmentFinalReceipt {
     || typeof value.event_count !== 'number'
     || typeof value.event_set_digest !== 'string'
     || typeof value.answer_digest !== 'string'
-    || typeof value.final_digest !== 'string') {
+    || typeof value.final_digest !== 'string'
+    || (value.completion_status !== undefined && !['complete', 'audit_degraded'].includes(String(value.completion_status)))
+    || (value.completion_status === 'audit_degraded'
+      ? !Array.isArray(value.audit_warnings) || value.audit_warnings.length === 0
+        || !value.audit_warnings.every((line) => typeof line === 'string' && line.trim().length > 0)
+      : value.audit_warnings !== undefined)) {
     throw new Error(`judgment_journal_invalid:${basename(path)}`);
   }
   if (value.final_digest !== artifactDigest(value, 'final_digest')) {
@@ -2302,69 +2308,38 @@ async function evaluatePersonalKgAnswerStop(
   });
 }
 
-type TaskCompletionStopDecision =
-  | { kind: 'block'; block: JudgmentStopBlock }
-  | { kind: 'warn'; result: JudgmentTaskCompletionResult }
-  | null;
-
-/**
- * Asks the injected Task completion port before finalization. A required but
- * unverified completion sends the answer back at most once per turn; the Host
- * keeps that marker, so a port that keeps reporting failure cannot loop Stop.
- */
 async function evaluateTaskCompletionStop(
   payload: JudgmentHookPayload,
-  runtimeConfig: JudgmentRuntimeCoreConfig,
-  options: SupportedJudgmentHostOptions
-): Promise<TaskCompletionStopDecision> {
-  const port = options.taskCompletion;
+  paths: ReturnType<typeof journalPaths>,
+  episode: JudgmentEpisode,
+  events: readonly JudgmentToolEvent[],
+  organizationEvents: readonly JudgmentOrganizationToolEvent[],
+  port: JudgmentTaskCompletionPort | undefined
+): Promise<JudgmentTaskCompletionResult | null> {
   if (!port) return null;
-  const { sessionRef, turnId } = hookIdentity(payload);
-  const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
-  if (!existsSync(paths.episode) || existsSync(paths.final)) return null;
-  return withTurnLock(paths.lock, async () => {
-    if (existsSync(paths.final)) return null;
-    const episode = readEpisode(paths.episode);
-    verifyEpisodeAdoption(episode, paths.target, runtimeConfig.expectedHostBinding);
-    const events = readEvents(paths.events);
-    const repairRequested = existsSync(paths.taskCompletionRepair);
-    let raw: unknown;
-    try {
-      raw = await port.evaluate(Object.freeze({
-        session_ref: sessionRef,
-        turn_id: turnId,
-        episode_digest: episode.episode_digest,
-        event_set_digest: sha256(canonicalJson(events)),
-        request: episode.adoption.request.request,
-        project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
-        final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
-        events,
-        organization_events: readOrganizationEvents(paths.organizationEvents),
-        repair_requested: repairRequested
-      }));
-    } catch {
-      throw new Error('judgment_task_completion_unavailable');
-    }
-    const result = normalizeJudgmentTaskCompletionResult(raw);
-    if (!result || !judgmentTaskCompletionUnverified(result)) return null;
-    if (repairRequested || payload.stop_hook_active === true) return { kind: 'warn', result };
-    writeImmutableJson(paths.taskCompletionRepair, {
-      schema_version: 'brainbase-task-completion-repair-v1',
-      session_ref: sessionRef,
-      turn_id: turnId,
-      requested_at: new Date().toISOString(),
-      task_completion_check: result as unknown as Record<string, unknown>
-    });
-    return {
-      kind: 'block',
-      block: { decision: 'block', block_kind: 'task_completion', reason: judgmentTaskCompletionMessage(result) }
-    };
-  });
+  let raw: unknown;
+  try {
+    raw = await port.evaluate(Object.freeze({
+      session_ref: episode.session_ref,
+      turn_id: episode.turn_id,
+      episode_digest: episode.episode_digest,
+      event_set_digest: sha256(canonicalJson(events)),
+      request: episode.adoption.request.request,
+      project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
+      final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
+      events,
+      organization_events: organizationEvents,
+      repair_requested: existsSync(paths.taskCompletionRepair)
+    }));
+  } catch {
+    throw new Error('judgment_task_completion_unavailable');
+  }
+  return normalizeJudgmentTaskCompletionResult(raw);
 }
 
 type StopPolicyChainResult =
   | { kind: 'block'; block: JudgmentStopBlock }
-  | { kind: 'finalize'; notes: string[] };
+  | { kind: 'finalize'; notes: string[]; auditWarnings: string[] };
 
 /** The marker of a policy's `count`-th send-back; the first keeps the v1 name. */
 function stopPolicyMarkerPath(directory: string, turnId: string, policyId: string, count = 1): string {
@@ -2385,11 +2360,10 @@ function stopPolicySendBacks(directory: string, turnId: string, policyId: string
 async function evaluateStopPolicyChain(
   payload: JudgmentHookPayload,
   runtimeConfig: JudgmentRuntimeCoreConfig,
-  configured: readonly JudgmentStopPolicy[] | undefined
+  options: SupportedJudgmentHostOptions
 ): Promise<StopPolicyChainResult | null> {
-  if (configured === undefined) return null;
-  const policies = assertJudgmentStopPolicies(configured);
-  if (policies.length === 0) return null;
+  const policies = options.stopPolicies === undefined ? [] : assertJudgmentStopPolicies(options.stopPolicies);
+  if (policies.length === 0 && !options.taskCompletion) return null;
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
   if (!existsSync(paths.episode)) return null;
@@ -2406,8 +2380,14 @@ async function evaluateStopPolicyChain(
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
     }
     const events = readEvents(paths.events);
+    const organizationEvents = readOrganizationEvents(paths.organizationEvents);
+    const taskCompletion = await evaluateTaskCompletionStop(payload, paths, episode, events, organizationEvents, options.taskCompletion);
+    if (taskCompletion?.repair === 'policy' && policies.length === 0) {
+      throw new Error('judgment_task_completion_policy_missing');
+    }
     const continuation = payload.stop_hook_active === true;
     const notes: string[] = [];
+    const auditWarnings: string[] = [];
     const interrupted = judgmentStopInterrupted(payload as unknown as Record<string, unknown>);
     for (const policy of policies) {
       const counts = Object.fromEntries(policies
@@ -2427,7 +2407,8 @@ async function evaluateStopPolicyChain(
           selected_dag_ids: Object.freeze([...episode.adoption.receipt.selected_dag_ids]),
           final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
           events,
-          organization_events: readOrganizationEvents(paths.organizationEvents),
+          organization_events: organizationEvents,
+          task_completion: taskCompletion,
           sent_back: Object.freeze(sentBack),
           sent_back_counts: Object.freeze(counts),
           continuation,
@@ -2440,7 +2421,7 @@ async function evaluateStopPolicyChain(
       const decision = normalizeJudgmentStopPolicyDecision(raw);
       if (decision === null) continue;
       if (decision.action === 'note') {
-        notes.push(decision.message);
+        (decision.audit_degraded ? auditWarnings : notes).push(decision.message);
         continue;
       }
       const limit = judgmentStopPolicyLimit(policy);
@@ -2462,7 +2443,23 @@ async function evaluateStopPolicyChain(
         block: { decision: 'block', block_kind: 'stop_policy', policy_id: policy.id, reason: decision.reason }
       };
     }
-    return { kind: 'finalize', notes };
+    if (taskCompletion && judgmentTaskCompletionUnverified(taskCompletion) && taskCompletion.repair !== 'policy') {
+      if (!continuation && !existsSync(paths.taskCompletionRepair)) {
+        writeImmutableJson(paths.taskCompletionRepair, {
+          schema_version: 'brainbase-task-completion-repair-v1',
+          session_ref: sessionRef,
+          turn_id: turnId,
+          requested_at: new Date().toISOString(),
+          task_completion_check: taskCompletion
+        });
+        return {
+          kind: 'block',
+          block: { decision: 'block', block_kind: 'task_completion', reason: judgmentTaskCompletionMessage(taskCompletion) }
+        };
+      }
+      notes.push(judgmentTaskCompletionWarning(taskCompletion));
+    }
+    return { kind: 'finalize', notes, auditWarnings };
   });
 }
 
@@ -2804,7 +2801,8 @@ async function enqueueSessionWorldModelUpdateFailOpen(input: {
 async function finalizeEpisode(
   payload: JudgmentHookPayload,
   runtimeConfig: JudgmentRuntimeCoreConfig,
-  options: SupportedJudgmentHostOptions
+  options: SupportedJudgmentHostOptions,
+  auditWarnings: readonly string[]
 ): Promise<JudgmentFinalReceipt | JudgmentStopBlock> {
   const knowledgeEventSink = options.knowledgeEventSink;
   const { sessionRef, turnId } = hookIdentity(payload);
@@ -2929,7 +2927,8 @@ async function finalizeEpisode(
       event_count: events.length,
       event_set_digest: eventSetDigest,
       answer_digest: answerDigest,
-      completion_status: 'complete' as const,
+      completion_status: auditWarnings.length > 0 ? 'audit_degraded' as const : 'complete' as const,
+      ...(auditWarnings.length > 0 ? { audit_warnings: auditWarnings } : {}),
       owner_audit_complete: true,
       owner_audit_line_count: expectedAuditLines.length
     };
@@ -2972,7 +2971,7 @@ async function enqueueFinalizedKnowledgeEvent(
   answer: string,
   projectCode?: string
 ): Promise<JudgmentKnowledgeEvent | null> {
-  if (!sink) return null;
+  if (!sink || final.completion_status === 'audit_degraded') return null;
   const hasExplicitProjectCode = typeof projectCode === 'string' && projectCode.trim().length > 0;
   const normalizedProjectCode = hasExplicitProjectCode
     ? normalizeJudgmentEventProjectCode(projectCode)
@@ -3288,7 +3287,8 @@ export async function handleJudgmentHookFailure(
     : { kind: 'output', output: blockedJudgmentOutput(reason) });
   if (!options.hookFailure) return blocked();
   const reasonCode = judgmentHookFailureReasonCode(error);
-  if (eventName === 'Stop' && reasonCode.startsWith('judgment_stop_policy_')) return blocked();
+  if (eventName === 'Stop' && (reasonCode.startsWith('judgment_stop_policy_')
+    || reasonCode === 'judgment_task_completion_policy_missing')) return blocked();
   const sessionId = typeof payload.session_id === 'string' && payload.session_id ? payload.session_id : null;
   const turnId = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id.trim() : null;
   const sessionRef = sessionId ? sha256(sessionId) : null;
@@ -3666,18 +3666,18 @@ async function processJudgmentHookEvent(
     if (autonomyBlock) return autonomyBlock;
     const personalKgBlock = await evaluatePersonalKgAnswerStop(payload, coreConfig);
     if (personalKgBlock) return personalKgBlock;
-    const taskCompletion = await evaluateTaskCompletionStop(payload, coreConfig, options);
-    if (taskCompletion?.kind === 'block') return taskCompletion.block;
-    const policyChain = await evaluateStopPolicyChain(payload, coreConfig, options.stopPolicies);
+    const policyChain = await evaluateStopPolicyChain(payload, coreConfig, options);
     if (policyChain?.kind === 'block') return policyChain.block;
-    const output = await finalizeEpisode(payload, coreConfig, options);
+    const output = await finalizeEpisode(payload, coreConfig, options, policyChain?.auditWarnings ?? []);
     if ('decision' in output && output.decision === 'block' && payload.stop_hook_active === true) {
       throw new Error('judgment_stop_repair_exhausted');
     }
     const warnings = [
-      ...(taskCompletion?.kind === 'warn' ? [judgmentTaskCompletionWarning(taskCompletion.result)] : []),
       ...(policyChain?.kind === 'finalize' ? policyChain.notes : []),
-      ...('decision' in output ? [] : await runFinalizeObservers(payload, coreConfig, options.finalizeObservers, output))
+      ...('decision' in output ? [] : [
+        ...(output.audit_warnings ?? []),
+        ...await runFinalizeObservers(payload, coreConfig, options.finalizeObservers, output)
+      ])
     ];
     if (warnings.length > 0 && !('decision' in output)) {
       return { ...output, systemMessage: warnings.join('\n') };
