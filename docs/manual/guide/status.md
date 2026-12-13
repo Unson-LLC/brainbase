@@ -4,11 +4,15 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.17（npm公開前）
+## Candidate — v0.52.18（npm公開前）
+
+ADR-003 D1 の残り 2 本（組織版の MCP 起動部と判断 Host）を公開版へ寄せるための 4 点を足します。`startMcpHttpServer` / `runServer` の HTTP 起動で、`protectedResource`（`createMcpProtectedResourceConfig`、または `MCP_HTTP_OAUTH_RESOURCE`・`MCP_HTTP_OAUTH_ISSUER` などの環境変数）を渡すと、OAuth の保護リソース情報（RFC 9728、`/.well-known/oauth-protected-resource`）を認証前に 200 で返し、未認証の 401 に `resource_metadata` 付きの `WWW-Authenticate` を付けます。設定がなければ従来どおり何も返さず、既定の値は持ちません。`startLocalKnowledgeDeliveryRecovery` は、Host の送信器へ任せる入力（`host`・`port`・`authMode`・`loadHost`）も受け、本人用ブリッジの判定（ポートなどの値は利用側が `ownerBridge` で渡す）に合うときだけ送信器を起動します。キューを自分で配る入力では `paths` を省いて `outboxDir` / `varDir` から送信ロックを導き、初回の配送失敗では起動を止めません。同梱の stdio MCP が `brainbase_resolve_turn` を一覧に出し、Host の解決接続（`judgmentResolution`）がなければ `judgment_resolution_unavailable` を返します。判断 CLI（`brainbase judgment:hook`）は、採用したターン入力を journal に `<turnRef>.turn-input.json` として保存し、Stop で消えていれば戻します。読み書きは `@unson/brainbase-mcp/judgment-turn-input` から使えます。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.17（npm公開済み）
 
 判断の古い送信キューを、新しい送信キューへ記録を消さずに引き継げるようになります。`@unson/brainbase-mcp/judgment-event-outbox-compat` は、版名（`schema_version`）のない旧形式のキューファイルを読み、配送状態が正しいものだけを正規形式へ書き換えて、既存の `judgment-event-outbox` の配送規則に渡します。送信済みかどうかを確かめられない旧記録は、ネットワークに送らずバイト単位でそのまま dead-letter へ移します。`@unson/brainbase-mcp/judgment-host-compat` は、Host の `--read-audit` / `--read-repair` / `--deliver-knowledge-events` の呼び出し形を保つ互換ポートです。あわせて、同梱の stdio CLI が `brainbase_knowledge_event_record`・`brainbase_knowledge_retrieve`・`list_my_tasks` を公開し、接続がないときは `unavailable` を返します。`@unson/brainbase-mcp/local-mcp-runtime` から `runServer`・`toolsForMcpHttpAuth`・`startLocalKnowledgeDeliveryRecovery` を使えます。既存のexport・既定の動作・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
-## Candidate — v0.52.16（npm公開前）
+## Released — v0.52.16（npm公開済み）
 
 判断フックで、Personal KG を `search_personal_kg` で読んだのに、読んだ記録が質問に答えているかの判定（`brainbase_personal_kg_answer_record`）を記録せずに終わるターンを、Stop で 1 回だけモデルへ差し戻して記録させます。Host は `block_kind: 'personal_kg_answer_record'` の block を返し、同じターンでは 2 回目を返しません。Claude Code のアダプターはこの block だけをモデルへの差し戻し（`decision: 'block'`）にし、ほかの block は従来どおり通知のままです。answer_record は知識イベントとは別に記録するので、監査行と `event_set_digest` は変わりません。Personal KG を読まないターンと、記録があるターンの Stop は変わりません。DB・認証・権限ポリシーの変更はありません。
 
