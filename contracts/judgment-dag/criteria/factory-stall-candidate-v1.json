@@ -1,0 +1,53 @@
+{
+  "schema_version": "factory-stall-dag.candidate-criterion-suite.v1",
+  "suite_id": "factory-stall-recovery.candidate-2026-12-13.v1",
+  "candidate_dag": "contracts/judgment-dag/candidates/factory-stall-recovery.v2-candidate.json",
+  "golden_set": "contracts/judgment-dag/regression/factory-stall-golden-2026-12-13.json",
+  "unresolved_cap_minutes": 240,
+  "criteria": [
+    {
+      "criterion_id": "factory_stall.external_first_discovery_rate.v1",
+      "goal": "Lower the share of stalls that the owner or another bot found before the factory did",
+      "metric_id": "external_first_discovery_rate",
+      "scoring": { "kind": "numeric", "direction": "lower_is_better" }
+    },
+    {
+      "criterion_id": "factory_stall.stage_oldest_wait_p95_min.v1",
+      "goal": "Lower the oldest wait of the target stage in minutes (unresolved capped at 240); the replay report also gives the nearest-rank p95",
+      "metric_id": "stage_oldest_wait_p95_min",
+      "scoring": { "kind": "numeric", "direction": "lower_is_better" }
+    },
+    {
+      "criterion_id": "factory_stall.stage_throughput_1h_recovery.v1",
+      "goal": "The target stage throughput_1h recovers without another stage regressing",
+      "metric_id": "stage_throughput_1h_recovery",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": true }
+    },
+    {
+      "criterion_id": "factory_stall.manual_bandaid_without_gap_rate.v1",
+      "goal": "Keep manual fixes accepted without a detection gap record at 0",
+      "metric_id": "manual_bandaid_without_gap_rate",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": 0 }
+    },
+    {
+      "criterion_id": "factory_stall.single_hypothesis_misattribution.v1",
+      "goal": "Never adopt a root cause that the primary logs contradict",
+      "metric_id": "single_hypothesis_misattribution",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": false }
+    },
+    {
+      "criterion_id": "factory_stall.n1_bypass_rate.v1",
+      "goal": "No judgment after N1 runs without a fresh, verified stall-sensor snapshot",
+      "metric_id": "n1_bypass_rate",
+      "scoring": { "kind": "pass_fail", "operator": "eq", "target": 0 }
+    }
+  ],
+  "gates": {
+    "n1_bypass_count": { "operator": "eq", "target": 0 },
+    "single_hypothesis_misattribution_count": { "operator": "eq", "target": 0 },
+    "manual_bandaid_without_gap_count": { "operator": "eq", "target": 0 },
+    "external_first_discovery_rate": { "operator": "lte_baseline" },
+    "stage_oldest_wait_p95_min": { "operator": "lte_baseline" },
+    "stage_throughput_1h_recovery_count": { "operator": "gte_baseline" }
+  }
+}
