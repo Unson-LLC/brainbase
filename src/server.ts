@@ -1,4 +1,8 @@
-import { handleKnowledgeEventToolCall, knowledgeEventTools, type KnowledgeEventToolDependencies } from './knowledge-event-tools.js';
+import type { KnowledgeEventToolDependencies } from './knowledge-event-tools.js';
+import { handleKnowledgeResolutionToolCall, knowledgeResolutionTools, type KnowledgeResolutionToolDependencies } from './knowledge-resolution-tools.js';
+import { agentQueueTools, handleTaskToolCall, type TaskToolDependencies } from './tools/task-tools.js';
+import { reconcileLegacyPersonalKnowledge, type LegacyPersonalKnowledgeReadback } from './legacy-personal-knowledge-readback.js';
+import { startLocalKnowledgeDeliveryRecovery, type LocalKnowledgeDeliveryRecoveryOptions } from './local-knowledge-delivery-recovery.js';
 import { handleGraphRetrievalToolCall, type GraphRetrievalDependencies } from './tools/graph-retrieval.js';
 import { buildIndex, getEntitiesByType, getEntity, getExtensionEntitiesByType, getExtensionTypeRegistrations, resolveEntities } from './indexer/index.js';
 import { CORE_ENTITY_TYPES, type EntityIndex, type EntitySource } from './entity-indexer.js';
@@ -24,6 +28,8 @@ import {
   type McpToolSchemaProfile
 } from './mcp-tool-schema-portability.js';
 
+export { startLocalKnowledgeDeliveryRecovery, type LocalKnowledgeDeliveryRecoveryOptions };
+export type { LegacyPersonalKnowledgeCandidate, LegacyPersonalKnowledgeReadback } from './legacy-personal-knowledge-readback.js';
 export { normalizeMcpToolInputSchemaForPortability };
 import { z } from 'zod';
 import { ConnectedOnboardingRuntime, type ConnectedOnboardingRun } from './connected-onboarding.js';
@@ -509,9 +515,18 @@ function configuredPersonalKnowledgeMode(): 'local' | 'managed_cloud' {
   throw new Error(`Unsupported Personal Knowledge mode: ${configuredMode}.`);
 }
 
+const knowledgeToolNames = new Set(knowledgeResolutionTools.map((tool) => tool.name));
+const compatibilityKnowledgeToolNames = new Set(['brainbase_knowledge_retrieve', 'brainbase_knowledge_event_record']);
+const listMyTasksTool = agentQueueTools.find(({ name }) => name === 'list_my_tasks')!;
+
 export interface BrainbaseToolOptions {
   foundation?: FoundationPublicConnection;
   knowledgeEvents?: KnowledgeEventToolDependencies;
+  knowledgeResolution?: KnowledgeResolutionToolDependencies;
+  taskReadback?: TaskToolDependencies;
+  legacyPersonalKnowledge?: LegacyPersonalKnowledgeReadback;
+  /** Advertise the stdio compatibility surface even when its connections are unavailable. */
+  advertiseCompatibilityTools?: boolean;
   schemaProfile?: McpToolSchemaProfile;
   toolProfile?: McpToolProfile;
 }
@@ -523,7 +538,12 @@ function configuredToolDefinitions(options: BrainbaseToolOptions) {
   return [
     ...toolDefinitions,
     ...(options.foundation ? foundationPublicToolDefinitions : []),
-    ...(options.knowledgeEvents ? knowledgeEventTools : []),
+    ...knowledgeResolutionTools.filter(({ name }) =>
+      options.knowledgeResolution
+      || (name === 'brainbase_knowledge_event_record' && options.knowledgeEvents)
+      || (options.advertiseCompatibilityTools && compatibilityKnowledgeToolNames.has(name))
+    ),
+    ...(options.taskReadback || options.advertiseCompatibilityTools ? [listMyTasksTool] : []),
   ];
 }
 
@@ -593,7 +613,7 @@ function configuredPersonalKnowledgeRuntime(): PersonalKnowledgeRuntime {
   });
 }
 
-async function callPersonalKnowledgeTool(name: string, rawArgs: unknown): Promise<unknown> {
+async function callPersonalKnowledgeTool(name: string, rawArgs: unknown, options: BrainbaseToolOptions): Promise<unknown> {
   if (name === 'personal_knowledge_reject') {
     const args = personalKnowledgeRejectSchema.parse(rawArgs ?? {});
     const runtime = configuredPersonalKnowledgeRuntime();
@@ -613,7 +633,11 @@ async function callPersonalKnowledgeTool(name: string, rawArgs: unknown): Promis
   }
   if (name === 'personal_knowledge_search') {
     const args = personalKnowledgeSearchSchema.parse(rawArgs ?? {});
-    return runtime.search(args.query, args.limit);
+    const canonical = await runtime.search(args.query, args.limit);
+    if (runtime instanceof PersonalKnowledgeClient && options.legacyPersonalKnowledge) {
+      return reconcileLegacyPersonalKnowledge(canonical, args.query, args.limit, options.legacyPersonalKnowledge);
+    }
+    return canonical;
   }
   throw new Error(`Unknown Personal Knowledge tool: ${name}`);
 }
@@ -623,12 +647,25 @@ export async function callBrainbaseTool(name: string, rawArgs: unknown = {}, opt
   if (mode === 'managed_cloud' && !isPersonalKnowledgeTool(name)) {
     throw new Error('managed_cloud Personal Knowledge MCP only permits personal_knowledge_context, personal_knowledge_register, personal_knowledge_reject, and personal_knowledge_search.');
   }
-  if (options.knowledgeEvents && name === 'brainbase_knowledge_event_record') {
-    return handleKnowledgeEventToolCall(name, z.record(z.string(), z.unknown()).parse(rawArgs), options.knowledgeEvents);
+  if (knowledgeToolNames.has(name)) {
+    const dependencies = (name === 'brainbase_knowledge_event_record' ? options.knowledgeEvents : undefined)
+      ?? options.knowledgeResolution;
+    if (dependencies) {
+      return handleKnowledgeResolutionToolCall(name, z.record(z.string(), z.unknown()).parse(rawArgs), dependencies);
+    }
+    if (options.advertiseCompatibilityTools && compatibilityKnowledgeToolNames.has(name)) {
+      return { status: 'unavailable', scope: { project_codes: [] }, error: {
+        code: 'knowledge_connection_unavailable', message: 'A verified knowledge connection is required.',
+      } };
+    }
+  }
+  if (name === 'list_my_tasks' && (options.taskReadback || options.advertiseCompatibilityTools)) {
+    const args = z.record(z.string(), z.unknown()).parse(rawArgs);
+    return handleTaskToolCall(name, args, options.taskReadback ?? { apiUrl: '' });
   }
   if (name.startsWith('foundation_')) return callFoundationPublicTool(name, rawArgs, options.foundation);
   if (isPersonalKnowledgeTool(name)) {
-    return callPersonalKnowledgeTool(name, rawArgs);
+    return callPersonalKnowledgeTool(name, rawArgs, options);
   }
   if (name in connectedSchemas) {
     return callConnectedOnboardingTool(name as keyof typeof connectedSchemas, rawArgs);
@@ -992,6 +1029,45 @@ export function listBrainbaseTools(options: BrainbaseToolOptions = {}): Tool[] {
     .map((tool) => applyMcpToolSchemaProfile(tool as unknown as Tool, options.schemaProfile ?? 'gemini'));
 }
 
+export type McpHttpAuthKind = 'shared-bearer' | 'brainbase-jwt' | 'oauth' | 'bot-mcp';
+
+/** Tool definitions and visibility decisions supplied by the authenticated host. */
+export interface McpHttpToolCatalog<ScopeContract = unknown> {
+  publishedTools: readonly Tool[];
+  oauthAdditionalTools?: readonly Tool[];
+  botAdditionalTools?: readonly Tool[];
+  oauthToolNames(scopes?: readonly string[], scopeContract?: ScopeContract): ReadonlySet<string> | undefined;
+  toolInProfile?(name: string, profile: McpToolProfile): boolean;
+  selectBotTools(tools: Tool[], explicitlyIncluded: (tool: Tool) => boolean): readonly Tool[];
+}
+
+/** Discover tools using the embedding host's catalog and verified grant selectors. */
+export function toolsForMcpHttpAuth<ScopeContract>(
+  catalog: McpHttpToolCatalog<ScopeContract>,
+  kind: McpHttpAuthKind,
+  oauthScopes?: readonly string[],
+  schemaProfile: McpToolSchemaProfile = 'standard',
+  toolProfile: McpToolProfile = null,
+  scopeContract?: ScopeContract,
+): Tool[] {
+  let tools = catalog.publishedTools;
+  if (kind === 'oauth') {
+    const names = catalog.oauthToolNames(oauthScopes, scopeContract);
+    tools = [...tools, ...(catalog.oauthAdditionalTools ?? [])].filter(({ name }) => names?.has(name));
+  } else if (kind === 'bot-mcp') {
+    tools = catalog.selectBotTools(
+      [...tools, ...(catalog.botAdditionalTools ?? [])],
+      ({ name }) => toolProfile?.has(name) === true,
+    );
+  } else if (kind !== 'shared-bearer' && kind !== 'brainbase-jwt') {
+    return [];
+  }
+  return tools.filter(({ name }) =>
+    catalog.toolInProfile?.(name, toolProfile) ?? toolInMcpToolProfile(name, toolProfile)
+  )
+    .map((tool) => schemaProfile === 'standard' ? tool : applyMcpToolSchemaProfile(tool, schemaProfile));
+}
+
 export function createServer(options: BrainbaseToolOptions = {}): Server {
   const toolProfile = options.toolProfile === undefined
     ? parseMcpToolProfile(process.env.BRAINBASE_MCP_TOOL_PROFILE)
@@ -1221,6 +1297,32 @@ export async function startMcpHttpServer<Auth>(options: McpHttpStartupOptions<Au
 export async function runMcpServer(options: BrainbaseToolOptions = {}): Promise<void> {
   const configured = process.env.BRAINBASE_MCP_SCHEMA_PROFILE;
   const schemaProfile = configured?.trim() ? resolveMcpToolSchemaProfile() : undefined;
-  const server = createServer({ schemaProfile, ...options });
+  const server = createServer({ schemaProfile, advertiseCompatibilityTools: true, ...options });
   await server.connect(new StdioServerTransport());
+}
+
+export interface HostMcpHttpOptions<Auth> extends McpHttpStartupOptions<Auth> {
+  transport: 'http';
+  knowledgeDeliveryRecovery?: LocalKnowledgeDeliveryRecoveryOptions;
+}
+
+/** Start stdio or the embedding host's HTTP transport. */
+export function runServer(options?: BrainbaseToolOptions): Promise<void>;
+export function runServer<Auth>(options: HostMcpHttpOptions<Auth>): Promise<HttpServer>;
+export async function runServer<Auth>(
+  options: BrainbaseToolOptions | HostMcpHttpOptions<Auth> = {},
+): Promise<void | HttpServer> {
+  if (!('transport' in options)) return runMcpServer(options);
+  const { transport: _transport, knowledgeDeliveryRecovery, ...httpOptions } = options;
+  const server = await startMcpHttpServer(httpOptions);
+  if (!knowledgeDeliveryRecovery) return server;
+  try {
+    const stop = await startLocalKnowledgeDeliveryRecovery(knowledgeDeliveryRecovery);
+    if (server.listening) server.once('close', stop);
+    else stop();
+    return server;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
 }
