@@ -3,15 +3,17 @@
 #
 # Build from the repository root:
 #   docker build -f scripts/digital-twin/Dockerfile.hosted -t brainbase-digital-twin .
-# Run (Cloud Run sets PORT; TWIN_PUBLIC_ORIGIN is the service's https URL and is required there):
-#   docker run -e PORT=8080 -e TWIN_PUBLIC_ORIGIN=http://localhost:8080 -p 8080:8080 brainbase-digital-twin
-# Without TWIN_PUBLIC_ORIGIN the Twin binds 127.0.0.1 only, so a container needs the variable to be reachable.
+# Cloud Run sets PORT; TWIN_PUBLIC_ORIGIN is the service's https URL, is required there, and makes the Twin bind 0.0.0.0.
+# Run locally: a loopback origin binds 127.0.0.1 unless TWIN_BIND_HOST says otherwise, so publish the port like this:
+#   docker run -e PORT=8080 -e TWIN_PUBLIC_ORIGIN=http://localhost:8080 -e TWIN_BIND_HOST=0.0.0.0 -p 8080:8080 brainbase-digital-twin
 FROM node:22-alpine AS build
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts
 COPY tsconfig.json ./
+# tsconfig compiles all of src, and some src files import JSON from contracts/.
+COPY contracts ./contracts
 COPY src ./src
 RUN npx tsc -p tsconfig.json
 

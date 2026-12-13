@@ -6,7 +6,7 @@ import {
 import type { MeetingSourceConnectionRecord } from '../../src/meeting-source-connection.js';
 import { listMeetings, readTranscript } from '../../src/meeting-source-reader.js';
 import type { OrganizationConnectionStateRecord } from '../../src/organization-connection.js';
-import { resolveHostedTwinConfig, startHostedTwin } from '../../src/testing/digital-twin/hosted.js';
+import { HOSTED_LIMITS, resolveHostedTwinConfig, startHostedTwin } from '../../src/testing/digital-twin/hosted.js';
 
 const PUBLIC = 'https://twin.example.test';
 const providers = ['tactiq', 'plaud'] as const;
@@ -30,14 +30,25 @@ describe('resolveHostedTwinConfig', () => {
     expect(() => resolveHostedTwinConfig({ TWIN_PUBLIC_ORIGIN: origin })).toThrow(/TWIN_PUBLIC_ORIGIN/);
   });
 
+  it('lets TWIN_BIND_HOST open a loopback origin to a published container port, and only with an origin', () => {
+    expect(resolveHostedTwinConfig({ TWIN_PUBLIC_ORIGIN: 'http://localhost:8080', TWIN_BIND_HOST: '0.0.0.0' }))
+      .toEqual({ publicOrigin: 'http://localhost:8080', host: '0.0.0.0', port: 8080 });
+    expect(resolveHostedTwinConfig({ TWIN_PUBLIC_ORIGIN: PUBLIC, TWIN_BIND_HOST: '127.0.0.1' }))
+      .toEqual({ publicOrigin: PUBLIC, host: '127.0.0.1', port: 8080 });
+    expect(resolveHostedTwinConfig({ TWIN_PUBLIC_ORIGIN: PUBLIC, TWIN_BIND_HOST: '' }))
+      .toEqual({ publicOrigin: PUBLIC, host: '0.0.0.0', port: 8080 });
+    expect(() => resolveHostedTwinConfig({ TWIN_BIND_HOST: '0.0.0.0' })).toThrow(/needs TWIN_PUBLIC_ORIGIN/);
+    expect(() => resolveHostedTwinConfig({ TWIN_PUBLIC_ORIGIN: PUBLIC, TWIN_BIND_HOST: '::' })).toThrow(/TWIN_BIND_HOST/);
+  });
+
   it.each(['-1', '65536', '80.5', 'http'])('rejects PORT=%s', port => {
     expect(() => resolveHostedTwinConfig({ PORT: port })).toThrow(/PORT/);
   });
 });
 
 describe('startHostedTwin', () => {
-  it('refuses a public listener without an https origin', async () => {
-    await expect(startHostedTwin({ host: '0.0.0.0', port: 0 })).rejects.toThrow(/https public origin/);
+  it('refuses a public listener without a configured origin', async () => {
+    await expect(startHostedTwin({ host: '0.0.0.0', port: 0 })).rejects.toThrow(/configured public origin/);
   });
 
   it('names every OAuth and resource URL under the configured origin, for both providers on one listener', async () => {
@@ -172,5 +183,82 @@ describe('startHostedTwin', () => {
     } finally {
       await twin.close();
     }
+  });
+
+  describe('limits on what anyone can create', () => {
+    const redirect = 'http://127.0.0.1/callback';
+    const verifier = 'v'.repeat(43);
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    async function setup() {
+      let now = Date.parse('2026-12-13T00:00:00Z');
+      const twin = await startHostedTwin({ host: '127.0.0.1', port: 0, clock: () => now });
+      const register = async () => (await (await fetch(`${twin.origin}/tactiq/register`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: [redirect] }),
+      })).json()).client_id as string;
+      const authorize = (client_id: string) => fetch(`${twin.origin}/tactiq/authorize?${new URLSearchParams({
+        response_type: 'code', code_challenge_method: 'S256', code_challenge: challenge, client_id, redirect_uri: redirect,
+      })}`, { redirect: 'manual' });
+      const exchange = (client_id: string, code: string) => fetch(`${twin.origin}/tactiq/token`, {
+        method: 'POST', body: new URLSearchParams({
+          grant_type: 'authorization_code', client_id, code, code_verifier: verifier, redirect_uri: redirect,
+        }),
+      });
+      return { twin, register, authorize, exchange, advance: (ms: number) => { now += ms; } };
+    }
+    const codeOf = (response: Response) => new URL(response.headers.get('location')!).searchParams.get('code')!;
+
+    it('expires an unused code after its TTL', async () => {
+      const { twin, register, authorize, exchange, advance } = await setup();
+      try {
+        const client = await register();
+        const code = codeOf(await authorize(client));
+        advance(HOSTED_LIMITS.CODE_TTL_MS);
+        const response = await exchange(client, code);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'invalid_grant' });
+        expect(twin.snapshot().meetingCodes).toEqual([]);
+        // A code used inside its TTL still works.
+        const fresh = codeOf(await authorize(client));
+        advance(HOSTED_LIMITS.CODE_TTL_MS - 1);
+        expect((await exchange(client, fresh)).status).toBe(200);
+      } finally {
+        await twin.close();
+      }
+    });
+
+    it('expires a client after its TTL, while a grant it already holds keeps refreshing', async () => {
+      const { twin, register, authorize, exchange, advance } = await setup();
+      try {
+        const client = await register();
+        const tokens = await (await exchange(client, codeOf(await authorize(client)))).json();
+        advance(HOSTED_LIMITS.CLIENT_TTL_MS);
+        expect((await authorize(client)).status).toBe(400);
+        expect(twin.snapshot().meetingClients).toEqual([]);
+        const refreshed = await fetch(`${twin.origin}/tactiq/token`, {
+          method: 'POST',
+          body: new URLSearchParams({ grant_type: 'refresh_token', client_id: client, refresh_token: tokens.refresh_token }),
+        });
+        expect(refreshed.status).toBe(200);
+        // The access token from the first exchange has expired and is gone.
+        expect(twin.snapshot().meetingAccess.map(([token]) => token)).not.toContain(tokens.access_token);
+      } finally {
+        await twin.close();
+      }
+    });
+
+    it('keeps at most MAX_CLIENTS clients and MAX_CODES codes, dropping the oldest', async () => {
+      const { twin, register, authorize } = await setup();
+      try {
+        const clients: string[] = [];
+        for (let index = 0; index <= HOSTED_LIMITS.MAX_CLIENTS; index += 1) clients.push(await register());
+        expect(twin.snapshot().meetingClients.map(([id]) => id)).toEqual(clients.slice(1));
+        expect((await authorize(clients[0])).status).toBe(400);
+        const codes: string[] = [];
+        for (let index = 0; index <= HOSTED_LIMITS.MAX_CODES; index += 1) codes.push(codeOf(await authorize(clients[1])));
+        expect(twin.snapshot().meetingCodes.map(([code]) => code)).toEqual(codes.slice(1));
+      } finally {
+        await twin.close();
+      }
+    });
   });
 });

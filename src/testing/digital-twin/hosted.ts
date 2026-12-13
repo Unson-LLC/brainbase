@@ -28,22 +28,29 @@ import type { DigitalTwinSeed, MeetingProvider } from './state.js';
  *   code    (none) --GET /authorize (registered client, registered redirect_uri, S256 challenge)--> issued
  *           issued --POST /token (same client, redirect_uri and PKCE verifier)--> consumed (deleted)
  *           issued --POST /token that does not match--> issued (unchanged)
+ *           issued --CODE_TTL_MS (10 minutes) passes, or MAX_CODES newer codes exist--> expired (deleted)
+ *   client  registered --CLIENT_TTL_MS (1 hour) passes, or MAX_CLIENTS newer clients exist--> expired (deleted);
+ *           a grant already issued to it keeps refreshing, as the token route does not read the client
  *   grant   (none) --code consumed--> active; there is no revoke route, so a grant stays active for the process
  *   access  (none) --code consumed or refresh on an active grant--> valid
- *           valid --wall clock reaches expiresAt (1 hour)--> expired
- * All state lives in memory. A restart forgets every client, code, grant and token.
+ *           valid --wall clock reaches expiresAt (1 hour)--> expired (deleted at the next request)
+ * All state lives in memory. A restart forgets every client, code, grant and token. The limits keep a public
+ * listener from growing without bound when anyone registers clients or asks for codes.
  */
 
 export interface HostedTwinConfig {
   /** The https origin clients reach, such as the Cloud Run URL. Omitted: http://127.0.0.1:<port>, loopback only. */
   publicOrigin?: string;
-  /** Listen address. 0.0.0.0 only with an https publicOrigin. */
+  /** Listen address. 0.0.0.0 needs a publicOrigin: https, or a loopback origin with TWIN_BIND_HOST=0.0.0.0. */
   host: '0.0.0.0' | '127.0.0.1';
   port: number;
 }
 
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const REQUEST_LOG_LIMIT = 500;
+export const HOSTED_LIMITS = Object.freeze({
+  CODE_TTL_MS: 10 * 60_000, MAX_CODES: 200, CLIENT_TTL_MS: 60 * 60_000, MAX_CLIENTS: 200,
+});
 
 function parsePort(value: string | undefined): number {
   const text = value === undefined || value === '' ? '8080' : value;
@@ -77,16 +84,47 @@ export function parsePublicOrigin(value: string): { origin: string; loopback: bo
  * - PORT: listen port (Cloud Run sets it). Default 8080.
  * - TWIN_PUBLIC_ORIGIN: the https origin, such as https://twin-xxxx.a.run.app. Required on Cloud Run (K_SERVICE set).
  *   Without it the Twin binds 127.0.0.1 and names itself http://127.0.0.1:<port>.
+ * - TWIN_BIND_HOST: 0.0.0.0 or 127.0.0.1, overriding the listen address the origin implies (https: 0.0.0.0,
+ *   loopback: 127.0.0.1). A container run locally with a loopback origin sets 0.0.0.0 so a published port reaches it.
+ *   It needs TWIN_PUBLIC_ORIGIN, since the Twin would otherwise name an address it does not answer on.
  */
 export function resolveHostedTwinConfig(env: Record<string, string | undefined>): HostedTwinConfig {
   const port = parsePort(env.PORT);
+  const bind = env.TWIN_BIND_HOST === undefined || env.TWIN_BIND_HOST === '' ? undefined : env.TWIN_BIND_HOST;
+  if (bind !== undefined && bind !== '0.0.0.0' && bind !== '127.0.0.1') {
+    throw new TypeError(`TWIN_BIND_HOST must be 0.0.0.0 or 127.0.0.1, got ${JSON.stringify(bind)}`);
+  }
   const raw = env.TWIN_PUBLIC_ORIGIN;
   if (raw === undefined || raw === '') {
     if (env.K_SERVICE) throw new Error('TWIN_PUBLIC_ORIGIN is required on Cloud Run; the Twin does not guess its origin');
+    if (bind === '0.0.0.0') throw new Error('TWIN_BIND_HOST=0.0.0.0 needs TWIN_PUBLIC_ORIGIN');
     return { host: '127.0.0.1', port };
   }
   const { origin, loopback } = parsePublicOrigin(raw);
-  return { publicOrigin: origin, host: loopback ? '127.0.0.1' : '0.0.0.0', port };
+  return { publicOrigin: origin, host: bind ?? (loopback ? '127.0.0.1' : '0.0.0.0'), port };
+}
+
+/**
+ * Expires codes and clients by age and by count. Issue times come from the Twin clock and are kept here, beside
+ * the shared TwinState, so the loopback fixture is unchanged.
+ */
+function createLimits(state: TwinState) {
+  const issued = { codes: new Map<string, number>(), clients: new Map<string, number>() };
+  function sweep(entries: Map<string, unknown>, times: Map<string, number>, ttl: number, max: number) {
+    for (const key of times.keys()) if (!entries.has(key)) times.delete(key);
+    for (const key of entries.keys()) if (!times.has(key)) times.set(key, state.now);
+    // Map order is issue order, so the first entries are the oldest.
+    for (const [key, at] of times) {
+      if (state.now - at < ttl && times.size <= max) break;
+      times.delete(key);
+      entries.delete(key);
+    }
+  }
+  return function enforce() {
+    sweep(state.meetingCodes, issued.codes, HOSTED_LIMITS.CODE_TTL_MS, HOSTED_LIMITS.MAX_CODES);
+    sweep(state.meetingClients, issued.clients, HOSTED_LIMITS.CLIENT_TTL_MS, HOSTED_LIMITS.MAX_CLIENTS);
+    for (const [token, access] of state.meetingAccess) if (access.expiresAt <= state.now) state.meetingAccess.delete(token);
+  };
 }
 
 function soleUser(seed: DigitalTwinSeed, provider: MeetingProvider): string {
@@ -126,18 +164,21 @@ function authorize(
 /** Starts the hosted Twin. `seed` defaults to the synthetic hosted seed; `clock` to the wall clock. */
 export async function startHostedTwin(config: HostedTwinConfig & { seed?: DigitalTwinSeed; clock?: () => number }) {
   const { host, port } = config;
-  if (host === '0.0.0.0' && !config.publicOrigin?.startsWith('https://')) {
-    throw new Error('Hosted Twin listens beyond loopback only with an https public origin');
+  if (host === '0.0.0.0' && !config.publicOrigin) {
+    throw new Error('Hosted Twin listens beyond loopback only with a configured public origin');
   }
   const clock = config.clock ?? Date.now;
   const seed = config.seed ?? hostedMeetingSeed(new Date(clock()));
   const users = { tactiq: soleUser(seed, 'tactiq'), plaud: soleUser(seed, 'plaud') };
   const state = new TwinState(seed);
+  const enforceLimits = createLimits(state);
   let origin = config.publicOrigin ?? '';
 
   async function route(req: IncomingMessage, res: ServerResponse) {
     // The Twin clock follows the wall clock, so access tokens expire and refresh as they do at the provider.
     state.now = Math.max(state.now, clock());
+    // Expire before handling, so a code or client past its time is never used.
+    enforceLimits();
     const url = new URL(req.url ?? '/', origin);
     const path = url.pathname;
     if (path === '/healthz' && req.method === 'GET') return json(res, { ok: true });
@@ -156,6 +197,8 @@ export async function startHostedTwin(config: HostedTwinConfig & { seed?: Digita
         json(response, { error: 'invalid_request' }, 400);
       } else json(response, { error: 'internal_error' }, 500);
     }).finally(() => {
+      // Stamp what this request issued, and keep the counts within their limits.
+      enforceLimits();
       // The request log only names routes. Keep the newest entries so a long-running service stays bounded.
       if (state.requests.length > REQUEST_LOG_LIMIT) state.requests.splice(0, state.requests.length - REQUEST_LOG_LIMIT);
     });
