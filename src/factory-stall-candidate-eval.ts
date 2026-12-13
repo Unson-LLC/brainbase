@@ -20,9 +20,9 @@ import {
 } from './judgment-dag-replay-evaluation.js';
 import type { JudgmentDAGRunRecord } from './judgment-dag-runner.js';
 import {
-  N1, N3, N4, N6, STALL_SENSOR_MAX_AGE_SEC, executeFactoryStallBaselineDAG, executeFactoryStallCandidateDAG,
+  N1, N3, N4, N6, N7, STALL_SENSOR_MAX_AGE_SEC, executeFactoryStallBaselineDAG, executeFactoryStallCandidateDAG,
   stallSensorArtifactIds, stallSensorSchema,
-  type CandidateN1Output, type CandidateN3Output, type CandidateN4Output, type CandidateN6Output,
+  type CandidateN1Output, type CandidateN3Output, type CandidateN4Output, type CandidateN6Output, type CandidateN7Output,
   type FactoryStallCandidateInput,
 } from './factory-stall-candidate-dag.js';
 
@@ -182,6 +182,7 @@ export interface FactoryStallCandidateReplayReport {
     baseline: FactoryStallCaseScore;
     candidate: FactoryStallCaseScore;
     input_violations: string[];
+    n7_verified_throughput_recovery: boolean;
     candidate_trace: {
       n1_status: string; circuit_state: string; focus: string | null; notification: string;
       audit: string; gate: string; fix_tier: string | null; outcome: string; verdict: string;
@@ -192,6 +193,11 @@ export interface FactoryStallCandidateReplayReport {
     candidate: Record<string, number>;
   };
   readonly gates: Record<string, boolean>;
+  readonly recovery_evidence: {
+    historical_label_replay_count: number;
+    n7_verified_throughput_recovery_count: number;
+    description: string;
+  };
   readonly comparison: JudgmentDAGBatchVersionComparison;
 }
 
@@ -221,8 +227,11 @@ export async function replayFactoryStallCandidate(set: unknown): Promise<Factory
     events.push({ event_id: row.event_id, baseline: evaluationRun(baselineRecord, baseline), candidate: evaluationRun(candidateRecord, candidate) });
     const node = <T>(id: string) => output<T>(candidateRecord, id)!;
     const n3 = node<CandidateN3Output>(N3);
+    const n7 = node<CandidateN7Output>(N7);
     cases.push({
       event_id: row.event_id, baseline, candidate, input_violations: candidateInputViolations(input),
+      n7_verified_throughput_recovery: n7.verdict === 'PASS' && n7.before !== null && n7.after !== null &&
+        n7.after.throughput_1h > n7.before.throughput_1h,
       candidate_trace: {
         n1_status: node<CandidateN1Output>(N1).status,
         circuit_state: node<{ circuit_state: string }>(STALL).circuit_state,
@@ -251,5 +260,10 @@ export async function replayFactoryStallCandidate(set: unknown): Promise<Factory
   return {
     schema_version: 'factory-stall-dag.candidate-replay.v1', set_id: golden.set_id, cases,
     totals: { baseline: baselineTotals, candidate: candidateTotals }, gates, comparison,
+    recovery_evidence: {
+      historical_label_replay_count: candidateTotals.stage_throughput_1h_recovery_count!,
+      n7_verified_throughput_recovery_count: cases.filter(row => row.n7_verified_throughput_recovery).length,
+      description: 'totals の復旧件数は履歴ラベルによる再生評価。N7 確認済み件数は、時刻順序と他工程の非悪化を満たし、再計測で throughput が増えた PASS の件数。',
+    },
   };
 }

@@ -270,7 +270,7 @@ const n5Output = z.strictObject({
   legacy: z.json().nullable(),
 });
 const n6Output = z.strictObject({
-  status: z.enum(['RECORDED', 'NO_INTERVENTION', 'REJECTED_BANDAID_WITHOUT_GAP', 'REJECTED_CHAIN_MISMATCH', 'HALTED_OBSERVATION_BLIND']),
+  status: z.enum(['RECORDED', 'NO_INTERVENTION', 'REJECTED_BANDAID_WITHOUT_GAP', 'REJECTED_CHAIN_MISMATCH', 'REJECTED_TEMPORAL_ORDER', 'HALTED_OBSERVATION_BLIND']),
   chain: chainOut,
   manual_intervention_count: count,
   detection_gap_record: detectionGap.nullable(),
@@ -549,6 +549,15 @@ function runGated(raw: CandidateInput, input: JudgmentDAGRunnerInput, node: type
   return legacy(input, raw, node);
 }
 
+/** Second-resolution timestamps may coincide, but no baseline may follow the intervention. */
+function baselinePrecedesIntervention(
+  chain: CandidateN6Output['chain'], metrics: CandidateN6Output['stage_metrics'], appliedAt: number | null,
+): boolean {
+  if (appliedAt === null || chain.n1_observed_at === null || metrics.length === 0) return false;
+  const baselineAt = Date.parse(chain.n1_observed_at) / 1000;
+  return baselineAt <= appliedAt && metrics.every(row => row.observed_at <= baselineAt && row.observed_at <= appliedAt);
+}
+
 function runN6(raw: CandidateInput, input: JudgmentDAGRunnerInput): CandidateN6Output {
   const n5 = n5Output.parse(dependency(input, N5));
   const base = {
@@ -568,6 +577,9 @@ function runN6(raw: CandidateInput, input: JudgmentDAGRunnerInput): CandidateN6O
     merged_sha: record.data.merged_sha, pr_url: record.data.pr_url,
   };
   if (chainMismatch(record.data, n5.chain).length) return n6Output.parse({ ...fields, status: 'REJECTED_CHAIN_MISMATCH' });
+  if (!baselinePrecedesIntervention(n5.chain, n5.stage_metrics, record.data.applied_at_epoch)) {
+    return n6Output.parse({ ...fields, status: 'REJECTED_TEMPORAL_ORDER' });
+  }
   if (record.data.manual_intervention_count > 0 && record.data.detection_gap_record === null) {
     return n6Output.parse({ ...fields, status: 'REJECTED_BANDAID_WITHOUT_GAP' });
   }
@@ -581,6 +593,9 @@ function runN7(raw: CandidateInput, input: JudgmentDAGRunnerInput): CandidateN7O
   if (n6.status === 'HALTED_OBSERVATION_BLIND') return { ...empty, verdict: 'HALTED_OBSERVATION_BLIND', reasons: [] };
   if (n6.status === 'NO_INTERVENTION') return { ...empty, verdict: 'NOT_APPLICABLE', reasons: ['no_intervention'] };
   if (n6.status !== 'RECORDED') return { ...empty, verdict: 'FAIL', reasons: [n6.status.toLowerCase()] };
+  if (!baselinePrecedesIntervention(n6.chain, n6.stage_metrics, n6.applied_at_epoch)) {
+    return { ...empty, verdict: 'FAIL', reasons: ['invalid_baseline_intervention_order'] };
+  }
   if (stage === null) return { ...empty, verdict: 'NOT_APPLICABLE', reasons: ['no_target_stage'] };
   const before = n6.stage_metrics.find(row => row.stage === stage) ?? null;
   const pending = (reason: string): CandidateN7Output => ({ ...empty, before, verdict: 'PENDING_REMEASUREMENT', reasons: [reason] });

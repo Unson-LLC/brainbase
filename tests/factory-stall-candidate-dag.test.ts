@@ -4,11 +4,11 @@ import criteria from '../contracts/judgment-dag/criteria/factory-stall-candidate
 import officialDag from '../contracts/judgment-dag/factory-stall-recovery.v1.json';
 import {
   FACTORY_STALL_CANDIDATE_DAG, N1, N2, N3, N4, N5, N6, N7,
-  executeFactoryStallCandidateDAG, focusId, sealStallSensor, stallSensorArtifactIds,
+  createFactoryStallCandidateRunners, executeFactoryStallCandidateDAG, focusId, sealStallSensor, stallSensorArtifactIds,
   type FactoryStallCandidateInput,
 } from '../src/factory-stall-candidate-dag.js';
 import { candidateInputViolations, goldenSetSchema, p95, replayFactoryStallCandidate, scoreBaselineRun } from '../src/factory-stall-candidate-eval.js';
-import type { JudgmentDAGRunRecord } from '../src/judgment-dag-runner.js';
+import type { JudgmentDAGRunRecord, JudgmentDAGRunnerInput } from '../src/judgment-dag-runner.js';
 
 type Input = FactoryStallCandidateInput;
 type Json = Record<string, any>;
@@ -213,10 +213,55 @@ describe('N5 fix tier', () => {
 });
 
 describe('N6 manual intervention', () => {
+  it('rejects review reproduction: intervention and remeasurement before the baseline', async () => {
+    const input = g2();
+    const sensor = input.stall_sensor as Json;
+    const baseline = sensor.stage_metrics[0].observed_at;
+    (input.intervention as Json).applied_at_epoch = baseline - 7200;
+    const measured = baseline - 3600;
+    input.remeasurement = sealStallSensor({
+      ...sensor,
+      collected_at_epoch: measured,
+      stage_metrics: sensor.stage_metrics.map((row: Json) => ({
+        ...row, observed_at: measured, oldest_wait_sec: 0, throughput_1h: 12,
+      })),
+    } as never) as never;
+    expect([appliedAt(input), measured, baseline]).toEqual([1797141115, 1797144715, 1797148315]);
+    const record = await run(input);
+    expect(out(record, N1).status).toBe('OK');
+    expect(out(record, N6).status).toBe('REJECTED_TEMPORAL_ORDER');
+    expect(out(record, N7)).toMatchObject({ verdict: 'FAIL', reasons: ['rejected_temporal_order'] });
+  });
+
+  it.each([-1, 0, 1])('requires intervention after N1, allowing the same recorded second (offset %i)', async offset => {
+    const input = g2();
+    (input.intervention as Json).applied_at_epoch = input.factory_snapshot.observed_at_epoch + offset;
+    remeasure(input, 3600, [{ stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: 12 }]);
+    const record = await run(input);
+    expect(out(record, N6).status).toBe(offset < 0 ? 'REJECTED_TEMPORAL_ORDER' : 'RECORDED');
+    expect(out(record, N7).verdict).toBe(offset < 0 ? 'FAIL' : 'PASS');
+  });
+
   it('rejects a manual fix without a detection gap record', async () => {
     const record = await run(caseInput('g3_manual_review_ticket_uns15614'));
     expect(out(record, N6)).toMatchObject({ status: 'REJECTED_BANDAID_WITHOUT_GAP', manual_intervention_count: 1 });
     expect(out(record, N7)).toMatchObject({ verdict: 'FAIL', reasons: ['rejected_bandaid_without_gap'] });
+  });
+
+  it.each(['target', 'peer', 'missing-n1', 'empty-baseline'])('rejects invalid %s baseline at N6 itself', async variant => {
+    const input = g2();
+    const record = await run(input);
+    const planned = structuredClone(out(record, N5));
+    const future = appliedAt(input) + 1;
+    if (variant === 'target') planned.stage_metrics[0].observed_at = future;
+    if (variant === 'peer') planned.stage_metrics.push({ ...planned.stage_metrics[0], stage: 'ci_verify', observed_at: future });
+    if (variant === 'missing-n1') planned.chain.n1_observed_at = null;
+    if (variant === 'empty-baseline') planned.stage_metrics = [];
+    const dependencies = record.nodes.map(node => ({ node_id: node.node_id, output: node.node_id === N5 ? planned : node.output }));
+    const result = await createFactoryStallCandidateRunners().deterministic!.run({
+      input, node: { id: N6 }, dependency_outputs: dependencies,
+    } as unknown as JudgmentDAGRunnerInput);
+    expect(result).toMatchObject({ status: variant === 'missing-n1' ? 'REJECTED_CHAIN_MISMATCH' : 'REJECTED_TEMPORAL_ORDER' });
   });
 
   it('records a manual fix that carries its detection gap', async () => {
@@ -236,6 +281,25 @@ describe('N6 manual intervention', () => {
 });
 
 describe('N7 re-measurement', () => {
+  it.each(['n1', 'target', 'peer', 'missing-n1', 'missing-applied'])('independently rejects a recorded intervention with invalid %s time', async variant => {
+    const input = g2();
+    remeasure(input, 3600, [{ stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: 12 }]);
+    // Exercise N7's own boundary, even if an earlier runner supplies RECORDED.
+    const recorded = structuredClone(out(await run(input), N6));
+    const future = appliedAt(input) + 7200;
+    if (variant === 'n1') recorded.chain.n1_observed_at = new Date(future * 1000).toISOString();
+    if (variant === 'target') recorded.stage_metrics[0].observed_at = future;
+    if (variant === 'peer') recorded.stage_metrics.push({ ...recorded.stage_metrics[0], stage: 'ci_verify', observed_at: future });
+    if (variant === 'missing-n1') recorded.chain.n1_observed_at = null;
+    if (variant === 'missing-applied') recorded.applied_at_epoch = null;
+    const runner = createFactoryStallCandidateRunners().deterministic!;
+    const result = await runner.run({
+      input, node: FACTORY_STALL_CANDIDATE_DAG.nodes.find(node => node.id === N7)!,
+      dependency_outputs: [{ node_id: N6, output: recorded }],
+    } as unknown as JudgmentDAGRunnerInput);
+    expect(result).toMatchObject({ verdict: 'FAIL', reasons: ['invalid_baseline_intervention_order'] });
+  });
+
   it.each(['stale', 'missing-peer', 'wait-only', 'throughput-only'])('rejects review reproduction: %s', async variant => {
     const input = g2();
     const applied = appliedAt(input);
@@ -349,6 +413,7 @@ describe('golden regression set 2026-12-13', () => {
 
   it('replays against the official DAG with N1 bypass 0, misattribution 0 and bandaid leaks 0', async () => {
     const report = await replayFactoryStallCandidate(golden);
+    expect(report.recovery_evidence).toMatchObject({ historical_label_replay_count: 4, n7_verified_throughput_recovery_count: 0 });
     expect(report.gates).toEqual({
       n1_bypass_zero: true, misattribution_zero: true, bandaid_without_gap_zero: true,
       external_first_not_worse: true, wait_p95_not_worse: true, throughput_recovery_not_worse: true,
@@ -371,6 +436,16 @@ describe('golden regression set 2026-12-13', () => {
       input_violations: ['n1_bypass_attempt', 'n4_audit_missing', 'n6_detection_gap_missing'],
       candidate: { n1_bypass: 0 },
     });
+  });
+
+  it.each([0, 12])('counts only N7-verified throughput increases: %i', async throughput => {
+    const set = structuredClone(golden);
+    const input = g2();
+    remeasure(input, 3600, [{ stage: 'flowmap_pr_delivery', oldest_wait_sec: 0, throughput_1h: throughput }]);
+    set.cases[1]!.input = input as (typeof set.cases)[number]['input'];
+    const report = await replayFactoryStallCandidate(set);
+    expect(report.cases[1]!.candidate_trace.verdict).toBe('PASS');
+    expect(report.recovery_evidence.n7_verified_throughput_recovery_count).toBe(throughput > 0 ? 1 : 0);
   });
 
   it('computes a nearest-rank p95', () => {
