@@ -90,11 +90,32 @@ export function replaceJsonFile(path: string, value: Record<string, unknown>): v
   }
 }
 
-/** Runs an operation while holding an exclusive-create lock file. */
-export async function withJournalLock<T>(lockPath: string, operation: () => MaybePromise<T>): Promise<T> {
+/** Longest wait a caller may configure for a journal lock. */
+export const MAX_JOURNAL_LOCK_TIMEOUT_MS = 600_000;
+
+/** Validates a configured lock wait in ms. Throws `judgment_lock_timeout_invalid`. */
+export function assertJournalLockTimeoutMs(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < LOCK_WAIT_MS || value > MAX_JOURNAL_LOCK_TIMEOUT_MS) {
+    throw new TypeError('judgment_lock_timeout_invalid');
+  }
+  return value;
+}
+
+/**
+ * Runs an operation while holding an exclusive-create lock file. Waits about
+ * one second for the lock unless `timeoutMs` says otherwise.
+ */
+export async function withJournalLock<T>(
+  lockPath: string,
+  operation: () => MaybePromise<T>,
+  options: { timeoutMs?: number } = {}
+): Promise<T> {
+  const attempts = options.timeoutMs === undefined
+    ? LOCK_ATTEMPTS
+    : Math.ceil(assertJournalLockTimeoutMs(options.timeoutMs) / LOCK_WAIT_MS);
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
   let descriptor: number | null = null;
-  for (let attempt = 0; attempt < LOCK_ATTEMPTS; attempt += 1) {
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
     try {
       descriptor = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
       writeFileSync(descriptor, `${process.pid}\n`);

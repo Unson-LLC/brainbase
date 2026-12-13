@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
@@ -93,7 +94,14 @@ import {
   normalizeJudgmentStopPolicyDecision,
   type JudgmentStopPolicy
 } from './judgment-stop-policy.js';
-import { withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
+import { assertJournalLockTimeoutMs, withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
+import {
+  assertJudgmentJournalLifecyclePort,
+  normalizeJudgmentAuditLines,
+  runJudgmentJournalStep,
+  type JudgmentFinalizeContext,
+  type JudgmentJournalLifecyclePort
+} from './judgment-journal-lifecycle.js';
 import {
   JUDGMENT_SUBAGENT_CONTEXT,
   JUDGMENT_SUBAGENT_CONTROL_DENIAL,
@@ -318,6 +326,17 @@ export {
   type JudgmentToolEventClassifier,
   type JudgmentToolEventClassifierContext
 } from './judgment-tool-events.js';
+
+export {
+  MAX_AUDIT_LINE_LENGTH,
+  MAX_EXTRA_AUDIT_LINES,
+  assertJudgmentJournalLifecyclePort,
+  normalizeJudgmentAuditLines,
+  type JudgmentAuditLineContext,
+  type JudgmentEpisodeStartContext,
+  type JudgmentFinalizeContext,
+  type JudgmentJournalLifecyclePort
+} from './judgment-journal-lifecycle.js';
 
 export {
   assertJudgmentFinalizeObservers,
@@ -559,6 +578,18 @@ export interface JudgmentHostOptions {
    * without Brainbase when a hook fails. Used by `handleJudgmentHookFailure`.
    */
   hookFailure?: JudgmentHookFailurePort;
+  /**
+   * Optional journal lifecycle steps run under the turn lock: episode start,
+   * extra owner-visible audit lines, and before and after the final receipt.
+   * A failure fails the hook. Without it every hook is unchanged.
+   */
+  journalLifecycle?: JudgmentJournalLifecyclePort;
+  /**
+   * Optional wait for a turn lock in ms (10..600000). Without it the Host
+   * waits about one second, as before, then fails with
+   * `judgment_episode_lock_timeout`.
+   */
+  turnLockTimeoutMs?: number;
 }
 
 /**
@@ -1481,7 +1512,22 @@ function readJsonArtifact(path: string): Record<string, unknown> {
 }
 
 const writeImmutableJson = writeImmutableJsonFile;
-const withTurnLock = withJournalLock;
+const turnLockTimeout = new AsyncLocalStorage<number>();
+
+function withTurnLock<T>(lockPath: string, operation: () => T | PromiseLike<T>): Promise<T> {
+  const timeoutMs = turnLockTimeout.getStore();
+  return withJournalLock(lockPath, operation, timeoutMs === undefined ? {} : { timeoutMs });
+}
+
+/** Runs one entry point with the configured turn lock wait. */
+function withTurnLockWait<T>(options: { turnLockTimeoutMs?: number }, operation: () => Promise<T>): Promise<T> {
+  if (options.turnLockTimeoutMs === undefined) return operation();
+  return turnLockTimeout.run(assertJournalLockTimeoutMs(options.turnLockTimeoutMs), operation);
+}
+
+function journalLifecyclePort(options: { journalLifecycle?: JudgmentJournalLifecyclePort }): JudgmentJournalLifecyclePort | null {
+  return options.journalLifecycle === undefined ? null : assertJudgmentJournalLifecyclePort(options.journalLifecycle);
+}
 
 function readEpisode(path: string): JudgmentEpisode {
   const value = readJsonArtifact(path);
@@ -1948,6 +1994,11 @@ function successOutput(
 }
 
 export async function runJudgmentHost(payload: JudgmentHookPayload, options: SupportedJudgmentHostOptions = {}): Promise<JudgmentHookOutput> {
+  return withTurnLockWait(options, () => startJudgmentEpisode(payload, options));
+}
+
+async function startJudgmentEpisode(payload: JudgmentHookPayload, options: SupportedJudgmentHostOptions): Promise<JudgmentHookOutput> {
+  const lifecycle = journalLifecyclePort(options);
   // Resolve core + reasoning gate configuration once before acquiring locks or invoking a resolver.
   // Autonomy configuration is Stop-only and is not validated during UserPromptSubmit.
   const env = options.env ?? process.env;
@@ -2024,6 +2075,18 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       ...episodeWithoutDigest,
       episode_digest: sha256(canonicalJson(episodeWithoutDigest))
     };
+    if (lifecycle?.episodeStarted) {
+      const episodeStarted = lifecycle.episodeStarted.bind(lifecycle);
+      await runJudgmentJournalStep('episode_start', () => episodeStarted(Object.freeze({
+        session_ref: episode.session_ref,
+        session_id: sessionId,
+        cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+        turn_id: episode.turn_id,
+        episode: Object.freeze({ ...episode }),
+        request: request.request,
+        project_code: request.project_code ?? adoption.receipt.project_code ?? null
+      })));
+    }
     writeImmutableJson(paths.episode, episode as unknown as Record<string, unknown>);
     return successOutput(adoption.request, adoption.receipt, adoption.owner_audit, hostConfig, options);
   });
@@ -2806,6 +2869,7 @@ async function finalizeEpisode(
   options: SupportedJudgmentHostOptions
 ): Promise<JudgmentFinalReceipt | JudgmentStopBlock> {
   const knowledgeEventSink = options.knowledgeEventSink;
+  const lifecycle = journalLifecyclePort(options);
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, runtimeConfig.journalRoot);
   const answer = typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '';
@@ -2827,9 +2891,44 @@ async function finalizeEpisode(
     }
     const events = readEvents(paths.events);
     const eventSetDigest = sha256(canonicalJson(events));
-    const expectedAuditLines = requiredAuditLines(episode, events);
-    const body = normalizedAnswerBody(answer, expectedAuditLines);
+    const hostAuditLines = requiredAuditLines(episode, events);
     const projectCode = episode.adoption.request.project_code ?? episode.adoption.receipt.project_code;
+    const organizationEvents = lifecycle ? readOrganizationEvents(paths.organizationEvents) : [];
+    let expectedAuditLines = hostAuditLines;
+    if (lifecycle?.auditLines) {
+      const auditLines = lifecycle.auditLines.bind(lifecycle);
+      const extra = await runJudgmentJournalStep('audit_lines', () => auditLines(Object.freeze({
+        session_ref: sessionRef,
+        turn_id: turnId,
+        episode_digest: episode.episode_digest,
+        request: episode.adoption.request.request,
+        project_code: projectCode ?? null,
+        selected_dag_ids: Object.freeze([...episode.adoption.receipt.selected_dag_ids]),
+        events: Object.freeze([...events]),
+        organization_events: Object.freeze([...organizationEvents]),
+        host_lines: Object.freeze([...hostAuditLines])
+      })));
+      expectedAuditLines = [...hostAuditLines, ...normalizeJudgmentAuditLines(extra, hostAuditLines)];
+    }
+    const body = normalizedAnswerBody(answer, expectedAuditLines);
+    const finalizeContext = (final: JudgmentFinalReceipt): JudgmentFinalizeContext => Object.freeze({
+      session_ref: sessionRef,
+      session_id: payload.session_id as string,
+      cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+      turn_id: turnId,
+      episode_digest: episode.episode_digest,
+      final: Object.freeze({ ...final }),
+      request: episode.adoption.request.request,
+      project_code: projectCode ?? null,
+      final_answer: answer,
+      events: Object.freeze([...events]),
+      organization_events: Object.freeze([...organizationEvents])
+    });
+    const episodeFinalized = async (final: JudgmentFinalReceipt): Promise<void> => {
+      if (!lifecycle?.episodeFinalized) return;
+      const step = lifecycle.episodeFinalized.bind(lifecycle);
+      await runJudgmentJournalStep('episode_finalize', () => step(finalizeContext(final)));
+    };
     const priorReceiptsCount = episode.adoption.request.conversation_context.prior_receipts.length;
     try {
       const existing = readFinal(paths.final);
@@ -2847,6 +2946,7 @@ async function finalizeEpisode(
         answer,
         projectCode
       );
+      await episodeFinalized(existing);
       return {
         output: existing,
         wmCandidate: {
@@ -2936,8 +3036,13 @@ async function finalizeEpisode(
       ...finalWithoutDigest,
       final_digest: sha256(canonicalJson(finalWithoutDigest))
     };
+    if (lifecycle?.beforeFinalize) {
+      const beforeFinalize = lifecycle.beforeFinalize.bind(lifecycle);
+      await runJudgmentJournalStep('before_finalize', () => beforeFinalize(finalizeContext(final)));
+    }
     writeImmutableJson(paths.final, final as unknown as Record<string, unknown>);
     await enqueueFinalizedKnowledgeEvent(knowledgeEventSink, sessionRef, turnId, final, answer, projectCode);
+    await episodeFinalized(final);
     return {
       output: final,
       wmCandidate: {
@@ -3186,6 +3291,13 @@ type ProcessJudgmentHookOutput = Awaited<ReturnType<typeof processJudgmentHookEv
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
+): Promise<ProcessJudgmentHookOutput> {
+  return withTurnLockWait(options, () => processJudgmentHookWithTelemetry(payload, options));
+}
+
+async function processJudgmentHookWithTelemetry(
+  payload: JudgmentHookPayload,
+  options: SupportedJudgmentHostOptions
 ): Promise<ProcessJudgmentHookOutput> {
   const telemetry = options.onHookTelemetry;
   if (!telemetry) return processJudgmentHookEvent(payload, options);
