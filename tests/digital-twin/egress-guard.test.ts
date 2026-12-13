@@ -12,7 +12,8 @@ it('rejects all unregistered origins before any fetch and masks credential-beari
     return original(input, init);
   });
   try {
-    for (const url of [twin.origin, 'http://slack.com', 'https://sub.slack.com', 'https://slack.com:444', 'https://other.invalid']) {
+    for (const url of [twin.origin, 'http://slack.com', 'https://sub.slack.com', 'https://slack.com:444', 'https://other.invalid',
+      'http://api.workos.com', 'https://sub.api.workos.com', 'https://api.workos.com:444']) {
       await expect(twin.fetch(new Request(url))).rejects.toBeInstanceOf(TwinEgressError);
     }
     expect(transport).not.toHaveBeenCalled();

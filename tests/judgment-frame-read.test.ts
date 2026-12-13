@@ -209,3 +209,27 @@ describe('brainbase_judgment_frame_read', () => {
     assert.equal(incomplete?.status === 'error' && incomplete.error.code, 'judgment_frame_catalog_truncated');
   });
 });
+
+it('uses the same draft filter for the catalog digest and body read', async () => {
+  const before = process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT;
+  try {
+    process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = 'false';
+    const inclusive = catalogDigest();
+    process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = 'true';
+    const filtered = catalogDigest();
+    assert.notEqual(filtered, inclusive);
+    const read = (catalog_digest: string, kind: JudgmentFrameKind, ref: string) =>
+      handleJudgmentFrameReadToolCall('brainbase_judgment_frame_read', {
+        catalog_digest, selections: [{ kind, ref }],
+      }, dependencies());
+    const stale = await read(inclusive, 'philosophy', 'phi-guardrails');
+    assert.equal(stale?.status === 'error' && stale.error.code, 'judgment_frame_catalog_mismatch');
+    const valid = await read(filtered, 'philosophy', 'phi-guardrails');
+    assert.equal(valid?.status, 'ok');
+    const excluded = await read(filtered, 'objective', 'obj-value');
+    assert.equal(excluded?.status === 'error' && excluded.error.code, 'judgment_frame_ref_unknown');
+  } finally {
+    if (before === undefined) delete process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT;
+    else process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = before;
+  }
+});

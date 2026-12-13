@@ -1,0 +1,41 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "users.get",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/user",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "object": "enum:user",
+        "id": "string",
+        "email": "string",
+        "email_verified": "boolean",
+        "first_name": "string|null",
+        "last_name": "string|null",
+        "profile_picture_url": "string|null",
+        "created_at": "string",
+        "updated_at": "string"
+      }
+    },
+    "401": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    },
+    "404": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "a911bacbcc124fca2eb02ac13d27aa9c2d529884c07659d283d07d089a8b0eff"
+}

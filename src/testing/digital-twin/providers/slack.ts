@@ -1,6 +1,5 @@
-import { createHash, generateKeyPair, sign } from 'node:crypto';
-import { promisify } from 'node:util';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createJwtSigner } from '../jwt.js';
 import { bearer, field, json, page, readBody, record } from '../http.js';
 import type { SlackMessage, SlackWorkspaceSeed, TwinState } from '../state.js';
 
@@ -26,11 +25,7 @@ function resolveChannel(team: SlackWorkspaceSeed, id: string) {
 }
 
 export async function createSlackHandler() {
-  const { privateKey, publicKey } = await promisify(generateKeyPair)('rsa', { modulusLength: 2048 });
-  const publicJwk = publicKey.export({ format: 'jwk' });
-  const kid = createHash('sha256').update(publicJwk.n!).digest('base64url');
-  const jwk = { ...publicJwk, kid, alg: 'RS256', use: 'sig' };
-  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const { jwk, sign } = await createJwtSigner();
   return async (state: TwinState, url: URL, req: IncomingMessage, res: ServerResponse) => {
     const method = url.pathname === '/slack/openid/connect/keys' ? 'openid.connect.keys'
       : /^\/slack\/api\/([^/]+)$/.exec(url.pathname)?.[1];
@@ -90,8 +85,7 @@ export async function createSlackHandler() {
         'https://slack.com/team_id': team.id, 'https://slack.com/user_id': token.user,
         'https://slack.com/team_name': team.name,
       };
-      const signed = `${encode({ alg: 'RS256', kid: jwk.kid, typ: 'JWT' })}.${encode(claims)}`;
-      const id_token = `${signed}.${sign('RSA-SHA256', Buffer.from(signed), privateKey).toString('base64url')}`;
+      const id_token = sign(claims);
       return json(res, { ok: true, access_token: grant.token, token_type: 'Bearer', scope, id_token });
     }
 

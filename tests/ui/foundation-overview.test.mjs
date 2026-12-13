@@ -9,6 +9,7 @@ import {
   normalizeFoundationCatalog,
 } from '../../ui/foundation-overview.js';
 import { workspaceLoadingCard } from '../../ui/workspace-kit.js';
+import { foundationRetirementAction } from '../../ui/world-model-view.js';
 
 class FakeElement {
   constructor(tagName) {
@@ -634,4 +635,72 @@ test('keeps the id of an unnamed unscoped philosophy in its record details', () 
   assert.equal(heading, '名前の記録なし');
   assert.doesNotMatch(frontText(root), /phi_internal_id/);
   assert.match(textOf(root), /phi_internal_id/);
+});
+
+test('retirement checks permission and revision and reloads only after a confirmed successful write', async () => {
+  const document = new FakeDocument();
+  const record = { definition: { id: 'objective-x', revision: '2', adoptionState: 'approved' } };
+  const calls = [];
+  let confirm = false;
+  let fail = true;
+  document.defaultView.confirm = () => { calls.push('confirm'); return confirm; };
+  const callbacks = {
+    canRetire: (_request, { scopeIds }) => scopeIds.includes('project-1'),
+    async onRetire(request) {
+      calls.push(request);
+      if (fail) throw new Error('network');
+    },
+    async load() { calls.push('load'); },
+  };
+  assert.equal(foundationRetirementAction(document, record, 'objective', callbacks), null);
+  for (const invalid of [{ revision: 'unknown' }, { adoptionState: 'retired' }]) {
+    assert.equal(foundationRetirementAction(document,
+      { definition: { ...record.definition, ...invalid } }, 'objective', callbacks, ['project-1']), null);
+  }
+
+  const control = foundationRetirementAction(document, record, 'objective', callbacks, ['project-1']);
+  const [button] = findAll(control, (node) => node.tagName === 'BUTTON');
+  await button.dispatch('click');
+  assert.deepEqual(calls, ['confirm']);
+  confirm = true;
+  const write = button.dispatch('click');
+  await button.dispatch('click');
+  await write;
+  const request = { id: 'objective-x', type: 'objective', expected_revision: '2' };
+  assert.deepEqual(calls, ['confirm', 'confirm', request]);
+  assert.match(textOf(control), /退役を確認できません/u);
+  assert.equal(button.disabled, false);
+  fail = false;
+  await button.dispatch('click');
+  assert.deepEqual(calls, ['confirm', 'confirm', request, 'confirm', request, 'load']);
+  assert.equal(button.hidden, true);
+});
+
+test('puts the objective retirement action in authorized project details', async () => {
+  const document = new FakeDocument();
+  document.defaultView.confirm = () => true;
+  const root = document.createElement('div');
+  const value = catalog();
+  const requests = [];
+  renderFoundationCollectionOverview(root, [{
+    scopeId: value.scopeId,
+    label: 'Alpha',
+    state: { status: 'ready', catalog: value },
+  }], {
+    document,
+    callbacks: {
+      canRetire: (request, context) => request.type === 'objective' && context.scopeIds.includes(value.scopeId),
+      onRetire: async (request) => { requests.push(request); },
+      load: async () => {},
+    },
+  });
+  const retirementButtons = (surface) => findAll(surface, (node) => node.tagName === 'BUTTON' && node.textContent === '退役にする');
+  assert.equal(retirementButtons(root).length, 0);
+  const [row] = byClass(root, 'bb-ws-ledger-row').filter((node) => node.attributes['data-key']);
+  row.dispatch('click');
+  const [button, extra] = retirementButtons(document.body);
+  assert.ok(button);
+  assert.equal(extra, undefined);
+  await button.dispatch('click');
+  assert.deepEqual(requests, [{ id: 'objective-profit', type: 'objective', expected_revision: '2' }]);
 });

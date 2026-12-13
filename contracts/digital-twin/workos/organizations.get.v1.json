@@ -1,0 +1,34 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "organizations.get",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/organization",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "object": "enum:organization",
+        "id": "string",
+        "name": "string",
+        "domains": [
+          "object"
+        ],
+        "created_at": "string",
+        "updated_at": "string"
+      }
+    },
+    "404": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "e747d791f9a5517ac97d39b697fa1511f0d937b4be800f1d003f40a964b9825f"
+}

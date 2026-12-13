@@ -1,0 +1,69 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "authenticate.device_code",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/cli-auth",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": [
+      "client_id",
+      "grant_type",
+      "device_code"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "user": {
+          "object": "enum:user",
+          "id": "string",
+          "email": "string",
+          "email_verified": "boolean",
+          "first_name": "string|null",
+          "last_name": "string|null",
+          "profile_picture_url": "string|null",
+          "created_at": "string",
+          "updated_at": "string"
+        },
+        "organization_id?": "string",
+        "access_token": "string:/^[\\w-]+\\.[\\w-]+\\.[\\w-]+$/",
+        "refresh_token": "string",
+        "authentication_method": "string"
+      }
+    },
+    "400:authorization_pending": {
+      "shape": {
+        "error": "enum:authorization_pending",
+        "error_description": "string"
+      }
+    },
+    "400:slow_down": {
+      "shape": {
+        "error": "enum:slow_down",
+        "error_description": "string"
+      }
+    },
+    "400:access_denied": {
+      "shape": {
+        "error": "enum:access_denied",
+        "error_description": "string"
+      }
+    },
+    "400:expired_token": {
+      "shape": {
+        "error": "enum:expired_token",
+        "error_description": "string"
+      }
+    },
+    "400:invalid_grant": {
+      "shape": {
+        "error": "enum:invalid_grant",
+        "error_description": "string"
+      }
+    }
+  },
+  "sha256": "62cead414f7be75426ecc6a92b278781b20779d848b919db3a682f2bdb320630"
+}

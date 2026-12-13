@@ -1,0 +1,31 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "users.identities",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/identity",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "",
+    "required": []
+  },
+  "responses": {
+    "200": {
+      "shape": [
+        {
+          "idp_id": "string",
+          "type": "enum:OAuth",
+          "provider": "string"
+        }
+      ]
+    },
+    "404": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "8c1642dfd0c9da26ae33f12417d716b4399a0aaace6de77d622fbe9801f03bc0"
+}

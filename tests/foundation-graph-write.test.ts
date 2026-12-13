@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { validateFoundationDefinition } from '../src/ontology-foundation.js';
 import {
   FoundationGraphWriteError,
   normalizeFoundationGraphWrite,
-  validateFoundationGraphWrite
+  validateFoundationGraphWrite,
+  validateFoundationGraphRetirement
 } from '../src/foundation-graph-write.js';
 
 const projectCode = 'project-1';
@@ -212,5 +214,43 @@ describe('foundation graph draft write contract', () => {
     expect(() => normalizeFoundationGraphWrite(input(draftDefinition('variable', 'invalid-throw', '1', {
       adoptionState: 'approved'
     })))).toThrow(FoundationGraphWriteError);
+  });
+});
+
+
+describe('foundation graph retirement contract', () => {
+  const retirement = { authorityRef: 'grant-1', retiredAt: '2026-12-08T10:30:00Z', reason: 'Replaced' };
+  const model = draftDefinition('model', 'model-1', '1');
+  const current = input(model, { principal: writer, projectCode }, { expected: { revision: '1' }, retirement });
+
+  it('keeps the current definition intact and emits a draft-readable retired revision', () => {
+    const result = validateFoundationGraphRetirement(current);
+    expect(result.issues).toEqual([]);
+    const { definition, row, retirement: record } = result.normalized!;
+    expect(row.payload).toEqual({ foundation: definition, status: 'retired', retirement: record });
+    expect(record).toMatchObject({ retiredBy: writer, retiredRevision: '1', ...retirement });
+    expect(record.retiredDigest).toMatch(/^sha256:[0-9a-f]{64}$/u);
+    expect(definition).toEqual({ ...model, revision: '2', adoptionState: 'retired', authorizedUses: ['draft'] });
+    expect(model).toMatchObject({ revision: '1', adoptionState: 'draft' });
+    expect(validateFoundationDefinition(definition, { use: 'draft' }).valid).toBe(true);
+    for (const use of ['judgment', 'evaluation', 'execution'] as const) {
+      expect(validateFoundationDefinition(definition, { use }).issues).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: 'UNAUTHORIZED_USE' })
+      ]));
+    }
+  });
+
+  it('checks authority, selected project, stale revisions and repeat retirement', () => {
+    const check = (value: unknown) => validateFoundationGraphRetirement(value).issues.map(({ code }) => code);
+    expect(check({ ...current, retirement: { ...retirement, authorityRef: '' } })).toContain('AUTHORITY_REQUIRED');
+    expect(check({ ...current, row: { ...current.row, projectCode: 'other' } })).toContain('PROJECT_MISMATCH');
+    expect(check({ ...current, expected: { revision: '2' } })).toEqual(['REVISION_CONFLICT']);
+    const { row } = validateFoundationGraphRetirement(current).normalized!;
+    expect(check({ ...current, row })).toEqual(['REVISION_CONFLICT']);
+    expect(check({ ...current, row, expected: { revision: '2' } })).toEqual(['ALREADY_RETIRED']);
+    expect(issueCodes(validateFoundationGraphWrite(input(draftDefinition('model', 'model-1', '3'), undefined, {
+      currentDefinition: row.payload.foundation,
+    })))).toContain('ALREADY_RETIRED');
+    expect(check({ ...current, row: { ...current.row, payload: { foundation: model, status: 'superseded_by_old' } } })).toEqual(['ALREADY_RETIRED']);
   });
 });

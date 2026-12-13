@@ -1,0 +1,27 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "sessions.revoke",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/session",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": [
+      "session_id"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {}
+    },
+    "404": {
+      "shape": {
+        "code": "string",
+        "message": "string"
+      }
+    }
+  },
+  "sha256": "33896def6973c49a5f3741153b4dd6b7eb0c7dcfcf1f7f4bed8d7c34de43e5b0"
+}

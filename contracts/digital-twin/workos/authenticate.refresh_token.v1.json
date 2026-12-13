@@ -1,0 +1,45 @@
+{
+  "schema": "brainbase.digital-twin.contract.v1",
+  "provider": "workos",
+  "method": "authenticate.refresh_token",
+  "source": "vendor-docs",
+  "source_url": "https://workos.com/docs/reference/authkit/authentication/refresh-token",
+  "captured_at": "2026-12-08",
+  "masking": "v1",
+  "request": {
+    "content_type": "application/json",
+    "required": [
+      "client_id",
+      "grant_type",
+      "refresh_token"
+    ]
+  },
+  "responses": {
+    "200": {
+      "shape": {
+        "user": {
+          "object": "enum:user",
+          "id": "string",
+          "email": "string",
+          "email_verified": "boolean",
+          "first_name": "string|null",
+          "last_name": "string|null",
+          "profile_picture_url": "string|null",
+          "created_at": "string",
+          "updated_at": "string"
+        },
+        "organization_id?": "string",
+        "access_token": "string:/^[\\w-]+\\.[\\w-]+\\.[\\w-]+$/",
+        "refresh_token": "string",
+        "authentication_method": "string"
+      }
+    },
+    "400": {
+      "shape": {
+        "error": "enum:invalid_grant",
+        "error_description": "string"
+      }
+    }
+  },
+  "sha256": "1d57844e6807d4d8b4ddf3969c55d065bd659ac45372fdb7a27912342f60a293"
+}

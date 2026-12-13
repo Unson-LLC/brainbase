@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { startLocalKnowledgeDeliveryRecovery } from '../src/server.js';
 import { createJudgmentKnowledgeEventOssConsumer, resolveJudgmentKnowledgeEventOssPaths } from '../src/judgment-event-outbox-oss-adapter.js';
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -258,6 +259,90 @@ describe('portable judgment knowledge event outbox', () => {
       staleAfterMs: 1000,
       run: () => 'recovered'
     })).resolves.toBe('recovered');
+  });
+
+  it('recovers a pending delivery, checkpoints its POST, and does not deliver it twice', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'brainbase-local-knowledge-recovery-'));
+    roots.push(root);
+    const paths = pathsFor(root);
+    enqueueJudgmentKnowledgeEvent(event(), { directory: paths.outboxDir });
+    let posts = 0;
+    let readbacks = 0;
+    const delivery = {
+      async post({ event_id }: JudgmentKnowledgeEvent) {
+        posts += 1;
+        return { event_id, candidate_id: 'candidate-1' };
+      },
+      async readback() {
+        readbacks += 1;
+        if (readbacks === 1) throw new Error('Canonical readback is temporarily unavailable');
+        return readback('event-1', 'candidate-1');
+      },
+    };
+    let currentTime = Date.parse('2026-12-09T12:00:00Z');
+    const options = { paths, delivery, now: () => new Date(currentTime) };
+
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    const queued = JSON.parse(await readFile(join(paths.outboxDir, 'event-1.json'), 'utf8'));
+    expect(queued.delivery).toMatchObject({
+      phase: 'readback_pending',
+      post_ack: { event_id: 'event-1', candidate_id: 'candidate-1' },
+    });
+    expect({ posts, readbacks }).toEqual({ posts: 1, readbacks: 1 });
+
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    expect({ posts, readbacks }).toEqual({ posts: 1, readbacks: 1 });
+
+    currentTime += 30_000;
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    expect(JSON.parse(await readFile(join(paths.deliveryReceiptDir, 'event-1.json'), 'utf8'))).toMatchObject({
+      status: 'confirmed',
+      event_id: 'event-1',
+      candidate_id: 'candidate-1',
+    });
+    await expect(readdir(paths.outboxDir)).resolves.toEqual([]);
+
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    expect({ posts, readbacks }).toEqual({ posts: 1, readbacks: 2 });
+  });
+
+  it('resends the original identity when a destination commits before the response is lost', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'brainbase-local-knowledge-lost-ack-'));
+    roots.push(root);
+    const paths = pathsFor(root);
+    const pending = event();
+    enqueueJudgmentKnowledgeEvent(pending, { directory: paths.outboxDir });
+    const received = new Map<string, JudgmentKnowledgeEvent>();
+    const requests: JudgmentKnowledgeEvent[] = [];
+    let currentTime = Date.parse('2026-12-09T12:00:00Z');
+    const options = {
+      paths,
+      now: () => new Date(currentTime),
+      delivery: {
+        async post(event: JudgmentKnowledgeEvent) {
+          requests.push(event);
+          if (!received.has(event.event_id)) {
+            received.set(event.event_id, event);
+            throw Object.assign(new Error('Response lost after commit'), { transport: true });
+          }
+          return { event_id: event.event_id, candidate_id: 'candidate-1' };
+        },
+        async readback() {
+          return readback('event-1', 'candidate-1');
+        },
+      },
+    };
+
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    expect(requests).toEqual([pending]);
+    await expect(readdir(paths.outboxDir)).resolves.toEqual(['event-1.json']);
+
+    currentTime += 30_000;
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    await expect(readdir(paths.outboxDir)).resolves.toEqual([]);
+    (await startLocalKnowledgeDeliveryRecovery(options))();
+    expect(requests).toEqual([pending, pending]);
+    expect([...received.values()]).toEqual([pending]);
   });
 
   it('posts, reads back, persists a confirmed receipt, and removes the queue item', async () => {
@@ -1058,4 +1143,62 @@ it('projects legacy route scope together with the host-verified organization', (
   expect(toKnowledgeEventFromJudgmentEpisode(invalidRoute)).toEqual(defaultEvent);
   expect(() => toKnowledgeEventFromJudgmentEpisode(invalidRoute, { useInitialRouteProjectCode: true }))
     .toThrow('project_code is invalid');
+});
+
+it('resolves the consumer queue from an injected varDir when paths are omitted', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-consumer-vardir-'));
+  roots.push(root);
+  const consumer = createJudgmentKnowledgeEventOssConsumer({ varDir: root, env: {} });
+  expect(consumer.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ varDir: root }));
+  expect(consumer.enqueue(event())).toMatchObject({ status: 'queued' });
+  expect(await readdir(consumer.paths.outboxDir)).toHaveLength(1);
+
+  // Explicit paths keep the existing contract and win over path inputs.
+  const explicit = resolveJudgmentKnowledgeEventOutboxPaths({ root });
+  expect(createJudgmentKnowledgeEventOssConsumer({ paths: explicit }).paths).toBe(explicit);
+});
+
+it('prefers an explicit consumer varDir or root over env outbox directory fallbacks', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'judgment-consumer-vardir-env-'));
+  roots.push(root);
+  const varDir = join(root, 'explicit-var');
+  const envOutbox = join(root, 'env-outbox', 'knowledge-events');
+  const envReceipts = join(root, 'env-receipts');
+  const env = {
+    BRAINBASE_KNOWLEDGE_EVENT_OUTBOX_DIR: envOutbox,
+    BRAINBASE_KNOWLEDGE_EVENT_DELIVERY_RECEIPT_DIR: envReceipts,
+    BRAINBASE_VAR_DIR: join(root, 'env-var'),
+  };
+  const previous = { ...process.env };
+  Object.assign(process.env, env);
+  try {
+    // Env read from process.env (no `env` option) must not leak past varDir.
+    const consumer = createJudgmentKnowledgeEventOssConsumer({ varDir });
+    expect(consumer.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ varDir }));
+    expect(consumer.enqueue(event())).toMatchObject({ status: 'queued' });
+    expect(await readdir(consumer.paths.outboxDir)).toHaveLength(1);
+    await expect(readdir(envOutbox)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const fromRoot = createJudgmentKnowledgeEventOssConsumer({ root, env });
+    expect(fromRoot.paths).toEqual(resolveJudgmentKnowledgeEventOutboxPaths({ root }));
+  } finally {
+    for (const key of Object.keys(env)) {
+      if (key in previous) process.env[key] = previous[key];
+      else delete process.env[key];
+    }
+  }
+
+  // Explicit directories still win, and env fallbacks still apply without a caller state dir.
+  const explicitOutbox = join(root, 'explicit-outbox', 'knowledge-events');
+  expect(createJudgmentKnowledgeEventOssConsumer({ varDir, outboxDir: explicitOutbox, env }).paths.outboxDir)
+    .toBe(explicitOutbox);
+  expect(createJudgmentKnowledgeEventOssConsumer({ env }).paths).toMatchObject({
+    outboxDir: envOutbox, deliveryReceiptDir: envReceipts,
+  });
+  expect(createJudgmentKnowledgeEventOssConsumer({ repoDir: root, env }).paths.outboxDir).toBe(envOutbox);
+});
+
+it('fails loudly at construction when no consumer state directory can be resolved', () => {
+  expect(() => createJudgmentKnowledgeEventOssConsumer({ env: {} }))
+    .toThrow('judgment outbox requires varDir, root, or outboxDir');
 });

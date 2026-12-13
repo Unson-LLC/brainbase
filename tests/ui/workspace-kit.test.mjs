@@ -345,6 +345,13 @@ describe('readable colors', () => {
     expect(rule('workspace-kit.css', '.bb-ws-combobox-portal .bb-ws-combobox-popup--viewport > .bb-ws-combobox-list')).toMatch(/overflow-y:\s*auto/);
   });
 
+  it('keeps [hidden] shared buttons and dialog contents hidden despite shared display rules', () => {
+    const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+    const block = css.match(/\.bb-ws-button\[hidden\],\s*\.bb-ws-dialog \[hidden\]\s*\{([^}]*)\}/u);
+    expect(block).not.toBeNull();
+    expect(block[1]).toMatch(/display:\s*none/);
+  });
+
   it('limits content-aligned topbar gutters to an explicit desktop opt-in', () => {
     const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
     const desktop = css.match(/@media \(min-width: 761px\) \{[\s\S]*?\n\}/u)[0];
