@@ -2,6 +2,10 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.52.26 candidate — npm公開前
+
+判断 Host に、ツールの実行前後、Stop の差し戻し、確定後の通知に使うアダプターの公開 API を追加します。Stop は組み込みの判定を先に評価し、設定した方針ごとに差し戻し回数を記録します。アダプターは、検証済みのツール記録をもとに追加文脈を返せます。CLI は `judgment:hook --options-module` でアダプターを読み込みます。
+
 ## 0.52.18 candidate — npm公開前
 
 退役 API が、型ごとの項目をまだ埋めていない Foundation Draft（目的・世界モデルなど）も退役できるようになります。Graph の履歴トリガー（`contracts/foundation/graph-history.sql` の `foundation-graph-history.v1`）は、これまで型ごとの項目の省略を `adoptionState` が `draft` の行にしか許さず、退役の書き込み（保管先 `candidate`、`authorizedUses` を `["draft"]` に絞る）で共通項目だけの Draft を SQLSTATE 23514 で拒否していました（Host では 503）。退役した行も、保管先 `candidate` かつ `authorizedUses` が `["draft"]` のときに限り Draft と同じ扱いにします。提案中・承認済みの行、判断に使う許可を持つ行、オントロジー側に保管された退役行は従来どおり厳格で、書かれている項目の型検査も変わりません。既存のexport・エラーコードは変わりません。認証・権限ポリシーの変更はありません。
