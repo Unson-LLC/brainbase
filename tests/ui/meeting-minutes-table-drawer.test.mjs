@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest';
+import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
+import { createTableDocument } from './minutes-table-dom.mjs';
+
+// PR #1337 review: a canceled host write must clear the drawer, and closing the drawer while a direct create is
+// in flight must keep it closed. Both match the behavior before the drawer redesign (98cd767).
+const meeting = { meeting_id: 'new-1', title: '会議', participant_ids: [] };
+const detail = {
+  meeting,
+  minutes: [{ minutes_id: 'm', current_version_id: 'v', revision: 1 }],
+  versions: [{ version_id: 'v', minutes_id: 'm', body: '保存前の本文' }],
+};
+const response = body => ({ ok: true, status: 200, json: async () => body });
+const flush = async () => { for (let index = 0; index < 4; index += 1) await new Promise(resolve => setTimeout(resolve, 0)); };
+
+function mount(options) {
+  const doc = createTableDocument();
+  const root = doc.createElement('div');
+  doc.body.append(root);
+  const ui = createMeetingMinutesUI({ root, document: doc, pagePresentation: 'table', ...options });
+  const dialog = () => doc.querySelector('dialog');
+  const view = () => ({
+    selected: ui.state.meetingId,
+    form: Boolean(doc.querySelector('dialog form')),
+    pending: doc.querySelectorAll('dialog button').some(button => button.disabled && button.getAttribute('form') === 'bb-minutes-create-body'),
+    text: doc.querySelector('dialog .bb-minutes-detail-pane').textContent,
+  });
+  return { doc, ui, dialog, view };
+}
+
+function startCreate(doc) {
+  doc.querySelectorAll('button').find(button => button.textContent === '会議を作成').click();
+  const input = doc.querySelector('input[name=title]');
+  input.value = '会議';
+  input.dispatchEvent({ type: 'input', bubbles: true });
+  doc.querySelector('dialog form').requestSubmit();
+}
+
+const canceledHost = {
+  fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [] } : detail),
+  runMinutesWrite: async () => ({ outcome: 'canceled' }),
+  createWriteScope: { pending: () => null, begin: () => true, finish: () => {} },
+};
+
+describe('meeting minutes table drawer', () => {
+  it('clears the create form when the host cancels the write', async () => {
+    const { doc, ui, view } = mount(canceledHost);
+    await flush();
+    startCreate(doc);
+    await flush();
+    const after = view();
+    expect(after).toMatchObject({ selected: null, form: false, pending: false });
+    expect(after.text).not.toContain('保存しています。');
+    expect(after.text).toContain('議事録の表示範囲を確認できませんでした。');
+    ui.destroy();
+  });
+
+  it('clears the canceled edit body when the host cancels the write', async () => {
+    const { doc, ui, view } = mount(canceledHost);
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    doc.querySelector('[aria-label=本文を編集する]').click();
+    const field = doc.querySelector('dialog textarea');
+    field.value = '取り消された編集本文';
+    field.dispatchEvent({ type: 'input', bubbles: true });
+    doc.querySelector('dialog form').requestSubmit();
+    await flush();
+    const after = view();
+    expect(after).toMatchObject({ selected: null, form: false, pending: false });
+    expect(after.text).not.toContain('保存しています。');
+    expect(after.text).not.toContain('取り消された編集本文');
+    ui.destroy();
+  });
+
+  it('keeps the drawer closed when it was closed before a direct create answered', async () => {
+    let release;
+    const write = new Promise(resolve => { release = resolve; });
+    const { doc, ui, dialog, view } = mount({
+      fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [] } : detail),
+      createMeeting: () => write,
+    });
+    await flush();
+    startCreate(doc);
+    doc.querySelector('dialog button[aria-label="閉じる"]').click();
+    await flush();
+    release({ meeting });
+    await flush();
+    expect(view().selected).toBeNull();
+    expect(dialog().open).toBe(false);
+    ui.destroy();
+  });
+
+  it('opens the created meeting without flashing the empty drawer text while the list reloads', async () => {
+    let listCalls = 0;
+    let releaseList;
+    const { doc, ui, dialog, view } = mount({
+      fetcher: async path => {
+        if (!path.includes('?')) return response(detail);
+        listCalls += 1;
+        if (listCalls > 1) await new Promise(resolve => { releaseList = resolve; });
+        return response({ absence_confirmed: true, meetings: [{ meeting }] });
+      },
+      createMeeting: async () => ({ meeting }),
+    });
+    await flush();
+    startCreate(doc);
+    await flush();
+    expect(view().text).not.toContain('議事録を選ぶと');
+    releaseList();
+    await flush();
+    expect(view().text).not.toContain('議事録を選ぶと');
+    expect(view().selected).toBe('new-1');
+    expect(dialog().open).toBe(true);
+    ui.destroy();
+  });
+});
