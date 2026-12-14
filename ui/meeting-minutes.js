@@ -1320,9 +1320,12 @@ export function createMeetingMinutesUI({
     const current = currentParticipants(meeting);
     const value = current?.value ?? null;
     const recordedIds = participantsOf({ meeting });
-    slot.hidden = value?.status === 'none' && !recordedIds.length;
-    if (slot.hidden) {
-      slot.replaceChildren();
+    const noLinks = value?.status === 'none';
+    slot.hidden = noLinks && (!tablePage || !recordedIds.length);
+    if (noLinks) {
+      slot.replaceChildren(...(slot.hidden ? [] : [
+        makeElement(doc, 'span', { textContent: recordedIds.map(participantText).join('、') }),
+      ]));
       return;
     }
     const row = makeElement(doc, 'div', { className: 'bb-minutes-participants-row' });

@@ -2034,6 +2034,32 @@ describe('meeting minutes UI pagination', () => {
 });
 
 describe('meeting participant names', () => {
+  it('hides the participant linking row when the host returns none for a meeting with recorded names', async () => {
+    const doc = new CompactDocument();
+    const root = doc.createElement('div');
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing'];
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      meetingParticipants: { read: async () => ({ status: 'none' }) },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      await flush();
+      const section = root.querySelector('.bb-minutes-participants');
+      expect(section.hidden).toBe(true);
+      expect(collectText(section)).toBe('');
+      expect(collectText(root.querySelector('.bb-minutes-detail-head'))).toContain('梅田 はるか、名前未確認（per_missing）');
+    } finally {
+      view.destroy();
+    }
+  });
+
   it('shows the participant read error alongside recorded names when links are unavailable', async () => {
     const doc = new CompactDocument();
     const root = doc.createElement('div');
