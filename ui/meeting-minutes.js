@@ -1327,18 +1327,15 @@ export function createMeetingMinutesUI({
     }
     const row = makeElement(doc, 'div', { className: 'bb-minutes-participants-row' });
     if (!tablePage) row.append(makeElement(doc, 'span', { className: 'bb-minutes-connection-label', textContent: '参加者' }));
-    if (value?.status !== 'recorded' && recordedIds.length) {
-      row.append(makeElement(doc, 'span', { textContent: recordedIds.map(participantText).join('、') }));
-      slot.replaceChildren(row);
-      return;
-    }
-    if (!value) {
-      row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note', textContent: '読み込んでいます' }));
-      slot.replaceChildren(row);
-      return;
-    }
-    if (value.status !== 'recorded') {
-      row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note is-unavailable', textContent: '参加者を読み込めませんでした' }));
+    if (value?.status !== 'recorded') {
+      if (recordedIds.length) {
+        row.append(makeElement(doc, 'span', { textContent: recordedIds.map(participantText).join('、') }));
+      } else if (!value) {
+        row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note', textContent: '読み込んでいます' }));
+      }
+      if (value?.status === 'unavailable') {
+        row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note is-unavailable', textContent: '参加者を読み込めませんでした' }));
+      }
       slot.replaceChildren(row);
       return;
     }
