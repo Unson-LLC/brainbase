@@ -124,6 +124,14 @@ Mana委任UI（`ui/outcome-mana`、そのCSSと`ui/icons/mana`）は、0.8.0の�
 - 背景クリックで閉じる動作は `closedby="any"` をブラウザに任せる。未対応のブラウザ（Safari）だけ、機能検出のうえでポインタ位置の判定を使う。どちらも `cancel` と同じ終了処理を通る。
 - 知識・議事録は `detailPresentation: 'drawer'` を明示できる。互換性のため未指定時は既存のinline表示を保持する。会議作成、保存結果、失敗、再試行も到達可能な状態に保つ。
 
+### 押したときの枠線と入力枠
+
+- `workspaceInputMode(document)` は `<html data-input-mode="pointer" | "keyboard">` を付ける。既定とpointerdownでpointer、Tab・矢印キーでkeyboard。同じdocumentへの2回目の呼び出しは同じ戻り値（`{ destroy() }`）を返す。ホストは起動時に1回呼ぶ（OSSの `createLocalWebShell` は呼んでいる）。
+- `workspace-kit.css` はpointerのとき、ボタン類（button、summary、a、role=button/tab/option/menuitem）の `:focus-visible` の枠線を消す。キー操作に入ると各部品の既存の `:focus-visible` が戻る。文字入力欄は対象外。画面ごとに `:focus` の枠線を足さない。
+- `.bb-ws-neutral-controls` のボタン類は `:focus` ではなく `:focus-visible` で縁を濃くする。文字入力欄は従来どおり `:focus`。
+- `workspaceFormRow({ appearance: 'boxed' })`（`.bb-ws-form-row.is-boxed`）は、文字入力・複数行・`workspaceCombobox` のtriggerを同じ枠・高さ36px・左端・幅にそろえ、入力中は淡いミントの地にする。開いた箱は欄と同じ幅・角・影・行の高さで、行の強調はキー操作のときだけ線を足す。未指定の行と、ほかの画面のcomboboxは変えない。
+- `workspaceActionIcon(doc, 'more')` は「その他」の⋯。
+
 ### 所有と変更手順
 
 共通UIとトークンはこのOSSリポジトリ、組織のルーティング・認証・権限・監査は組織ホスト、テナントの値は設定リポジトリが所有する。[所有境界ADR](../architecture/oss-organization-ui-ownership.md)に従う。ブランド資料とトークンの役割も同ADRを参照する。
@@ -287,7 +295,7 @@ The shared review orange is `--bb-color-review`; the inbox approval stripe alias
 #### 右から開く入力枠
 
 - 役目: 共通のモーダル内へ道具、札、項目、決定操作を合成する。
-- 呼出: `workspaceInputFrame(document, { title, opener, onClose, tools, preview, rows, footer, showTitle })`。返値は `workspaceDetailDrawer` の `dialog/setContent/setTitle/open/close/dispose` と、`top/tools/fields/footer` の各Node。札自身に見出しがある詳細では `showTitle: false` で重複を避ける（読み上げ名は保持）。`workspaceFormRow(document, { label, control, required, top })` をrowsへ渡す。id付きcontrolのlabelを関連付け、必須は※とaria-required、ネイティブ入力にはrequiredを設定する。
+- 呼出: `workspaceInputFrame(document, { title, opener, onClose, tools, preview, rows, footer, showTitle })`。返値は `workspaceDetailDrawer` の `dialog/closeButton/setContent/setTitle/open/close/dispose` と、`top/tools/fields/footer` の各Node、`setTools(...nodes)`。閉じるボタンは×アイコン（`workspaceActionIcon(doc, 'close')`、名前「閉じる」）で、ホストの道具と同じ `.bb-ws-input-tools` の最後に入り、32px角・同じ間隔・同じhoverになる。`setTools` は閉じるボタンを外さずにその前の道具だけを差し替える（閉じるボタンのfocusを保つ）。札自身に見出しがある詳細では `showTitle: false` で重複を避ける（読み上げ名は保持）。`workspaceFormRow(document, { label, control, required, top })` をrowsへ渡す。id付きcontrolのlabelを関連付け、必須は※とaria-required、ネイティブ入力にはrequiredを設定する。
 - 見た目: 幅600px（viewport以下）、canvasの上部・白い入力面。道具がある時は上部52px、ない時は上部22px。札slot、項目は左96px・右可変・高さ52px、focus-withinで下に紺2px。項目面は6px 28px 24px、下の決定行は14px 28px、主ボタンは紺。影・overlayは入力枠専用トークン。
 - 状態・動き: drawer本体のshowModal、Esc、背景クリック、focus trapと戻り、非同期応答で勝手に開かない制御を共有する。入力枠だけ220ms `cubic-bezier(.2,.7,.2,1)` で右端から全面移動する。既存drawerの既定の見た目は変えない。reduced motionでは即時。非同期保存・エラー・必須項目の組合せ・未保存確認はホストの責務。
 - 禁止: 保存・権限・業務状態遷移を部品内で判断、応答で再open、画面破棄後のDOM復活。
@@ -312,9 +320,19 @@ The shared review orange is `--bb-color-review`; the inbox approval stripe alias
 - `participantIdentities()` は現在の本人を表す既存ID・表示名の候補、`meetingProject(meeting)` は既存project文脈の `{ label, icon, stripe }` を渡す。UIが組織の人物や権限を推測しない。
 - 一覧summaryの任意の `current_version_states` は文書ごとの `{ minutes_id, version_id, status: 'pending' | 'confirmed' | 'unknown' }`。既存snapshotから許可確認後に投影し、本文・外部参照・確認者ID・過去版を含めない。複数文書はpending優先、全現行版がconfirmedの時のみconfirmed、不明を確認済みや確認待ちに変換しない。古い応答でversionsも状態もない場合は確認条件を提供しない。
 - 日付の見出しを使わず、2桁の日付・曜日・時刻を各行に置く。未登録日時を取り込み日時で偽装せず、日時なしとして表示・範囲選択から区別する。件数と絞り込みは読み込み済みの範囲で計算し、続きありの表示を保持する。
-- 未保存本文のX・Escape・鉛筆・版/文書選択は破棄確認を通る。ホストの画面/プロジェクト切替は `requestLeave(action)` がfalseなら中断する。破棄を明示した時だけactionを呼ぶ。保存中は本文と切替を凍結し、readback成功前に保存済みと表示しない。失敗は本文と理由を保持する。
+- 未保存本文のX・Escape・「やめる」・版/文書選択は破棄確認を通る。ホストの画面/プロジェクト切替は `requestLeave(action)` がfalseなら中断する。破棄を明示した時だけactionを呼ぶ。保存中は本文と切替を凍結し、readback成功前に保存済みと表示しない。失敗は本文と理由を保持する。
 - `workspaceDetailDrawer` / `workspaceInputFrame` の `beforeClose()` がfalseならX・Escape・背景・closeを中止。disposeは画面の清掃として常に実行する。未指定時は従来動作。`workspaceFormRow({ appearance: 'quiet' })` は入力時も細い区切りのみ、`workspaceTopbar({ wrap: true })` は狭い表示でタブと道具を2行にする。
-- 作成入力は会議名と保存先を必須にし、参加候補と自由入力を分ける。既存create callbackで保存/readbackした後、現在の表示条件を変えずに一覧へ戻る。選択範囲外の作成も既存host readbackを維持する。
+- 作成入力は会議名と保存先を必須にし、参加候補と自由入力を分ける。既存create callbackで保存/readbackした後、現在の表示条件を変えずに、作った会議の詳細を同じ引き出しで開く（表示条件の外にあっても見える）。選択範囲外の作成も既存host readbackを維持する。作成中のボタンは「作成しています…」。
+
+#### 議事録の引き出し（1枚の紙）
+
+- 引き出しの `dialog` は `mp-drawer` と `data-minutes-drawer="detail" | "edit" | "create"` を持つ。画面ごとの見分けにこの属性を使い、`:has()` で中身から推測しない。
+- 読む順番は 題名 → 状態 → 日時・参加した人 → 版の行 → 本文 → 決定と未決。版の行は本文の上に置き、古い版ではその行が知らせ（`is-old`）と「最新の版に戻る」になる。下のボタンの段は古い版のときだけ状態の印を出す。「確認」の段は確認済みのときだけ出す。
+- 右上は鉛筆・⋯・×を `workspaceInputFrame` の1列（`.bb-ws-input-tools`）に並べる。⋯は「管理番号」（会議・議事録・版のID、まとめてコピー）を開く。引き出しでは本文の下の「識別情報」を出さない。
+- 「この会議から」は、題名の下のプロジェクトと「決定と未決」の判断を繰り返さず、記録のある連携だけを並べる。無ければ `hidden`。
+- 編集は読んでいた場所が枠つきの入力欄になる（`field-sizing: content`、未対応ブラウザでは固定の高さとスクロール）。やめ方は下の「やめる」1つで、未保存なら既存の破棄確認を通る。
+- 作成は題名を上に1つだけ置き、見本の行は出さない。入力欄は `workspaceFormRow({ appearance: 'boxed' })`。
+- 引き出しでない2列表示（`pagePresentation` 省略時）は変えない。
 
 横一覧のおすすめは、参加記録から得た自分のプロジェクトを選択欄へ反映する。ホストの明示選択を維持している間は別の自分条件を重ねず、手動選択とおすすめ復帰は既存のホストcallbackと未保存保護を通す。取得・認可経路は変更しない。
 

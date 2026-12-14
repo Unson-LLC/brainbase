@@ -30,6 +30,7 @@ import { createPersonalMemoryUI, parsePersonalMemoryRoute, personalMemoryRouteTa
 import { createPersonalMemoryHttpPort } from './personal-memory-http-port.js';
 import { createGraphClient } from './graph-view-shared.js';
 import { installNativeScrollbars } from './native-scrollbars.js';
+import { workspaceInputMode } from './workspace-kit.js';
 import { browserAreaStorage, createAreaMemory, createAreaNav } from './area-nav.js';
 
 export const LOCAL_WEB_SHELL_CONTRACT_VERSION = 'brainbase.local-web-shell.v1';
@@ -557,6 +558,8 @@ export function createLocalWebShell({
   shell.append(sidebar, backdrop, workspace, railAside);
   root.replaceChildren(shell);
   const stopScrollbars = doc.documentElement?.classList && doc.addEventListener ? installNativeScrollbars(doc) : () => {};
+  // Pressed buttons keep no focus frame on any screen; keyboard navigation shows it.
+  workspaceInputMode(doc);
 
   // The rail column shows only while the active screen is mounted and has one.
   function updateRail() {
