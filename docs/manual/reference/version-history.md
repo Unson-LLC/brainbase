@@ -2,6 +2,12 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.52.31 candidate — npm公開前
+
+0.52.29 の上に積む版です。0.52.30 は別の候補（#1344）に予約されています。
+
+onboarding で承認して Graph に登録した事実は、本文を `fact` 欄に持ちます。これまで `get_entity` の監査・`search`・所属の根拠は `fact` を本文として読まず、空でない事実でも `evidence_status: missing` を返していました（BB-241、develop #1345 の main 移植）。本文として読む欄（`BODY_EVIDENCE_FIELDS`）の最後に `fact` を足し、空でない文字列の `fact` を本文と見なします。空欄・空白だけ・文字列以外の `fact` は従来どおり missing です。根拠の判定（`source_status`）は変えません。`fact` は根拠に数えず、onboarding の `evidence_ids`・`evidence_ref`・`source_event_ids` も根拠の欄ではないので、onboarding の事実の `source_status` は missing のままです（出典は UNS-17634 で別に扱います）。既存の `content`・`statement` などの読み方と、`onb_onb_cand_` で始まる ID は変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## 0.52.29 candidate — npm公開前
 
 0.52.28 の上に積む版です。0.52.25 で出す予定だった候補（#1327）を、main に先に入った 0.52.28 の次の番号で出し直します。
