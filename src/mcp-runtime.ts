@@ -56,6 +56,7 @@ export {
   MCP_TOOL_INTENT_ARGUMENT,
   MCP_TOOL_INTENT_INSTRUCTION,
   MCP_TOOL_INTENT_MAX_LENGTH,
+  MCP_TOOL_INJECTED_INTENT_SCHEMA,
   MCP_TOOL_INTENT_SCHEMA,
   MCP_TOOL_TEXT_MASK,
   SEND_FEEDBACK_TOOL,
@@ -411,7 +412,11 @@ export interface McpSendFeedbackRuntimeToolOptions {
   ) => McpToolFeedbackStatus | Promise<McpToolFeedbackStatus>;
 }
 
-/** The shared send_feedback tool: validation and sanitizing here, storage in the host. */
+/**
+ * The shared send_feedback tool: validation and sanitizing here, storage in the host.
+ * Hosts add it only to surfaces that allow writes; a read-only surface such as
+ * `bot_mcp_read_v1` keeps the injected `intent` but does not list this tool.
+ */
 export function createMcpSendFeedbackRuntimeTool(options: McpSendFeedbackRuntimeToolOptions): LocalMcpRuntimeTool {
   if (!options || !(options.knownToolNames instanceof Set) || typeof options.submit !== 'function') {
     throw new McpRuntimeContractError('sendFeedback');

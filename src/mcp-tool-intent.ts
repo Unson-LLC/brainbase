@@ -26,11 +26,19 @@ export const MCP_TOOL_FEEDBACK_BODY_MAX_LENGTH = 2000;
 export const MCP_TOOL_FEEDBACK_TOOL_NAME_MAX_LENGTH = 128;
 export const MCP_TOOL_TEXT_MASK = '[masked]';
 
-/** The one schema fragment added to every tool. No per-tool description, to keep tools/list small. */
+/** The intent argument as send_feedback declares it (with its 200 code point limit). */
 export const MCP_TOOL_INTENT_SCHEMA = Object.freeze({
   type: 'string',
   maxLength: MCP_TOOL_INTENT_MAX_LENGTH
 } as const);
+
+/**
+ * The fragment injected into every tool by `createLocalMcpServer`. It carries
+ * no maxLength: on a small read-only surface (`bot_mcp_read_v1`, 7 tools) the
+ * keyword alone takes the tools/list growth from about 5% to 9%. The 200
+ * code point limit is still enforced when the sentence is sanitized.
+ */
+export const MCP_TOOL_INJECTED_INTENT_SCHEMA = Object.freeze({ type: 'string' } as const);
 
 /** The single sentence a host appends to its server instructions. */
 export const MCP_TOOL_INTENT_INSTRUCTION =
@@ -159,7 +167,7 @@ export function withMcpToolIntentProperty(definition: Tool): Tool {
     ...definition,
     inputSchema: {
       ...definition.inputSchema,
-      properties: { ...properties, [MCP_TOOL_INTENT_ARGUMENT]: { ...MCP_TOOL_INTENT_SCHEMA } }
+      properties: { ...properties, [MCP_TOOL_INTENT_ARGUMENT]: { ...MCP_TOOL_INJECTED_INTENT_SCHEMA } }
     }
   };
 }

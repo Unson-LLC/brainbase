@@ -96,7 +96,7 @@ describe('createLocalMcpServer toolIntent', () => {
     try {
       const { tools } = await runtime.client.listTools();
       for (const tool of tools) {
-        expect(tool.inputSchema.properties?.intent).toEqual({ type: 'string', maxLength: 200 });
+        expect(tool.inputSchema.properties?.intent).toEqual({ type: 'string' });
         expect(tool.inputSchema.required ?? []).not.toContain('intent');
       }
       expect(tools[0]?.inputSchema.additionalProperties).toBe(false);
