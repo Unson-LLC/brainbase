@@ -2308,7 +2308,7 @@ export function createMeetingMinutesUI({
     title.input.required = true;
     if (tablePage) {
       form.className = 'mp-new-form';
-      form.style.padding = '6px 28px 24px';
+      form.style.padding = '6px var(--mp-drawer-gutter, 28px) 24px';
       const field = (label, control, required=false, top=false) => workspaceKit.workspaceFormRow(doc,{label,control,required,top,appearance:'boxed'});
       form.append(field('会議の名前',title.input,true));
       if (createProjectBox) form.append(field('プロジェクト',createProjectBox.root,true),projectError);
