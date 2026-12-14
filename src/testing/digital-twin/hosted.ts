@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { once } from 'node:events';
 import { json } from './http.js';
 import { authorizeMeeting, handleMeeting } from './providers/meeting-mcp.js';
-import { hostedMeetingSeed } from './seeds/hosted.js';
+import { hostedMeetingSeed, MAX_HOSTED_MEETINGS } from './seeds/hosted.js';
 import { TwinState } from './state.js';
 import type { DigitalTwinSeed, MeetingProvider } from './state.js';
 
@@ -44,6 +44,7 @@ export interface HostedTwinConfig {
   /** Listen address. 0.0.0.0 needs a publicOrigin: https, or a loopback origin with TWIN_BIND_HOST=0.0.0.0. */
   host: '0.0.0.0' | '127.0.0.1';
   port: number;
+  meetingsPerProvider?: number;
 }
 
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -81,6 +82,7 @@ export function parsePublicOrigin(value: string): { origin: string; loopback: bo
 
 /**
  * Reads the hosted Twin configuration from environment variables.
+ * - TWIN_SEED_MEETINGS_PER_PROVIDER: synthetic meetings per provider, 1 to 200. Default 2.
  * - PORT: listen port (Cloud Run sets it). Default 8080.
  * - TWIN_PUBLIC_ORIGIN: the https origin, such as https://twin-xxxx.a.run.app. Required on Cloud Run (K_SERVICE set).
  *   Without it the Twin binds 127.0.0.1 and names itself http://127.0.0.1:<port>.
@@ -90,6 +92,12 @@ export function parsePublicOrigin(value: string): { origin: string; loopback: bo
  */
 export function resolveHostedTwinConfig(env: Record<string, string | undefined>): HostedTwinConfig {
   const port = parsePort(env.PORT);
+  const count = env.TWIN_SEED_MEETINGS_PER_PROVIDER;
+  const meetingsPerProvider = Number(count);
+  if (count !== undefined && (!/^\d+$/.test(count) || meetingsPerProvider < 1 || meetingsPerProvider > MAX_HOSTED_MEETINGS)) {
+    throw new RangeError(`TWIN_SEED_MEETINGS_PER_PROVIDER must be an integer from 1 to ${MAX_HOSTED_MEETINGS}`);
+  }
+  const seedConfig = count === undefined ? {} : { meetingsPerProvider };
   const bind = env.TWIN_BIND_HOST === undefined || env.TWIN_BIND_HOST === '' ? undefined : env.TWIN_BIND_HOST;
   if (bind !== undefined && bind !== '0.0.0.0' && bind !== '127.0.0.1') {
     throw new TypeError(`TWIN_BIND_HOST must be 0.0.0.0 or 127.0.0.1, got ${JSON.stringify(bind)}`);
@@ -98,10 +106,10 @@ export function resolveHostedTwinConfig(env: Record<string, string | undefined>)
   if (raw === undefined || raw === '') {
     if (env.K_SERVICE) throw new Error('TWIN_PUBLIC_ORIGIN is required on Cloud Run; the Twin does not guess its origin');
     if (bind === '0.0.0.0') throw new Error('TWIN_BIND_HOST=0.0.0.0 needs TWIN_PUBLIC_ORIGIN');
-    return { host: '127.0.0.1', port };
+    return { host: '127.0.0.1', port, ...seedConfig };
   }
   const { origin, loopback } = parsePublicOrigin(raw);
-  return { publicOrigin: origin, host: bind ?? (loopback ? '127.0.0.1' : '0.0.0.0'), port };
+  return { publicOrigin: origin, host: bind ?? (loopback ? '127.0.0.1' : '0.0.0.0'), port, ...seedConfig };
 }
 
 /**
@@ -168,7 +176,7 @@ export async function startHostedTwin(config: HostedTwinConfig & { seed?: Digita
     throw new Error('Hosted Twin listens beyond loopback only with a configured public origin');
   }
   const clock = config.clock ?? Date.now;
-  const seed = config.seed ?? hostedMeetingSeed(new Date(clock()));
+  const seed = config.seed ?? hostedMeetingSeed(new Date(clock()), config.meetingsPerProvider);
   const users = { tactiq: soleUser(seed, 'tactiq'), plaud: soleUser(seed, 'plaud') };
   const state = new TwinState(seed);
   const enforceLimits = createLimits(state);
@@ -187,7 +195,7 @@ export async function startHostedTwin(config: HostedTwinConfig & { seed?: Digita
     if (path === `/${provider}/authorize` && req.method === 'GET') {
       return authorize(state, provider, users[provider], origin, url, res);
     }
-    return handleMeeting(state, provider, origin, url, req, res);
+    return handleMeeting(state, provider, origin, url, req, res, MAX_HOSTED_MEETINGS);
   }
 
   const server = createServer((request, response) => {
