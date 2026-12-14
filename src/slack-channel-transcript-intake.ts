@@ -19,6 +19,7 @@
  */
 import { createHash } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
+import { decodeHTMLStrict } from 'entities';
 
 export const SLACK_CHANNEL_TRANSCRIPT_INTAKE_VERSION = 'brainbase.slack-channel-transcript-intake.v1' as const;
 
@@ -323,15 +324,12 @@ function decodeTextBytes(bytes: Uint8Array): string {
 
 const CUE_TIMING = /^\s*(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*-->\s*(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}/;
 const VTT_HEADER = /^WEBVTT(?:[ \t\n]|$)/;
-const VTT_META_BLOCK = /^(?:NOTE|STYLE|REGION)(?:\s|$)/;
-const VTT_NAMED_REFERENCES = new Map([
-  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['nbsp', '\u00a0'],
-  ['lrm', '\u200e'], ['rlm', '\u200f'], ['quot', '"'], ['apos', "'"],
-]);
+const VTT_NOTE_BLOCK = /^NOTE(?:[ \t]|$)/;
+const VTT_STYLE_OR_REGION_BLOCK = /^(?:STYLE|REGION)(?:[ \t]|$)/;
 
 function decodeVttCharacterReferences(text: string): string {
-  return text.replace(/&([a-z]+|#([0-9]+)|#[xX]([0-9A-Fa-f]+));/g, (reference, name, decimal, hex) => {
-    if (decimal === undefined && hex === undefined) return VTT_NAMED_REFERENCES.get(name) ?? reference;
+  return text.replace(/&(?:[A-Za-z][A-Za-z0-9]*|#([0-9]+)|#[xX]([0-9A-Fa-f]+));/g, (reference, decimal, hex) => {
+    if (decimal === undefined && hex === undefined) return decodeHTMLStrict(reference);
     const code = hex === undefined ? Number(decimal) : Number.parseInt(hex, 16);
     if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return reference;
     return String.fromCodePoint(code);
@@ -344,9 +342,14 @@ function stripCueText(text: string, extension: 'vtt' | 'srt'): string {
   const kept: string[] = [];
   for (const block of blocks) {
     const lines = block.split('\n');
-    const firstNonEmpty = lines.find((line) => line.trim() !== '') ?? '';
-    if (extension === 'vtt' && VTT_META_BLOCK.test(firstNonEmpty.trim())) continue;
+    const firstLineIndex = lines.findIndex((line) => line.trim() !== '');
+    const firstLine = lines[firstLineIndex]?.trim() ?? '';
     const timingIndex = lines.findIndex((line) => CUE_TIMING.test(line));
+    if (extension === 'vtt') {
+      if (VTT_NOTE_BLOCK.test(firstLine)) continue;
+      const hasTimingAfterIdentifier = timingIndex === firstLineIndex + 1;
+      if (VTT_STYLE_OR_REGION_BLOCK.test(firstLine) && !hasTimingAfterIdentifier) continue;
+    }
     const body = timingIndex >= 0 ? lines.slice(timingIndex + 1) : lines;
     let joined = body.join('\n');
     if (extension === 'vtt') {
@@ -574,13 +577,15 @@ export function wordprocessingXmlToPlainText(xml: string): string {
   const out: string[] = [];
   const openTags: string[] = [];
   const tagToken = /<(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
+  let seenRoot = false;
   let textDepth = 0;
-  let i = 0;
+  let i = xml.startsWith('\uFEFF') ? 1 : 0;
   while (i < xml.length) {
     const lt = xml.indexOf('<', i);
     const chunkEnd = lt < 0 ? xml.length : lt;
     if (chunkEnd > i) {
       const raw = xml.slice(i, chunkEnd);
+      if (openTags.length === 0 && /[^ \t\r\n]/.test(raw)) fail('xml_invalid');
       const decoded = decodeXmlText(raw);
       if (textDepth > 0) out.push(decoded);
     }
@@ -599,7 +604,7 @@ export function wordprocessingXmlToPlainText(xml: string): string {
     }
     if (xml.startsWith('<![CDATA[', lt)) {
       const end = xml.indexOf(']]>', lt + 9);
-      if (end < 0) fail('xml_invalid');
+      if (end < 0 || openTags.length === 0) fail('xml_invalid');
       if (textDepth > 0) out.push(xml.slice(lt + 9, end));
       i = end + 3;
       continue;
@@ -609,15 +614,19 @@ export function wordprocessingXmlToPlainText(xml: string): string {
     const token = tagToken.exec(xml);
     if (!token) fail('xml_invalid');
     const tag = token[0].slice(1, -1);
-    const match = /^(\/?)([A-Za-z_][\w.:-]*)(?:\s[^]*?)?(\/?)\s*$/.exec(tag);
+    const match = /^(\/?)([A-Za-z_][\w.:-]*)(?:[ \t\r\n]+[A-Za-z_:][\w.:-]*[ \t\r\n]*=[ \t\r\n]*(?:"[^"<]*"|'[^'<]*'))*[ \t\r\n]*(\/?)$/.exec(tag);
     if (!match) fail('xml_invalid');
     const closing = match[1] === '/';
     const selfClosing = match[3] === '/';
     const qualifiedName = match[2];
     if (closing) {
       if (tag.slice(1).trimEnd() !== qualifiedName || openTags.pop() !== qualifiedName) fail('xml_invalid');
-    } else if (!selfClosing) {
-      openTags.push(qualifiedName);
+    } else {
+      if (openTags.length === 0) {
+        if (seenRoot) fail('xml_invalid');
+        seenRoot = true;
+      }
+      if (!selfClosing) openTags.push(qualifiedName);
     }
     const name = localTagName(qualifiedName);
     if (name === 't') {
@@ -632,7 +641,7 @@ export function wordprocessingXmlToPlainText(xml: string): string {
     }
     i = tagToken.lastIndex;
   }
-  if (openTags.length > 0) fail('xml_invalid');
+  if (!seenRoot || openTags.length > 0) fail('xml_invalid');
   return out.join('');
 }
 

@@ -252,6 +252,28 @@ describe('normalization and SHA-256 duplicate key', () => {
       .toBe(computeNormalizedTranscriptSha256(normalizeSlackChannelTranscriptText(expected)));
   });
 
+  it.each(['STYLE', 'REGION', 'STYLE planning', 'REGION planning'])('preserves %s as a cue identifier', (identifier) => {
+    const vtt = [
+      'WEBVTT', '', 'STYLE', '::cue { color: red }', '', 'REGION', 'id:track', '',
+      'NOTE example', '00:00.000 --> 00:01.000', 'Comment', '',
+      identifier, '00:01.000 --> 00:02.000', 'Decision',
+    ].join('\n');
+    expect(normalizeSlackChannelTranscriptText(vtt, 'vtt')).toBe('Decision');
+  });
+
+  it('matches the TXT deduplication key for other HTML named references', () => {
+    const input = { postedAt: POSTED_AT, projectCode: PROJECT };
+    const vtt = prepareSlackChannelTranscript({
+      ...input, fileName: 'sample.vtt',
+      bytes: Buffer.from('WEBVTT\n\n00:00.000 --> 00:01.000\n&copy; &mdash; &Aacute; &frac12; &amp;copy;'),
+    });
+    const txt = prepareSlackChannelTranscript({
+      ...input, fileName: 'sample.txt', bytes: Buffer.from('© — Á ½ &copy;'),
+    });
+    expect(vtt.normalized_text).toBe(txt.normalized_text);
+    expect(vtt.normalized_transcript_sha256).toBe(txt.normalized_transcript_sha256);
+  });
+
   it('removes WebVTT timestamps with three or more hour digits', () => {
     const vtt = 'WEBVTT\n\n100:00:00.000 --> 1000:00:01.000\nDecision <100:00:00.500>made';
     expect(normalizeSlackChannelTranscriptText(vtt, 'vtt')).toBe('Decision made');
@@ -331,6 +353,24 @@ describe('safe .docx extraction', () => {
         projectCode: PROJECT,
       }), 'xml_invalid');
     }
+  });
+
+  it.each([
+    ['multiple roots', '<p><t>First</t></p><p><t>Second</t></p>'],
+    ['a self-closing root followed by a second root', '<empty/><p><t>Second</t></p>'],
+    ['an unquoted attribute value', '<p flag=unquoted><t>Accepted</t></p>'],
+  ])('rejects DOCX with %s during intake', (_description, malformed) => {
+    expectIntakeError(() => prepareSlackChannelTranscript({
+      fileName: 'sample.docx',
+      bytes: buildDocx(malformed),
+      postedAt: POSTED_AT,
+      projectCode: PROJECT,
+    }), 'xml_invalid');
+  });
+
+  it('accepts quoted attribute values containing spaces and greater-than signs', () => {
+    const xml = "<p first='a > b' second=\"c d\"><t>Decision</t></p>";
+    expect(extractDocxPlainText(buildDocx(xml))).toBe('Decision\n');
   });
 
   it('accepts stored (method 0) entries', () => {
