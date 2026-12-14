@@ -196,6 +196,8 @@ Application must be explicit: do not style every `role=tablist` globally. Task l
 
 会議作成は一覧scopeとは独立して `createProjectOptions()` と `createProjectValue()` で保存先を選べる。候補にない保存先は送信せず、`createMeeting(payload, projectCode)` へ明示scopeを渡す。ホストが既存の認可・mutation・詳細readbackを担当する。callback未指定は従来の `mutate` を保つ。作成可否は引き続きホストの `canCreateMeeting` で決まる。
 
+ホストは `createBodyLabel` と `createBodyPlaceholder` で、作成フォームの本文欄の見出しと入力案内を渡せる。送信する値と項目名（`initial_body`）は変えない。未指定または空文字なら従来の「本文（任意）」「会議の本文を入力」を使う。
+
 保存先が現在の一覧scope外なら、ホストは明示保存先でreadbackした後、`shouldOpenCreatedMeeting(created, projectCode)`でfalseを返せる。UIは一覧条件を変えず作成drawerを閉じ、誤った一覧scopeで詳細を再取得しない。未指定は従来の詳細表示を保持する。
 
 
@@ -333,6 +335,8 @@ The shared review orange is `--bb-color-review`; the inbox approval stripe alias
 - 編集は読んでいた場所が枠つきの入力欄になる（`field-sizing: content`、未対応ブラウザでは固定の高さとスクロール）。やめ方は下の「やめる」1つで、未保存なら既存の破棄確認を通る。
 - 作成は題名を上に1つだけ置き、見本の行は出さない。入力欄は `workspaceFormRow({ appearance: 'boxed' })`。
 - 引き出しでない2列表示（`pagePresentation` 省略時）は変えない。
+
+横一覧のおすすめは、`recommendGrouping: 'project'` を明示したときだけ、`meetingProject(meeting)` の表示名ごとに `workspaceSettingsSection`（件数バッジ）で括る。群のキーは `project_codes` の先頭、群と群内の順は既存の並び順で最初に現れた順を保つ。プロジェクトが無い・表示名が取れない会議は「未分類」として末尾にまとめる。複数プロジェクトの会議は先頭の群に1回だけ出す。他のタブと未指定時は従来の平らな一覧のまま。
 
 横一覧のおすすめは、参加記録から得た自分のプロジェクトを選択欄へ反映する。ホストの明示選択を維持している間は別の自分条件を重ねず、手動選択とおすすめ復帰は既存のホストcallbackと未保存保護を通す。取得・認可経路は変更しない。
 
@@ -672,6 +676,8 @@ control while a composite field contains help/preview nodes.
 Escape, backdrop, close, focus return, and motion stay with the shared frame.
 `workspaceSettingsSection({ title, count, action, content })` supplies the
 section heading and content surface without assigning edit capabilities.
+`countAppearance: 'badge'` shows a supplied positive count as a compact
+`workspaceStatusPill`; omitted keeps the quiet `n件` text.
 
 The shared `.bb-project-work-*` composition classes style supplied work data
 with existing card rows, status pills, segmented progress and date/owner cells.
