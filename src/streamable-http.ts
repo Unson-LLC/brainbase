@@ -8,6 +8,11 @@ import {
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import {
+  handleMcpProtectedResourceMetadataRequest,
+  mcpBearerChallenge,
+  type McpProtectedResourceConfig
+} from './mcp-protected-resource.js';
 
 const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
 const DEFAULT_MCP_PATH = '/mcp';
@@ -50,6 +55,11 @@ export interface StreamableHttpDependencies<Auth = AuthInfo> {
   ) => MaybePromise<Partial<StreamableHttpRequestScope<Auth>>>;
   /** Health is deliberately independent from MCP authentication and application routes. */
   health?: (scope: StreamableHttpHealthScope) => MaybePromise<unknown>;
+  /**
+   * Serve RFC 9728 Protected Resource Metadata before authentication and point
+   * the 401 challenge at it. Build it with createMcpProtectedResourceConfig.
+   */
+  protectedResource?: McpProtectedResourceConfig | null;
   bodyLimitBytes?: number;
   mcpPath?: string;
   healthPath?: string;
@@ -184,6 +194,8 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const bodyLimitBytes = dependencies.bodyLimitBytes ?? DEFAULT_BODY_LIMIT_BYTES;
   const mcpPath = dependencies.mcpPath ?? DEFAULT_MCP_PATH;
   const healthPath = dependencies.healthPath ?? DEFAULT_HEALTH_PATH;
+  const protectedResource = dependencies.protectedResource ?? null;
+  const challenge = protectedResource ? mcpBearerChallenge(protectedResource) : 'Bearer';
   if (!Number.isInteger(bodyLimitBytes) || bodyLimitBytes <= 0) {
     throw new Error('bodyLimitBytes must be a positive integer');
   }
@@ -274,6 +286,9 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       return;
     }
 
+    // Discovery metadata is public: it is served before authentication and never reads the request.
+    if (protectedResource && handleMcpProtectedResourceMetadataRequest(request, response, protectedResource)) return;
+
     if (path === healthPath && request.method === 'GET') {
       try {
         const result = await dependencies.health?.({ request, requestId });
@@ -302,12 +317,12 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       try {
         const authenticated = await dependencies.authenticate(request);
         if (authenticated === null) {
-          writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': 'Bearer' });
+          writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': challenge });
           return;
         }
         auth = authenticated;
       } catch {
-        writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': 'Bearer' });
+        writeJson(response, 401, jsonRpcError(-32000, 'Unauthorized'), { 'WWW-Authenticate': challenge });
         return;
       }
     }
