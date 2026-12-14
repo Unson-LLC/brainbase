@@ -5,7 +5,7 @@ import { expect, it } from 'vitest';
 import { PRINCIPALS, WORKOS_TWIN_CLIENT, multitenantSeed, startDigitalTwin } from '../../src/testing/digital-twin/index.js';
 import type { DigitalTwin, MeetingProvider } from '../../src/testing/digital-twin/index.js';
 import { digest } from '../../src/testing/digital-twin/state.js';
-import { authorization, clientSecret, google, googleExchange, googleToken, message, now, redirectUri, seed, slack } from './fixtures.js';
+import { authorization, calendarEvent, clientSecret, google, googleExchange, googleToken, message, now, redirectUri, seed, slack } from './fixtures.js';
 
 type Shape = string | [Shape] | { [key: string]: Shape };
 interface Contract {
@@ -124,16 +124,33 @@ const googleContracts: Exercise = async (twin, check) => {
   const events = `${calendar}/calendars/primary/events`;
   const write = (url: string, method: string, body?: object) => google(twin, url, grant.access_token, method, body);
   const event = { summary: 'Fixture event', start: { dateTime: now }, end: { dateTime: '2026-12-02T01:00:00Z' } };
-  const inserted = await check('events.insert', write(events, 'POST', event)) as { id: string };
+  const inserted = await check('events.insert', write(events, 'POST', event)) as { id: string; etag: string };
   const eventUrl = `${events}/${inserted.id}`;
   await check('events.get', get(eventUrl));
+  expect(await check('events.get', get(`${events}/${calendarEvent.id}`))).toEqual(calendarEvent);
   const updated = await check('events.patch', write(eventUrl, 'PATCH', { summary: 'Updated event' }));
   expect(updated).toMatchObject({ summary: 'Updated event', start: event.start });
-  await check('events.list', get(events));
+
+  const rejectedEdit = { summary: 'Rejected update' };
+  await check('events.patch', twin.fetch(`https://${eventUrl}?sendUpdates=none`, {
+    method: 'PATCH',
+    headers: {
+      authorization: `Bearer ${grant.access_token}`,
+      'content-type': 'application/json',
+      'if-match': inserted.etag,
+    },
+    body: JSON.stringify(rejectedEdit),
+  }), '412');
+  twin.inject({ provider: 'google', match: 'events.patch', respond: { status: 500 } });
+  await check('events.patch', write(eventUrl, 'PATCH', rejectedEdit), '500');
+  await check('events.patch', write(`${events}/fixture-missing-event`, 'PATCH', rejectedEdit), '404');
+  expect(await check('events.get', get(eventUrl))).toEqual(updated);
+  await check('events.list', get(`${events}?q=Updated%20event`));
   await check('calendarList.list', get(`${calendar}/users/me/calendarList`));
   twin.control.google.revoke(grant.refresh_token);
   await check('token.refresh_token', refresh(), '400');
   await check('userinfo', get(userinfo), '401');
+  await check('events.patch', write(eventUrl, 'PATCH', rejectedEdit), '401');
 };
 
 function meetingContracts(provider: MeetingProvider): Exercise {

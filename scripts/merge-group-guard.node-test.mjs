@@ -189,7 +189,7 @@ test('the guard never prints the token', () => withEvent(event(), async (file) =
 // trigger on merge_group, gate self-hosted jobs on the guard, and keep PR triggers.
 const WORKFLOWS = {
   'test.yml': { jobs: ['build-and-test'], pr: /pull_request:\n    branches:\n      - develop\n      - main/ },
-  'vibepro-producer-contract.yml': { jobs: ['producer-contract'], pr: /\n  pull_request:\n  push:\n    branches: \[develop, main\]\n  workflow_dispatch:/ },
+  'vibepro-producer-contract.yml': { jobs: ['producer-contract'], runner: 'unson-ci-light', pr: /\n  pull_request:\n  push:\n    branches: \[develop, main\]\n  workflow_dispatch:/ },
   'adr-index.yml': { jobs: ['adr-index'], runner: 'unson-ci-light', pr: /\n  pull_request:\n  push:\n    branches: \[main, develop\]/ },
   'pr-brainbase-line.yml': { jobs: ['check-pr-brainbase-line'], pr: /pull_request:\n    branches: \[develop, main\]\n    types: \[opened, edited, synchronize, reopened\]/ },
 };
