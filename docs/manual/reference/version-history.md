@@ -2,6 +2,12 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.52.29 candidate — npm公開前
+
+0.52.28 の上に積む版です。0.52.25 で出す予定だった候補（#1327）を、main に先に入った 0.52.28 の次の番号で出し直します。
+
+ADR-003 D1 の旧 Host 撤去に向けて、MCP サーバーの組み立てと HTTP 起動に注入口を足します（develop #1301 の main 移植）。`createServer` は `auth`（認証済みの呼び出し元）、`organizationTools`（組織側のツールの一覧と呼び出し）、`graphScope`（Graph の読み取り範囲の解決）を受けます。`startMcpHttpServer` は、リクエストごとに `createServer` か `serverOptions` を受け、認証済みの呼び出し元を `auth.principal` として渡します。型と既定値は `@unson/brainbase-mcp/server` の `BrainbaseHostInjection`・`BrainbaseServerAuth`・`BrainbaseOrganizationTools`・`BrainbaseGraphScopeResolver`・`LOCAL_GRAPH_SCOPE` として使えます。ステートレスの `statelessSessionId` は、MCP の `initialize` リクエストのときだけ呼ばれ、返した ID を `Mcp-Session-Id` として発行します。後続の POST は、クライアントがその ID を送り返してもステートレスに処理し、400「Server not initialized」にはしません。注入しなければ、これまでと同じローカル単一所有者の動きのままです。既存の export・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## 0.52.28 candidate — npm公開前
 
 0.52.22 の上に積む版です。0.52.23〜0.52.27 は別の候補（#1324・#1325・#1327・#1331・#1337）に予約されています。
