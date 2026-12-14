@@ -3,8 +3,7 @@
   "consumer_head": "b3540cbe0cd29832f74149b7c1827fcef7de0a18",
   "tarball": {
     "file": "unson-brainbase-mcp-0.52.23.tgz",
-    "sha256": "6fc6c74096b28602b7dacc80bc667bef08e94d6084d61c694f8650cce4f86ca9",
-    "version": "0.52.23"
+    "sha256": "6fc6c74096b28602b7dacc80bc667bef08e94d6084d61c694f8650cce4f86ca9",    "version": "0.52.23"
   },
   "swapped_files": [
     "mcp/brainbase/src/host-auth/http-auth.ts",
