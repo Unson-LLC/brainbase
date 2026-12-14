@@ -748,6 +748,9 @@ export function createMeetingMinutesUI({
   let seenListCursors = new Set();
   let detailRequestGeneration = 0;
   let pendingWrite = null;
+  // Set only while the list reloads after a successful create, so the drawer keeps the create form
+  // instead of flashing the "choose a meeting" text before the created meeting opens.
+  let reloadingAfterCreate = false;
 
   function advanceDetailGeneration() {
     pendingWrite?.abort();
@@ -2156,9 +2159,9 @@ export function createMeetingMinutesUI({
 
   function renderDetail(detail, documentRecord = null, selectedVersion = null) {
     if (pendingWrite) return;
-    // The drawer opens only for a chosen meeting, so it never shows the "choose a meeting" text.
-    // Reloading the list after create used to flash that text inside the closing create form.
-    if (tablePage && !state.detailError && (!detail || !isRecord(detail.meeting))) return;
+    // Reloading the list after create used to flash the "choose a meeting" text inside the closing create form.
+    // Every other empty render (a canceled write included) still clears the drawer.
+    if (tablePage && reloadingAfterCreate && !state.detailError && (!detail || !isRecord(detail.meeting))) return;
     detailDrawer?.setTitle?.('議事録の詳細');
     versionBox?.destroy(); versionBox = null;
     if (tablePage) { detailDrawer.dialog.classList.add('has-tools'); setDrawerView('detail'); detailDrawer.top.replaceChildren(); detailDrawer.footer.replaceChildren(); setDetailTools(); }
@@ -2360,7 +2363,7 @@ export function createMeetingMinutesUI({
             state.detail = null;
             state.detailError = null;
             const generation = detailRequestGeneration;
-            await loadMeetings();
+            await reloadAfterCreate();
             if (disposed || generation !== detailRequestGeneration) return;
             // The drawer always opens what was created: the list's current filter may not show it.
             if (tablePage || typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(confirmed, projectCode) !== false) {
@@ -2374,12 +2377,19 @@ export function createMeetingMinutesUI({
           }, save);
           return;
         }
+        const generation = detailRequestGeneration;
         const created = typeof createMeeting === 'function' && Array.isArray(projectOptions) ? await createMeeting(payload, projectCode) : await mutate('', payload);
         const id = created?.meeting?.meeting_id;
         setStatus('会議を保存しました。', 'success');
-        await loadMeetings();
+        // Closing the drawer while the create was in flight advances the generation: keep it closed.
+        const drawerClosed = tablePage && generation !== detailRequestGeneration;
+        if (drawerClosed) await loadMeetings(); else await reloadAfterCreate();
+        if (disposed) return;
         if (typeof id === 'string') {
-          if (tablePage) { await loadDetail(id); pageUI.highlightCreated(id); }
+          if (tablePage) {
+            if (drawerClosed || generation !== detailRequestGeneration) pageUI.highlightCreated(id);
+            else { await loadDetail(id); pageUI.highlightCreated(id); }
+          }
           else if (typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(created, projectCode) !== false) await loadDetail(id);
           else { detailDrawer?.close(); renderDetail(null); if (!state.listError) setStatus('会議を保存しました。', 'success'); }
         }
@@ -2390,6 +2400,11 @@ export function createMeetingMinutesUI({
       }
     });
     detailPane.append(form);
+  }
+
+  async function reloadAfterCreate() {
+    reloadingAfterCreate = true;
+    try { return await loadMeetings(); } finally { reloadingAfterCreate = false; }
   }
 
   async function loadMeetings({ restoreFocus = false, quiet = false, append = false } = {}) {
