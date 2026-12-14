@@ -32,6 +32,48 @@ import {
   type McpToolSchemaPortabilityIssueCode,
   type McpToolSchemaProfile
 } from './mcp-tool-schema-portability.js';
+import {
+  MCP_TOOL_FEEDBACK_STATUSES,
+  SEND_FEEDBACK_TOOL,
+  mcpToolDeclaresIntent,
+  mcpToolFeedbackResult,
+  parseMcpToolFeedbackInput,
+  sanitizeMcpToolIntent,
+  takeMcpToolIntent,
+  withMcpToolIntentProperty,
+  type McpToolFeedbackInput,
+  type McpToolFeedbackStatus,
+  type McpToolIntentEvent
+} from './mcp-tool-intent.js';
+
+export {
+  MCP_SEND_FEEDBACK_TOOL_NAME,
+  MCP_TOOL_FEEDBACK_BODY_MAX_LENGTH,
+  MCP_TOOL_FEEDBACK_KINDS,
+  MCP_TOOL_FEEDBACK_STATUSES,
+  MCP_TOOL_FEEDBACK_TOOL_NAME_MAX_LENGTH,
+  MCP_TOOL_FEEDBACK_UNKNOWN_TOOL_PREFIX,
+  MCP_TOOL_INTENT_ARGUMENT,
+  MCP_TOOL_INTENT_INSTRUCTION,
+  MCP_TOOL_INTENT_MAX_LENGTH,
+  MCP_TOOL_INTENT_SCHEMA,
+  MCP_TOOL_TEXT_MASK,
+  SEND_FEEDBACK_TOOL,
+  mcpToolDeclaresIntent,
+  mcpToolFeedbackResult,
+  parseMcpToolFeedbackInput,
+  sanitizeMcpFreeText,
+  sanitizeMcpToolIntent,
+  takeMcpToolIntent,
+  withMcpToolIntentProperty,
+  type McpToolFeedbackInput,
+  type McpToolFeedbackKind,
+  type McpToolFeedbackParseResult,
+  type McpToolFeedbackStatus,
+  type McpToolIntentEvent,
+  type McpToolIntentOutcome,
+  type SanitizedMcpText
+} from './mcp-tool-intent.js';
 
 export {
   applyMcpToolSchemaProfile,
@@ -104,6 +146,20 @@ export interface LocalMcpRuntimeTool {
   handler: LocalMcpToolHandler;
 }
 
+/**
+ * Host-owned sink for the optional `intent` argument. When configured, every
+ * advertised tool accepts `intent`, the runtime removes it before the handler
+ * runs, and `record` receives the sanitized sentence after the call settles.
+ * `record` must not block or throw into the call: the runtime does not await
+ * it and swallows its failures.
+ */
+export interface LocalMcpToolIntentOptions {
+  record: (
+    event: McpToolIntentEvent,
+    extra: RequestHandlerExtra<ServerRequest, ServerNotification>
+  ) => void | Promise<void>;
+}
+
 export interface LocalMcpRuntimeOptions {
   name: string;
   version: string;
@@ -122,6 +178,8 @@ export interface LocalMcpRuntimeOptions {
    * for Claude / OpenAI / Codex hosts.
    */
   schemaProfile?: McpToolSchemaProfile;
+  /** Opt-in `intent` argument for every tool. Absent means today's behavior. */
+  toolIntent?: LocalMcpToolIntentOptions;
 }
 
 export interface LocalMcpRuntimeHandle {
@@ -173,6 +231,7 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
   onUnknownTool?: LocalMcpUnknownToolHandler;
   transport?: Transport;
   schemaProfile: McpToolSchemaProfile;
+  toolIntent?: LocalMcpToolIntentOptions;
 } {
   const name = text(options.name, 'name');
   const version = text(options.version, 'version');
@@ -180,6 +239,9 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
   const schemaProfile: McpToolSchemaProfile = options.schemaProfile ?? 'gemini';
   if (schemaProfile !== 'standard' && schemaProfile !== 'gemini') {
     throw new McpRuntimeContractError('schemaProfile');
+  }
+  if (options.toolIntent !== undefined && typeof options.toolIntent?.record !== 'function') {
+    throw new McpRuntimeContractError('toolIntent.record');
   }
 
   const tools: LocalMcpRuntimeTool[] = [];
@@ -204,8 +266,31 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
     ...(options.onListTools === undefined ? {} : { onListTools: options.onListTools }),
     ...(options.onUnknownTool === undefined ? {} : { onUnknownTool: options.onUnknownTool }),
     transport: options.transport,
-    schemaProfile
+    schemaProfile,
+    ...(options.toolIntent === undefined ? {} : { toolIntent: options.toolIntent })
   };
+}
+
+const toolCallIntentPresence = new WeakMap<object, boolean>();
+
+/**
+ * Whether the current tools/call carried an `intent` argument. Hosts use it
+ * for a boolean audit field without ever seeing the sentence itself.
+ */
+export function mcpToolCallHasIntent(extra: object): boolean {
+  return toolCallIntentPresence.get(extra) === true;
+}
+
+function recordToolIntent(
+  toolIntent: LocalMcpToolIntentOptions,
+  event: McpToolIntentEvent,
+  extra: RequestHandlerExtra<ServerRequest, ServerNotification>
+): void {
+  try {
+    void Promise.resolve(toolIntent.record(event, extra)).catch(() => undefined);
+  } catch {
+    // Recording must never change the tool result.
+  }
 }
 
 /**
@@ -218,6 +303,13 @@ function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
 export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
   const normalized = normalizeRuntimeOptions(options);
   const toolsByName = new Map(normalized.tools.map((tool) => [tool.definition.name, tool]));
+  const toolIntent = normalized.toolIntent;
+  const ownIntentToolNames = new Set(normalized.tools
+    .filter((tool) => mcpToolDeclaresIntent(tool.definition))
+    .map((tool) => tool.definition.name));
+  const advertisedDefinitions = normalized.tools.map((tool) => toolIntent
+    ? withMcpToolIntentProperty(tool.definition)
+    : tool.definition);
   const server = new Server(
     { name: normalized.name, version: normalized.version },
     {
@@ -227,7 +319,7 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async (): Promise<ListToolsResult> => {
-    const tools = normalized.tools.map((tool) => structuredClone(tool.definition));
+    const tools = advertisedDefinitions.map((definition) => structuredClone(definition));
     await normalized.onListTools?.(tools);
     return { tools };
   });
@@ -245,11 +337,33 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
       return textResult(`Unknown tool: ${request.params.name}`, true);
     }
 
-    try {
-      return await registered.handler(structuredClone(arguments_), extra);
-    } catch {
-      return textResult(`Tool execution failed: ${request.params.name}`, true);
+    if (!toolIntent || ownIntentToolNames.has(registered.definition.name)) {
+      try {
+        return await registered.handler(structuredClone(arguments_), extra);
+      } catch {
+        return textResult(`Tool execution failed: ${request.params.name}`, true);
+      }
     }
+
+    const taken = takeMcpToolIntent(structuredClone(arguments_));
+    toolCallIntentPresence.set(extra, taken.present);
+    let result: CallToolResult;
+    try {
+      result = await registered.handler(taken.arguments, extra);
+    } catch {
+      result = textResult(`Tool execution failed: ${request.params.name}`, true);
+    }
+    const intent = taken.present ? sanitizeMcpToolIntent(taken.intent) : null;
+    if (intent) {
+      recordToolIntent(toolIntent, {
+        toolName: registered.definition.name,
+        intent: intent.text,
+        truncated: intent.truncated,
+        maskedCount: intent.maskedCount,
+        outcome: result.isError === true ? 'error' : 'ok'
+      }, extra);
+    }
+    return result;
   });
 
   return server;
@@ -280,6 +394,41 @@ export async function runLocalMcpServer(options: LocalMcpRuntimeOptions): Promis
       if (closed) return;
       closed = true;
       await server.close();
+    }
+  };
+}
+
+export interface McpSendFeedbackRuntimeToolOptions {
+  /** Tool names a feedback may target; anything else is stored with a null target. */
+  knownToolNames: ReadonlySet<string>;
+  /**
+   * Store the sanitized feedback through the host's own Brainbase API. Any
+   * failure, or a status outside the contract, is returned as `unavailable`.
+   */
+  submit: (
+    input: McpToolFeedbackInput,
+    extra: RequestHandlerExtra<ServerRequest, ServerNotification>
+  ) => McpToolFeedbackStatus | Promise<McpToolFeedbackStatus>;
+}
+
+/** The shared send_feedback tool: validation and sanitizing here, storage in the host. */
+export function createMcpSendFeedbackRuntimeTool(options: McpSendFeedbackRuntimeToolOptions): LocalMcpRuntimeTool {
+  if (!options || !(options.knownToolNames instanceof Set) || typeof options.submit !== 'function') {
+    throw new McpRuntimeContractError('sendFeedback');
+  }
+  return {
+    definition: SEND_FEEDBACK_TOOL,
+    handler: async (arguments_, extra) => {
+      const parsed = parseMcpToolFeedbackInput(arguments_, options.knownToolNames);
+      if (!parsed.ok) return mcpToolFeedbackResult('invalid_arguments');
+      try {
+        const status = await options.submit(parsed.value, extra);
+        return mcpToolFeedbackResult((MCP_TOOL_FEEDBACK_STATUSES as readonly unknown[]).includes(status)
+          ? status
+          : 'unavailable');
+      } catch {
+        return mcpToolFeedbackResult('unavailable');
+      }
     }
   };
 }
