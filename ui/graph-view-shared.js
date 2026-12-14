@@ -870,9 +870,14 @@ function flatSourceText(value) {
   return textOrNull(text.replace(/[\u0000-\u001f\u007f]+/gu, ' '));
 }
 
-/** A shown text within the source limit: longer text keeps 159 characters and gains the ellipsis. */
+/**
+ * A shown text within the source limit, counted in Unicode code points so an
+ * emoji or other astral character is never split: 160 or fewer stay whole, a
+ * longer text keeps 159 code points and gains the ellipsis.
+ */
 function clipSourceText(text) {
-  return text.length > SOURCE_TEXT_LIMIT ? `${text.slice(0, SOURCE_TEXT_KEEP)}…` : text;
+  const points = Array.from(text);
+  return points.length > SOURCE_TEXT_LIMIT ? `${points.slice(0, SOURCE_TEXT_KEEP).join('')}…` : text;
 }
 
 /** A short, single-line text of a source value, or null; objects and other types are never dumped. */

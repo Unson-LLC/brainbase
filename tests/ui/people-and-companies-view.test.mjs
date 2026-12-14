@@ -912,6 +912,38 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     }
   });
 
+  it('cuts a long plain source value by code points, never inside an emoji (verify AC-07 code points)', () => {
+    const points = (text) => Array.from(text).length;
+    // The formal reproduction: 161 emoji used to leave a lone surrogate before the ellipsis.
+    const reported = sourceEntryText({ label: '😀'.repeat(161) });
+    expect(reported.isWellFormed()).toBe(true);
+    expect(reported).toBe(`${'😀'.repeat(159)}…`);
+    expect(points(reported)).toBe(160);
+    const summary = provenanceSummary(ORG_SOURCE([{ label: '😀'.repeat(161) }]));
+    expect(summary.reference.isWellFormed()).toBe(true);
+    expect(summary.reference).toBe(`${'😀'.repeat(159)}…`);
+    // 160 code points stay whole, whatever their UTF-16 length; 161 keep 159 plus the ellipsis.
+    expect(sourceEntryText({ label: '😀'.repeat(160) })).toBe('😀'.repeat(160));
+    expect(sourceEntryText({ title: 'a'.repeat(160) })).toBe('a'.repeat(160));
+    expect(sourceEntryText({ title: 'a'.repeat(161) })).toBe(`${'a'.repeat(159)}…`);
+    // BMP characters and emoji mixed: the cut lands between code points at any offset.
+    for (let pad = 0; pad < 4; pad += 1) {
+      const mixed = `${'あ'.repeat(pad)}${'😀あ'.repeat(120)}`;
+      for (const key of ['label', 'title', 'kind', 'ref', 'path']) {
+        const shown = sourceEntryText({ [key]: mixed });
+        expect(shown.isWellFormed()).toBe(true);
+        expect(points(shown)).toBe(160);
+        expect(shown).toBe(`${Array.from(mixed).slice(0, 159).join('')}…`);
+      }
+    }
+    // Several values joined on one line each stay whole and well formed; the line has no extra limit.
+    const joined = sourceEntryText({ label: '😀'.repeat(170), ref: '資'.repeat(170), recorded_at: '2026-12-13' });
+    expect(joined.isWellFormed()).toBe(true);
+    expect(joined).toContain(`${'😀'.repeat(159)}…`);
+    expect(joined).toContain(`${'資'.repeat(159)}…`);
+    expect(joined).toContain('2026-12-13');
+  });
+
   it('normalizes the optional answers as absent for an older host', () => {
     expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });
