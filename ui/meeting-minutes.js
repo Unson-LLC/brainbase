@@ -684,7 +684,9 @@ export function createMeetingMinutesUI({
   detailPresentation = 'inline',
   toolbarPresentation = 'expanded',
   pagePresentation,
+  recommendGrouping,
   participantIdentities,
+  loadParticipantNames,
   meetingProject,
   page = null,
   document: explicitDocument,
@@ -698,6 +700,9 @@ export function createMeetingMinutesUI({
   canCreateMeeting,
   createProjectOptions,
   createProjectValue,
+  // Optional guidance for the create form body field. Blank or missing values keep the defaults.
+  createBodyLabel,
+  createBodyPlaceholder,
   createMeeting,
   // The optional host callback receives a createMeeting or saveVersion intent and a view signal.
   // It returns confirmed with canonical detail, rejected with a display message, or unknown
@@ -757,6 +762,25 @@ export function createMeetingMinutesUI({
   let createReasonSequence = 0;
   let connectionsSlot = null;
   let participantsSlot = null;
+  let refreshParticipantFacts;
+  let refreshCreateParticipantOptions;
+  let participantNames = new Map();
+
+  function participantDisplay(value) {
+    const name = participantNames.get(value);
+    if (name) return { label: name };
+    if (!/^per_/u.test(value)) return { label: value };
+    return { label: '名前未確認', hint: value };
+  }
+
+  function participantOption(value) {
+    return { value, ...participantDisplay(value) };
+  }
+
+  function participantText(value) {
+    const { label, hint } = participantDisplay(value);
+    return hint ? `${label}（${hint}）` : label;
+  }
   let railProjectSlot = null;
   let railProjectMeeting = null;
 
@@ -795,7 +819,14 @@ export function createMeetingMinutesUI({
   const detailPane = makeElement(doc, 'section', { className: 'bb-minutes-detail-pane', attrs: { 'aria-label': '議事録詳細' } });
   let createProjectBox = null;
   let createParticipantBox = null;
-  const cleanupCreateProject = () => { createProjectBox?.destroy(); createProjectBox = null; createParticipantBox?.destroy(); createParticipantBox = null; };
+  const cleanupCreateProject = () => {
+    createProjectBox?.destroy();
+    createProjectBox = null;
+    createParticipantBox?.destroy();
+    createParticipantBox = null;
+    refreshCreateParticipantOptions = undefined;
+    refreshParticipantFacts = undefined;
+  };
   const detailDrawer = tablePage ? workspaceKit.workspaceInputFrame(doc, {
     title: '議事録の詳細', showTitle: false, tools: [detailTools],
     beforeClose: () => requestLeave(() => detailDrawer.close()),
@@ -865,6 +896,7 @@ export function createMeetingMinutesUI({
   if (tablePage) {
     pageUI = createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
       hostFilters: currentHostFilters,
+      participantDisplay,
       principalIds: () => typeof participantIdentities === 'function' ? participantIdentities() : [typeof currentPrincipalId === 'function' ? currentPrincipalId() : currentPrincipalId],
       projectContext: meeting => {
         if (typeof meetingProject === 'function') return meetingProject(meeting);
@@ -873,7 +905,7 @@ export function createMeetingMinutesUI({
       },
       sortMeetings, matchesFilters, listState: minutesListState, versionNumber: listedVersionNumber,
       onRender: renderList, onCreate: () => runLeave(renderCreateForm), canCreate,
-      appendCreateUnavailable, onOpen: id => runLeave(() => loadDetail(id)),
+      appendCreateUnavailable, onOpen: id => runLeave(() => loadDetail(id)), recommendGrouping,
     });
   }
 
@@ -998,7 +1030,7 @@ export function createMeetingMinutesUI({
       .sort((left, right) => left.localeCompare(right, 'ja', { numeric: true }));
     if (state.filters.participant && !participants.includes(state.filters.participant)) state.filters.participant = '';
     participantBox.update({
-      options: [{ value: '', label: 'すべての参加者' }, ...participants.map((participant) => ({ value: participant, label: participant }))],
+      options: [{ value: '', label: 'すべての参加者' }, ...participants.map(participantOption)],
       value: state.filters.participant,
     });
     participantField.hidden = participants.length === 0;
@@ -1287,25 +1319,32 @@ export function createMeetingMinutesUI({
   function fillParticipants(slot, meeting) {
     const current = currentParticipants(meeting);
     const value = current?.value ?? null;
-    slot.hidden = value?.status === 'none';
-    if (value?.status === 'none') {
-      slot.replaceChildren();
+    const recordedIds = participantsOf({ meeting });
+    const noLinks = value?.status === 'none';
+    slot.hidden = noLinks && (!tablePage || !recordedIds.length);
+    if (noLinks) {
+      slot.replaceChildren(...(slot.hidden ? [] : [
+        makeElement(doc, 'span', { textContent: recordedIds.map(participantText).join('、') }),
+      ]));
       return;
     }
     const row = makeElement(doc, 'div', { className: 'bb-minutes-participants-row' });
     if (!tablePage) row.append(makeElement(doc, 'span', { className: 'bb-minutes-connection-label', textContent: '参加者' }));
-    if (!value) {
-      row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note', textContent: '読み込んでいます' }));
-      slot.replaceChildren(row);
-      return;
-    }
-    if (value.status !== 'recorded') {
-      row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note is-unavailable', textContent: '参加者を読み込めませんでした' }));
+    if (value?.status !== 'recorded') {
+      if (recordedIds.length) {
+        row.append(makeElement(doc, 'span', { textContent: recordedIds.map(participantText).join('、') }));
+      } else if (!value) {
+        row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note', textContent: '読み込んでいます' }));
+      }
+      if (value?.status === 'unavailable') {
+        row.append(makeElement(doc, 'p', { className: 'bb-minutes-connection-note is-unavailable', textContent: '参加者を読み込めませんでした' }));
+      }
       slot.replaceChildren(row);
       return;
     }
     const list = makeElement(doc, 'ul', { className: 'bb-minutes-participant-items' });
     for (const participant of value.participants) {
+      const display = participantText(participant.displayName);
       const entry = makeElement(doc, 'li', { attrs: { 'data-participant-state': participant.state } });
       if (participant.state === 'linked') {
         entry.append(connectionLink({ label: participant.name, href: participant.href }, 'bb-minutes-connection-link'));
@@ -1314,13 +1353,13 @@ export function createMeetingMinutesUI({
         }
       } else if (participant.state === 'unconfirmed') {
         const open = current.openName === participant.displayName;
-        const badge = button(doc, `${participant.displayName}（未確認）`, () => toggleParticipantPanel(meeting, participant.displayName), {
+        const badge = button(doc, `${display}（未確認）`, () => toggleParticipantPanel(meeting, participant.displayName), {
           className: 'bb-minutes-participant-badge',
           attrs: { 'aria-expanded': open ? 'true' : 'false' },
         });
         entry.append(badge);
       } else {
-        entry.append(makeElement(doc, 'span', { textContent: participant.displayName }));
+        entry.append(makeElement(doc, 'span', { textContent: display }));
         entry.append(makeElement(doc, 'span', { className: 'bb-minutes-connection-detail', textContent: '（人ではない）' }));
       }
       if (participant.removable && typeof meetingParticipants.unlink === 'function') {
@@ -1563,6 +1602,8 @@ export function createMeetingMinutesUI({
     }
     const label = meetingLabelText(meetingLabel, meeting);
     if (label) appendLinePart(line, makeElement(doc, 'span', { className: 'bb-minutes-meeting-label', textContent: label }));
+    const participantIds = participantsOf(entry);
+    if (participantIds.length) appendLinePart(line, makeElement(doc, 'span', { textContent: participantIds.map(participantText).join('、') }));
     const rowState = listState(entry);
     if (rowState) appendLinePart(line, stateChip(rowState));
     const versionNumber = listedVersionNumber(entry);
@@ -2123,13 +2164,14 @@ export function createMeetingMinutesUI({
     const when = timing.kind === 'scheduled'
       ? `${formatMonthDay(timing.date)} ${formatClock(timing.date)}`
       : unscheduledLabel(timing);
-    const participants = Array.isArray(meeting.participant_ids) && meeting.participant_ids.length
-      ? meeting.participant_ids.join('、')
-      : '';
-    header.append(makeElement(doc, 'p', {
-      className: 'bb-minutes-item-meta',
-      textContent: participants ? `${when} / ${participants}` : when,
-    }));
+    const participantIds = participantsOf({ meeting });
+    const headerMeta = makeElement(doc, 'p', { className: 'bb-minutes-item-meta' });
+    const updateHeader = () => {
+      headerMeta.textContent = [when, participantIds.map(participantText).join('、')].filter(Boolean).join(' / ');
+    };
+    updateHeader();
+    header.append(headerMeta);
+    refreshParticipantFacts = updateHeader;
     if (tablePage) {
       const context = pageUI.project(meeting);
       const card = makeElement(doc, 'div', { className: 'mp-detail-card' });
@@ -2141,8 +2183,12 @@ export function createMeetingMinutesUI({
       const facts = makeElement(doc, 'div', { className: 'mp-facts' });
       facts.append(workspaceKit.workspaceFormRow(doc, { label: '日時', control: makeElement(doc, 'span', { textContent: when }), appearance: 'quiet' }));
       const people = makeElement(doc, 'div', { className: 'mp-participant-choices' });
-      for (const name of meeting.participant_ids ?? []) people.append(makeElement(doc, 'span', { textContent: name }));
-      if (!people.children.length) people.textContent = '記録がありません';
+      const updatePeople = () => {
+        if (hasParticipants()) fillParticipants(people, meeting);
+        else people.textContent = participantIds.map(participantText).join('、') || '記録がありません';
+      };
+      updatePeople();
+      refreshParticipantFacts = updatePeople;
       facts.append(workspaceKit.workspaceFormRow(doc, { label: '参加した人', control: people, appearance: 'quiet' }));
       if (hasParticipants()) { participantsSlot=people; participantsSlot.classList.add('mp-participants-control'); }
       const currentDocument = (detail.minutes ?? []).find(d => d.minutes_id === selectedDocumentId) ?? detail.minutes?.[0];
@@ -2235,7 +2281,9 @@ export function createMeetingMinutesUI({
     const date = labelInput(doc, '日時（任意）', { type: 'datetime-local', name: 'scheduled_at' });
     const participants = labelInput(doc, '参加者（任意・カンマ区切り）', { name: 'participant_ids' });
     const minutesTitle = labelInput(doc, '最初の議事録名', { name: 'minutes_title', value: '議事録' });
-    const body = labelInput(doc, '本文（任意）', { type: 'textarea', name: 'initial_body', placeholder: '会議の本文を入力' });
+    const body = labelInput(doc, text(createBodyLabel, '本文（任意）'), {
+      type: 'textarea', name: 'initial_body', placeholder: text(createBodyPlaceholder, '会議の本文を入力'),
+    });
     body.input.rows = 8;
     const save = makeElement(doc, 'button', { className: 'bb-minutes-button is-primary', textContent: tablePage ? '会議を作成' : '会議を保存', type: 'submit' });
     title.input.required = true;
@@ -2245,10 +2293,22 @@ export function createMeetingMinutesUI({
       const field = (label, control, required=false, top=false) => workspaceKit.workspaceFormRow(doc,{label,control,required,top,appearance:'quiet'});
       form.append(field('会議の名前',title.input,true));
       if (createProjectBox) form.append(field('プロジェクト',createProjectBox.root,true),projectError);
-      createParticipantBox = workspaceCombobox(doc,{label:'人を足す',appearance:'compact',multiple:true,values:[],options:[...new Set(state.meetings.flatMap(e=>e.meeting?.participant_ids??[]))].map(value=>({value,label:value})),showHints:false,showCount:false,searchable:false,onChange:values=>{selectedParticipants=values;paintChosen();}});
+      const participantOptions = () => [...new Set(state.meetings.flatMap(participantsOf))].map(participantOption);
+      createParticipantBox = workspaceCombobox(doc, {
+        label: '人を足す',
+        appearance: 'compact',
+        multiple: true,
+        options: participantOptions(),
+        showCount: false,
+        onChange: values => { selectedParticipants = values; paintChosen(); },
+      });
       const chosen = makeElement(doc,'div',{className:'mp-chosen-people'});
       const paintChosen = () => {
-        chosen.replaceChildren(workspaceKit.workspaceConditionChips(doc,{items:selectedParticipants.map(value=>({label:value,onRemove:()=>{selectedParticipants=selectedParticipants.filter(id=>id!==value);createParticipantBox.update({values:selectedParticipants});paintChosen();}}))}));
+        chosen.replaceChildren(workspaceKit.workspaceConditionChips(doc,{items:selectedParticipants.map(value=>({label:participantText(value),onRemove:()=>{selectedParticipants=selectedParticipants.filter(id=>id!==value);createParticipantBox.update({values:selectedParticipants});paintChosen();}}))}));
+      };
+      refreshCreateParticipantOptions = () => {
+        createParticipantBox.update({ options: participantOptions(), values: selectedParticipants });
+        paintChosen();
       };
       const people = makeElement(doc,'div',{className:'mp-participant-choices'});people.append(chosen,createParticipantBox.root);
       form.append(field('参加した人',people),field('ほかの人',participants.input),field('日時',date.input),field('議事録の名前',minutesTitle.input),field('本文',body.input,false,true));
@@ -2343,6 +2403,7 @@ export function createMeetingMinutesUI({
       const entries = append ? [...state.meetings, ...payload.meetings] : payload.meetings;
       const unique = new Map(entries.map(entry => [entry?.meeting?.meeting_id, entry]));
       state.meetings = sortMeetings([...unique.values()]);
+      refreshCreateParticipantOptions?.();
       state.nextCursor = next;
       if (!append) seenListCursors = new Set();
       if (next) seenListCursors.add(next);
@@ -2362,7 +2423,7 @@ export function createMeetingMinutesUI({
         if (hadDetailError) renderDetail(null);
       }
       renderList();
-      if (!state.detail) renderDetail(null);
+      if (!state.detail && !createParticipantBox) renderDetail(null);
       setStatus(state.meetings.length ? `${state.meetings.length}件の会議を読み込みました。` : 'まだ議事録はありません。');
       if (restoreFocus && typeof listPane.focus === 'function') listPane.focus({ preventScroll: true });
     } catch (error) {
@@ -2453,6 +2514,18 @@ export function createMeetingMinutesUI({
   if (!tablePage) renderToolbar([]);
   renderDetail(null);
   void loadMeetings();
+  if (typeof loadParticipantNames === 'function') {
+    void Promise.resolve().then(loadParticipantNames).then(names => {
+      if (disposed || !(names instanceof Map)) return;
+      participantNames = names;
+      renderList();
+      refreshParticipantFacts?.();
+      if (!tablePage && state.detail) refreshParticipants(state.detail.meeting);
+      refreshCreateParticipantOptions?.();
+    }).catch(() => {
+      // An unavailable directory leaves the explicit unconfirmed labels in place.
+    });
+  }
   return {
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,

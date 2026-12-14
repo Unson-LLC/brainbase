@@ -37,6 +37,18 @@
  *
  * The host injects the fetcher, base path, right rail and page context; this
  * module keeps no global state.
+ *
+ * Reads go through `ui/surface-cache.js` (stale-while-revalidate, one cache
+ * for the ledgers and one per opened record, all under one scope
+ * `${orgId || 'personal'}:${personId}:${sessionEpoch}`).  The first read shows
+ * the common skeleton; a revisit shows the last complete read at once and
+ * reads again behind it.  A failed re-read keeps the shown records but says
+ * they are not the latest (`stale_error`), never that they are.  Writes go
+ * through `ui/optimistic-action.js` and are all `confirmed_only`: nothing is
+ * shown as saved until the host answers and the records are read back.  A
+ * host that switches screens calls `detach()` and `attach()`; `destroy()` is
+ * for good.  A host that keeps the records across `destroy()` passes its own
+ * `surface` from `createPeopleAndCompaniesSurface()`.
  */
 
 import {
@@ -77,6 +89,9 @@ import {
   workspaceRailBlock,
   workspaceSectionTitle,
 } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION = 'brainbase.people-and-companies-view.v1';
 export const PEOPLE_LEDGER_COLUMNS = Object.freeze(['名前', '会社', '関わるプロジェクト', '有効期間']);
@@ -97,6 +112,75 @@ const INVALID = Object.freeze({ state: 'invalid', reason: '応答の形式が不
 
 /** What the page says next to the actions: nothing is deleted, a membership is ended. */
 export const NO_DELETE_NOTE = '消す操作はありません。所属は終了日を入れて「終える」と一覧から外れ、記録は履歴に残ります。';
+/** The scope a local single-owner host reads under when it names none. */
+export const PEOPLE_AND_COMPANIES_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+/** How many opened records keep their last read for a revisit. */
+const DETAIL_CACHE_LIMIT = 20;
+const STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const INVALIDATED_NOTICES = Object.freeze({
+  'session-invalidated': Object.freeze({ state: 'error', code: 'session_invalidated', reason: 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+  'scope-invalidated': Object.freeze({ state: 'error', code: 'scope_invalidated', reason: '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+});
+
+/**
+ * The read caches of this screen for one scope: the ledgers and the opened records.
+ * A host that wants the records shown at once after `destroy()` keeps this and passes
+ * it as `surface`; then the host disposes it, for example when the organization or
+ * the session changes.  Every cache shares the scope, so one invalidation (here or in
+ * another tab, on `brainbase:surface-cache:invalidate`) clears them all.
+ */
+export function createPeopleAndCompaniesSurface(scope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE, { window: host } = {}) {
+  const options = host ? { window: host } : { window: undefined };
+  const list = createSurfaceCache(scope, options);
+  const details = new Map();
+  let disposed = false;
+  return Object.freeze({
+    scopeKey: surfaceScopeKey(scope),
+    list,
+    /** The cache of one record; the least recently opened one is let go past the limit. */
+    detail(id) {
+      if (disposed) throw new Error('Surface is disposed');
+      let cache = details.get(id);
+      if (cache) details.delete(id);
+      else cache = createSurfaceCache(scope, options);
+      details.set(id, cache);
+      while (details.size > DETAIL_CACHE_LIMIT) {
+        const [oldest, dropped] = details.entries().next().value;
+        details.delete(oldest);
+        dropped.dispose();
+      }
+      return cache;
+    },
+    /** Forgets the opened records only (the ledgers were cleared by the same message). */
+    dropDetails() {
+      for (const cache of details.values()) cache.dispose();
+      details.clear();
+    },
+    get disposed() { return disposed; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const cache of details.values()) cache.dispose();
+      details.clear();
+      list.dispose();
+    },
+  });
+}
+
+/** Reads that are complete answers of the host, cached as they are; the others are failures. */
+const isFailedRead = (result) => result?.state === 'error' || result?.state === 'invalid';
+
+/** The HTTP status a correction's answer stands for, for the write's state machine. */
+function correctionStatus(result, observed) {
+  if (result?.state === 'saved') return 200;
+  if (result?.state === 'conflict') return 409;
+  if (Number.isInteger(observed) && observed > 0) return observed;
+  // Refused before anything was sent (read only, no fetcher): a definite no.
+  if (result?.code === 'write_protection_missing' || result?.code === 'fetcher_missing') return 400;
+  // The request may or may not have reached the host.
+  return 0;
+}
+
 const DEFAULT_READ_ONLY_NOTE = 'この画面では見るだけです。人・会社の追加と、所属を付ける・終える操作はできません。';
 
 const OWN_COMPANY_REASONS = Object.freeze({
@@ -234,6 +318,12 @@ export function personOrgNote(person, ownCompanyId) {
  *   「情報と関係」.
  * @param {string} [options.token] Launch token sent with a correction.
  * @param {string} [options.tokenHeader] Header name for the token.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of
+ *   the reads (the local host defaults to `PEOPLE_AND_COMPANIES_LOCAL_SCOPE`).  Use a new view, or a new
+ *   `surface`, when it changes.
+ * @param {ReturnType<typeof createPeopleAndCompaniesSurface>} [options.surface] Read caches the host keeps
+ *   across `destroy()`; without it the view makes its own and disposes them with itself.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard (default: the document's window).
  */
 export function createPeopleAndCompaniesView({
   root,
@@ -257,10 +347,28 @@ export function createPeopleAndCompaniesView({
   readOnlyNote,
   recordFixNote,
   correctionHref = (id) => `#graph?entity_id=${encodeURIComponent(id)}`,
+  scope: readScope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
-  const graphClient = createGraphClient({ fetcher, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const surface = hostSurface ?? createPeopleAndCompaniesSurface(readScope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  // The write in progress puts its Idempotency-Key on the one POST it sends and learns its status.
+  let correctionRequest = null;
+  const baseFetcher = typeof fetcher === 'function'
+    ? fetcher
+    : typeof globalThis.fetch === 'function' ? (path, init) => globalThis.fetch(path, init) : null;
+  const trackedFetcher = baseFetcher && (async (path, init) => {
+    const pending = init?.method === 'POST' ? correctionRequest : null;
+    if (pending) correctionRequest = null;
+    const response = await baseFetcher(path, pending ? { ...init, headers: { ...init.headers, ...pending.headers } } : init);
+    pending?.observe(response?.status);
+    return response;
+  });
+  const graphClient = createGraphClient({ fetcher: trackedFetcher ?? undefined, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
   const writable = canCorrect === true;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -279,6 +387,11 @@ export function createPeopleAndCompaniesView({
     contractVersion: PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION,
   });
   const state = { list: { state: 'loading' }, detail: null };
+  // What the ledgers' cache last said beyond the records: a failed re-read, or why they were cleared.
+  let listStale = null;
+  let listCleared = null;
+  let lastWrite = null;
+  let attachedView = true;
   const directory = presentation === 'directory';
   let view = 'people';
   let query = '';
@@ -306,7 +419,7 @@ export function createPeopleAndCompaniesView({
   let detailTop = null;
   let detailHead = null;
   const correction = createGraphCorrection({
-    client,
+    client: Object.freeze({ ...client, correct: correctThroughAction }),
     now,
     scope: correctionScope,
     rerender: () => controller.render(),
@@ -320,6 +433,118 @@ export function createPeopleAndCompaniesView({
       if (state.detail) await controller.openEntity(state.detail.id, { keepCorrection: true });
     },
   });
+
+  // -------------------------------------------------------------------------
+  // Reads (surface-cache) and writes (optimistic-action, confirmed_only)
+
+  /** The ledgers as the page draws them, from the cache's snapshot. Only complete reads are drawn. */
+  function listFromSnapshot(snapshot) {
+    // The warning stays through a re-read and goes only with a complete success (INV-2).
+    if (snapshot.state === 'stale_error') listStale = snapshot.error ?? {};
+    else if (!['revalidating', 'partial_streaming'].includes(snapshot.state)) listStale = null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) return snapshot.data;
+    if (snapshot.state === 'error') return snapshot.error;
+    if (snapshot.state === 'empty' && listCleared) return listCleared;
+    // loading_initial, partial_streaming and a fresh empty cache: nothing complete yet.
+    return { state: 'loading' };
+  }
+
+  function onListSnapshot(snapshot) {
+    state.list = listFromSnapshot(snapshot);
+    root.setAttribute?.('aria-busy', String(snapshot.state === 'loading_initial' || snapshot.state === 'revalidating'));
+    controller.render();
+  }
+
+  // One invalidation (sign-out, 401/403, organization switch, here or in another tab) clears
+  // the ledgers, every opened record, the open form and anything shown from them.
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = surface.list.onInvalidate((event) => {
+      if (disposed) return;
+      listCleared = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      surface.dropDetails();
+      state.detail = null;
+      creating = false;
+      correction.close();
+      state.list = listCleared;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+  watchInvalidation();
+
+  /** Settles one read in its cache: a complete answer is accepted, a failure kept apart. */
+  function settleRead(cache, requestGen, result) {
+    if (isFailedRead(result)) {
+      if (result?.status === 401 || result?.status === 403) {
+        // The session ended: clear every cache of the scope, in this tab and the others.
+        surface.list.invalidate({ type: 'session-invalidated' });
+        return false;
+      }
+      return cache.fail(requestGen, result);
+    }
+    return cache.accept(requestGen, { data: result, isComplete: true });
+  }
+
+  function detailFromSnapshot(id, snapshot) {
+    const stale = snapshot.state === 'stale_error' ? snapshot.error ?? {}
+      : snapshot.state === 'revalidating' && state.detail?.id === id ? state.detail.stale ?? null : null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) return { id, ...snapshot.data, stale };
+    if (snapshot.state === 'error') return { id, ...snapshot.error };
+    return { id, state: 'loading' };
+  }
+
+  /**
+   * Every write is confirmed_only (INV-5): the people and companies a correction creates
+   * and the memberships it ends have no restore, so nothing is shown as saved before the
+   * host answers, and what is shown afterwards is read back from the host.
+   */
+  async function correctThroughAction(body) {
+    let result;
+    let observed;
+    // INV-8: a read that left before this write may carry the state before it; drop it,
+    // and read again once the write has settled.
+    const inFlight = (cache) => ['loading_initial', 'revalidating', 'partial_streaming'].includes(cache.read().state);
+    const droppedList = inFlight(surface.list);
+    if (droppedList) surface.list.supersede();
+    const openId = state.detail?.id;
+    const droppedDetail = Boolean(openId) && inFlight(surface.detail(openId));
+    if (droppedDetail) surface.detail(openId).supersede();
+    const action = createOptimisticAction({
+      mode: 'confirmed_only',
+      irreversible: true,
+      async submit(request) {
+        correctionRequest = { headers: request.headers, observe: (status) => { observed = status; } };
+        try {
+          result = await client.correct(body);
+        } finally {
+          correctionRequest = null;
+        }
+        return { status: correctionStatus(result, observed) };
+      },
+      // An answer that may or may not have been saved: read the ledgers and the record again
+      // for the host's truth.  The read itself cannot prove which way it went.
+      async lookup() {
+        await controller.load({ keepDetail: true });
+        if (state.detail?.id) await controller.openEntity(state.detail.id, { keepCorrection: true });
+        return { outcome: 'unknown' };
+      },
+    });
+    lastWrite = action;
+    const settled = await action.run();
+    const status = settled.response?.status;
+    if (status === 401 || status === 403) surface.list.invalidate({ type: 'session-invalidated' });
+    // A confirmed save and a conflict read back on their own (onSaved, onConflict).
+    if (settled.state === 'rolled_back' && result?.state !== 'conflict' && status !== 401 && status !== 403 && !disposed) {
+      if (droppedList) void controller.load();
+      if (droppedDetail && state.detail?.id === openId) void controller.openEntity(openId, { keepCorrection: true });
+    }
+    if (settled.state === 'reconciling_unknown' && !disposed) {
+      void action.reconcile();
+      return { ...result, message: `${result?.message ?? '保存できたか分かりません。'}保存されたかはまだ確定していません。最新の内容を読み直しています。` };
+    }
+    return result;
+  }
 
   const nameOf = (id) => {
     if (state.list.state !== 'ok') return id;
@@ -570,14 +795,34 @@ export function createPeopleAndCompaniesView({
     return row;
   }
 
+  /** Before the first complete read: the common skeleton.  Otherwise the read's own notice, if any. */
+  function listNotice() {
+    if (state.list.state === 'loading') {
+      return workspaceSkeleton(doc, { variant: directory ? 'table' : 'rows', count: 6, ariaLabel: '人と会社を読み込み中' });
+    }
+    return graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+  }
+
+  /** A failed re-read: the records stay, said to be not the latest (INV-2). */
+  function staleNotice(stale, onRetry) {
+    if (!stale) return null;
+    const reason = textOrNull(stale.reason) ?? textOrNull(stale.message);
+    const notice = workspaceNotice(doc, { label: '最新ではありません', tone: 'warning', text: `${STALE_TEXT}${reason ? `（${reason}）` : ''}` });
+    notice.setAttribute?.('data-surface-state', 'stale_error');
+    notice.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: onRetry }));
+    return notice;
+  }
+
   function directoryWorkspace() {
     cleanupControls();
     const children = [];
     if (!onSearchControl) children.push(workspaceSearchControl(doc, { input: search }));
     onSearchControl?.(search);
-    const notice = graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+    const notice = listNotice();
     const hostNotice = sourceNotice ? workspaceHostNotice(doc, sourceNotice) : null;
     if (notice) return [...children, hostNotice, notice].filter(Boolean);
+    const stale = staleNotice(listStale, () => void controller.load({ keepDetail: true }));
+    if (stale) children.push(stale);
     const payload = state.list.payload;
     const people = payload.people.filter(item => item.active);
     const companies = payload.companies.filter(item => item.active);
@@ -681,8 +926,10 @@ export function createPeopleAndCompaniesView({
     })];
     const hostNotice = sourceNotice ? workspaceHostNotice(doc, sourceNotice) : null;
     if (hostNotice) children.push(hostNotice);
-    const notice = graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+    const notice = listNotice();
     if (notice) return [...children, notice];
+    const stale = staleNotice(listStale, () => void controller.load({ keepDetail: true }));
+    if (stale) children.push(stale);
     const payload = state.list.payload;
     if (payload.absenceConfirmed) {
       // Nothing is listed yet, so creating the first record is the next step.
@@ -717,6 +964,8 @@ export function createPeopleAndCompaniesView({
 
   function backToList() {
     const id = state.detail?.id;
+    // A closed record's read must not open it again (INV-4).
+    if (id) surface.detail(id).supersede();
     state.detail = null;
     creating = false;
     correction.close();
@@ -829,7 +1078,9 @@ export function createPeopleAndCompaniesView({
     const detail = state.detail;
     detailTop = null;
     detailHead = null;
-    const notice = graphStateNotice(doc, detail, { onRetry: () => void controller.openEntity(detail.id) });
+    const notice = detail.state === 'loading'
+      ? workspaceSkeleton(doc, { variant: 'drawer', count: 1, ariaLabel: '記録を読み込み中' })
+      : graphStateNotice(doc, detail, { onRetry: () => void controller.openEntity(detail.id) });
     if (notice) {
       const nav = detailNav(null);
       detailTop = nav;
@@ -850,6 +1101,8 @@ export function createPeopleAndCompaniesView({
     const page = makeElement(doc, 'article', { className: 'bb-pc-detail', attrs: { 'aria-label': `${entity.type === 'org' ? '会社' : '人'}「${entity.name}」` } });
     detailTop = page;
     page.append(detailNav(entity), detailHeadOf(entity, standing, company));
+    const stale = staleNotice(detail.stale, () => void controller.openEntity(entity.id, { keepCorrection: true }));
+    if (stale) page.append(stale);
     const actions = detailActions(entity, memberships);
     if (actions) page.append(actions);
     // A membership form opens right under the actions that open it.
@@ -991,8 +1244,18 @@ export function createPeopleAndCompaniesView({
     get correction() {
       return correction;
     },
+    /** The last write's state (`confirmed_only` always), or null before any. */
+    get lastWrite() {
+      return lastWrite?.read() ?? null;
+    },
+    get surface() {
+      return surface;
+    },
+    get attached() {
+      return attachedView;
+    },
     render() {
-      if (disposed) return;
+      if (disposed || !attachedView) return;
       // Reparenting a focused fallback input removes native focus. The header
       // slot keeps its input in place; standalone hosts restore only that input.
       const restoreSearch = directory && !onSearchControl && doc.activeElement === search;
@@ -1005,22 +1268,61 @@ export function createPeopleAndCompaniesView({
         if (Number.isInteger(selection[0]) && Number.isInteger(selection[1])) search.setSelectionRange?.(...selection);
       }
     },
+    /**
+     * Leaves the screen without forgetting it: the DOM, listeners and controls go, reads in
+     * flight are superseded so they cannot reopen it (INV-4), and the last complete reads stay
+     * in the caches for `attach()`.
+     */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      surface.list.detach();
+      surface.list.supersede();
+      if (state.detail?.id) surface.detail(state.detail.id).supersede();
+      cleanupControls(); drawer?.dispose(); drawer = undefined; onSearchControl?.(null);
+      searchComposing = false;
+      root.replaceChildren?.();
+      rail?.replaceChildren?.();
+    },
+    /** Comes back to the screen: the cached reads show at once, then are read again behind them. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      surface.list.attach(onListSnapshot);
+      const id = state.detail?.id;
+      if (id) state.detail = detailFromSnapshot(id, surface.detail(id).read());
+      controller.render();
+      if (!revalidate) return;
+      void controller.load({ keepDetail: true });
+      if (id) void controller.openEntity(id, { keepCorrection: true });
+    },
     destroy() {
+      if (disposed) return;
       disposed = true; cleanupControls(); drawer?.dispose(); onSearchControl?.(null);
+      stopInvalidation();
+      surface.list.detach();
+      if (ownsSurface) surface.dispose();
     },
     /** Back from a record's page to the ledgers, at the row it was opened from. */
     showList() {
       backToList();
     },
-    /** Reads the ledgers.  `keepDetail` keeps the open record (and the shown ledgers) while reading. */
-    async load({ keepDetail = false } = {}) {
-      if (!keepDetail || state.list.state !== 'ok') {
-        state.list = { state: 'loading' };
-        controller.render();
+    /** Reads the ledgers.  Shown ledgers and the open record stay on screen while they are read again. */
+    async load() {
+      if (disposed) return;
+      listCleared = null;
+      const cache = surface.list;
+      // With a complete read already shown this is a re-read behind it (revalidating), else the skeleton.
+      const requestGen = cache.begin();
+      const result = normalizePeopleAndCompanies(await client.read('/people-and-companies'));
+      if (disposed) return;
+      // A newer read, a write or leaving the screen has superseded this one: drop it (INV-4, INV-8).
+      if (!settleRead(cache, requestGen, result)) return;
+      if (initialEntityId && !state.detail && attachedView) {
+        const id = initialEntityId;
+        initialEntityId = undefined;
+        await controller.openEntity(id);
       }
-      state.list = normalizePeopleAndCompanies(await client.read('/people-and-companies'));
-      controller.render();
-      if (initialEntityId && !state.detail) await controller.openEntity(initialEntityId);
     },
     /**
      * Opens a record's page and moves to its head.  Choosing another record closes an open form
@@ -1030,19 +1332,29 @@ export function createPeopleAndCompaniesView({
       if (disposed) return;
       creating = false;
       if (!keepCorrection && correction.form && state.detail?.id !== id) correction.close();
-      if (state.detail?.id !== id) pendingScroll = { head: true };
-      state.detail = { id, state: 'loading' };
+      const previous = state.detail?.id;
+      if (previous !== id) {
+        pendingScroll = { head: true };
+        // The record left behind must not come back with a late answer (INV-4).
+        if (previous) surface.detail(previous).supersede();
+      }
+      const cache = surface.detail(id);
+      const requestGen = cache.begin();
+      // A record read before shows at once (revalidating); a new one shows the skeleton.
+      state.detail = detailFromSnapshot(id, cache.read());
       controller.render();
       onDetailOpen?.({ id });
-      const result = await client.read(`/entities/${encodeURIComponent(id)}`);
-      if (disposed || state.detail?.id !== id) return;
-      state.detail = { id, ...normalizeEntityDetail(result) };
+      const result = normalizeEntityDetail(await client.read(`/entities/${encodeURIComponent(id)}`));
+      if (disposed) return;
+      const settled = settleRead(cache, requestGen, result);
+      if (!settled || state.detail?.id !== id) return;
+      state.detail = detailFromSnapshot(id, cache.read());
       controller.render();
     },
   });
 
+  surface.list.attach(onListSnapshot);
   if (autoLoad) void controller.load();
-  else controller.render();
   return controller;
 }
 
