@@ -4,6 +4,10 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.52.21（npm公開前）
+
+#1274 の世界モデル標準資源契約 `brainbase.world-model-resources.v1` を `@unson/brainbase-mcp/world-model-resources` から利用できるようになります。標準の変数・モデル・制約の定義、認知負荷と AI 作業の無駄の割合を評価する関数、業務資源の観測値を正規化する関数を提供します。欠測や期限切れの観測値は評価不能として扱います。
+
 ## Candidate — v0.52.20（npm公開前）
 
 0.52.19（#1318）の上に積む版です。#1318 が先に合流する前提です。
