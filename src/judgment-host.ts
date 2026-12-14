@@ -31,6 +31,7 @@ import {
 import type { JudgmentKnowledgeEventSink } from './judgment-event-outbox.js';
 import { containsJudgmentFrameCredential } from './judgment-frame.js';
 import { canonicalJson } from './judgment-resolution-contract.js';
+import { persistJudgmentTurnInput, resolveJudgmentJournalRoot } from './judgment-turn-input.js';
 import {
   AUDIT_LINE_STRIP_PREFIX,
   COMPACT_FOUR_BLOCK_GATE_PROMPT_V2,
@@ -259,7 +260,28 @@ export interface SupportedReasoningGateTelemetryEvent extends Omit<ReasoningGate
   readonly reasoning_gate_mode: SupportedReasoningGateMode;
 }
 
+export interface JudgmentStopPolicyInput {
+  readonly session_id: string;
+  readonly session_ref: string;
+  readonly turn_id: string;
+  readonly stop_hook_active: boolean;
+  /** Canonical JSONL records, including usage events. Null when unavailable or unverified. */
+  readonly transcript: readonly Readonly<Record<string, unknown>>[] | null;
+}
+
+export interface JudgmentDelegationEvent {
+  readonly parent: { readonly session_id: string; readonly session_ref: string; readonly turn_id: string };
+  readonly child: { readonly session_id: string; readonly turn_id: string };
+  readonly hook_event_name: 'PostToolUse' | 'PostToolUseFailure';
+  readonly tool_use_id: string;
+  readonly transcript: NonNullable<JudgmentStopPolicyInput['transcript']>;
+}
+
 export interface JudgmentHostOptions {
+  /** Runs for an open turn before the built-in Stop policies. */
+  stopPolicy?: (input: JudgmentStopPolicyInput) => JudgmentStopBlock | null | Promise<JudgmentStopBlock | null>;
+  /** Observes verified child tool events. Consumers can deduplicate by child turn and tool use ID. */
+  onDelegationEvent?: (event: JudgmentDelegationEvent) => void | Promise<void>;
   env?: Environment;
   taskProgress?: JudgmentTaskProgressAdapter;
   resolver?: (request: JudgmentRequest) => Promise<JudgmentReceipt>;
@@ -573,7 +595,8 @@ function normalizeMessages(messages: ConversationMessage[]): Required<Conversati
 function readCanonicalTranscript(
   payload: JudgmentHookPayload,
   env: Environment,
-  trustedConversationMessages?: ConversationMessage[]
+  trustedConversationMessages?: ConversationMessage[],
+  records?: Record<string, unknown>[]
 ): { messages: Required<ConversationMessage>[]; complete: boolean } {
   if (Array.isArray(trustedConversationMessages)) {
     return { messages: normalizeMessages(trustedConversationMessages), complete: true };
@@ -620,6 +643,7 @@ function readCanonicalTranscript(
       const envelope = record(parsed);
       const eventPayload = record(envelope?.payload);
       if (!envelope || !eventPayload) continue;
+      records?.push(envelope);
       if (envelope.type === 'session_meta') {
         const ids = [eventPayload.id, eventPayload.session_id].filter((value): value is string => typeof value === 'string');
         sessionMatched = sessionMatched || !payload.session_id || ids.includes(payload.session_id);
@@ -701,9 +725,20 @@ function instructionBindings(cwd: string, discoveredRoot: string | null): Array<
 }
 
 function journalRoot(env: Environment): string {
-  if (env.BRAINBASE_JUDGMENT_JOURNAL_DIR) return resolve(env.BRAINBASE_JUDGMENT_JOURNAL_DIR);
-  const personalOs = resolve(env.BRAINBASE_PERSONAL_OS_DIR ?? join(homedir(), '.brainbase', 'personal-os'));
-  return join(personalOs, 'judgment-journal');
+  return resolveJudgmentJournalRoot(env);
+}
+
+/**
+ * Save the adopted request as this turn's turn_input so a delegated
+ * brainbase_resolve_turn reads it by turn_ref. Idempotent: replays and Stop
+ * restore a missing file, and different content for the turn fails loudly.
+ */
+function persistTurnInput(request: JudgmentRequest, env: Environment): string {
+  return persistJudgmentTurnInput({
+    journalRoot: journalRoot(env),
+    turnRef: `${request.conversation_context.session_ref}/${sha256(request.turn_id)}`,
+    turnInput: request as unknown as Record<string, unknown>
+  });
 }
 
 function journalPaths(sessionRef: string, turnId: string, env: Environment): {
@@ -1363,8 +1398,12 @@ function readEvents(directory: string): JudgmentToolEvent[] {
 }
 
 function readFinal(path: string): JudgmentFinalReceipt {
-  const value = readJsonArtifact(path);
-  if (value.schema_version !== 'brainbase-judgment-final-v1'
+  return verifyFinal(readJsonArtifact(path), basename(path));
+}
+
+function verifyFinal(candidate: unknown, label: string): JudgmentFinalReceipt {
+  const value = record(candidate);
+  if (!value || value.schema_version !== 'brainbase-judgment-final-v1'
     || typeof value.session_ref !== 'string'
     || typeof value.turn_id !== 'string'
     || typeof value.finalized_at !== 'string'
@@ -1373,12 +1412,41 @@ function readFinal(path: string): JudgmentFinalReceipt {
     || typeof value.event_set_digest !== 'string'
     || typeof value.answer_digest !== 'string'
     || typeof value.final_digest !== 'string') {
-    throw new Error(`judgment_journal_invalid:${basename(path)}`);
+    throw new Error(`judgment_journal_invalid:${label}`);
   }
   if (value.final_digest !== artifactDigest(value, 'final_digest')) {
-    throw new Error(`judgment_final_digest_mismatch:${basename(path)}`);
+    throw new Error(`judgment_final_digest_mismatch:${label}`);
   }
   return value as unknown as JudgmentFinalReceipt;
+}
+
+export interface JudgmentFinalArtifactRef {
+  readonly session_ref: string;
+  readonly turn_id: string;
+  readonly final_digest: string;
+}
+
+export type JudgmentFinalArtifactReader = (ref: JudgmentFinalArtifactRef) =>
+  Record<string, unknown> | JudgmentFinalReceipt | Promise<Record<string, unknown> | JudgmentFinalReceipt>;
+
+/** Read a committed record by its independently obtained digest. */
+export async function readJudgmentFinalArtifact(
+  ref: JudgmentFinalArtifactRef,
+  { env = process.env, finalArtifactReader }: { env?: Environment; finalArtifactReader?: JudgmentFinalArtifactReader } = {}
+): Promise<JudgmentFinalReceipt> {
+  const { session_ref, turn_id, final_digest } = ref;
+  if (typeof session_ref !== 'string' || !/^[a-f0-9]{64}$/u.test(session_ref)
+    || typeof turn_id !== 'string' || !turn_id.trim()
+    || typeof final_digest !== 'string' || !/^[a-f0-9]{64}$/u.test(final_digest)) {
+    throw new TypeError('judgment_final_reference_invalid');
+  }
+  const final = finalArtifactReader
+    ? verifyFinal(await finalArtifactReader({ session_ref, turn_id, final_digest }), 'reader')
+    : readFinal(journalPaths(session_ref, turn_id, env).final);
+  if (final.session_ref !== session_ref || final.turn_id !== turn_id || final.final_digest !== final_digest) {
+    throw new Error('judgment_final_reference_mismatch');
+  }
+  return final;
 }
 
 function readContinuation(path: string): JudgmentContinuation {
@@ -1684,6 +1752,7 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       if (!requestText || episode.request_text_digest !== sha256(requestText)) {
         throw new Error('judgment_episode_binding_mismatch');
       }
+      persistTurnInput(episode.adoption.request, env);
       return successOutput(episode.adoption.request, episode.adoption.receipt, episode.adoption.owner_audit, options, env, { replay: true });
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
@@ -1743,8 +1812,27 @@ export async function runJudgmentHost(payload: JudgmentHookPayload, options: Sup
       episode_digest: sha256(canonicalJson(episodeWithoutDigest))
     };
     writeImmutableJson(paths.episode, episode as unknown as Record<string, unknown>);
+    persistTurnInput(adoption.request, env);
     return successOutput(adoption.request, adoption.receipt, adoption.owner_audit, options, env, { replay: false });
   });
+}
+
+/**
+ * A delegated turn can stop after its turn_input file was removed. Restore it
+ * from the episode's adopted request before Stop evaluation; a turn without an
+ * episode, or with an unreadable one, is left to the Stop path itself.
+ */
+function restoreTurnInputForStop(payload: JudgmentHookPayload, env: Environment): void {
+  let episode: JudgmentEpisode;
+  try {
+    const { sessionRef, turnId } = hookIdentity(payload);
+    episode = readEpisode(journalPaths(sessionRef, turnId, env).episode);
+    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) return;
+  } catch {
+    return;
+  }
+  if (!record(episode.adoption?.request)) return;
+  persistTurnInput(episode.adoption.request, env);
 }
 
 function hookIdentity(payload: JudgmentHookPayload): { sessionRef: string; turnId: string } {
@@ -2569,6 +2657,109 @@ async function enqueueFinalizedKnowledgeEvent(
   return event;
 }
 
+function readPolicyTranscript(payload: JudgmentHookPayload, env: Environment) {
+  const records: Record<string, unknown>[] = [];
+  if (!readCanonicalTranscript(payload, env, undefined, records).complete) return null;
+  const sessions = records.filter((entry) => entry.type === 'session_meta').map((entry) => record(entry.payload));
+  const first = sessions[0];
+  if (!first || ![first.id, first.session_id].includes(payload.session_id)) return null;
+  return { records, sessions, first };
+}
+
+async function verifyOpenPolicyTurn(
+  payload: JudgmentHookPayload,
+  env: Environment,
+  expectedHostBinding: JudgmentHostBinding,
+  requireResolved = false
+) {
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const paths = journalPaths(sessionRef, turnId, env);
+  return withTurnLock(paths.lock, async () => {
+    let episode: JudgmentEpisode;
+    try {
+      episode = readEpisode(paths.episode);
+      verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return null;
+      throw error;
+    }
+    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) {
+      throw new Error('judgment_episode_binding_mismatch');
+    }
+    if (requireResolved && episode.adoption.receipt.status !== 'resolved') return null;
+    try {
+      readFinal(paths.final);
+      return null;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+    return { session_id: payload.session_id!, session_ref: sessionRef, turn_id: turnId };
+  });
+}
+
+function sameDelegationScope(transcriptCwd: unknown, hookCwd: unknown): boolean {
+  if (typeof transcriptCwd !== 'string' || !transcriptCwd
+    || typeof hookCwd !== 'string' || !hookCwd) return false;
+  try {
+    const transcriptDirectory = realpathSync(transcriptCwd);
+    const hookDirectory = realpathSync(hookCwd);
+    if (transcriptDirectory === hookDirectory) return true;
+    const repo = findRepoRoot(transcriptDirectory);
+    return repo !== null && repo === findRepoRoot(hookDirectory);
+  } catch {
+    return false;
+  }
+}
+
+async function notifyDelegationEvent(
+  payload: JudgmentHookPayload,
+  env: Environment,
+  expectedHostBinding: JudgmentHostBinding,
+  eventName: JudgmentDelegationEvent['hook_event_name'],
+  notify: NonNullable<JudgmentHostOptions['onDelegationEvent']>
+): Promise<boolean> {
+  const transcript = readPolicyTranscript(payload, env);
+  if (!transcript) return false;
+  const { records, sessions, first } = transcript;
+  const spawn = record(record(record(first.source)?.subagent)?.thread_spawn);
+  const childSessionId = first.id;
+  const parentSessionId = spawn?.parent_thread_id;
+  const agentPath = spawn?.agent_path;
+  if (spawn?.depth !== 1 || typeof childSessionId !== 'string' || typeof parentSessionId !== 'string'
+    || childSessionId === parentSessionId || first.session_id !== parentSessionId
+    || sessions.length > 2 || (sessions.length === 2 && sessions[1]?.id !== parentSessionId)
+    || typeof agentPath !== 'string' || !/^\/root\/[a-z0-9_]+$/u.test(agentPath)) return false;
+
+  const childTurnId = payload.turn_id?.trim();
+  const toolUseId = payload.tool_use_id?.trim();
+  if (!childTurnId || !toolUseId) return false;
+  const turns = records.filter((entry) => entry.type === 'turn_context' && record(entry.payload)?.turn_id === childTurnId);
+  const parentTurnId = record(turns[0]?.payload)?.root_turn_id;
+  if (typeof parentTurnId !== 'string' || !parentTurnId.trim() || parentTurnId === childTurnId
+    || turns.some((entry) => canonicalJson(entry.payload) !== canonicalJson(turns[0].payload))) return false;
+
+  const hasDelegation = records.some((entry) => {
+    const item = record(entry.payload);
+    return entry.type === 'response_item' && item?.type === 'agent_message'
+      && item.author === '/root' && item.recipient === agentPath
+      && record(item.internal_chat_message_metadata_passthrough)?.turn_id === childTurnId;
+  });
+  if (!hasDelegation || !sameDelegationScope(first.cwd, payload.cwd)) return false;
+
+  const parent = await verifyOpenPolicyTurn(
+    { session_id: parentSessionId, turn_id: parentTurnId }, env, expectedHostBinding, true
+  );
+  if (!parent) return false;
+  await notify({
+    parent,
+    child: { session_id: childSessionId, turn_id: childTurnId },
+    hook_event_name: eventName,
+    tool_use_id: toolUseId,
+    transcript: records
+  });
+  return true;
+}
+
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
@@ -2578,10 +2769,27 @@ export async function processJudgmentHook(
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
   if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
+    if (options.onDelegationEvent
+      && await notifyDelegationEvent(payload, env, expectedHostBinding, eventName, options.onDelegationEvent)) return {};
     const event = await recordToolUse(payload, env, expectedHostBinding);
     return event ? { systemMessage: event.display_line } : {};
   }
   if (eventName === 'Stop') {
+    restoreTurnInputForStop(payload, env);
+    if (options.stopPolicy) {
+      const identity = await verifyOpenPolicyTurn(payload, env, expectedHostBinding);
+      if (identity) {
+        const transcript = readPolicyTranscript(payload, env);
+        const block = await options.stopPolicy({
+          ...identity,
+          stop_hook_active: payload.stop_hook_active === true,
+          transcript: transcript?.sessions.length === 1
+            && !record(record(transcript.first.source)?.subagent)?.thread_spawn
+            ? transcript.records : null
+        });
+        if (block && await verifyOpenPolicyTurn(payload, env, expectedHostBinding)) return block;
+      }
+    }
     const progressBlock = await evaluateTaskProgressStop(payload, env, options);
     if (progressBlock) return progressBlock;
     const autonomyBlock = await evaluateAutonomyStop(payload, env, options);
