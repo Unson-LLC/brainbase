@@ -321,11 +321,26 @@ function decodeTextBytes(bytes: Uint8Array): string {
   }
 }
 
-const CUE_TIMING = /^\s*(?:\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*-->\s*(?:\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3}/;
-const VTT_META_BLOCK = /^(?:WEBVTT|NOTE|STYLE|REGION)(?:\s|$)/;
+const CUE_TIMING = /^\s*(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}\s*-->\s*(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}/;
+const VTT_HEADER = /^WEBVTT(?:[ \t\n]|$)/;
+const VTT_META_BLOCK = /^(?:NOTE|STYLE|REGION)(?:\s|$)/;
+const VTT_NAMED_REFERENCES = new Map([
+  ['amp', '&'], ['lt', '<'], ['gt', '>'], ['nbsp', '\u00a0'],
+  ['lrm', '\u200e'], ['rlm', '\u200f'], ['quot', '"'], ['apos', "'"],
+]);
+
+function decodeVttCharacterReferences(text: string): string {
+  return text.replace(/&([a-z]+|#([0-9]+)|#[xX]([0-9A-Fa-f]+));/g, (reference, name, decimal, hex) => {
+    if (decimal === undefined && hex === undefined) return VTT_NAMED_REFERENCES.get(name) ?? reference;
+    const code = hex === undefined ? Number(decimal) : Number.parseInt(hex, 16);
+    if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return reference;
+    return String.fromCodePoint(code);
+  });
+}
 
 function stripCueText(text: string, extension: 'vtt' | 'srt'): string {
   const blocks = text.split(/\n[ \t]*\n/);
+  if (extension === 'vtt' && VTT_HEADER.test(text)) blocks.shift();
   const kept: string[] = [];
   for (const block of blocks) {
     const lines = block.split('\n');
@@ -337,7 +352,8 @@ function stripCueText(text: string, extension: 'vtt' | 'srt'): string {
     if (extension === 'vtt') {
       joined = joined
         .replace(/<v(?:\.[^\s>]*)?\s+([^>]+)>/g, '$1: ')
-        .replace(/<\/?[A-Za-z][^>]*>|<\d{1,2}:\d{2}(?::\d{2})?[.,]\d{1,3}>/g, '');
+        .replace(/<\/?[A-Za-z][^>]*>|<(?:\d+:)?\d{1,2}:\d{2}[.,]\d{1,3}>/g, '');
+      joined = decodeVttCharacterReferences(joined);
     }
     if (timingIndex < 0 && extension === 'srt' && /^\s*\d+\s*$/.test(joined)) continue;
     kept.push(joined);
@@ -353,9 +369,11 @@ function stripCueText(text: string, extension: 'vtt' | 'srt'): string {
  */
 export function normalizeSlackChannelTranscriptText(text: string, extension: SlackChannelTranscriptExtension = 'txt'): string {
   if (typeof text !== 'string') throw new TypeError('text must be a string');
-  let value = text.normalize('NFC').replace(/\uFEFF/g, '').replace(/\r\n?|\u2028|\u2029/g, '\n');
+  let value = text.replace(/\uFEFF/g, '').replace(/\r\n?|\u2028|\u2029/g, '\n');
   if (extension === 'vtt' || extension === 'srt') value = stripCueText(value, extension);
+  if (extension === 'vtt') value = value.replace(/\uFEFF/g, '').replace(/\r\n?|\u2028|\u2029/g, '\n');
   return value
+    .normalize('NFC')
     .split('\n')
     .map((line) => line.replace(/[\t  　]+/g, ' ').trim())
     .filter((line) => line !== '')
@@ -554,6 +572,8 @@ export function wordprocessingXmlToPlainText(xml: string): string {
   if (/<!DOCTYPE|<!ENTITY|<!ELEMENT|<!ATTLIST/i.test(xml)) fail('xml_dtd_forbidden');
 
   const out: string[] = [];
+  const openTags: string[] = [];
+  const tagToken = /<(?:[^<>"']|"[^"]*"|'[^']*')*>/y;
   let textDepth = 0;
   let i = 0;
   while (i < xml.length) {
@@ -585,16 +605,23 @@ export function wordprocessingXmlToPlainText(xml: string): string {
       continue;
     }
     if (xml.startsWith('<!', lt)) fail('xml_dtd_forbidden');
-    const gt = xml.indexOf('>', lt + 1);
-    if (gt < 0) fail('xml_invalid');
-    const tag = xml.slice(lt + 1, gt);
+    tagToken.lastIndex = lt;
+    const token = tagToken.exec(xml);
+    if (!token) fail('xml_invalid');
+    const tag = token[0].slice(1, -1);
     const match = /^(\/?)([A-Za-z_][\w.:-]*)(?:\s[^]*?)?(\/?)\s*$/.exec(tag);
     if (!match) fail('xml_invalid');
     const closing = match[1] === '/';
     const selfClosing = match[3] === '/';
-    const name = localTagName(match[2]);
+    const qualifiedName = match[2];
+    if (closing) {
+      if (tag.slice(1).trimEnd() !== qualifiedName || openTags.pop() !== qualifiedName) fail('xml_invalid');
+    } else if (!selfClosing) {
+      openTags.push(qualifiedName);
+    }
+    const name = localTagName(qualifiedName);
     if (name === 't') {
-      if (closing) textDepth = Math.max(0, textDepth - 1);
+      if (closing) textDepth -= 1;
       else if (!selfClosing) textDepth += 1;
     } else if (!closing && (name === 'tab' || name === 'ptab')) {
       out.push('\t');
@@ -603,8 +630,9 @@ export function wordprocessingXmlToPlainText(xml: string): string {
     } else if (closing && name === 'p') {
       out.push('\n');
     }
-    i = gt + 1;
+    i = tagToken.lastIndex;
   }
+  if (openTags.length > 0) fail('xml_invalid');
   return out.join('');
 }
 

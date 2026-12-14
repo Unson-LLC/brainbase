@@ -238,6 +238,25 @@ describe('normalization and SHA-256 duplicate key', () => {
     expect(normalizeSlackChannelTranscriptText(vtt, 'vtt')).toBe('Aさん: おはようございます\nBさん: 始めます');
   });
 
+  it('preserves cues with a WEBVTT-prefixed identifier after the header', () => {
+    const vtt = '\uFEFFWEBVTT synthetic\n\nWEBVTT planning\n00:00.000 --> 00:01.000\nDecision\n\n00:02.000 --> 00:03.000\nNext';
+    expect(normalizeSlackChannelTranscriptText(vtt, 'vtt')).toBe('Decision\nNext');
+  });
+
+  it('decodes WebVTT character references to match the equivalent TXT hash', () => {
+    const vtt = 'WEBVTT\n\n00:00.000 --> 00:01.000\nR&amp;D&nbsp;&lt;b&gt; &#65; &#x1F680; e&#x301; &amp;lt;';
+    const expected = 'R&D <b> A 🚀 é &lt;';
+    const normalized = normalizeSlackChannelTranscriptText(vtt, 'vtt');
+    expect(normalized).toBe(expected);
+    expect(computeNormalizedTranscriptSha256(normalized))
+      .toBe(computeNormalizedTranscriptSha256(normalizeSlackChannelTranscriptText(expected)));
+  });
+
+  it('removes WebVTT timestamps with three or more hour digits', () => {
+    const vtt = 'WEBVTT\n\n100:00:00.000 --> 1000:00:01.000\nDecision <100:00:00.500>made';
+    expect(normalizeSlackChannelTranscriptText(vtt, 'vtt')).toBe('Decision made');
+  });
+
   it('removes .srt numbers and timecodes so .srt and .txt of the same lines match', () => {
     const srt = '1\r\n00:00:01,000 --> 00:00:03,000\r\nAさん: おはようございます\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\nBさん: 始めます\r\n';
     const normalized = normalizeSlackChannelTranscriptText(srt, 'srt');
@@ -296,6 +315,22 @@ describe('safe .docx extraction', () => {
     const txt = prepareSlackChannelTranscript({ fileName: 'テスト定例_1209.txt', bytes: Buffer.from(lines.join('\r\n')), postedAt: POSTED_AT, projectCode: PROJECT });
     expect(docx).toMatchObject({ extension: 'docx', meeting_title: 'テスト定例', meeting_date: '2026-12-09' });
     expect(docx.normalized_transcript_sha256).toBe(txt.normalized_transcript_sha256);
+  });
+
+  it('rejects DOCX with missing or mismatched XML closing tags during intake', () => {
+    const xml = documentXml(['Synthetic fragment']);
+    for (const malformed of [
+      xml.slice(0, xml.indexOf('</w:t>')),
+      xml.replace('</w:document>', ''),
+      xml.replace('</w:t>', '</other:t>'),
+    ]) {
+      expectIntakeError(() => prepareSlackChannelTranscript({
+        fileName: 'sample.docx',
+        bytes: buildDocx(malformed),
+        postedAt: POSTED_AT,
+        projectCode: PROJECT,
+      }), 'xml_invalid');
+    }
   });
 
   it('accepts stored (method 0) entries', () => {
