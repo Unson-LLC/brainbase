@@ -133,7 +133,8 @@ describe('MCP contract', () => {
         'resolve_entity',
         'brainbase_knowledge_retrieve',
         'brainbase_knowledge_event_record',
-        'list_my_tasks'
+        'list_my_tasks',
+        'brainbase_resolve_turn'
       ]);
     } finally {
       await client.close();
