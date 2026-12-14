@@ -190,6 +190,8 @@ Application must be explicit: do not style every `role=tablist` globally. Task l
 
 ホストは `createBodyLabel` と `createBodyPlaceholder` で、作成フォームの本文欄の見出しと入力案内を渡せる。送信する値と項目名（`initial_body`）は変えない。未指定または空文字なら従来の「本文（任意）」「会議の本文を入力」を使う。
 
+ホストは `loadParticipantNames()` で人物 ID から表示名への対応表を一括取得して渡せる。一覧・詳細・作成画面は同じ取得結果を使い、取得は1画面1回に留める。`participantDisplay(value)` は `{ label, hint }` を返し、名前を確認できない人物は ID を補助表示に留める。手入力の参加者名と保存する参加者 ID は変えない。
+
 保存先が現在の一覧scope外なら、ホストは明示保存先でreadbackした後、`shouldOpenCreatedMeeting(created, projectCode)`でfalseを返せる。UIは一覧条件を変えず作成drawerを閉じ、誤った一覧scopeで詳細を再取得しない。未指定は従来の詳細表示を保持する。
 
 

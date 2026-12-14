@@ -10,6 +10,10 @@
 
 MCP の共通ローダー（`createLocalMcpServer`）に、任意の `toolIntent` を足します（#1341 の main 移植）。設定したホストだけ、`tools/list` の全道具に任意の引数 `intent`（道具を呼んだ目的を1文で）を足し、handler の前に外して、鍵・メール・電話番号・12桁以上の数字・URL の query を伏せた文を `record` へ渡します。記録は待たず、失敗しても呼び出しの結果は変わりません。設定しないホストの `tools/list` と呼び出しは従来と同じです。使いにくさを報告する `send_feedback` の共通部品（`createMcpSendFeedbackRuntimeTool`、`SEND_FEEDBACK_TOOL`、入力の検査と整形）も足します。保存はホストが行い、書き込みを許す面にだけ出す想定です。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
+## Candidate — v0.52.23（npm公開前）
+
+0.52.22（#1299）の公開後に出す版です。議事録の一覧・詳細・作成画面で、参加者の ID（`per_xxx`）を人物名で表示します。人物名を確認できないときは「名前未確認」と ID を補助として表示します。人物名は画面ごとに 1 回の Graph 読み取りで一括取得し、参加者ごとの問い合わせを行いません。共通 UI の `createMeetingMinutesUI` はホストから `loadParticipantNames` と `participantDisplay` を受け取れます。DB・認証・権限ポリシーの変更はありません。
+
 ## Candidate — v0.52.22（npm公開前）
 
 0.52.21（#1322）の公開後に出す版です。#1322 が先に公開される前提です。
