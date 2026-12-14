@@ -1,8 +1,23 @@
 import type { KnowledgeEventToolDependencies } from './knowledge-event-tools.js';
 import { handleKnowledgeResolutionToolCall, knowledgeResolutionTools, type KnowledgeResolutionToolDependencies } from './knowledge-resolution-tools.js';
+import {
+  handleJudgmentResolutionToolCall,
+  judgmentResolutionTools,
+  type JudgmentResolutionDependencies,
+} from './judgment-resolution-tools.js';
+import { createJudgmentTurnInputReaders, resolveJudgmentJournalRoot } from './judgment-turn-input.js';
 import { agentQueueTools, handleTaskToolCall, type TaskToolDependencies } from './tools/task-tools.js';
 import { reconcileLegacyPersonalKnowledge, type LegacyPersonalKnowledgeReadback } from './legacy-personal-knowledge-readback.js';
-import { startLocalKnowledgeDeliveryRecovery, type LocalKnowledgeDeliveryRecoveryOptions } from './local-knowledge-delivery-recovery.js';
+import {
+  KNOWLEDGE_SENDER_ENV_KEYS,
+  isOwnerLocalBridge,
+  ownerKnowledgeOutboxDir,
+  startLocalKnowledgeDeliveryRecovery,
+  type HostKnowledgeDeliveryRecoveryInput,
+  type KnowledgeSenderRecoveryHost,
+  type LocalKnowledgeDeliveryRecoveryOptions,
+  type OwnerLocalBridgePolicy,
+} from './local-knowledge-delivery-recovery.js';
 import { handleGraphRetrievalToolCall, type GraphRetrievalDependencies } from './tools/graph-retrieval.js';
 import { buildIndex, getEntitiesByType, getEntity, getExtensionEntitiesByType, getExtensionTypeRegistrations, resolveEntities } from './indexer/index.js';
 import { CORE_ENTITY_TYPES, type EntityIndex, type EntitySource } from './entity-indexer.js';
@@ -14,6 +29,18 @@ import { createHash } from 'node:crypto';
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
 import { readRuntimeVersion, type RuntimeVersionReadback } from './runtime-version.js';
 import { createStreamableHttpServer, type StreamableHttpDependencies, type StreamableHttpRequestScope } from './streamable-http.js';
+import {
+  createMcpProtectedResourceConfig,
+  handleMcpProtectedResourceMetadataRequest,
+  isMcpProtectedResourceMetadataEndpoint,
+  mcpBearerChallenge,
+  mcpProtectedResourceMetadata,
+  mcpProtectedResourceMetadataPath,
+  resolveMcpProtectedResourceConfigFromEnv,
+  MCP_PROTECTED_RESOURCE_WELL_KNOWN_PATH,
+  type McpProtectedResourceConfig,
+  type McpProtectedResourceInput,
+} from './mcp-protected-resource.js';
 import { retrieveGraph } from './graph-retrieval.js';
 import { createEmbeddingProviderFromEnv, type EmbeddingProvider } from './embedding-provider.js';
 import { readFile } from 'node:fs/promises';
@@ -35,7 +62,16 @@ import {
   type McpToolSchemaProfile
 } from './mcp-tool-schema-portability.js';
 
-export { startLocalKnowledgeDeliveryRecovery, type LocalKnowledgeDeliveryRecoveryOptions };
+export {
+  KNOWLEDGE_SENDER_ENV_KEYS,
+  isOwnerLocalBridge,
+  ownerKnowledgeOutboxDir,
+  startLocalKnowledgeDeliveryRecovery,
+  type HostKnowledgeDeliveryRecoveryInput,
+  type KnowledgeSenderRecoveryHost,
+  type LocalKnowledgeDeliveryRecoveryOptions,
+  type OwnerLocalBridgePolicy,
+};
 export type { LegacyPersonalKnowledgeCandidate, LegacyPersonalKnowledgeReadback } from './legacy-personal-knowledge-readback.js';
 export { normalizeMcpToolInputSchemaForPortability };
 export {
@@ -48,6 +84,18 @@ export {
   type BrainbaseToolListContext,
   type LocalGraphScope
 } from './mcp-host-injection.js';
+export {
+  createMcpProtectedResourceConfig,
+  handleMcpProtectedResourceMetadataRequest,
+  isMcpProtectedResourceMetadataEndpoint,
+  mcpBearerChallenge,
+  mcpProtectedResourceMetadata,
+  mcpProtectedResourceMetadataPath,
+  resolveMcpProtectedResourceConfigFromEnv,
+  MCP_PROTECTED_RESOURCE_WELL_KNOWN_PATH,
+  type McpProtectedResourceConfig,
+  type McpProtectedResourceInput,
+};
 import { z } from 'zod';
 import { ConnectedOnboardingRuntime, type ConnectedOnboardingRun } from './connected-onboarding.js';
 import { validateCanonicalGraph } from './canonical-graph.js';
@@ -546,6 +594,39 @@ export interface BrainbaseToolOptions {
   advertiseCompatibilityTools?: boolean;
   schemaProfile?: McpToolSchemaProfile;
   toolProfile?: McpToolProfile;
+  /**
+   * The host's authenticated judgment resolution boundary for brainbase_resolve_turn.
+   * readTurnInput / readLegacyTurnInput default to the local judgment journal
+   * (BRAINBASE_JUDGMENT_JOURNAL_DIR, else the personal OS journal).
+   */
+  judgmentResolution?: JudgmentResolutionHostDependencies;
+}
+
+export type JudgmentResolutionHostDependencies =
+  Omit<JudgmentResolutionDependencies, 'readTurnInput' | 'readLegacyTurnInput'>
+  & Partial<Pick<JudgmentResolutionDependencies, 'readTurnInput' | 'readLegacyTurnInput'>>
+  & { journalRoot?: string };
+
+const JUDGMENT_RESOLUTION_TOOL_NAME = 'brainbase_resolve_turn';
+const judgmentResolutionTool = judgmentResolutionTools.find(({ name }) => name === JUDGMENT_RESOLUTION_TOOL_NAME)!;
+
+async function callJudgmentResolutionTool(rawArgs: unknown, options: BrainbaseToolOptions): Promise<unknown> {
+  const args = z.record(z.string(), z.unknown()).parse(rawArgs ?? {});
+  const host = options.judgmentResolution;
+  if (!host) {
+    // Listed for stdio compatibility; without a host boundary it fails closed with a fixed code.
+    return { status: 'unavailable', scope: { project_codes: [] }, error: {
+      code: 'judgment_resolution_unavailable',
+      message: 'A host judgment resolution connection is required to resolve a turn.',
+    } };
+  }
+  const { journalRoot, ...dependencies } = host;
+  const readers = createJudgmentTurnInputReaders(journalRoot ?? resolveJudgmentJournalRoot(process.env));
+  return handleJudgmentResolutionToolCall(JUDGMENT_RESOLUTION_TOOL_NAME, args, {
+    ...dependencies,
+    readTurnInput: dependencies.readTurnInput ?? readers.readTurnInput,
+    readLegacyTurnInput: dependencies.readLegacyTurnInput ?? readers.readLegacyTurnInput,
+  });
 }
 
 function configuredToolDefinitions(options: BrainbaseToolOptions) {
@@ -561,6 +642,7 @@ function configuredToolDefinitions(options: BrainbaseToolOptions) {
       || (options.advertiseCompatibilityTools && compatibilityKnowledgeToolNames.has(name))
     ),
     ...(options.taskReadback || options.advertiseCompatibilityTools ? [listMyTasksTool] : []),
+    ...(options.judgmentResolution || options.advertiseCompatibilityTools ? [judgmentResolutionTool] : []),
   ];
 }
 
@@ -679,6 +761,9 @@ export async function callBrainbaseTool(name: string, rawArgs: unknown = {}, opt
   if (name === 'list_my_tasks' && (options.taskReadback || options.advertiseCompatibilityTools)) {
     const args = z.record(z.string(), z.unknown()).parse(rawArgs);
     return handleTaskToolCall(name, args, options.taskReadback ?? { apiUrl: '' });
+  }
+  if (name === JUDGMENT_RESOLUTION_TOOL_NAME && (options.judgmentResolution || options.advertiseCompatibilityTools)) {
+    return callJudgmentResolutionTool(rawArgs, options);
   }
   if (name.startsWith('foundation_')) return callFoundationPublicTool(name, rawArgs, options.foundation);
   if (isPersonalKnowledgeTool(name)) {
@@ -1377,15 +1462,33 @@ export interface McpHttpStartupOptions<Auth, GraphScope = LocalGraphScope>
   serverOptions?: (
     scope: StreamableHttpRequestScope<Auth>
   ) => BrainbaseServerOptions<Auth, GraphScope> | Promise<BrainbaseServerOptions<Auth, GraphScope>>;
+  /**
+   * RFC 9728 metadata for this listener. Omit to read MCP_HTTP_OAUTH_RESOURCE /
+   * MCP_HTTP_OAUTH_ISSUER (and optional scopes / public metadata URL) from env;
+   * pass null to serve no metadata.
+   */
+  protectedResource?: McpProtectedResourceConfig | null;
+  env?: NodeJS.ProcessEnv;
 }
 
 /** Start an HTTP MCP listener with the embedding host's request and server factories. */
 export async function startMcpHttpServer<Auth, GraphScope = LocalGraphScope>(
   options: McpHttpStartupOptions<Auth, GraphScope>
 ): Promise<HttpServer> {
-  const { host = '127.0.0.1', port, createServer: createHostServer, serverOptions, ...dependencies } = options;
+  const {
+    host = '127.0.0.1',
+    port,
+    env = process.env,
+    protectedResource,
+    createServer: createHostServer,
+    serverOptions,
+    ...dependencies
+  } = options;
+  // Resolve before listening: a malformed configuration must stop startup.
+  const metadata = protectedResource === undefined ? resolveMcpProtectedResourceConfigFromEnv(env) : protectedResource;
   const server = createStreamableHttpServer({
     ...dependencies,
+    protectedResource: metadata,
     stateless: true,
     createServer: createHostServer ?? (async (scope) => {
       const injected = await serverOptions?.(scope) ?? {};
@@ -1414,7 +1517,7 @@ export async function runMcpServer(options: BrainbaseToolOptions = {}): Promise<
 
 export interface HostMcpHttpOptions<Auth> extends McpHttpStartupOptions<Auth> {
   transport: 'http';
-  knowledgeDeliveryRecovery?: LocalKnowledgeDeliveryRecoveryOptions;
+  knowledgeDeliveryRecovery?: LocalKnowledgeDeliveryRecoveryOptions | HostKnowledgeDeliveryRecoveryInput;
 }
 
 /** Start stdio or the embedding host's HTTP transport. */

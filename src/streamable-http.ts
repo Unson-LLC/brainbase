@@ -10,6 +10,11 @@ import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import {
+  handleMcpProtectedResourceMetadataRequest,
+  mcpBearerChallenge,
+  type McpProtectedResourceConfig
+} from './mcp-protected-resource.js';
 
 const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
 const DEFAULT_MCP_PATH = '/mcp';
@@ -117,6 +122,11 @@ export interface StreamableHttpDependencies<Auth = AuthInfo> {
   ) => MaybePromise<Partial<StreamableHttpRequestScope<Auth>>>;
   /** Health is deliberately independent from MCP authentication and application routes. */
   health?: (scope: StreamableHttpHealthScope) => MaybePromise<unknown>;
+  /**
+   * Serve RFC 9728 Protected Resource Metadata before authentication and point
+   * the 401 challenge at it. Build it with createMcpProtectedResourceConfig.
+   */
+  protectedResource?: McpProtectedResourceConfig | null;
   bodyLimitBytes?: number;
   mcpPath?: string;
   healthPath?: string;
@@ -255,6 +265,8 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const bodyLimitBytes = dependencies.bodyLimitBytes ?? DEFAULT_BODY_LIMIT_BYTES;
   const mcpPath = dependencies.mcpPath ?? DEFAULT_MCP_PATH;
   const healthPath = dependencies.healthPath ?? DEFAULT_HEALTH_PATH;
+  const protectedResource = dependencies.protectedResource ?? null;
+  const defaultChallenge = protectedResource ? mcpBearerChallenge(protectedResource) : 'Bearer';
   if (!Number.isInteger(bodyLimitBytes) || bodyLimitBytes <= 0) {
     throw new Error('bodyLimitBytes must be a positive integer');
   }
@@ -265,11 +277,11 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const challenge = (request: IncomingMessage): string => {
     try {
       const value = dependencies.authChallenge?.(request);
-      if (typeof value !== 'string' || value.length === 0) return 'Bearer';
+      if (typeof value !== 'string' || value.length === 0) return defaultChallenge;
       validateHeaderValue('WWW-Authenticate', value);
       return value;
     } catch {
-      return 'Bearer';
+      return defaultChallenge;
     }
   };
   const reportError = (error: unknown, request: IncomingMessage): void => {
@@ -379,6 +391,9 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       writeJson(response, 500, jsonRpcError(-32603, 'Internal server error'));
       return;
     }
+
+    // Discovery metadata is public: it is served before authentication and never reads the request.
+    if (protectedResource && handleMcpProtectedResourceMetadataRequest(request, response, protectedResource)) return;
 
     if (path === healthPath && request.method === 'GET') {
       try {
