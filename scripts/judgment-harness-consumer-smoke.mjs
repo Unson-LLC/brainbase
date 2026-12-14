@@ -101,6 +101,7 @@ const importSpecs = [
   ['@unson/brainbase-mcp/judgment-audit-tools', 'handleJudgmentAuditToolCall'],
   ['@unson/brainbase-mcp/judgment-node-tools', 'handleJudgmentNodeToolCall'],
   ['@unson/brainbase-mcp/judgment-resolution-tools', 'handleJudgmentResolutionToolCall'],
+  ['@unson/brainbase-mcp/judgment-turn-input', 'persistJudgmentTurnInput'],
   ['@unson/brainbase-mcp/judgment-state-tools', 'handleJudgmentStateToolCall'],
   ['@unson/brainbase-mcp/judgment-value-proof-adapter', 'buildJudgmentValueProofProjection'],
   ['@unson/brainbase-mcp/judgment-value-proof-tools', 'handleJudgmentValueProofToolCall'],
