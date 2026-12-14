@@ -2,6 +2,12 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.52.28 candidate — npm公開前
+
+0.52.22 の上に積む版です。0.52.23〜0.52.27 は別の候補（#1324・#1325・#1327・#1331・#1337）に予約されています。
+
+MCP の共通ローダー（`createLocalMcpServer`）に、任意の `toolIntent` を足します（#1341 の main 移植）。設定したホストだけ、`tools/list` の全道具に任意の引数 `intent`（道具を呼んだ目的を1文で）を足し、handler の前に外して、鍵・メール・電話番号・12桁以上の数字・URL の query を伏せた文を `record` へ渡します。記録は待たず、失敗しても呼び出しの結果は変わりません。設定しないホストの `tools/list` と呼び出しは従来と同じです。使いにくさを報告する `send_feedback` の共通部品（`createMcpSendFeedbackRuntimeTool`、`SEND_FEEDBACK_TOOL`、入力の検査と整形）も足します。保存はホストが行い、書き込みを許す面にだけ出す想定です。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## 0.52.21 candidate — npm公開前
 
 #1274 の世界モデル標準資源契約 `brainbase.world-model-resources.v1` を `@unson/brainbase-mcp/world-model-resources` から利用できるようになります。標準の変数・モデル・制約の定義、認知負荷と AI 作業の無駄の割合を評価する関数、業務資源の観測値を正規化する関数を提供します。欠測や期限切れの観測値は評価不能として扱います。
