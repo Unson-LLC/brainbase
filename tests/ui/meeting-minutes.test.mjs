@@ -1006,11 +1006,10 @@ describe('meeting minutes page review', () => {
     const guard = css.slice(css.indexOf('.bb-minutes-edit-guard.is-info'), css.indexOf('.bb-minutes-source-link'));
     expect(guard).toContain('var(--bb-color-muted)');
     expect(guard).not.toContain('danger');
-    // The version history never says 未確認; only the 参加者 row's badge does (story-meeting-participants-row-v1).
-    const history = source.slice(source.indexOf('function historyStamp'), source.indexOf('function hasParticipants'));
+    // A participant's unresolved name must not be presented as a version history state.
+    const history = source.slice(source.indexOf('function historyStamp'), source.indexOf('function listedVersionNumber'));
     expect(history.length).toBeGreaterThan(0);
     expect(history).not.toContain('未確認');
-    expect(source.replace(/`\$\{participant\.displayName\}（未確認）`/u, '')).not.toContain('未確認');
     expect(source).toContain('function historyStamp');
     expect(source).toContain('function historySecondLine');
     expect(source).toContain("const TOKYO = 'Asia/Tokyo'");
@@ -2031,5 +2030,90 @@ describe('meeting minutes UI pagination', () => {
     expect(requests).toEqual(['/api/meeting-minutes?limit=50']);
     expect(view.state.meetings).toHaveLength(1);
     view.destroy();
+  });
+});
+
+describe('meeting participant names', () => {
+  it('hides the participant linking row when the host returns none for a meeting with recorded names', async () => {
+    const doc = new CompactDocument();
+    const root = doc.createElement('div');
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing'];
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      meetingParticipants: { read: async () => ({ status: 'none' }) },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      await flush();
+      const section = root.querySelector('.bb-minutes-participants');
+      expect(section.hidden).toBe(true);
+      expect(collectText(section)).toBe('');
+      expect(collectText(root.querySelector('.bb-minutes-detail-head'))).toContain('梅田 はるか、名前未確認（per_missing）');
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('shows the participant read error alongside recorded names when links are unavailable', async () => {
+    const doc = new CompactDocument();
+    const root = doc.createElement('div');
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing'];
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      meetingParticipants: { read: async () => ({ status: 'unavailable' }) },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      await flush();
+      const row = root.querySelector('.bb-minutes-participants-row');
+      expect(collectText(row)).toContain('梅田 はるか、名前未確認（per_missing）');
+      expect(collectText(row)).toContain('参加者を読み込めませんでした');
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('updates the list and open detail from one directory read', async () => {
+    const doc = new FakeDocument();
+    const root = doc.createElement('div');
+    const directory = deferred();
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing', '入力した名前'];
+    let reads = 0;
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: () => { reads += 1; return directory.promise; },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      expect(collectText(root)).toContain('名前未確認（per_available）');
+      directory.resolve(new Map([['per_available', '梅田 はるか']]));
+      await flush();
+      const list = findAll(root, node => node.className === 'bb-minutes-list-pane')[0];
+      const panel = findAll(root, node => node.className === 'bb-minutes-detail-pane')[0];
+      for (const section of [list, panel]) {
+        expect(collectText(section)).toContain('梅田 はるか、名前未確認（per_missing）、入力した名前');
+        expect(collectText(section)).not.toContain('per_available');
+      }
+      expect(reads).toBe(1);
+    } finally {
+      view.destroy();
+    }
   });
 });
