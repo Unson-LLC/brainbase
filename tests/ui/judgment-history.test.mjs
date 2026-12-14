@@ -1,11 +1,16 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  JUDGMENT_HISTORY_WRITE_MODES,
   aggregateJudgmentHistory,
+  createJudgmentFeedbackAction,
   createJudgmentHistoryUI,
+  judgmentHistorySurfaceScope,
   describeJudgmentBasis,
   normalizeJudgmentHistoryHome,
   parseJudgmentFrameUsage,
 } from '../../ui/judgment-history.js';
+import { SURFACE_INVALIDATION_CHANNEL, surfaceScopeKey } from '../../ui/surface-cache.js';
 
 class FakeElement {
   constructor(tagName) {
@@ -1783,7 +1788,7 @@ describe('judgment history scoped revalidation', () => {
     return { document, root, requests, view, list, recordRow, flush };
   }
 
-  it('draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
+  it('INV-2 draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
     const { document, root, requests, view, list, recordRow, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('recent'));
@@ -1812,7 +1817,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it.each(['orgId', 'personId', 'sessionEpoch'])('discards all previous state on a change to %s', async field => {
+  it.each(['orgId', 'personId', 'sessionEpoch'])('INV-1 discards all previous state on a change to %s', async field => {
     let scope = { orgId: 'first', personId: 'owner', sessionEpoch: 1 };
     let notify;
     const unsubscribe = vi.fn();
@@ -1838,7 +1843,7 @@ describe('judgment history scoped revalidation', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  it.each([401, 403, 'storage'])('purges snapshots on %s and displays a recovery action', async cause => {
+  it.each([401, 403, 'storage'])('INV-1 purges snapshots on %s and displays a recovery action', async cause => {
     const { document, root, requests, view, list, recordRow, flush } = setup();
     const reloadPage = vi.fn();
     document.defaultView.location = { reload: reloadPage };
@@ -1847,7 +1852,12 @@ describe('judgment history scoped revalidation', () => {
     await first;
     const pending = view.load();
     const request = requests.shift();
-    if (cause === 'storage') document.defaultView.dispatchEvent(Object.assign(new Event('storage'), { key: 'brainbase:session-invalidated' }));
+    if (cause === 'storage') {
+      document.defaultView.dispatchEvent(Object.assign(new Event('storage'), {
+        key: 'brainbase:surface-cache:invalidate',
+        newValue: JSON.stringify({ type: 'session-invalidated', scopeKey: 'personal:local-owner:local' }),
+      }));
+    }
     request.resolve(null, typeof cause === 'number' ? cause : 200);
     await pending;
     expect(request.init.signal.aborted).toBe(true);
@@ -1873,7 +1883,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('discards a recovery response when the host switches scope while it is in flight', async () => {
+  it('INV-4 discards a recovery response when the host switches scope while it is in flight', async () => {
     let scope = { orgId: 'old', personId: 'owner', sessionEpoch: 1 };
     let notify;
     const { root, requests, view, list, recordRow, flush } = setup({
@@ -1935,7 +1945,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('discards a pre-write list response and confirms an ambiguous write by canonical readback', async () => {
+  it('INV-8 discards a pre-write list response and confirms an ambiguous write by canonical readback', async () => {
     const { document, requests, view, list, flush } = setup();
     const rowId = 'readback';
     const first = view.load();
@@ -1948,6 +1958,8 @@ describe('judgment history scoped revalidation', () => {
     const oldRead = requests.shift();
     const submit = answerFeedback(document.body, 'good', '確認済み');
     expect(oldRead.init.signal.aborted).toBe(true);
+    // The write intent submits on the next microtask (ui/optimistic-action.js).
+    await flush();
     const post = requests.shift();
     const event = JSON.parse(post.init.body);
     post.resolve(null, 503);
@@ -1960,13 +1972,14 @@ describe('judgment history scoped revalidation', () => {
       record_id: rowId, digest: 'sha256:readback', revision: 9, feedback_events: [event],
     }) });
     await submit;
+    await flush();
     expect(view.state.feedbackDrafts.get(rowId).phase).toBe('saved');
     expect(view.state.aggregate.rows[0].recordId).toBe(rowId);
     expect(view.state.details.get(rowId).record).toMatchObject({ digest: 'sha256:readback', revision: 9 });
     view.dispose();
   });
 
-  it('reuses the exact feedback operation key after detach and discards it after scope invalidation', async () => {
+  it('INV-8 reuses the exact feedback operation key after detach and discards it after scope invalidation', async () => {
     let scope = { personId: 'owner', sessionEpoch: 1 };
     let notify;
     const { document, requests, view, list, flush } = setup({
@@ -1981,6 +1994,7 @@ describe('judgment history scoped revalidation', () => {
     }
     async function send(summary) {
       const settled = answerFeedback(document.body, 'good', summary);
+      await flush();
       const request = requests.shift();
       expect(request.path).toBe('/api/judgment-history/feedback');
       const event = JSON.parse(request.init.body);
@@ -2013,7 +2027,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('keeps the list and its freshness state when the next page fails, then retries that cursor', async () => {
+  it('INV-2 keeps the list and its freshness state when the next page fails, then retries that cursor', async () => {
     const { root, requests, view, list, recordRow, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('first-page', { pagination: { next_cursor: 'more', has_next: true } }));
@@ -2040,7 +2054,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('keeps an open detail when an incomplete response omits the selected record', async () => {
+  it('INV-3 keeps an open detail when an incomplete response omits the selected record', async () => {
     const { requests, view, list, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('selected'));
@@ -2053,6 +2067,201 @@ describe('judgment history scoped revalidation', () => {
     await reload;
     expect(view.state.aggregate.countComplete).toBe(false);
     expect(view.state.selectedKey).toBe('selected');
+    view.dispose();
+  });
+  // Surface cache and write intent contract (W2-0B-4): ui/surface-cache.js and
+  // ui/optimistic-action.js replace the screen's own snapshot map and storage key.
+  const LOCAL_SCOPE_KEY = 'personal:local-owner:local';
+  const signal = (document, key, message) => document.defaultView.dispatchEvent(Object.assign(new Event('storage'), {
+    key, newValue: typeof message === 'string' ? message : JSON.stringify(message),
+  }));
+
+  it('INV-1 maps a host scope to one surface scope key that other hosts can address', () => {
+    expect(surfaceScopeKey(judgmentHistorySurfaceScope({ personId: 'local-owner', sessionEpoch: 'local' }))).toBe(LOCAL_SCOPE_KEY);
+    expect(surfaceScopeKey(judgmentHistorySurfaceScope({ orgId: 'org-a', personId: 'person-a', sessionEpoch: 7 })))
+      .toBe('org-a:person-a:7');
+    // Colons and percent signs in host identifiers stay inside one component.
+    expect(surfaceScopeKey(judgmentHistorySurfaceScope({ orgId: 'org:a', personId: 'p%1', sessionEpoch: 'e:1' })))
+      .toBe('org%3Aa:p%251:e%3A1');
+    expect(judgmentHistorySurfaceScope(null)).toBeNull();
+    expect(judgmentHistorySurfaceScope({ personId: 'owner' })).toBeNull();
+  });
+
+  it('INV-1 ignores the retired brainbase:session-invalidated key and messages for another scope', async () => {
+    const { document, root, requests, view, list, recordRow } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('kept'));
+    await first;
+    signal(document, 'brainbase:session-invalidated', '1');
+    signal(document, SURFACE_INVALIDATION_CHANNEL, { type: 'session-invalidated', scopeKey: 'personal:another-owner:local' });
+    signal(document, SURFACE_INVALIDATION_CHANNEL, { type: 'scope-invalidated', scopeKey: 'org-a:local-owner:local' });
+    expect(recordRow().attributes['data-key']).toBe('kept');
+    expect(collectText(root)).not.toContain('判断履歴にアクセスできません');
+    expect(requests).toHaveLength(0);
+    expect(readFileSync(new URL('../../ui/judgment-history.js', import.meta.url), 'utf8'))
+      .not.toContain('brainbase:session-invalidated');
+    view.dispose();
+  });
+
+  it.each([401, 403])('INV-1 sends HTTP %s as session-invalidated on the shared key to every view of the scope', async status => {
+    const document = new DialogDocument();
+    const stored = [];
+    document.defaultView = Object.assign(new EventTarget(), {
+      localStorage: { setItem: (key, value) => stored.push([key, JSON.parse(value)]), removeItem() {} },
+    });
+    const requests = [];
+    const fetcher = (path, init) => new Promise(resolve => requests.push({
+      path, resolve: (payload, code = 200) => resolve({ ok: code === 200, status: code, json: async () => payload }),
+    }));
+    const create = () => {
+      const root = document.createElement('main');
+      document.body.append(root);
+      return { root, view: createJudgmentHistoryUI({ root, document, now: OWNER_NOW, autoLoad: false, fetcher }) };
+    };
+    const source = create();
+    const other = create();
+    const loaded = other.view.load();
+    requests.shift().resolve(normalHome([normalRecord({ record_id: 'other-tab' })]));
+    await loaded;
+    expect(other.view.state.home).not.toBeNull();
+    const rejected = source.view.load();
+    requests.shift().resolve(null, status);
+    await rejected;
+    expect(stored).toEqual([[SURFACE_INVALIDATION_CHANNEL, { type: 'session-invalidated', scopeKey: LOCAL_SCOPE_KEY }]]);
+    expect(other.view.state.home).toBeNull();
+    expect(collectText(other.root)).toContain('セッションが終了しました');
+    expect(collectText(source.root)).toContain('現在の認証情報では判断履歴にアクセスできません');
+    source.view.dispose();
+    other.view.dispose();
+  });
+
+  it('INV-1 drops the scope on scope-invalidated from another tab and reads it again', async () => {
+    const { document, requests, view, list, recordRow, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('before'));
+    await first;
+    signal(document, SURFACE_INVALIDATION_CHANNEL, { type: 'scope-invalidated', scopeKey: LOCAL_SCOPE_KEY });
+    expect(recordRow()).toBeUndefined();
+    expect(view.state.home).toBeNull();
+    requests.shift().resolve(list('after'));
+    await flush();
+    expect(recordRow().attributes['data-key']).toBe('after');
+    view.dispose();
+  });
+
+  it('INV-5 fixes the feedback append to confirmed_only even when optimistic mode and an overlay are requested', async () => {
+    expect(JUDGMENT_HISTORY_WRITE_MODES).toEqual({ feedback: 'confirmed_only' });
+    expect(Object.isFrozen(JUDGMENT_HISTORY_WRITE_MODES)).toBe(true);
+    let headers;
+    const action = createJudgmentFeedbackAction({
+      eventId: 'event-1',
+      mode: 'optimistic',
+      overlay: { kind: 'outcome', content: { summary: '先に見せない' } },
+      submit: async (request) => { headers = request.headers; return { status: 200 }; },
+      lookup: async () => ({ outcome: 'confirmed' }),
+    });
+    expect(action.read()).toMatchObject({ mode: 'confirmed_only', idempotencyKey: 'event-1', pendingOverlay: undefined });
+    const pending = action.run();
+    expect(action.read()).toMatchObject({ state: 'pending', pendingOverlay: undefined });
+    expect((await pending).state).toBe('confirmed');
+    expect(headers).toEqual({ 'Idempotency-Key': 'event-1' });
+    // The screen has one write intent, and it goes through the confirmed_only factory.
+    const source = readFileSync(new URL('../../ui/judgment-history.js', import.meta.url), 'utf8');
+    expect(source.match(/createOptimisticAction\(/gu)).toHaveLength(1);
+    expect(source.match(/createJudgmentFeedbackAction\(/gu)).toHaveLength(2);
+    expect(source).toMatch(/createOptimisticAction\(\{\s*mode: JUDGMENT_HISTORY_WRITE_MODES\.feedback,\s*irreversible: true,/u);
+  });
+
+  async function openFeedbackRecord(id) {
+    const context = setup();
+    const { requests, view, list, flush } = context;
+    const first = view.load();
+    requests.shift().resolve(list(id));
+    await first;
+    view.openDecision(id);
+    requests.shift().resolve({ record: normalRecord({ record_id: id, digest: 'sha256:before', revision: 2 }) });
+    await flush();
+    return context;
+  }
+
+  it('INV-5 INV-6 shows nothing as saved while the append is pending and keeps the canonical record', async () => {
+    const { document, requests, view, flush } = await openFeedbackRecord('pending');
+    void answerFeedback(document.body, 'good', 'まだ確定していない');
+    await flush();
+    const post = requests.shift();
+    expect(post.path).toBe('/api/judgment-history/feedback');
+    expect(view.state.feedbackDrafts.get('pending').phase).toBe('submitting');
+    expect(view.state.details.get('pending').record).toMatchObject({ digest: 'sha256:before', revision: 2 });
+    expect(view.state.details.get('pending').feedbackEvents).toEqual([]);
+    expect(view.state.home.records[0].feedbackEvents).toEqual([]);
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    view.dispose();
+  });
+
+  it('INV-7 a feedback 409 shows nothing as saved, reads the canonical record back and forgets the operation', async () => {
+    const { document, requests, view, flush } = await openFeedbackRecord('conflict');
+    void answerFeedback(document.body, 'good', '競合する');
+    await flush();
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve({ error: 'conflict' }, 409);
+    await flush();
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    const readback = requests.shift();
+    expect(readback.path).toBe('/api/judgment-history/records/conflict');
+    const canonical = { record_id: 'conflict', event_id: 'from-another-tab', kind: event.kind, content: { summary: '別のタブ' } };
+    readback.resolve({ record: normalRecord({ record_id: 'conflict', digest: 'sha256:after', revision: 3, feedback_events: [canonical] }) });
+    await flush();
+    await flush();
+    expect(view.state.feedbackDrafts.get('conflict').phase).toBe('unavailable');
+    expect(view.state.details.get('conflict').record).toMatchObject({ digest: 'sha256:after', revision: 3 });
+    expect(view.state.home.records[0].feedbackEvents.map(item => item.eventId)).toEqual(['from-another-tab']);
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    // The rejected operation is forgotten: the next append uses a new event id.
+    void answerFeedback(document.body, 'good', '競合する');
+    await flush();
+    const retry = requests.shift();
+    expect(retry.path).toBe('/api/judgment-history/feedback');
+    expect(JSON.parse(retry.init.body).event_id).not.toBe(event.event_id);
+    view.dispose();
+  });
+
+  it('INV-7 a feedback 409 whose canonical record already holds the same event is saved once', async () => {
+    const { document, requests, view, flush } = await openFeedbackRecord('replayed');
+    void answerFeedback(document.body, 'good', '再送');
+    await flush();
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve(null, 409);
+    await flush();
+    requests.shift().resolve({ record: normalRecord({ record_id: 'replayed', feedback_events: [event] }) });
+    await flush();
+    await flush();
+    expect(view.state.feedbackDrafts.get('replayed').phase).toBe('saved');
+    expect(view.state.home.records[0].feedbackEvents.map(item => item.eventId)).toEqual([event.event_id]);
+    view.dispose();
+  });
+
+  it('INV-4 a list response started before a confirmed feedback readback never replaces the stored snapshot', async () => {
+    const { document, requests, view, flush, recordRow } = await openFeedbackRecord('snapshot');
+    void answerFeedback(document.body, 'good', '保存');
+    await flush();
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve({ status: 'saved', event: { ...event, saved: true } });
+    await flush();
+    requests.shift().resolve({ record: normalRecord({ record_id: 'snapshot', feedback_events: [event] }) });
+    await flush();
+    await flush();
+    expect(view.state.feedbackDrafts.get('snapshot').phase).toBe('saved');
+    // A revisit draws the snapshot stored after the readback, with the confirmed event.
+    view.detach();
+    const revisit = view.attach();
+    expect(recordRow().attributes['data-key']).toBe('snapshot');
+    expect(view.state.home.records[0].feedbackEvents.map(item => item.eventId)).toEqual([event.event_id]);
+    expect(view.state.phase).toBe('revalidating');
+    requests.shift().resolve(normalHome([normalRecord({ record_id: 'snapshot', feedback_events: [event] })]));
+    await revisit;
     view.dispose();
   });
 });

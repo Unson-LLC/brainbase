@@ -26,6 +26,8 @@ const {
   workspaceLoadingStage,
   workspaceSkeleton,
 } = workspaceKit;
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const JUDGMENT_HISTORY_UI_CONTRACT_VERSION = 'brainbase.judgment-history-ui.v1';
 
@@ -1934,12 +1936,63 @@ function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
 }
 
 /**
+ * Write modes of the judgment history screen (INV-5). Appending feedback to the
+ * judgment journal has no restore operation, so it is confirmed_only: nothing is
+ * shown as saved until the canonical record reads it back.
+ * @type {Readonly<{ feedback: 'confirmed_only' }>}
+ */
+export const JUDGMENT_HISTORY_WRITE_MODES = Object.freeze({ feedback: 'confirmed_only' });
+
+/**
+ * The write intent for one feedback append. The journal keeps every appended
+ * event and offers no restore, so the action is irreversible and always
+ * confirmed_only; a requested mode or overlay is ignored (INV-5).
+ * @param {{
+ *   eventId: string,
+ *   submit: (request: { headers: Readonly<Record<string, string>>, signal: AbortSignal }) => Promise<{ status: number }>,
+ *   lookup: (request: { retry: boolean }) => Promise<{ outcome: 'confirmed' | 'rejected' | 'unknown' }>,
+ *   mode?: 'confirmed_only',
+ * }} options
+ */
+export function createJudgmentFeedbackAction({ eventId, submit, lookup }) {
+  return createOptimisticAction({
+    mode: JUDGMENT_HISTORY_WRITE_MODES.feedback,
+    irreversible: true,
+    submit,
+    lookup,
+    idempotencyKey: eventId,
+  });
+}
+
+// surfaceScopeKey() joins the scope with ':' and rejects components containing it.
+// Escape '%' and ':' so any host identifier maps to one colon-free component;
+// identifiers without them, such as UUIDs, are passed through unchanged.
+function surfaceScopeComponent(value) {
+  return String(value).replace(/%/gu, '%25').replace(/:/gu, '%3A');
+}
+
+/**
+ * The surface scope of a host scope, or null when signed out. A host that
+ * invalidates the judgment history screen from elsewhere uses the same key.
+ */
+export function judgmentHistorySurfaceScope(scope) {
+  if (!scope?.personId || scope.sessionEpoch == null || scope.sessionEpoch === '') return null;
+  return {
+    orgId: scope.orgId ? surfaceScopeComponent(scope.orgId) : null,
+    personId: surfaceScopeComponent(scope.personId),
+    sessionEpoch: surfaceScopeComponent(scope.sessionEpoch),
+  };
+}
+
+/**
  * Create the shared judgment history controller and canonical feedback adapter.
  *
  * An authenticated host supplies getScope and subscribeScope from the same
- * session owner. The subscription returns an unsubscribe function. For
- * cross-tab logout, the host can also change the localStorage entry
- * brainbase:session-invalidated without storing any credentials in it.
+ * session owner. The subscription returns an unsubscribe function. Read snapshots
+ * live in one ui/surface-cache.js cache per scope. Cross-tab invalidation uses only
+ * that module's channel, 'brainbase:surface-cache:invalidate', with
+ * { type: 'session-invalidated' | 'scope-invalidated', scopeKey } and no
+ * credentials; scopeKey is surfaceScopeKey(judgmentHistorySurfaceScope(scope)).
  */
 export function createJudgmentHistoryUI({
   root,
@@ -2102,7 +2155,6 @@ export function createJudgmentHistoryUI({
     if (event?.key === 'Escape' && !drawer) closeSelected();
   }
 
-  const snapshots = new Map();
   const detailRequests = new Map();
   const writes = new Map();
   let attached = false;
@@ -2113,14 +2165,74 @@ export function createJudgmentHistoryUI({
   let authFailure;
   // Exact operations with an unresolved write outcome, retained across detach.
   const pendingFeedback = new Map();
-  const storageKey = 'brainbase:session-invalidated';
   const window = doc.defaultView;
+  // Read snapshots of the current scope: one surface cache whose complete data
+  // holds the last confirmed page per filter path, most recently used last.
+  let surface = null;
+  let surfaceScope = null;
+  const SNAPSHOT_LIMIT = 20;
+
+  function readSurfaceScope() {
+    const scope = judgmentHistorySurfaceScope(getScope());
+    return scope ? { scope, key: surfaceScopeKey(scope) } : null;
+  }
 
   function readScope() {
-    const scope = getScope();
-    return scope?.personId && scope.sessionEpoch != null
-      ? JSON.stringify([scope.orgId || 'personal', scope.personId, scope.sessionEpoch])
-      : null;
+    return readSurfaceScope()?.key ?? null;
+  }
+
+  function snapshotEntries() {
+    const data = surface?.read().data;
+    return Array.isArray(data) ? data : [];
+  }
+
+  function readSnapshot(cacheKey) {
+    return snapshotEntries().find(([key]) => key === cacheKey)?.[1] ?? null;
+  }
+
+  function withSnapshot(cacheKey, entry) {
+    const entries = snapshotEntries().filter(([key]) => key !== cacheKey);
+    entries.push([cacheKey, Object.freeze(entry)]);
+    return Object.freeze(entries.slice(-SNAPSHOT_LIMIT));
+  }
+
+  function storeSnapshot(cacheKey, entry, requestGen = surface?.begin()) {
+    if (!surface || requestGen == null) return false;
+    return surface.accept(requestGen, { data: withSnapshot(cacheKey, entry), isComplete: true });
+  }
+
+  function watchSurface(cache) {
+    cache.onInvalidate((message) => {
+      if (cache !== surface) return;
+      if (message?.type === 'session-invalidated') {
+        invalidateAuth('storage');
+        return;
+      }
+      // Another tab dropped this scope: discard what was read and read again.
+      clearScope();
+      if (attached && !state.disposed) void load();
+    });
+  }
+
+  function openSurface(scope) {
+    surfaceScope = scope;
+    surface = createSurfaceCache(scope, { window });
+    watchSurface(surface);
+  }
+
+  // Drop the snapshots of this tab only; other tabs keep theirs.
+  function dropSnapshots() {
+    if (!surface) return;
+    const scope = surfaceScope;
+    closeSurface();
+    openSurface(scope);
+  }
+
+  function closeSurface() {
+    const cache = surface;
+    surface = null;
+    surfaceScope = null;
+    cache?.dispose();
   }
 
   function cancelReads() {
@@ -2136,7 +2248,8 @@ export function createJudgmentHistoryUI({
     cancelReads();
     lifetime.abort();
     lifetime = new AbortController();
-    snapshots.clear();
+    closeSurface();
+    scopeKey = undefined;
     writes.clear();
     pendingFeedback.clear();
     for (const map of [state.details, state.sourceReads, state.personalMemories, state.feedbackDrafts]) map.clear();
@@ -2156,12 +2269,15 @@ export function createJudgmentHistoryUI({
   }
 
   function syncScope() {
-    const identity = readScope();
+    if (state.disposed) return;
+    const current = readSurfaceScope();
+    const identity = current?.key ?? null;
     const next = identity === blockedScope ? null : identity;
     if (next === scopeKey) return;
     clearScope();
     scopeKey = next;
     authFailure = next === null ? 'signed_out' : null;
+    if (next !== null) openSurface(current.scope);
   }
 
   function active(signal) {
@@ -2171,6 +2287,11 @@ export function createJudgmentHistoryUI({
 
   function invalidateAuth(reason = 'request') {
     const identity = scopeKey ?? blockedScope;
+    // A rejected request ends the session for this scope in every tab (INV-1).
+    const cache = surface;
+    surface = null;
+    if (reason === 'request') cache?.invalidate({ type: 'session-invalidated' });
+    cache?.dispose();
     clearScope();
     scopeKey = null;
     blockedScope = identity;
@@ -2192,15 +2313,6 @@ export function createJudgmentHistoryUI({
     if (!attached || scopeKey === previous) return;
     if (scopeKey) void load();
     else render();
-  }
-
-  function onStorage(event) {
-    if (event.key === storageKey) {
-      // If the host already rotated its epoch, this notification targets the previous scope.
-      const identity = readScope();
-      if (identity && (scopeKey === identity || blockedScope === identity)) invalidateAuth('storage');
-      else onScopeChange();
-    }
   }
 
   function renderAuthorizationError() {
@@ -2391,54 +2503,72 @@ export function createJudgmentHistoryUI({
     const cacheKey = historyPath(normalizedBasePath);
     writes.set(row.recordId, signal);
     cancelReads();
-    snapshots.clear();
+    // Snapshots read before the write may no longer be the canonical record.
+    dropSnapshots();
     if (state.phase === 'revalidating') state.phase = 'stale_error';
     updateFeedbackDraft(row.recordId, { summary: written, phase: 'submitting', status: '' });
     render();
-    try {
-      let response;
-      try {
+    let response;
+    let responsePayload = null;
+    let detail;
+    async function readBackDetail() {
+      try { detail = await readDetail(row); } catch { detail = undefined; /* The outcome stays unconfirmed. */ }
+      return detail;
+    }
+    // confirmed_only (INV-5): no overlay; the draft shows saved only after readback.
+    const action = createJudgmentFeedbackAction({
+      eventId,
+      async submit({ headers }) {
+        // A transport failure rejects: the server may have applied the write (INV-8).
         response = checkedResponse(await request(`${state.activeBasePath}/feedback`, {
           method: 'POST',
           signal,
           headers: {
             'content-type': 'application/json',
-            'Idempotency-Key': eventId,
+            ...headers,
             ...(token ? { 'x-brainbase-review-token': token } : {}),
           },
           body: JSON.stringify({ record_id: row.recordId, event_id: eventId, kind, content }),
         }), signal);
-      } catch {
-        // The server may have applied the write before the connection failed.
-      }
-      if (!active(signal)) return false;
-      const statusCode = response?.status;
-      const ambiguous = !statusCode || statusCode === 408 || statusCode >= 500;
-      const conflict = statusCode === 409;
-      if (!response?.ok && !ambiguous && !conflict) {
+        if (response?.ok && typeof response.json === 'function') {
+          try { responsePayload = await response.json(); } catch { /* Reconcile through the record. */ }
+        }
+        return { status: Number(response?.status) || 0 };
+      },
+      async lookup() {
+        if (!active(signal)) return { outcome: 'unknown' };
+        return { outcome: feedbackReadbackMatches(await readBackDetail(), expected) ? 'confirmed' : 'unknown' };
+      },
+    });
+    const cancelAction = () => action.cancel();
+    signal.addEventListener('abort', cancelAction, { once: true });
+    try {
+      const outcome = (await action.run()).state;
+      if (!active(signal) || outcome === 'canceled') return false;
+      // 409: the record changed or already holds this event. Nothing was shown as
+      // saved, so read the canonical record back and keep only what it says (INV-7).
+      const conflict = response?.status === 409;
+      if (outcome === 'rolled_back' && !conflict) {
         pendingFeedback.delete(operation);
         updateFeedbackDraft(row.recordId, { phase: 'unavailable', status: '記録先が変更を受け付けませんでした。' });
         return false;
       }
-      let responsePayload = null;
-      if (response?.ok && typeof response.json === 'function') {
-        try { responsePayload = await response.json(); } catch { /* Reconcile through the record. */ }
-      }
-      if (!active(signal)) return false;
-      updateFeedbackDraft(row.recordId, { phase: ambiguous ? 'reconciling_unknown' : 'readback', status: '' });
+      const unknown = outcome === 'reconciling_unknown';
+      updateFeedbackDraft(row.recordId, { phase: unknown ? 'reconciling_unknown' : 'readback', status: '' });
       render();
-      let detail;
-      try { detail = await readDetail(row); } catch { /* A read failure leaves the outcome unconfirmed. */ }
+      if (unknown) await action.reconcile();
+      else await readBackDetail();
       if (!active(signal)) return false;
       const confirmed = feedbackReadbackMatches(detail, expected) || responseFeedbackReadback(responsePayload, expected);
       if (confirmed || (conflict && detail)) pendingFeedback.delete(operation);
       updateFeedbackDraft(row.recordId, { phase: confirmed ? 'saved' : conflict && detail ? 'unavailable' : 'unconfirmed', status: '' });
       if (detail && cacheKey === historyPath(normalizedBasePath) && applyFeedbackToHome(row.recordId, detail.feedbackEvents)) {
-        snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
+        storeSnapshot(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
       }
       if (state.selectedKey === row.key) state.detailPhase = detail || confirmed ? 'ready' : 'stale_error';
       return confirmed;
     } finally {
+      signal.removeEventListener('abort', cancelAction);
       if (writes.get(row.recordId) === signal) writes.delete(row.recordId);
       if (active(signal)) {
         const listPending = state.phase === 'loading' || state.phase === 'revalidating';
@@ -2888,7 +3018,13 @@ export function createJudgmentHistoryUI({
     const generation = ++state.generation;
     const current = () => active(signal) && generation === state.generation;
     const cacheKey = historyPath(normalizedBasePath);
-    const cached = snapshots.get(cacheKey);
+    const cached = readSnapshot(cacheKey);
+    // The cache generation guards the snapshot as state.generation guards the view (INV-4).
+    const cache = surface;
+    const cacheGen = cache?.begin();
+    const settleCache = (error) => {
+      if (cache && cache === surface) cache.fail(cacheGen, error);
+    };
     state.appendFailed = false;
     if (!append) {
       state.error = null;
@@ -2909,6 +3045,7 @@ export function createJudgmentHistoryUI({
       state.showSkeleton = false;
       state.phase = 'error';
       state.error = 'fetch_unavailable';
+      settleCache(new Error(state.error));
       render();
       return null;
     }
@@ -2968,10 +3105,13 @@ export function createJudgmentHistoryUI({
       state.arrived = null;
       state.checkedAt = readNow();
       state.phase = ['available', 'partial'].includes(state.home.status) ? 'ready' : 'error';
-      if (state.phase === 'ready' && !writes.size) {
-        snapshots.delete(cacheKey);
-        snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath });
-        if (snapshots.size > 20) snapshots.delete(snapshots.keys().next().value);
+      if (state.phase === 'ready' && !writes.size && cache === surface) {
+        storeSnapshot(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath }, cacheGen);
+      } else if (state.phase !== 'ready') {
+        settleCache(new Error(state.home.reason ?? state.home.status));
+      } else if (cache === surface) {
+        // A feedback write is unresolved: this page is not a confirmed snapshot.
+        cache?.supersede();
       }
       state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
       if (state.pendingDecisionId) {
@@ -2987,6 +3127,7 @@ export function createJudgmentHistoryUI({
       return state.aggregate;
     } catch (error) {
       if (!current()) return null;
+      settleCache(error);
       clearLoadTimers();
       state.showSkeleton = false;
       state.slow = false;
@@ -3038,7 +3179,7 @@ export function createJudgmentHistoryUI({
     lifetime.abort();
     lifetime = new AbortController();
     if (writes.size) {
-      snapshots.clear();
+      dropSnapshots();
       state.details.clear();
     }
     writes.clear();
@@ -3064,7 +3205,6 @@ export function createJudgmentHistoryUI({
   function dispose() {
     if (state.disposed) return;
     unsubscribe?.();
-    window?.removeEventListener('storage', onStorage);
     detach();
     clearScope();
     state.disposed = true;
@@ -3072,7 +3212,6 @@ export function createJudgmentHistoryUI({
 
   const controller = { load, render, attach, detach, dispose, destroy: dispose, openDecision, get state() { return { ...state }; } };
   const unsubscribe = subscribeScope?.(onScopeChange);
-  window?.addEventListener('storage', onStorage);
   attach({ reload: autoLoad });
   return controller;
 }
