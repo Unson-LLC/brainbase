@@ -2,7 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
-// Light runners are reserved for merge group guards and the ADR index job.
+// Light runners are reserved for merge group guards, the ADR index job, and the
+// VibePro producer contract job (checked in scripts/merge-group-guard.node-test.mjs).
 const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
 const mergeGroupWorkflows = new Set([
   '.github/workflows/adr-index.yml',
