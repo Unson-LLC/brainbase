@@ -863,11 +863,11 @@ const SOURCE_ENTRY_TEXT_KEYS = Object.freeze(['label', 'title', 'kind', 'ref', '
 const SOURCE_TEXT_LIMIT = 160;
 const SOURCE_TEXT_KEEP = SOURCE_TEXT_LIMIT - 1;
 
-/** A source value on one line, or null; control characters (newlines included) never reach the page. */
+/** A source value on one line, or null; C0 and C1 control characters and DEL (newlines included) never reach the page. */
 function flatSourceText(value) {
   const text = textOrNull(value);
   if (!text) return null;
-  return textOrNull(text.replace(/[\u0000-\u001f\u007f]+/gu, ' '));
+  return textOrNull(text.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' '));
 }
 
 /**

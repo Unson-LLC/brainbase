@@ -944,6 +944,10 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(joined).toContain('2026-12-13');
   });
 
+  it('turns C1 control characters in a source value into a space, like C0 and DEL (verify AC-07 C1)', () => {
+    expect(sourceEntryText({ label: '資料\u0085続き' })).toBe('資料 続き');
+  });
+
   it('normalizes the optional answers as absent for an older host', () => {
     expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });
