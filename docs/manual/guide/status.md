@@ -8,6 +8,12 @@
 
 人と会社の人物詳細で、組織版ホストが閲覧者の権限で絞り込んで返す省略可の情報を描けるようになります。人物の `member_of` を相手の種類で分け、会社への所属だけを「所属（会社）」と「所属を終える」の対象にし、プロジェクト宛ては「関わるプロジェクト」に出します。省略可の `projectRoles` / `projectRolesStatus` で、閲覧できる案件の役割（RACI）・責任範囲・理由・出典を出し、記録の無い項目は「未登録」、一部を読み取れなかったときは 0 件に見せずにその旨を出します。省略可の `viewerRelation` で、閲覧者と対象の人が共有する閲覧可能な案件と両名の役割を 5 つの状態に分けて出し、人と人の直接の関係は出しません。辺の `reason` と出典の `sourceStatus` も出し、出典は許可したキーだけを文字として出します（URL は `http:` / `https:` のみで、リンクにはしません）。部品は認可を行わず、受け取った結果だけを描きます。これらの項目が無い旧応答では従来どおりに描きます。一覧の列、書き込みの操作、CSS は変わりません。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
+## Candidate — v0.52.20（npm公開前）
+
+0.52.19（#1318）の上に積む版です。#1318 が先に合流する前提です。
+
+判断履歴のツール（組織版の一覧・詳細）が、組織 API の応答に入っている入口 `antigravity`（Antigravity の IDE / CLI）を受け付けるようになります。これまで `JUDGMENT_HISTORY_ENTRYPOINTS` に `antigravity` が無く、組織 API が `coverage.sources` に必ず含める `antigravity` のせいで、一覧も詳細もすべて `judgment_history_invalid_response` になっていました。契約に無いほかの入口は従来どおり `judgment_history_invalid_response` で拒否します。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## Candidate — v0.52.19（npm公開前）
 
 ADR-003 D1 の残り 2 本（組織版の MCP 起動部と判断 Host）を公開版へ寄せるための 4 点を足します。`startMcpHttpServer` / `runServer` の HTTP 起動で、`protectedResource`（`createMcpProtectedResourceConfig`、または `MCP_HTTP_OAUTH_RESOURCE`・`MCP_HTTP_OAUTH_ISSUER` などの環境変数）を渡すと、OAuth の保護リソース情報（RFC 9728、`/.well-known/oauth-protected-resource`）を認証前に 200 で返し、未認証の 401 に `resource_metadata` 付きの `WWW-Authenticate` を付けます。設定がなければ従来どおり何も返さず、既定の値は持ちません。`startLocalKnowledgeDeliveryRecovery` は、Host の送信器へ任せる入力（`host`・`port`・`authMode`・`loadHost`）も受け、本人用ブリッジの判定（ポートなどの値は利用側が `ownerBridge` で渡す）に合うときだけ送信器を起動します。キューを自分で配る入力では `paths` を省いて `outboxDir` / `varDir` から送信ロックを導き、初回の配送失敗では起動を止めません。同梱の stdio MCP が `brainbase_resolve_turn` を一覧に出し、Host の解決接続（`judgmentResolution`）がなければ `judgment_resolution_unavailable` を返します。判断 CLI（`brainbase judgment:hook`）は、採用したターン入力を journal に `<turnRef>.turn-input.json` として保存し、Stop で消えていれば戻します。読み書きは `@unson/brainbase-mcp/judgment-turn-input` から使えます。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
