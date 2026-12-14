@@ -190,7 +190,7 @@ describe('ui/surface-cache', () => {
     for (const cache of [source, peer, third]) cache.dispose();
   });
 
-  it('isolates a throwing initial attach notification and keeps the subscriber attached', () => {
+  it('INV-4 isolates a throwing initial attach notification and keeps the subscriber attached', () => {
     const reported: unknown[] = [];
     const tab = Object.assign(new EventTarget(), { reportError: (error: unknown) => reported.push(error) }) as Tab;
     const cache = createSurfaceCache(scope, { window: tab });

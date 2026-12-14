@@ -15,6 +15,10 @@ it.each([
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
     writeFileSync(join(dir, file), readFileSync(new URL(`../../ui/${file}`, import.meta.url)));
+    // Shared modules the screens import directly (judgment-history: W2-0B-4).
+    for (const shared of ['surface-cache.js', 'optimistic-action.js']) {
+      writeFileSync(join(dir, shared), readFileSync(new URL(`../../ui/${shared}`, import.meta.url)));
+    }
     writeFileSync(join(dir, 'world-model-view.js'), 'export const oldWorldModel = true;');
     writeFileSync(join(dir, 'fresh-world-model.txt'), readFileSync(new URL('../../ui/world-model-view.js', import.meta.url)));
     const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
