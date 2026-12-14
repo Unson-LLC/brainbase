@@ -54,7 +54,7 @@ export function minutesConfirmation(doc, value) {
 }
 
 export function createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
-  hostFilters, principalIds, projectContext, sortMeetings, matchesFilters, listState,
+  hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, listState,
   versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping }) {
   let view = 'recommend', mine = true, noDate = false, period = '', sort = 'pending-first';
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
@@ -197,8 +197,12 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const m=entry.meeting, p=project(m), day=minutesDay(m.scheduled_at);
     const time=day?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.scheduled_at)):'';
     const title=n(doc,'strong','mp-title',m.title||'無題の会議');
-    const people=n(doc,'span','mp-people','',{'aria-label':(m.participant_ids??[]).join('、')||'参加者の記録なし'});
-    for(const id of (m.participant_ids??[]).slice(0,3))people.append(n(doc,'span','mp-avatar',[...id].slice(-1).join(''),{title:id}));
+    const names = (m.participant_ids ?? []).map(participantDisplay);
+    const people = n(doc, 'span', 'mp-people', '', { 'aria-label': names.map(({ label }) => label).join('、') || '参加者の記録なし' });
+    for (const { label, hint } of names.slice(0, 3)) {
+      const title = hint ? `${label}（${hint}）` : label;
+      people.append(n(doc, 'span', 'mp-avatar', hint ? '?' : [...label].slice(0, 1).join(''), { title }));
+    }
     people.append(n(doc,'small','',(m.participant_ids??[]).length?`${m.participant_ids.length}人`:'参加者の記録なし'));
     const count=entry.minutes?.length??0, version=versionNumber(entry);
     const note=[version>=2?`第${version}版`:'',count>=2?`議事録 ${count}件`:''].filter(Boolean).join('　');
@@ -239,7 +243,11 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
       b.disabled=value==='waiting'&&!hasStates&&!more;
     }
     strip.update();add.hidden=!canCreate();
-    sortBox.update({value:sort});whoBox.update({value:state.filters.participant,options:[{value:'',label:'すべて'},...[...new Set(entries.flatMap(e=>e.meeting.participant_ids??[]))].sort().map(value=>({value,label:identities().includes(value)?'自分':value}))]});
+    sortBox.update({ value: sort });
+    const ownIds = identities();
+    const participantOptions = [...new Set(entries.flatMap(entry => entry.meeting.participant_ids ?? []))].sort()
+      .map(value => ({ value, ...(ownIds.includes(value) ? { label: '自分' } : participantDisplay(value)) }));
+    whoBox.update({ value: state.filters.participant, options: [{ value: '', label: 'すべて' }, ...participantOptions] });
     stateRow.hidden=!hasStates;statusBox.update({value:state.filters.status});
     for(const filter of hosts()){
       let item=projectBoxes.get(filter.id);
