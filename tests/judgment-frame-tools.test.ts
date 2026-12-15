@@ -10,6 +10,7 @@ import {
 } from '../src/judgment-frame.js';
 
 const RECORDS: Record<JudgmentFrameKind, JudgmentFrameSourceRecord[]> = {
+  constraint: [],
   philosophy: [{
     id: 'phi_guardrails', entity_type: 'philosophy', lifecycle_status: 'active',
     payload: { display_name: '自律実行はガードレール上で回す', statement: '承認・証跡なしの無制御自動化は採らない。', status: 'active' },
@@ -92,14 +93,14 @@ describe('判断の枠組みのMCPツール', () => {
       status: 'ok',
       data: {
         schema_version: 'brainbase-judgment-frame-catalog-v1',
-        counts: { philosophy: 1, objective: 1, model: 1 },
+        counts: { philosophy: 1, objective: 1, model: 1, constraint: 0 },
         excluded_count: 0,
       },
     });
     const data = (result as { data: Record<string, unknown> }).data;
     expect(data.catalog_digest).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(String(data.catalog)).toContain('- fnd_model_wm_001 [adopted_unverified] 判断待ちが進行を制約する。');
-    expect(requested).toEqual([['philosophy', 500], ['objective', 500], ['model', 500]]);
+    expect(requested).toEqual([['philosophy', 500], ['objective', 500], ['model', 500], ['constraint', 500]]);
   });
 
   it('上限いっぱいの応答は欠けている恐れがあるので一覧を作らない', async () => {
@@ -219,4 +220,25 @@ describe('判断の枠組みのMCPツール', () => {
       .toMatchObject({ status: 'error', error: { code: 'judgment_frame_catalog_input_invalid' } });
     expect(await handleJudgmentFrameToolCall('search', {}, dependencies())).toBeNull();
   });
+});
+
+it('counts, renders and evaluates a decision rule with a constraint verdict', async () => {
+  const deps = dependencies({ ...RECORDS, constraint: [{
+    id: 'rule', entity_type: 'constraint', payload: { foundation: { type: 'constraint', condition: 'Check sources', meaning: 'Summary', adoptionState: 'approved' } },
+  }] });
+  const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_catalog', {}, deps);
+  expect(result?.status).toBe('ok');
+  if (result?.status !== 'ok') return;
+  expect(result.data.counts).toEqual({ philosophy: 1, objective: 1, model: 1, constraint: 1 });
+  expect(result.data.catalog).toContain('## 判断ルール');
+  expect(result.data.catalog).toContain('rule [active] Check sources');
+  const record = (verdict?: string) => handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
+    record_version: 'judgment-frame-record.v1', catalog_digest: result.data.catalog_digest,
+    selections: [{ ref: 'rule', kind: 'constraint', why: 'Source review' }],
+    none: { philosophy: 'Outside scope', objective: 'Outside scope', model: 'Outside scope' },
+    options: [{ label: 'A', uses: [{ ref: 'rule', role: 'constraint', note: 'Reviewed', verdict }] }],
+    chosen_option: 'A', public_frame: PUBLIC_FRAME,
+  }, deps);
+  expect((await record('satisfied'))?.status).toBe('ok');
+  expect((await record())?.status).toBe('error');
 });
