@@ -255,7 +255,7 @@ const readOutput = (record: JudgmentDAGRunArtifactReference['record'], id: strin
 /** Accept the exact predecessor for the threshold rollout, including its scope. */
 export function isFactoryStallHistoryDAG(previous: JudgmentDAG, current: JudgmentDAG): boolean {
   if (digest(previous) === digest(current)) return true;
-  if (previous.version !== '2026-12-08.1' || current.version !== '2026-12-09.1') return false;
+  if (current.version !== '2026-12-09.1') return false;
   const canonical = buildFactoryStallJudgmentDAG(current.nodes[0].scope.id);
   if (digest(current) !== digest(canonical)) return false;
   const predecessor = {
@@ -267,7 +267,16 @@ export function isFactoryStallHistoryDAG(previous: JudgmentDAG, current: Judgmen
       return { ...node, evaluation };
     }),
   };
-  return digest(previous) === digest(predecessor);
+  // The registry rollout keeps the reference key. Only accept exact prior contracts.
+  const prior = previous.version === current.version ? canonical : predecessor;
+  if (digest(previous) === digest(prior)) return true;
+  return digest(previous) === digest({
+    ...prior,
+    nodes: prior.nodes.map(node => node.id !== STALL ? node : {
+      ...node, evaluation: Object.fromEntries(Object.entries(node.evaluation ?? {})
+        .filter(([key]) => key !== 'irrelevant_source_errors')),
+    }),
+  });
 }
 
 function hasMetric(metric: Metric | null | undefined): boolean {
@@ -382,6 +391,7 @@ function measure(current: Entity, before: Entity | undefined, raw: Snapshot, pri
 const circuit = z.enum(['HEALTHY', 'WATCH', 'TRIPPED', 'OBSERVATION_BLIND']);
 const observationHealth = z.enum([
   'OK', 'OK_WITH_ACTIVE_STALL', 'DEGRADED_AUXILIARY', 'DEGRADED_WITH_ACTIVE_STALL', 'BLIND_PRIMARY_SENSOR_MISSING',
+  'BLIND_UNKNOWN_SOURCE_ERROR',
 ]);
 const detectionSchema = z.strictObject({
   circuit_state: circuit, output_delta: z.number().nullable(), consecutive_stalled_ticks: count,
@@ -392,6 +402,7 @@ const detectionSchema = z.strictObject({
   // Present only for factory observation snapshots, so other artifacts keep their shape.
   observation_health: observationHealth.optional(),
   shadow_entity_ids: z.array(text).optional(),
+  source_error_classes: z.strictObject({ critical: count, irrelevant: count, unknown: count }).optional(),
 });
 type Detection = z.infer<typeof detectionSchema>;
 
@@ -448,6 +459,7 @@ const seconds = z.number().positive().max(8.64e12);
 const thresholdsSchema = z.strictObject({ ticks, seconds });
 const thresholdSettings = z.object({
   stall_thresholds: z.strictObject({ ticks: ticks.default(2), seconds: seconds.default(7200) }).default({ ticks: 2, seconds: 7200 }),
+  irrelevant_source_errors: z.array(text).default([]),
   stall_thresholds_by_blocker: z.record(text, thresholdsSchema).optional(),
 });
 
@@ -456,6 +468,7 @@ function thresholds(dag: JudgmentDAG) {
   const settings = thresholdSettings.safeParse(metadata ?? {});
   if (!settings.success) invalidHistory('invalid stall detection thresholds');
   return {
+    irrelevant: new Set(settings.data.irrelevant_source_errors),
     default: settings.data.stall_thresholds,
     by_blocker: new Map(Object.entries(settings.data.stall_thresholds_by_blocker ?? {})),
   };
@@ -466,28 +479,42 @@ export const FACTORY_CRITICAL_SENSOR_ERRORS: readonly string[] = [
   'observation_sources.flow_map.collection_error',
   'shared_box_emergency.stop_fill_active_unavailable',
   'remote_unavailable',
+  'factory_idle.planned_maintenance_unavailable',
 ];
 
-/**
- * Primary sensors of a factory observation snapshot: a fresh Flow-map, the
- * running count and STOP_FILL. Returns null for snapshots that carry no
- * factory observation, which keep their original behavior.
- */
-function factorySensors(raw: Snapshot) {
+export function factorySourceErrorClassifier(dag: JudgmentDAG) {
+  const { irrelevant } = thresholds(dag);
+  return (input: unknown) => {
+    const raw = readSnapshot(input);
+    return raw.factory_observation && classifyFactorySourceErrors(raw.source_errors, irrelevant);
+  };
+}
+
+function classifyFactorySourceErrors(errors: readonly unknown[], irrelevant: ReadonlySet<string>) {
+  const classes = { critical: 0, irrelevant: 0, unknown: 0 };
+  for (const error of errors) {
+    if (typeof error === 'string' && FACTORY_CRITICAL_SENSOR_ERRORS.includes(error)) classes.critical++;
+    else if (typeof error === 'string' && irrelevant.has(error)) classes.irrelevant++;
+    else classes.unknown++;
+  }
+  return classes;
+}
+
+function factorySensors(raw: Snapshot, irrelevant: ReadonlySet<string>) {
   const observation = raw.factory_observation;
   if (observation === undefined) return null;
-  const errors = raw.source_errors.filter((entry): entry is string => typeof entry === 'string');
-  const critical = errors.some(entry => FACTORY_CRITICAL_SENSOR_ERRORS.includes(entry));
+  const classes = classifyFactorySourceErrors(raw.source_errors, irrelevant);
   const metrics = raw.factory_metrics;
-  const blind = observation.flow_map === null || !freshFlowMap(raw) || metrics.running_now == null ||
-    metrics.stop_fill_active == null || critical;
-  const stalled = !blind && metrics.running_now === 0 && metrics.stop_fill_active === true &&
-    metrics.planned_maintenance !== true;
-  const auxiliary = errors.some(entry => !FACTORY_CRITICAL_SENSOR_ERRORS.includes(entry));
-  const health: z.infer<typeof observationHealth> = blind ? 'BLIND_PRIMARY_SENSOR_MISSING' :
-    stalled ? auxiliary ? 'DEGRADED_WITH_ACTIVE_STALL' : 'OK_WITH_ACTIVE_STALL' :
-    auxiliary ? 'DEGRADED_AUXILIARY' : 'OK';
-  return { factory_id: observation.factory_id, blind, stalled, health };
+  const primaryBlind = observation.flow_map === null || !freshFlowMap(raw) || metrics.running_now == null ||
+    metrics.stop_fill_active == null || metrics.planned_maintenance == null || classes.critical > 0;
+  const stalled = !primaryBlind && metrics.running_now === 0 && metrics.stop_fill_active === true &&
+    metrics.planned_maintenance === false;
+  const blind = primaryBlind || (!stalled && classes.unknown > 0);
+  const health: z.infer<typeof observationHealth> = primaryBlind ? 'BLIND_PRIMARY_SENSOR_MISSING' :
+    blind ? 'BLIND_UNKNOWN_SOURCE_ERROR' :
+    stalled ? raw.source_errors.length ? 'DEGRADED_WITH_ACTIVE_STALL' : 'OK_WITH_ACTIVE_STALL' :
+    classes.irrelevant ? 'DEGRADED_AUXILIARY' : 'OK';
+  return { factory_id: observation.factory_id, blind, stalled, health, classes };
 }
 
 function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thresholds>): Detection {
@@ -525,7 +552,7 @@ function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thres
   // A measurement-only factory entity (no priority, stage or stall start) is
   // never a Branch Cut candidate, but a measured STOP_FILL stall still opens
   // the circuit. Its trip is reported in shadow_entity_ids only.
-  const sensors = factorySensors(raw);
+  const sensors = factorySensors(raw, limits.irrelevant);
   const shadow = sensors?.stalled && !groups.has(FACTORY)
     ? raw.entities.find(row => row.entity_id === sensors.factory_id && row.blocker_code === FACTORY)
     : undefined;
@@ -556,7 +583,8 @@ function detect(raw: Snapshot, history: History, limits: ReturnType<typeof thres
     consecutive_by_blocker: Object.fromEntries(entries),
     observations,
     tripped_entity_ids: [...tripped].sort(lexical),
-    ...(sensors ? { observation_health: sensors.health, shadow_entity_ids: shadow ? [shadow.entity_id] : [] } : {}),
+    ...(sensors ? { observation_health: sensors.health, source_error_classes: sensors.classes,
+      shadow_entity_ids: shadow ? [shadow.entity_id] : [] } : {}),
   };
 }
 
@@ -907,6 +935,7 @@ export function factoryStallCliResult(artifact: JudgmentDAGRunArtifactReference)
     artifact_id,
     run_id: record.run_id,
     circuit_state: stall.circuit_state,
+    ...(stall.source_error_classes ? { source_error_classes: stall.source_error_classes } : {}),
     ...(stall.observation_health ? { observation_health: stall.observation_health } : {}),
     authority_level: choice.authority_level,
     selected_branch: choice.selected_branch,

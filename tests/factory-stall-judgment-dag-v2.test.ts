@@ -430,3 +430,25 @@ it('preserves consecutive history and outcome attachment across the contract rol
   }));
   await expect(run(snapshot(factory, legacyAt), altered)).rejects.toThrow('previous artifact identity or DAG scope/version does not match');
 });
+
+it('accepts the exact pre-registry contract at the same version and rejects altered registries', async () => {
+  const prior = async (registry?: string[]) => {
+    const dag = {
+      ...FACTORY_STALL_RECOVERY_DAG,
+      nodes: FACTORY_STALL_RECOVERY_DAG.nodes.map(node => {
+        if (node.id !== STALL) return node;
+        const evaluation = Object.fromEntries(Object.entries(node.evaluation ?? {})
+          .filter(([key]) => key !== 'irrelevant_source_errors'));
+        if (registry) evaluation.irrelevant_source_errors = registry;
+        return { ...node, evaluation };
+      }),
+    };
+    return save(await executeJudgmentDAG({
+      run_id: 'pre-registry', dag, input: snapshot(factory, legacyAt - 1800),
+      runners: createFactoryStallJudgmentDAGRunners(),
+    }));
+  };
+  const plan = await run(snapshot(factory, legacyAt), await prior());
+  expect(factoryStallCliResult(plan).circuit_state).toBe('TRIPPED');
+  await expect(run(snapshot(factory, legacyAt), await prior(['extra']))).rejects.toThrow('DAG scope/version');
+});
