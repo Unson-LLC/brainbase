@@ -4,7 +4,13 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
-## Candidate — v0.52.32（npm公開前）
+## Candidate — v0.52.33（npm公開前）
+
+判断カタログと本文読取で、哲学・目的・世界モデルに加えて判断ルール（`constraint`）を扱います。Graph の `foundation.condition` と直下の `condition` の両方に対応します。下書きを除く設定では採用状態が `approved` または `active` のルールだけを対象とし、退役・置換済み・却下・無効のルールは除外します。
+
+`judgment.frame` に加えて `judgment.frame.constraint` を宣言したクライアントには4種を通知します。従来のクライアントには引き続き3種を通知し、既存の受領記録も検証できます。独自ホストでは `loadRecords` で `constraint` を取得できるようにしてください。
+
+## Released — v0.52.32（npm公開済み）
 
 0.52.31 の上に積む版です。0.52.23 で出す予定だった候補（#1324）を、main に先に入った 0.52.31 の次の番号で出し直します。
 

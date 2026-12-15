@@ -233,3 +233,39 @@ it('uses the same draft filter for the catalog digest and body read', async () =
     else process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = before;
   }
 });
+
+it.each(['foundation', 'flat'])('reads the complete %s condition and rejects excluded rules', async (shape) => {
+  const before = process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT;
+  try {
+    process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = 'true';
+    const condition = 'Check the source. '.repeat(40);
+    const records = [...sourceRecords, ...['approved', 'draft', 'retired', 'inactive'].map((adoptionState) => {
+      const definition = {
+        type: 'constraint', revision: '7', meaning: 'Summary', condition, adoptionState,
+        appliesTo: shape === 'foundation' ? ['review'] : [], scope: { project: 'test' },
+      };
+      return {
+        id: adoptionState, entity_type: 'constraint',
+        payload: shape === 'foundation' ? { foundation: definition } : definition,
+      };
+    })];
+    const read = (ref: string) => handleJudgmentFrameReadToolCall('brainbase_judgment_frame_read', {
+      catalog_digest: catalogDigest(records), selections: [{ kind: 'constraint', ref }],
+    }, dependencies(records));
+    const result = await read('approved');
+    assert.ok(result?.status === 'ok');
+    const record = result.data.records[0]!;
+    const payload = JSON.parse(record.body);
+    assert.equal((payload.foundation ?? payload).condition, condition);
+    assert.equal(record.version, '7');
+    assert.equal(record.applicability_scope_source, 'graph');
+    assert.equal(record.applicability_scope, shape === 'foundation' ? '["review"]' : '{"project":"test"}');
+    for (const ref of ['draft', 'retired', 'inactive']) {
+      const excluded = await read(ref);
+      assert.equal(excluded?.status === 'error' && excluded.error.code, 'judgment_frame_ref_unknown');
+    }
+  } finally {
+    if (before === undefined) delete process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT;
+    else process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = before;
+  }
+});
