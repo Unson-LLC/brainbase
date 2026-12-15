@@ -141,6 +141,13 @@ describe('shared anchored filters', () => {
     const popover = workspaceFilterPopover(doc, { trigger, panel, initialFocus: () => field });
     expect(popover.control).toBe(trigger); expect(popover.panel).toBe(panel); trigger.dispatch('click'); expect(doc.activeElement).toBe(field); popover.destroy();
   });
+  it('keeps a custom aria-label on an icon trigger instead of replacing it with the generic label', () => {
+    const doc = new Document(); const trigger = doc.createElement('button'); trigger.setAttribute('aria-label', '担当プロジェクトで絞り込む');
+    const popover = workspaceFilterPopover(doc, { trigger, content: doc.createElement('div'), appearance: 'icon' });
+    expect(popover.control).toBe(trigger); expect(trigger.getAttribute('aria-label')).toBe('担当プロジェクトで絞り込む');
+    expect(popover.control.getAttribute('aria-label')).not.toBe('絞り込む');
+    popover.destroy();
+  });
 });
 
 describe('loading notification lifecycle', () => {
