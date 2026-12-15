@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   handleJudgmentFrameToolCall,
@@ -241,4 +241,34 @@ it('counts, renders and evaluates a decision rule with a constraint verdict', as
   }, deps);
   expect((await record('satisfied'))?.status).toBe('ok');
   expect((await record())?.status).toBe('error');
+});
+
+it.each([undefined, 'false', 'true'])('omits unadopted rules from counts, digest and selection with draft filter %s', async (setting) => {
+  vi.stubEnv('BRAINBASE_CATALOG_EXCLUDE_DRAFT', setting);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const records = {
+    ...RECORDS,
+    model: [...RECORDS.model, { id: 'draft-model', entity_type: 'model', payload: { status: 'draft', statement: 'Draft model' } }],
+  };
+  const deps = dependencies({ ...records, constraint: [
+    { id: 'draft-rule', entity_type: 'constraint', payload: { foundation: { adoptionState: 'draft', condition: 'Draft rule' } } },
+    { id: 'proposed-rule', entity_type: 'constraint', payload: { adoptionState: 'proposed', condition: 'Proposed rule' } },
+  ] });
+  const baseline = await handleJudgmentFrameToolCall('brainbase_judgment_frame_catalog', {}, dependencies(records));
+  const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_catalog', {}, deps);
+  if (baseline?.status !== 'ok' || result?.status !== 'ok') throw new Error('Expected catalogs');
+  const drafts = setting === 'true' ? 0 : 1;
+  expect(result.data.counts).toEqual({ philosophy: 1, objective: drafts, model: 1 + drafts, constraint: 0 });
+  expect(result.data.catalog).toBe(baseline.data.catalog);
+  expect(result.data.catalog_digest).toBe(baseline.data.catalog_digest);
+  const selection = await handleJudgmentFrameToolCall('brainbase_judgment_frame_record', {
+    record_version: 'judgment-frame-record.v1', catalog_digest: result.data.catalog_digest,
+    selections: [{ ref: 'draft-rule', kind: 'constraint', why: 'Review' }],
+    none: { philosophy: 'Outside scope', objective: 'Outside scope', model: 'Outside scope' },
+    options: [{ label: 'A', uses: [{ ref: 'draft-rule', role: 'constraint', note: 'Reviewed', verdict: 'satisfied' }] }],
+    chosen_option: 'A', public_frame: PUBLIC_FRAME,
+  }, deps);
+  expect(selection).toMatchObject({ status: 'error', error: { details: {
+    issues: expect.arrayContaining([expect.objectContaining({ code: 'frame_ref_unknown' })]),
+  } } });
 });
