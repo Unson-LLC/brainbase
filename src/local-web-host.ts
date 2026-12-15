@@ -398,7 +398,8 @@ export function createValueProofModule(context: LocalWebModuleContext): LocalWeb
     // The history screen is the local shell's current entry point.  Keep the
     // legacy assets listed as well: the old public UI export remains a
     // supported compatibility route for downstream consumers.
-    uiFiles: ['judgment-history.js', 'judgment-history.css', 'value-proof-review.js', 'value-proof-review.css'],
+    // judgment-history.js imports the shared surface cache and write intent modules.
+    uiFiles: ['judgment-history.js', 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
     handle: handler
   };
 }

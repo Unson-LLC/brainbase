@@ -20,6 +20,7 @@ import {
 } from '../src/judgment-frame.js';
 
 const RECORDS: Record<JudgmentFrameKind, JudgmentFrameSourceRecord[]> = {
+  constraint: [],
   philosophy: [{
     id: 'phi_purpose_first', entity_type: 'philosophy', lifecycle_status: 'active',
     payload: { display_name: '目的を先に固定する', statement: '最適化の前に目的と守る条件を決める。', status: 'active' },

@@ -3,7 +3,7 @@ import {
   makeWorkspaceElement as element, workspaceButton as button, workspaceTopbar,
   workspaceActionIcon, workspaceTabStrip, workspaceConditionChips,
   workspaceControlRow, workspaceCombobox, workspaceFilterPopover,
-  workspaceCardRow, workspaceRowMotion,
+  workspaceCardRow, workspaceRowMotion, workspaceSettingsSection,
 } from './workspace-kit.js?capability=search-band-v1';
 
 const MINE_PROJECTS = '__minutes_mine_projects__';
@@ -54,8 +54,8 @@ export function minutesConfirmation(doc, value) {
 }
 
 export function createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
-  hostFilters, principalIds, projectContext, sortMeetings, matchesFilters, listState,
-  versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen }) {
+  hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, listState,
+  versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping }) {
   let view = 'recommend', mine = true, noDate = false, period = '', sort = 'pending-first';
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
   const boxes = [], projectBoxes = new Map();
@@ -197,14 +197,36 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const m=entry.meeting, p=project(m), day=minutesDay(m.scheduled_at);
     const time=day?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.scheduled_at)):'';
     const title=n(doc,'strong','mp-title',m.title||'無題の会議');
-    const people=n(doc,'span','mp-people','',{'aria-label':(m.participant_ids??[]).join('、')||'参加者の記録なし'});
-    for(const id of (m.participant_ids??[]).slice(0,3))people.append(n(doc,'span','mp-avatar',[...id].slice(-1).join(''),{title:id}));
+    const names = (m.participant_ids ?? []).map(participantDisplay);
+    const people = n(doc, 'span', 'mp-people', '', { 'aria-label': names.map(({ label }) => label).join('、') || '参加者の記録なし' });
+    for (const { label, hint } of names.slice(0, 3)) {
+      const title = hint ? `${label}（${hint}）` : label;
+      people.append(n(doc, 'span', 'mp-avatar', hint ? '?' : [...label].slice(0, 1).join(''), { title }));
+    }
     people.append(n(doc,'small','',(m.participant_ids??[]).length?`${m.participant_ids.length}人`:'参加者の記録なし'));
     const count=entry.minutes?.length??0, version=versionNumber(entry);
     const note=[version>=2?`第${version}版`:'',count>=2?`議事録 ${count}件`:''].filter(Boolean).join('　');
     const cells=[minutesDateCell(doc,m,clock()),n(doc,'span','mp-time',time),title,minutesConfirmation(doc,listState(entry)),p.root,people,n(doc,'span','mp-note',note)];
     const root=workspaceCardRow(doc,{cells,stripe:p.stripe,selected:state.meetingId===m.meeting_id,key:m.meeting_id,label:m.title,preview,onSelect:preview?undefined:()=>onOpen(m.meeting_id)});
     root.classList.add('mp-row');root.setAttribute('aria-expanded',String(state.meetingId===m.meeting_id));return root;
+  }
+  // Opt-in: the recommend tab gathers rows under one heading per project. Groups keep the
+  // first-seen order of the sorted list; meetings without a project or label go last as 未分類.
+  function projectGroups(list) {
+    const groups=new Map(), other=[];
+    for(const entry of list){
+      const code=codes(entry.meeting)[0], label=code?projectContext?.(entry.meeting)?.label:'';
+      if(!code||!label){other.push(entry);continue;}
+      if(!groups.has(code))groups.set(code,{label,entries:[]});
+      groups.get(code).entries.push(entry);
+    }
+    const result=[...groups.values()];
+    if(other.length)result.push({label:'未分類',entries:other});
+    return result;
+  }
+  function group({label,entries:list}) {
+    const section=workspaceSettingsSection(doc,{title:label,count:list.length,countAppearance:'badge',label:`${label} ${list.length}件`,content:list.map(e=>row(e))});
+    section.classList.add('mp-group');return section;
   }
   function render(entries) {
     syncProjectSelection();
@@ -221,7 +243,11 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
       b.disabled=value==='waiting'&&!hasStates&&!more;
     }
     strip.update();add.hidden=!canCreate();
-    sortBox.update({value:sort});whoBox.update({value:state.filters.participant,options:[{value:'',label:'すべて'},...[...new Set(entries.flatMap(e=>e.meeting.participant_ids??[]))].sort().map(value=>({value,label:identities().includes(value)?'自分':value}))]});
+    sortBox.update({ value: sort });
+    const ownIds = identities();
+    const participantOptions = [...new Set(entries.flatMap(entry => entry.meeting.participant_ids ?? []))].sort()
+      .map(value => ({ value, ...(ownIds.includes(value) ? { label: '自分' } : participantDisplay(value)) }));
+    whoBox.update({ value: state.filters.participant, options: [{ value: '', label: 'すべて' }, ...participantOptions] });
     stateRow.hidden=!hasStates;statusBox.update({value:state.filters.status});
     for(const filter of hosts()){
       let item=projectBoxes.get(filter.id);
@@ -263,7 +289,9 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const visible=entries.filter(e=>(!(state.filters.from||state.filters.to)||!!minutesDay(e.meeting.scheduled_at))&&matchesFilters(e,{...state.filters,status:''})&&(!state.filters.status||listState(e)?.code===state.filters.status)&&hosts().every(f=>typeof f.matches!=='function'||f.matches(e,f.multiple?f.values??[]:f.value))&&(!mine||isMine(e,entries))&&(view!=='joined'||state.filters.participant||joined(e))&&(!noDate||!minutesDay(e.meeting.scheduled_at)));
     let ordered=sortMeetings(visible,sort==='pending-first'?'scheduled-desc':sort);
     if(sort==='pending-first')ordered=ordered.sort((a,b)=>Number(listState(b)?.code==='pending')-Number(listState(a)?.code==='pending'));
-    rows.replaceChildren(...ordered.map(e=>row(e)));
+    const groups=view==='recommend'&&recommendGrouping==='project'?projectGroups(ordered):null;
+    if(groups)ordered=groups.flatMap(g=>g.entries);
+    rows.replaceChildren(...(groups?groups.map(group):ordered.map(e=>row(e))));
     const head=n(doc,'div','mp-table-head');for(const label of ['日付','時刻','会議','確認','プロジェクト','参加した人','版'])head.append(n(doc,'span','',label));
     listPane.append(head,rows);motion.play();
     if(!canCreate())appendCreateUnavailable(listPane);
@@ -272,7 +300,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     return ordered;
   }
   return { render, row, project, highlightCreated(id) {
-    const item = [...rows.children].find(row=>row.getAttribute('data-key')===id);
+    const item = [...rows.querySelectorAll('[data-key]')].find(row=>row.getAttribute('data-key')===id);
     if (!item) return;
     item.scrollIntoView?.({block:'nearest'});
     if (!doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches && item.animate) {

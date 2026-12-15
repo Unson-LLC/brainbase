@@ -35,8 +35,31 @@
  * instead of being guessed.  Ended records stay out of the ledgers and are
  * only counted.
  *
+ * A person's page splits the outgoing `member_of` by what it points at: a
+ * company goes under 所属（会社） and is the only membership ended from the
+ * page; a project goes under the projects; an unresolved counterpart stays
+ * under the companies, marked, and is never ended here.  An organization host
+ * may add `projectRoles` / `projectRolesStatus`, `viewerRelation`, an edge's
+ * `reason` and a source's `sourceStatus` (BB-225).  They are optional: an
+ * older host keeps the page as it was.  The part shows only what the host
+ * already authorized for the viewer, says 未登録 for what is not recorded, and
+ * never shows a partial read as none.  See
+ * docs/stories/story-people-and-companies-project-roles-v1.md.
+ *
  * The host injects the fetcher, base path, right rail and page context; this
  * module keeps no global state.
+ *
+ * Reads go through `ui/surface-cache.js` (stale-while-revalidate, one cache
+ * for the ledgers and one per opened record, all under one scope
+ * `${orgId || 'personal'}:${personId}:${sessionEpoch}`).  The first read shows
+ * the common skeleton; a revisit shows the last complete read at once and
+ * reads again behind it.  A failed re-read keeps the shown records but says
+ * they are not the latest (`stale_error`), never that they are.  Writes go
+ * through `ui/optimistic-action.js` and are all `confirmed_only`: nothing is
+ * shown as saved until the host answers and the records are read back.  A
+ * host that switches screens calls `detach()` and `attach()`; `destroy()` is
+ * for good.  A host that keeps the records across `destroy()` passes its own
+ * `surface` from `createPeopleAndCompaniesSurface()`.
  */
 
 import {
@@ -49,6 +72,7 @@ import {
   graphHostEmptyNotice,
   graphPageContext,
   graphStateNotice,
+  GRAPH_SOURCE_KIND_LABELS,
   isEdgeView,
   isEntityView,
   isRecord,
@@ -77,6 +101,9 @@ import {
   workspaceRailBlock,
   workspaceSectionTitle,
 } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION = 'brainbase.people-and-companies-view.v1';
 export const PEOPLE_LEDGER_COLUMNS = Object.freeze(['名前', '会社', '関わるプロジェクト', '有効期間']);
@@ -97,6 +124,75 @@ const INVALID = Object.freeze({ state: 'invalid', reason: '応答の形式が不
 
 /** What the page says next to the actions: nothing is deleted, a membership is ended. */
 export const NO_DELETE_NOTE = '消す操作はありません。所属は終了日を入れて「終える」と一覧から外れ、記録は履歴に残ります。';
+/** The scope a local single-owner host reads under when it names none. */
+export const PEOPLE_AND_COMPANIES_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+/** How many opened records keep their last read for a revisit. */
+const DETAIL_CACHE_LIMIT = 20;
+const STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const INVALIDATED_NOTICES = Object.freeze({
+  'session-invalidated': Object.freeze({ state: 'error', code: 'session_invalidated', reason: 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+  'scope-invalidated': Object.freeze({ state: 'error', code: 'scope_invalidated', reason: '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+});
+
+/**
+ * The read caches of this screen for one scope: the ledgers and the opened records.
+ * A host that wants the records shown at once after `destroy()` keeps this and passes
+ * it as `surface`; then the host disposes it, for example when the organization or
+ * the session changes.  Every cache shares the scope, so one invalidation (here or in
+ * another tab, on `brainbase:surface-cache:invalidate`) clears them all.
+ */
+export function createPeopleAndCompaniesSurface(scope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE, { window: host } = {}) {
+  const options = host ? { window: host } : { window: undefined };
+  const list = createSurfaceCache(scope, options);
+  const details = new Map();
+  let disposed = false;
+  return Object.freeze({
+    scopeKey: surfaceScopeKey(scope),
+    list,
+    /** The cache of one record; the least recently opened one is let go past the limit. */
+    detail(id) {
+      if (disposed) throw new Error('Surface is disposed');
+      let cache = details.get(id);
+      if (cache) details.delete(id);
+      else cache = createSurfaceCache(scope, options);
+      details.set(id, cache);
+      while (details.size > DETAIL_CACHE_LIMIT) {
+        const [oldest, dropped] = details.entries().next().value;
+        details.delete(oldest);
+        dropped.dispose();
+      }
+      return cache;
+    },
+    /** Forgets the opened records only (the ledgers were cleared by the same message). */
+    dropDetails() {
+      for (const cache of details.values()) cache.dispose();
+      details.clear();
+    },
+    get disposed() { return disposed; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const cache of details.values()) cache.dispose();
+      details.clear();
+      list.dispose();
+    },
+  });
+}
+
+/** Reads that are complete answers of the host, cached as they are; the others are failures. */
+const isFailedRead = (result) => result?.state === 'error' || result?.state === 'invalid';
+
+/** The HTTP status a correction's answer stands for, for the write's state machine. */
+function correctionStatus(result, observed) {
+  if (result?.state === 'saved') return 200;
+  if (result?.state === 'conflict') return 409;
+  if (Number.isInteger(observed) && observed > 0) return observed;
+  // Refused before anything was sent (read only, no fetcher): a definite no.
+  if (result?.code === 'write_protection_missing' || result?.code === 'fetcher_missing') return 400;
+  // The request may or may not have reached the host.
+  return 0;
+}
+
 const DEFAULT_READ_ONLY_NOTE = 'この画面では見るだけです。人・会社の追加と、所属を付ける・終える操作はできません。';
 
 const OWN_COMPANY_REASONS = Object.freeze({
@@ -104,6 +200,141 @@ const OWN_COMPANY_REASONS = Object.freeze({
   owner_has_several_companies: 'あなた（本人）が複数の会社に所属しているため、自社を1つに決められません。',
   owner_not_found: 'Graphに、あなた（本人）の記録がありません。',
 });
+
+/** Plain labels of how a person is tied to a project in the optional `projectRoles` answer. */
+export const PROJECT_ROLE_KIND_LABELS = Object.freeze({
+  raci_assignment: 'RACI',
+  project_membership: 'プロジェクト所属',
+  participation: '参加',
+});
+const PROJECT_ROLES_STATUSES = Object.freeze(['complete', 'partial', 'unknown']);
+/** The five states of the optional `viewerRelation` answer; a person-to-person edge is never one of them. */
+export const VIEWER_RELATION_STATES = Object.freeze(['self', 'shared_projects', 'no_shared_projects', 'viewer_unlinked', 'unavailable']);
+export const PERSON_PROJECTS_TITLE = '関わるプロジェクト・役割（RACI）';
+export const VIEWER_RELATION_TITLE = 'あなたとの関係';
+export const PERSON_COMPANIES_TITLE = '所属（会社）';
+export const VIEWER_RELATION_MESSAGES = Object.freeze({
+  no_shared_projects: '閲覧できる共通のプロジェクトはありません。人と人の直接関係は対象外です。',
+  viewer_unlinked: '本人の人物記録と紐付いていないため確認できません。',
+  unavailable: '一部を読み取れなかったため確認できません。',
+  invalid: 'あなたとの関係の応答の形式が不正なため、確認できません。',
+});
+export const PROJECT_ROLES_MESSAGES = Object.freeze({
+  empty: '関わるプロジェクト・役割の記録はありません。',
+  partial: '一部を読み取れませんでした。ここに出ているのは読み取れた分だけです。',
+  unknown: '一部を読み取れませんでした。関わるプロジェクト・役割が無いとは言えません。',
+  invalid: '関わるプロジェクト・役割の応答の形式が不正なため、表示できません。',
+});
+
+const isOptionalText = (value) => value === undefined || value === null || typeof value === 'string';
+/** A kind is a string the part knows; an array or object that would coerce to a known key is not one. */
+const isProjectRoleKind = (value) => typeof value === 'string' && Object.hasOwn(PROJECT_ROLE_KIND_LABELS, value);
+const SOURCE_STATUSES = Object.freeze(['present', 'missing']);
+
+/**
+ * A project role's source: absent, or a record whose `sourceKind` is one of
+ * the known source kinds and whose `sourceStatus`, when sent, is present or
+ * missing.  Anything else makes the projects block say the answer is malformed.
+ */
+function isProjectSource(provenance) {
+  if (provenance === undefined || provenance === null) return true;
+  if (!isRecord(provenance)) return false;
+  const kind = provenance.sourceKind;
+  if (!(kind === undefined || kind === null || (typeof kind === 'string' && Object.hasOwn(GRAPH_SOURCE_KIND_LABELS, kind)))) return false;
+  if (!(provenance.sourceStatus === undefined || SOURCE_STATUSES.includes(provenance.sourceStatus))) return false;
+  return provenance.reference === undefined || isRecord(provenance.reference);
+}
+const isOptionalBoolean = (value) => value === undefined || typeof value === 'boolean';
+
+function isProjectRole(item) {
+  return isRecord(item) && typeof item.projectId === 'string' && item.projectId.trim() !== ''
+    && isProjectRoleKind(item.kind)
+    && ['projectCode', 'projectName', 'role', 'roleCode', 'authorityScope', 'validFrom', 'validTo', 'reason'].every((key) => isOptionalText(item[key]))
+    && isOptionalBoolean(item.active)
+    && isProjectSource(item.provenance);
+}
+
+function isRoleList(value) {
+  return Array.isArray(value) && value.every((role) => typeof role === 'string'
+    || (isRecord(role) && isOptionalText(role.role) && isOptionalText(role.roleCode) && (role.kind === undefined || isProjectRoleKind(role.kind))));
+}
+
+function isSharedProject(item) {
+  return isRecord(item) && typeof item.projectId === 'string' && item.projectId.trim() !== ''
+    && isOptionalText(item.projectCode) && isOptionalText(item.projectName)
+    && isRoleList(item.viewerRoles) && isRoleList(item.targetRoles);
+}
+
+/**
+ * The optional project roles of a person's page.  `absent` when an older host
+ * did not send them (the page falls back to the relations), `invalid` when the
+ * answer is malformed, and otherwise the items with how complete the read was.
+ * A missing status is `unknown`: zero items are shown as "none" only when the
+ * host says the read was complete.
+ */
+export function normalizeProjectRoles(payload) {
+  if (!isRecord(payload) || (payload.projectRoles === undefined && payload.projectRolesStatus === undefined)) return { state: 'absent' };
+  if (!Array.isArray(payload.projectRoles) || !payload.projectRoles.every(isProjectRole)) return { state: 'invalid' };
+  const status = payload.projectRolesStatus === undefined ? 'unknown' : payload.projectRolesStatus;
+  if (!PROJECT_ROLES_STATUSES.includes(status)) return { state: 'invalid' };
+  return { state: status, items: payload.projectRoles };
+}
+
+/**
+ * The optional relation between the viewer and the person on the page:
+ * `absent` for an older host, `invalid` for a malformed answer, otherwise one
+ * of the five states.  `shared_projects` must carry at least one project, so
+ * zero shared projects never hide behind it.
+ */
+export function normalizeViewerRelation(payload) {
+  if (!isRecord(payload) || payload.viewerRelation === undefined) return { state: 'absent' };
+  const relation = payload.viewerRelation;
+  if (!isRecord(relation) || !VIEWER_RELATION_STATES.includes(relation.state)) return { state: 'invalid' };
+  if (relation.state === 'shared_projects') {
+    if (!Array.isArray(relation.sharedProjects) || relation.sharedProjects.length === 0 || !relation.sharedProjects.every(isSharedProject)) return { state: 'invalid' };
+    return { state: 'shared_projects', sharedProjects: relation.sharedProjects };
+  }
+  return { state: relation.state };
+}
+
+/** A role in plain text (`role`, else `roleCode`), or null when neither is recorded. */
+export function projectRoleText(item) {
+  if (typeof item === 'string') return textOrNull(item);
+  return textOrNull(item?.role) ?? textOrNull(item?.roleCode);
+}
+
+/** A list of roles as one line; no recorded role reads 役割未登録 instead of nothing. */
+export function roleListText(roles) {
+  const all = (roles ?? []).map(projectRoleText);
+  const texts = [...new Set(all.filter(Boolean))];
+  // A role without a recorded name is said as such even next to recorded ones, so a mix never reads as complete.
+  if (all.some((text) => !text)) texts.push('役割未登録');
+  return texts.length > 0 ? texts.join('・') : '役割未登録';
+}
+
+/** A project's shown name: its name, else its code, else its id. */
+function projectTitle(item) {
+  const name = textOrNull(item.projectName);
+  const code = textOrNull(item.projectCode);
+  if (name && code && name !== code) return `${name}（${code}）`;
+  return name ?? code ?? item.projectId;
+}
+
+/**
+ * A person's outgoing `member_of` relations split by what they point at: a
+ * company (`org`), a project, or a counterpart whose type the host did not
+ * resolve.  Only company memberships can be ended from a person's page.
+ */
+export function splitPersonMemberships(outgoing) {
+  const memberships = (outgoing ?? []).filter((edge) => edge.relation === 'member_of');
+  const type = (edge) => edge.counterpart?.type;
+  return {
+    companies: memberships.filter((edge) => type(edge) === 'org'),
+    // Not confirmed as a company: an unresolved type, or any type other than a company or a project.
+    unresolved: memberships.filter((edge) => type(edge) !== 'org' && type(edge) !== 'project'),
+    projects: memberships.filter((edge) => type(edge) === 'project'),
+  };
+}
 
 function isIdList(value) {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -234,6 +465,12 @@ export function personOrgNote(person, ownCompanyId) {
  *   「情報と関係」.
  * @param {string} [options.token] Launch token sent with a correction.
  * @param {string} [options.tokenHeader] Header name for the token.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of
+ *   the reads (the local host defaults to `PEOPLE_AND_COMPANIES_LOCAL_SCOPE`).  Use a new view, or a new
+ *   `surface`, when it changes.
+ * @param {ReturnType<typeof createPeopleAndCompaniesSurface>} [options.surface] Read caches the host keeps
+ *   across `destroy()`; without it the view makes its own and disposes them with itself.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard (default: the document's window).
  */
 export function createPeopleAndCompaniesView({
   root,
@@ -257,10 +494,28 @@ export function createPeopleAndCompaniesView({
   readOnlyNote,
   recordFixNote,
   correctionHref = (id) => `#graph?entity_id=${encodeURIComponent(id)}`,
+  scope: readScope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
-  const graphClient = createGraphClient({ fetcher, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const surface = hostSurface ?? createPeopleAndCompaniesSurface(readScope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  // The write in progress puts its Idempotency-Key on the one POST it sends and learns its status.
+  let correctionRequest = null;
+  const baseFetcher = typeof fetcher === 'function'
+    ? fetcher
+    : typeof globalThis.fetch === 'function' ? (path, init) => globalThis.fetch(path, init) : null;
+  const trackedFetcher = baseFetcher && (async (path, init) => {
+    const pending = init?.method === 'POST' ? correctionRequest : null;
+    if (pending) correctionRequest = null;
+    const response = await baseFetcher(path, pending ? { ...init, headers: { ...init.headers, ...pending.headers } } : init);
+    pending?.observe(response?.status);
+    return response;
+  });
+  const graphClient = createGraphClient({ fetcher: trackedFetcher ?? undefined, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
   const writable = canCorrect === true;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -279,6 +534,11 @@ export function createPeopleAndCompaniesView({
     contractVersion: PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION,
   });
   const state = { list: { state: 'loading' }, detail: null };
+  // What the ledgers' cache last said beyond the records: a failed re-read, or why they were cleared.
+  let listStale = null;
+  let listCleared = null;
+  let lastWrite = null;
+  let attachedView = true;
   const directory = presentation === 'directory';
   let view = 'people';
   let query = '';
@@ -306,7 +566,7 @@ export function createPeopleAndCompaniesView({
   let detailTop = null;
   let detailHead = null;
   const correction = createGraphCorrection({
-    client,
+    client: Object.freeze({ ...client, correct: correctThroughAction }),
     now,
     scope: correctionScope,
     rerender: () => controller.render(),
@@ -320,6 +580,118 @@ export function createPeopleAndCompaniesView({
       if (state.detail) await controller.openEntity(state.detail.id, { keepCorrection: true });
     },
   });
+
+  // -------------------------------------------------------------------------
+  // Reads (surface-cache) and writes (optimistic-action, confirmed_only)
+
+  /** The ledgers as the page draws them, from the cache's snapshot. Only complete reads are drawn. */
+  function listFromSnapshot(snapshot) {
+    // The warning stays through a re-read and goes only with a complete success (INV-2).
+    if (snapshot.state === 'stale_error') listStale = snapshot.error ?? {};
+    else if (!['revalidating', 'partial_streaming'].includes(snapshot.state)) listStale = null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) return snapshot.data;
+    if (snapshot.state === 'error') return snapshot.error;
+    if (snapshot.state === 'empty' && listCleared) return listCleared;
+    // loading_initial, partial_streaming and a fresh empty cache: nothing complete yet.
+    return { state: 'loading' };
+  }
+
+  function onListSnapshot(snapshot) {
+    state.list = listFromSnapshot(snapshot);
+    root.setAttribute?.('aria-busy', String(snapshot.state === 'loading_initial' || snapshot.state === 'revalidating'));
+    controller.render();
+  }
+
+  // One invalidation (sign-out, 401/403, organization switch, here or in another tab) clears
+  // the ledgers, every opened record, the open form and anything shown from them.
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = surface.list.onInvalidate((event) => {
+      if (disposed) return;
+      listCleared = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      surface.dropDetails();
+      state.detail = null;
+      creating = false;
+      correction.close();
+      state.list = listCleared;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+  watchInvalidation();
+
+  /** Settles one read in its cache: a complete answer is accepted, a failure kept apart. */
+  function settleRead(cache, requestGen, result) {
+    if (isFailedRead(result)) {
+      if (result?.status === 401 || result?.status === 403) {
+        // The session ended: clear every cache of the scope, in this tab and the others.
+        surface.list.invalidate({ type: 'session-invalidated' });
+        return false;
+      }
+      return cache.fail(requestGen, result);
+    }
+    return cache.accept(requestGen, { data: result, isComplete: true });
+  }
+
+  function detailFromSnapshot(id, snapshot) {
+    const stale = snapshot.state === 'stale_error' ? snapshot.error ?? {}
+      : snapshot.state === 'revalidating' && state.detail?.id === id ? state.detail.stale ?? null : null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) return { id, ...snapshot.data, stale };
+    if (snapshot.state === 'error') return { id, ...snapshot.error };
+    return { id, state: 'loading' };
+  }
+
+  /**
+   * Every write is confirmed_only (INV-5): the people and companies a correction creates
+   * and the memberships it ends have no restore, so nothing is shown as saved before the
+   * host answers, and what is shown afterwards is read back from the host.
+   */
+  async function correctThroughAction(body) {
+    let result;
+    let observed;
+    // INV-8: a read that left before this write may carry the state before it; drop it,
+    // and read again once the write has settled.
+    const inFlight = (cache) => ['loading_initial', 'revalidating', 'partial_streaming'].includes(cache.read().state);
+    const droppedList = inFlight(surface.list);
+    if (droppedList) surface.list.supersede();
+    const openId = state.detail?.id;
+    const droppedDetail = Boolean(openId) && inFlight(surface.detail(openId));
+    if (droppedDetail) surface.detail(openId).supersede();
+    const action = createOptimisticAction({
+      mode: 'confirmed_only',
+      irreversible: true,
+      async submit(request) {
+        correctionRequest = { headers: request.headers, observe: (status) => { observed = status; } };
+        try {
+          result = await client.correct(body);
+        } finally {
+          correctionRequest = null;
+        }
+        return { status: correctionStatus(result, observed) };
+      },
+      // An answer that may or may not have been saved: read the ledgers and the record again
+      // for the host's truth.  The read itself cannot prove which way it went.
+      async lookup() {
+        await controller.load({ keepDetail: true });
+        if (state.detail?.id) await controller.openEntity(state.detail.id, { keepCorrection: true });
+        return { outcome: 'unknown' };
+      },
+    });
+    lastWrite = action;
+    const settled = await action.run();
+    const status = settled.response?.status;
+    if (status === 401 || status === 403) surface.list.invalidate({ type: 'session-invalidated' });
+    // A confirmed save and a conflict read back on their own (onSaved, onConflict).
+    if (settled.state === 'rolled_back' && result?.state !== 'conflict' && status !== 401 && status !== 403 && !disposed) {
+      if (droppedList) void controller.load();
+      if (droppedDetail && state.detail?.id === openId) void controller.openEntity(openId, { keepCorrection: true });
+    }
+    if (settled.state === 'reconciling_unknown' && !disposed) {
+      void action.reconcile();
+      return { ...result, message: `${result?.message ?? '保存できたか分かりません。'}保存されたかはまだ確定していません。最新の内容を読み直しています。` };
+    }
+    return result;
+  }
 
   const nameOf = (id) => {
     if (state.list.state !== 'ok') return id;
@@ -570,14 +942,34 @@ export function createPeopleAndCompaniesView({
     return row;
   }
 
+  /** Before the first complete read: the common skeleton.  Otherwise the read's own notice, if any. */
+  function listNotice() {
+    if (state.list.state === 'loading') {
+      return workspaceSkeleton(doc, { variant: directory ? 'table' : 'rows', count: 6, ariaLabel: '人と会社を読み込み中' });
+    }
+    return graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+  }
+
+  /** A failed re-read: the records stay, said to be not the latest (INV-2). */
+  function staleNotice(stale, onRetry) {
+    if (!stale) return null;
+    const reason = textOrNull(stale.reason) ?? textOrNull(stale.message);
+    const notice = workspaceNotice(doc, { label: '最新ではありません', tone: 'warning', text: `${STALE_TEXT}${reason ? `（${reason}）` : ''}` });
+    notice.setAttribute?.('data-surface-state', 'stale_error');
+    notice.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: onRetry }));
+    return notice;
+  }
+
   function directoryWorkspace() {
     cleanupControls();
     const children = [];
     if (!onSearchControl) children.push(workspaceSearchControl(doc, { input: search }));
     onSearchControl?.(search);
-    const notice = graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+    const notice = listNotice();
     const hostNotice = sourceNotice ? workspaceHostNotice(doc, sourceNotice) : null;
     if (notice) return [...children, hostNotice, notice].filter(Boolean);
+    const stale = staleNotice(listStale, () => void controller.load({ keepDetail: true }));
+    if (stale) children.push(stale);
     const payload = state.list.payload;
     const people = payload.people.filter(item => item.active);
     const companies = payload.companies.filter(item => item.active);
@@ -681,8 +1073,10 @@ export function createPeopleAndCompaniesView({
     })];
     const hostNotice = sourceNotice ? workspaceHostNotice(doc, sourceNotice) : null;
     if (hostNotice) children.push(hostNotice);
-    const notice = graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+    const notice = listNotice();
     if (notice) return [...children, notice];
+    const stale = staleNotice(listStale, () => void controller.load({ keepDetail: true }));
+    if (stale) children.push(stale);
     const payload = state.list.payload;
     if (payload.absenceConfirmed) {
       // Nothing is listed yet, so creating the first record is the next step.
@@ -717,6 +1111,8 @@ export function createPeopleAndCompaniesView({
 
   function backToList() {
     const id = state.detail?.id;
+    // A closed record's read must not open it again (INV-4).
+    if (id) surface.detail(id).supersede();
     state.detail = null;
     creating = false;
     correction.close();
@@ -777,7 +1173,8 @@ export function createPeopleAndCompaniesView({
       ? [actionButton('所属する人を加える', can.addMembership, () => openMembership(entity), { variant: 'primary', reasonId, adds: true })]
       : [
         actionButton('所属を付ける', can.addMembership, () => openMembership(entity), { variant: 'primary', reasonId, adds: true }),
-        ...memberships.filter((edge) => edge.active).map((edge) => actionButton(
+        // Only a membership of a company is ended here; a project membership or an unresolved one never is.
+        ...memberships.filter((edge) => edge.active && edge.counterpart?.type === 'org').map((edge) => actionButton(
           `「${edge.counterpart.name}」の所属を終える`,
           can.endMembership,
           () => openEndMembership(edge, entity),
@@ -829,7 +1226,9 @@ export function createPeopleAndCompaniesView({
     const detail = state.detail;
     detailTop = null;
     detailHead = null;
-    const notice = graphStateNotice(doc, detail, { onRetry: () => void controller.openEntity(detail.id) });
+    const notice = detail.state === 'loading'
+      ? workspaceSkeleton(doc, { variant: 'drawer', count: 1, ariaLabel: '記録を読み込み中' })
+      : graphStateNotice(doc, detail, { onRetry: () => void controller.openEntity(detail.id) });
     if (notice) {
       const nav = detailNav(null);
       detailTop = nav;
@@ -844,12 +1243,15 @@ export function createPeopleAndCompaniesView({
     const standing = entity.type === 'person' && listed
       ? personStanding(listed, ownId)
       : entity.type === 'org' && entity.id === ownId ? '自社' : companyKindLabel(company) || null;
+    const personMemberships = entity.type === 'org' ? null : splitPersonMemberships(outgoing);
     const memberships = entity.type === 'org'
       ? incoming.filter((edge) => edge.relation === 'member_of')
-      : outgoing.filter((edge) => edge.relation === 'member_of');
+      : personMemberships.companies;
     const page = makeElement(doc, 'article', { className: 'bb-pc-detail', attrs: { 'aria-label': `${entity.type === 'org' ? '会社' : '人'}「${entity.name}」` } });
     detailTop = page;
     page.append(detailNav(entity), detailHeadOf(entity, standing, company));
+    const stale = staleNotice(detail.stale, () => void controller.openEntity(entity.id, { keepCorrection: true }));
+    if (stale) page.append(stale);
     const actions = detailActions(entity, memberships);
     if (actions) page.append(actions);
     // A membership form opens right under the actions that open it.
@@ -866,10 +1268,14 @@ export function createPeopleAndCompaniesView({
       if (company && company.deals.length > 0) page.append(detailBlock('提案中の案件', dealList(company.deals)));
     } else {
       page.append(
-        // A person's memberships are ended from the actions under the head.
-        detailBlock('所属', edgeList(memberships, '会社への所属の記録はありません。')),
-        detailBlock('関わるプロジェクト', edgeList(outgoing.filter((edge) => edge.relation === 'participates_in' || edge.relation === 'accountable_for'), '関わるプロジェクトの記録はありません。')),
+        // A person's company memberships are ended from the actions under the head.
+        detailBlock(PERSON_COMPANIES_TITLE, edgeList([...memberships, ...personMemberships.unresolved], '会社への所属の記録はありません。', {
+          note: (edge) => (edge.counterpart?.type === 'org' ? null : '相手が会社か確認できない記録です'),
+        })),
+        guardedBlock(PERSON_PROJECTS_TITLE, PROJECT_ROLES_MESSAGES.invalid, () => projectsBlock(detail.payload, outgoing, personMemberships.projects)),
       );
+      const relation = guardedBlock(VIEWER_RELATION_TITLE, VIEWER_RELATION_MESSAGES.invalid, () => viewerRelationBlock(detail.payload, entity, listed));
+      if (relation) page.append(relation);
     }
     return [page];
   }
@@ -877,7 +1283,7 @@ export function createPeopleAndCompaniesView({
   // -------------------------------------------------------------------------
   // Rail
 
-  function edgeList(edges, empty, { roleLabel = textOrNull, actions } = {}) {
+  function edgeList(edges, empty, { roleLabel = textOrNull, actions, note } = {}) {
     if (edges.length === 0) return makeElement(doc, 'p', { className: 'bb-pc-empty', text: empty });
     const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
     for (const edge of edges) {
@@ -889,8 +1295,10 @@ export function createPeopleAndCompaniesView({
         head,
         makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
           validityLabel(edge, asOf()),
-          roleLabel(edge.role) ? `役割: ${roleLabel(edge.role)}` : null,
-          `出典: ${source.kind}${source.reference ? `（${source.reference}）` : ''}`,
+          note?.(edge) ?? null,
+          roleLine(edge, roleLabel),
+          reasonText(edge),
+          sourceLine(source),
         ].filter(Boolean).join('　') }),
       );
       const controls = actions?.(edge) ?? [];
@@ -902,6 +1310,128 @@ export function createPeopleAndCompaniesView({
       list.append(item);
     }
     return list;
+  }
+
+  /**
+   * 役割: the recorded role, else the role code.  A host that answers roles
+   * (it sends `roleCode`) gets 役割: 未登録 for a membership without one; an
+   * older host's answer shows no role line, as before.
+   */
+  function roleLine(edge, roleLabel) {
+    const role = roleLabel(edge.role) ?? textOrNull(edge.roleCode);
+    if (role) return `役割: ${role}`;
+    return Object.hasOwn(edge, 'roleCode') ? '役割: 未登録' : null;
+  }
+
+  /** 理由 only when the host answers it: a recorded reason, or 未登録 when it says there is none. */
+  function reasonText(item) {
+    if (!Object.hasOwn(item, 'reason')) return null;
+    const reason = textOrNull(item.reason);
+    return `理由: ${reason ?? '未登録'}`;
+  }
+
+  function sourceLine(source) {
+    return `出典: ${source.kind}${source.reference ? `（${source.reference}）` : ''}`;
+  }
+
+  /**
+   * A person's projects.  With the host's `projectRoles`, the roles it read for
+   * the viewer (RACI, project membership, participation), with what is not
+   * recorded said as such and a partial read never shown as none.  An older
+   * host without them keeps the relations, now with project memberships.
+   */
+  function projectsBlock(payload, outgoing, projectMemberships) {
+    const roles = normalizeProjectRoles(payload);
+    if (roles.state === 'absent') {
+      const edges = [
+        ...projectMemberships,
+        ...outgoing.filter((edge) => edge.relation === 'participates_in' || edge.relation === 'accountable_for'),
+      ];
+      return detailBlock('関わるプロジェクト', edgeList(edges, '関わるプロジェクトの記録はありません。'));
+    }
+    if (roles.state === 'invalid') {
+      return detailBlock(PERSON_PROJECTS_TITLE, workspaceNotice(doc, { label: '読み取れません', tone: 'danger', text: PROJECT_ROLES_MESSAGES.invalid }));
+    }
+    const content = [];
+    if (roles.state !== 'complete') content.push(workspaceNotice(doc, { label: '一部を読み取れません', tone: 'warning', text: PROJECT_ROLES_MESSAGES[roles.state] }));
+    if (roles.items.length > 0) content.push(projectRoleList(roles.items));
+    else if (roles.state === 'complete') content.push(makeElement(doc, 'p', { className: 'bb-pc-empty', text: PROJECT_ROLES_MESSAGES.empty }));
+    return detailBlock(PERSON_PROJECTS_TITLE, content);
+  }
+
+  /** A block built from a host's optional answer; if it cannot be drawn, only that block says so and the page stays. */
+  function guardedBlock(title, message, build) {
+    try {
+      return build();
+    } catch {
+      return detailBlock(title, workspaceNotice(doc, { label: '読み取れません', tone: 'danger', text: message }));
+    }
+  }
+
+  /**
+   * A project role's source as the organization Graph record it comes from: a
+   * role without a source reads 出典: 未登録（組織のGraph記録）, and a source
+   * without a kind is taken as that record's.
+   */
+  function projectRoleSource(provenance) {
+    if (!isRecord(provenance)) return { sourceKind: 'organization_graph', sourceStatus: 'missing' };
+    return { ...provenance, sourceKind: provenance.sourceKind ?? 'organization_graph' };
+  }
+
+  function projectRoleList(items) {
+    const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
+    for (const item of items) {
+      const ended = item.active === false;
+      const row = makeElement(doc, 'li', { className: `bb-pc-relation${ended ? ' is-ended' : ''}` });
+      const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
+      head.append(makeElement(doc, 'strong', { text: projectTitle(item) }), badge(doc, ownKey(PROJECT_ROLE_KIND_LABELS, item.kind), 'muted'));
+      if (ended) head.append(badge(doc, '終了', 'muted'));
+      row.append(
+        head,
+        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: item.active !== false }, asOf()),
+          `役割: ${projectRoleText(item) ?? '未登録'}`,
+          `責任範囲: ${textOrNull(item.authorityScope) ?? '未登録'}`,
+          `理由: ${textOrNull(item.reason) ?? '未登録'}`,
+          sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
+        ].join('　') }),
+      );
+      list.append(row);
+    }
+    return list;
+  }
+
+  /**
+   * あなたとの関係: only the projects the viewer can read that both share, and
+   * each one's roles there.  A person-to-person relation is never shown.  On
+   * the viewer's own page (`self`) and for an older host there is no block.
+   */
+  function viewerRelationBlock(payload, entity, listed) {
+    const relation = normalizeViewerRelation(payload);
+    if (relation.state === 'absent' || relation.state === 'self' || listed?.isOwner) return null;
+    if (relation.state === 'shared_projects') {
+      const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
+      for (const project of relation.sharedProjects) {
+        const row = makeElement(doc, 'li', { className: 'bb-pc-relation' });
+        const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
+        head.append(makeElement(doc, 'strong', { text: projectTitle(project) }), badge(doc, '共通のプロジェクト', 'muted'));
+        row.append(
+          head,
+          makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: `あなた: ${roleListText(project.viewerRoles)}　${entity.name}: ${roleListText(project.targetRoles)}` }),
+        );
+        list.append(row);
+      }
+      return detailBlock(VIEWER_RELATION_TITLE, [
+        list,
+        makeElement(doc, 'p', { className: 'bb-pc-empty', text: 'あなたが閲覧できる同じプロジェクトと、そこでの両名の役割だけを示します。人と人の直接関係は対象外です。' }),
+      ]);
+    }
+    if (relation.state === 'no_shared_projects') {
+      return detailBlock(VIEWER_RELATION_TITLE, makeElement(doc, 'p', { className: 'bb-pc-empty', text: VIEWER_RELATION_MESSAGES.no_shared_projects }));
+    }
+    const tone = relation.state === 'invalid' ? 'danger' : relation.state === 'viewer_unlinked' ? 'info' : 'warning';
+    const label = relation.state === 'viewer_unlinked' ? '本人の記録が未紐付け' : '確認できません';
+    return detailBlock(VIEWER_RELATION_TITLE, workspaceNotice(doc, { label, tone, text: VIEWER_RELATION_MESSAGES[relation.state], role: 'status' }));
   }
 
   function dealList(deals) {
@@ -991,8 +1521,18 @@ export function createPeopleAndCompaniesView({
     get correction() {
       return correction;
     },
+    /** The last write's state (`confirmed_only` always), or null before any. */
+    get lastWrite() {
+      return lastWrite?.read() ?? null;
+    },
+    get surface() {
+      return surface;
+    },
+    get attached() {
+      return attachedView;
+    },
     render() {
-      if (disposed) return;
+      if (disposed || !attachedView) return;
       // Reparenting a focused fallback input removes native focus. The header
       // slot keeps its input in place; standalone hosts restore only that input.
       const restoreSearch = directory && !onSearchControl && doc.activeElement === search;
@@ -1005,22 +1545,61 @@ export function createPeopleAndCompaniesView({
         if (Number.isInteger(selection[0]) && Number.isInteger(selection[1])) search.setSelectionRange?.(...selection);
       }
     },
+    /**
+     * Leaves the screen without forgetting it: the DOM, listeners and controls go, reads in
+     * flight are superseded so they cannot reopen it (INV-4), and the last complete reads stay
+     * in the caches for `attach()`.
+     */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      surface.list.detach();
+      surface.list.supersede();
+      if (state.detail?.id) surface.detail(state.detail.id).supersede();
+      cleanupControls(); drawer?.dispose(); drawer = undefined; onSearchControl?.(null);
+      searchComposing = false;
+      root.replaceChildren?.();
+      rail?.replaceChildren?.();
+    },
+    /** Comes back to the screen: the cached reads show at once, then are read again behind them. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      surface.list.attach(onListSnapshot);
+      const id = state.detail?.id;
+      if (id) state.detail = detailFromSnapshot(id, surface.detail(id).read());
+      controller.render();
+      if (!revalidate) return;
+      void controller.load({ keepDetail: true });
+      if (id) void controller.openEntity(id, { keepCorrection: true });
+    },
     destroy() {
+      if (disposed) return;
       disposed = true; cleanupControls(); drawer?.dispose(); onSearchControl?.(null);
+      stopInvalidation();
+      surface.list.detach();
+      if (ownsSurface) surface.dispose();
     },
     /** Back from a record's page to the ledgers, at the row it was opened from. */
     showList() {
       backToList();
     },
-    /** Reads the ledgers.  `keepDetail` keeps the open record (and the shown ledgers) while reading. */
-    async load({ keepDetail = false } = {}) {
-      if (!keepDetail || state.list.state !== 'ok') {
-        state.list = { state: 'loading' };
-        controller.render();
+    /** Reads the ledgers.  Shown ledgers and the open record stay on screen while they are read again. */
+    async load() {
+      if (disposed) return;
+      listCleared = null;
+      const cache = surface.list;
+      // With a complete read already shown this is a re-read behind it (revalidating), else the skeleton.
+      const requestGen = cache.begin();
+      const result = normalizePeopleAndCompanies(await client.read('/people-and-companies'));
+      if (disposed) return;
+      // A newer read, a write or leaving the screen has superseded this one: drop it (INV-4, INV-8).
+      if (!settleRead(cache, requestGen, result)) return;
+      if (initialEntityId && !state.detail && attachedView) {
+        const id = initialEntityId;
+        initialEntityId = undefined;
+        await controller.openEntity(id);
       }
-      state.list = normalizePeopleAndCompanies(await client.read('/people-and-companies'));
-      controller.render();
-      if (initialEntityId && !state.detail) await controller.openEntity(initialEntityId);
     },
     /**
      * Opens a record's page and moves to its head.  Choosing another record closes an open form
@@ -1030,19 +1609,29 @@ export function createPeopleAndCompaniesView({
       if (disposed) return;
       creating = false;
       if (!keepCorrection && correction.form && state.detail?.id !== id) correction.close();
-      if (state.detail?.id !== id) pendingScroll = { head: true };
-      state.detail = { id, state: 'loading' };
+      const previous = state.detail?.id;
+      if (previous !== id) {
+        pendingScroll = { head: true };
+        // The record left behind must not come back with a late answer (INV-4).
+        if (previous) surface.detail(previous).supersede();
+      }
+      const cache = surface.detail(id);
+      const requestGen = cache.begin();
+      // A record read before shows at once (revalidating); a new one shows the skeleton.
+      state.detail = detailFromSnapshot(id, cache.read());
       controller.render();
       onDetailOpen?.({ id });
-      const result = await client.read(`/entities/${encodeURIComponent(id)}`);
-      if (disposed || state.detail?.id !== id) return;
-      state.detail = { id, ...normalizeEntityDetail(result) };
+      const result = normalizeEntityDetail(await client.read(`/entities/${encodeURIComponent(id)}`));
+      if (disposed) return;
+      const settled = settleRead(cache, requestGen, result);
+      if (!settled || state.detail?.id !== id) return;
+      state.detail = detailFromSnapshot(id, cache.read());
       controller.render();
     },
   });
 
+  surface.list.attach(onListSnapshot);
   if (autoLoad) void controller.load();
-  else controller.render();
   return controller;
 }
 
