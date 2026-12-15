@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   processJudgmentHook,
   runJudgmentHost,
@@ -240,10 +240,22 @@ describe('beforeFinalize and episodeFinalized', () => {
 });
 
 describe('turnLockTimeoutMs', () => {
+  // Drive the retry sleeps and release on the same clock, even on busy runners.
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] }); });
+  afterEach(() => { vi.useRealTimers(); });
+
   function holdLock(path: string, releaseAfterMs: number) {
     mkdirSync(join(path, '..'), { recursive: true });
     writeFileSync(path, 'held\n');
-    return new Promise<void>((done) => setTimeout(() => { unlinkSync(path); done(); }, releaseAfterMs));
+    setTimeout(() => unlinkSync(path), releaseAfterMs);
+  }
+
+  async function expectTimeout(t: Awaited<ReturnType<typeof turn>>, waitMs: number, releaseAfterMs: number) {
+    holdLock(t.paths.lock, releaseAfterMs);
+    const started = Date.now();
+    const elapsed = expect(t.stop()).rejects.toThrow('judgment_episode_lock_timeout').then(() => Date.now() - started);
+    const [duration] = await Promise.all([elapsed, vi.advanceTimersByTimeAsync(releaseAfterMs)]);
+    expect(duration).toBe(waitMs);
   }
 
   it('rejects an invalid wait', async () => {
@@ -254,22 +266,15 @@ describe('turnLockTimeoutMs', () => {
 
   it('a held lock times out after the configured wait', async () => {
     const t = await turn({ turnLockTimeoutMs: 50 });
-    const released = holdLock(t.paths.lock, 400);
-    const started = Date.now();
-    await expect(t.stop()).rejects.toThrow('judgment_episode_lock_timeout');
-    expect(Date.now() - started).toBeLessThan(350);
-    await released;
+    await expectTimeout(t, 50, 400);
     expect(await t.stop()).toMatchObject({ completion_status: 'complete' });
   });
 
   it('a longer wait outlasts a lock held past the default second', async () => {
-    const defaultTurn = await turn();
-    const releasedDefault = holdLock(defaultTurn.paths.lock, 1_600);
-    await expect(defaultTurn.stop()).rejects.toThrow('judgment_episode_lock_timeout');
-    await releasedDefault;
+    await expectTimeout(await turn(), 1_000, 1_600);
     const t = await turn({ turnLockTimeoutMs: 5_000 });
-    const released = holdLock(t.paths.lock, 1_600);
-    expect(await t.stop()).toMatchObject({ completion_status: 'complete' });
-    await released;
+    holdLock(t.paths.lock, 1_600);
+    const [output] = await Promise.all([t.stop(), vi.advanceTimersByTimeAsync(1_600)]);
+    expect(output).toMatchObject({ completion_status: 'complete' });
   });
 });
