@@ -2,11 +2,28 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.23 candidate — npm公開前
+## 0.52.30 candidate — npm公開前
+
+0.52.29 の上に積む版です。0.52.23 で出す予定だった候補（#1324）を、main に先に入った 0.52.29 の次の番号で出し直します。
 
 人と会社の人物詳細で、組織版ホストが閲覧者の権限で絞り込んで返す省略可の情報を描けるようになります。人物の `member_of` を相手の種類で分け、会社への所属だけを「所属（会社）」と「所属を終える」の対象にし、プロジェクト宛ては「関わるプロジェクト」に出します。省略可の `projectRoles` / `projectRolesStatus` で、閲覧できる案件の役割（RACI）・責任範囲・理由・出典を出し、記録の無い項目は「未登録」、一部を読み取れなかったときは 0 件に見せずにその旨を出します。省略可の `viewerRelation` で、閲覧者と対象の人が共有する閲覧可能な案件と両名の役割を 5 つの状態に分けて出し、人と人の直接の関係は出しません。辺の `reason` と出典の `sourceStatus` も出し、出典は許可したキーだけを文字として出します（URL は `http:` / `https:` のみで、リンクにはしません）。部品は認可を行わず、受け取った結果だけを描きます。これらの項目が無い旧応答では従来どおりに描きます。一覧の列、書き込みの操作、CSS は変わりません。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
+## 0.52.29 candidate — npm公開前
+
+0.52.28 の上に積む版です。0.52.25 で出す予定だった候補（#1327）を、main に先に入った 0.52.28 の次の番号で出し直します。
+
+ADR-003 D1 の旧 Host 撤去に向けて、MCP サーバーの組み立てと HTTP 起動に注入口を足します（develop #1301 の main 移植）。`createServer` は `auth`（認証済みの呼び出し元）、`organizationTools`（組織側のツールの一覧と呼び出し）、`graphScope`（Graph の読み取り範囲の解決）を受けます。`startMcpHttpServer` は、リクエストごとに `createServer` か `serverOptions` を受け、認証済みの呼び出し元を `auth.principal` として渡します。型と既定値は `@unson/brainbase-mcp/server` の `BrainbaseHostInjection`・`BrainbaseServerAuth`・`BrainbaseOrganizationTools`・`BrainbaseGraphScopeResolver`・`LOCAL_GRAPH_SCOPE` として使えます。ステートレスの `statelessSessionId` は、MCP の `initialize` リクエストのときだけ呼ばれ、返した ID を `Mcp-Session-Id` として発行します。後続の POST は、クライアントがその ID を送り返してもステートレスに処理し、400「Server not initialized」にはしません。注入しなければ、これまでと同じローカル単一所有者の動きのままです。既存の export・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## 0.52.28 candidate — npm公開前
+
+0.52.22 の上に積む版です。0.52.23〜0.52.27 は別の候補（#1324・#1325・#1327・#1331・#1337）に予約されています。
+
+MCP の共通ローダー（`createLocalMcpServer`）に、任意の `toolIntent` を足します（#1341 の main 移植）。設定したホストだけ、`tools/list` の全道具に任意の引数 `intent`（道具を呼んだ目的を1文で）を足し、handler の前に外して、鍵・メール・電話番号・12桁以上の数字・URL の query を伏せた文を `record` へ渡します。記録は待たず、失敗しても呼び出しの結果は変わりません。設定しないホストの `tools/list` と呼び出しは従来と同じです。使いにくさを報告する `send_feedback` の共通部品（`createMcpSendFeedbackRuntimeTool`、`SEND_FEEDBACK_TOOL`、入力の検査と整形）も足します。保存はホストが行い、書き込みを許す面にだけ出す想定です。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## 0.52.23 candidate — npm公開前
+
 0.52.22（#1299）の公開後に出す版です。議事録の一覧・詳細・作成画面で、参加者の ID（`per_xxx`）を人物名で表示します。人物名を確認できないときは「名前未確認」と ID を補助として表示します。人物名は画面ごとに 1 回の Graph 読み取りで一括取得し、参加者ごとの問い合わせを行いません。共通 UI の `createMeetingMinutesUI` はホストから `loadParticipantNames` と `participantDisplay` を受け取れます。DB・認証・権限ポリシーの変更はありません。
+
 ## 0.52.21 candidate — npm公開前
 
 #1274 の世界モデル標準資源契約 `brainbase.world-model-resources.v1` を `@unson/brainbase-mcp/world-model-resources` から利用できるようになります。標準の変数・モデル・制約の定義、認知負荷と AI 作業の無駄の割合を評価する関数、業務資源の観測値を正規化する関数を提供します。欠測や期限切れの観測値は評価不能として扱います。
