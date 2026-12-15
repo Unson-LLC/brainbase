@@ -1187,7 +1187,8 @@ export function createInboxUI({
     }
     if (state.focus) {
       focusTarget?.focus?.({ preventScroll: true });
-      if (cards) focusTarget?.scrollIntoView?.({ block: 'nearest' });
+      // The tabs and filters sit in the sticky toolbar, so scrolling to them only moves the page.
+      if (cards && !['tab', 'filter'].includes(state.focus.target)) focusTarget?.scrollIntoView?.({ block: 'nearest' });
       state.focus = null;
     }
   }

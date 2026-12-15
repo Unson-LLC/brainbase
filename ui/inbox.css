@@ -320,7 +320,6 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-card :is(.bb-inbox-fact dd, .bb-inbox-meta) { overflow-wrap: anywhere; }
 .bb-inbox-card .bb-inbox-confirm { margin: 0; flex: 1; min-width: 0; }
 .bb-inbox-card .bb-inbox-later-menu { display: flex; flex-wrap: wrap; gap: var(--bb-space-2); margin-top: var(--bb-space-3); }
-.bb-inbox.is-cards .bb-inbox-group { scroll-margin-top: calc(var(--bb-page-header-height) + var(--bb-tab-height)); }
 .bb-inbox-card :is(button, a):focus-visible { outline: 2px solid var(--bb-color-focus); outline-offset: 3px; }
 @media (max-width: 900px) {
   .bb-inbox.is-cards .bb-inbox-card-toolbar { gap: var(--bb-space-2); }
@@ -339,7 +338,7 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-card .bb-inbox-fact :is(dt, dd) { margin: 0; font-size: 12px; }
 .bb-inbox-card .bb-inbox-meta { display: flex; flex-wrap: wrap; gap: var(--bb-space-3) var(--bb-space-4); align-items: center; }
 .bb-inbox-card-detail-footer > .bb-inbox-row-actions { width: auto; flex: 0 1 auto; }
-.bb-inbox.is-cards :is(.bb-inbox-card, button, a, [tabindex]) { scroll-margin-top: calc(var(--bb-page-header-height) + var(--bb-inbox-toolbar-height, var(--bb-tab-height)) + var(--bb-space-2)); }
+.bb-inbox.is-cards :is(.bb-inbox-group, .bb-inbox-card, button, a, [tabindex]):not(.bb-inbox-card-toolbar *) { scroll-margin-top: calc(var(--bb-page-header-height) + var(--bb-inbox-toolbar-height, var(--bb-tab-height)) + var(--bb-space-2)); }
 
 /* Preserve the adopted reference's visual hierarchy within cards only. */
 .bb-inbox.is-cards .bb-inbox-group { margin-bottom: var(--inbox-card-group-gap); }
