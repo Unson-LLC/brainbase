@@ -1,3 +1,4 @@
+import { JUDGMENT_CLIENT_CAPABILITIES } from '../src/judgment-resolution-tools.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -209,6 +210,26 @@ const approvalPolicy = {
 };
 
 describe('judgment runtime resolution core', () => {
+  it('negotiates the exact ordered kinds supported by each frame client', () => {
+    const options = { input: resolvedInput, manifest: fixtureManifest };
+    expect(resolveJudgmentRuntimeCore(options).required_capabilities).not.toContainEqual(
+      expect.objectContaining({ capability: 'judgment.frame' }),
+    );
+    expect(resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame.constraint'] })
+      .required_capabilities).not.toContainEqual(expect.objectContaining({ capability: 'judgment.frame' }));
+    const legacy = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame'] });
+    expect(legacy.required_capabilities).toContainEqual({
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model'] },
+    });
+    expect(JUDGMENT_CLIENT_CAPABILITIES).toEqual(['judgment.frame', 'judgment.frame.constraint']);
+    const plan = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: [...JUDGMENT_CLIENT_CAPABILITIES] });
+    expect(plan.required_capabilities).toContainEqual({
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model', 'constraint'] },
+    });
+  });
+
   it('keeps canonical digest bytes stable for the golden request vector', () => {
     const request = { b: ['x', 1], a: '日本語' };
     expect(canonicalJson(request)).toBe('{"a":"日本語","b":["x",1]}');
