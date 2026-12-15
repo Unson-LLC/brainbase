@@ -124,6 +124,28 @@ describe('judgment resolution ports', () => {
     expect(turn).toMatchObject({ execution_status: 'continued', output: 6 });
   });
 
+  it.each([
+    { kinds: ['philosophy', 'objective', 'model', 'constraint'], valid: true },
+    { kinds: ['philosophy', 'objective', 'model'], valid: true },
+    { kinds: ['philosophy', 'objective', 'constraint'], valid: false },
+    { kinds: ['philosophy', 'objective', 'constraint', 'model'], valid: false },
+    { kinds: ['philosophy', 'objective', 'model', 'model'], valid: false },
+    { kinds: ['philosophy', 'objective', 'model', 'constraint', 'extra'], valid: false },
+  ])('checks the exact ordered frame kinds in a receipt: $kinds', async ({ kinds, valid }) => {
+    const required_capabilities = [{
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: args.project_code, kinds },
+    }];
+    const data = receipt({ required_capabilities });
+    const resolve = async () => ({ status: 'ok' as const, scope, data });
+    const result = await resolveJudgmentBeforeModel(args, { ...binding, resolve, clientCapabilities: ['judgment.frame'] });
+    if (valid) {
+      expect(result).toMatchObject({ status: 'ok', data: { required_capabilities, plan_digest: data.plan_digest } });
+    } else {
+      expect(result).toMatchObject({ status: 'error', error: { code: 'brainbase_api_response_invalid' } });
+    }
+  });
+
   it('fails closed when the transport returns a mismatched receipt', async () => {
     const resolve = async () => ({ status: 'ok' as const, scope, data: receipt({ plan_digest: '0'.repeat(64) }) });
     const result = await resolveJudgmentBeforeModel(args, { ...binding, resolve });

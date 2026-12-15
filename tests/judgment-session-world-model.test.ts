@@ -896,17 +896,21 @@ describe('RFC-001 v2.0 PR-B Session Mini World Model v2', () => {
       });
       expect(resAsyncReject).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
 
-      // 3. Timeout (never settles) -> resolves promptly within timeoutMs and clears timer
+      // 3. Stop completes via the configured timer while the updater is still pending.
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
       let releaseHanging: (() => void) | undefined;
-      const startMs = Date.now();
-      const resTimeout = await runTurnWithUpdater('turn-timeout', {
-        enqueue: () => new Promise<void>((resolve) => { releaseHanging = resolve; }),
-      }, 25);
-      const elapsedMs = Date.now() - startMs;
-      releaseHanging?.();
-      expect(resTimeout).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
-      expect(elapsedMs).toBeLessThan(500);
-      expect(clearTimeoutSpy).toHaveBeenCalledTimes(3);
+      try {
+        const resTimeout = await runTurnWithUpdater('turn-timeout', {
+          enqueue: () => new Promise<void>((resolve) => { releaseHanging = resolve; }),
+        }, 25);
+        expect(releaseHanging).toBeTypeOf('function');
+        expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 25);
+        expect(resTimeout).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
+        expect(clearTimeoutSpy).toHaveBeenCalledTimes(3);
+      } finally {
+        releaseHanging?.();
+        setTimeoutSpy.mockRestore();
+      }
     });
 
     it('keeps short-lived CLI judgment:hook free of in-process LLM session WM updates on Stop', async () => {

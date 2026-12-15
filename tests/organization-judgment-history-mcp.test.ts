@@ -94,6 +94,34 @@ it('lists, searches and pages authorized history and reads detail through the Ge
   });
 });
 
+it('accepts organization responses that report the Antigravity source and records', async () => {
+  const sources = ['codex', 'claude_code', 'antigravity', 'mana', 'company_os']
+    .map((entrypoint) => ({ entrypoint, status: 'available', reason: null }));
+  const coverage = { ...envelope.coverage, sources };
+  const antigravity = { ...record, entrypoint: 'antigravity' };
+  const get = vi.fn(async (_session: typeof session, path: string) => (path.includes('/records/')
+    ? Response.json({ ...envelope, coverage, record: antigravity })
+    : Response.json({
+      ...envelope, coverage, records: [antigravity],
+      filters: { period: 'all', project: null, entrypoint: null },
+      pagination: { cursor: null, next_cursor: null, limit: 20, returned: 1, has_more: false },
+    })));
+  await withClient(settings(get), async (client) => {
+    const listed = payload(await client.callTool({ name: list, arguments: {} }));
+    expect(listed.coverage.sources.map(({ entrypoint }: { entrypoint: string }) => entrypoint)).toContain('antigravity');
+    expect(listed.records).toEqual([antigravity]);
+    expect(payload(await client.callTool({ name: detail, arguments: { record_id: recordId } }))).toMatchObject({ record: antigravity });
+  });
+});
+
+it('still rejects an entrypoint outside the contract', async () => {
+  const coverage = { ...envelope.coverage, sources: [{ entrypoint: 'gemini', status: 'available', reason: null }] };
+  await withClient(settings(vi.fn(async () => Response.json({ ...envelope, coverage, record }))), async (client) => {
+    expect(payload(await client.callTool({ name: detail, arguments: { record_id: recordId } })))
+      .toEqual({ error: { code: 'judgment_history_invalid_response' } });
+  });
+});
+
 it('hides tools from unauthenticated and non-human callers and honors both profiles', async () => {
   const get = vi.fn();
   const options = settings(get);

@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.52.19",
+  "version": "0.52.34",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -589,6 +589,10 @@
       "types": "./dist/world-model-revalidation-queue.d.ts",
       "import": "./dist/world-model-revalidation-queue.js"
     },
+    "./world-model-resources": {
+      "types": "./dist/world-model-resources.d.ts",
+      "import": "./dist/world-model-resources.js"
+    },
     "./streamable-http": {
       "types": "./dist/streamable-http.d.ts",
       "import": "./dist/streamable-http.js"
@@ -668,6 +672,10 @@
     "./meeting-source-sync": {
       "types": "./dist/meeting-source-sync.d.ts",
       "import": "./dist/meeting-source-sync.js"
+    },
+    "./slack-channel-transcript-intake": {
+      "types": "./dist/slack-channel-transcript-intake.d.ts",
+      "import": "./dist/slack-channel-transcript-intake.js"
     },
     "./meeting-source-sync-common-adapter": {
       "types": "./dist/meeting-source-sync-common-adapter.d.ts",
@@ -831,6 +839,8 @@
     },
     "./ui/native-scrollbars": "./ui/native-scrollbars.js",
     "./ui/native-scrollbars.css": "./ui/native-scrollbars.css",
+    "./ui/surface-cache": "./ui/surface-cache.js",
+    "./ui/optimistic-action": "./ui/optimistic-action.js",
     "./queue-task-tools": {
       "types": "./dist/queue-task-tools.d.ts",
       "import": "./dist/queue-task-tools.js"
@@ -982,6 +992,7 @@
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
+    "entities": "^7.0.1",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
     "sigma": "3.0.3",

@@ -4,11 +4,67 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.52.34（npm公開前）
+
+Slack に投稿された文字起こしファイルを処理する公開モジュール `@unson/brainbase-mcp/slack-channel-transcript-intake` を追加します。`.txt`、`.vtt`、`.srt`、`.docx` に対応し、入力と DOCX の本文 XML はそれぞれ 2,000,000 バイトまでです。
+
+`prepareSlackChannelTranscript` にファイル名、データ、投稿日時、プロジェクトコードを渡すと、会議名、会議日（日本時間）、正規化した本文とその SHA-256 を取得できます。Slack からのダウンロード、会議の保存、返信の送信は呼び出し側で行います。
+
+## Released — v0.52.33（npm公開済み）
+
+判断カタログと本文読取で、哲学・目的・世界モデルに加えて判断ルール（`constraint`）を扱います。Graph の `foundation.condition` と直下の `condition` の両方に対応します。下書きを除く設定では採用状態が `approved` または `active` のルールだけを対象とし、退役・置換済み・却下・無効のルールは除外します。
+
+`judgment.frame` に加えて `judgment.frame.constraint` を宣言したクライアントには4種を通知します。従来のクライアントには引き続き3種を通知し、既存の受領記録も検証できます。独自ホストでは `loadRecords` で `constraint` を取得できるようにしてください。
+
+## Released — v0.52.32（npm公開済み）
+
+0.52.31 の上に積む版です。0.52.23 で出す予定だった候補（#1324）を、main に先に入った 0.52.31 の次の番号で出し直します。
+
+人と会社の人物詳細で、組織版ホストが閲覧者の権限で絞り込んで返す省略可の情報を描けるようになります。人物の `member_of` を相手の種類で分け、会社への所属だけを「所属（会社）」と「所属を終える」の対象にし、プロジェクト宛ては「関わるプロジェクト」に出します。省略可の `projectRoles` / `projectRolesStatus` で、閲覧できる案件の役割（RACI）・責任範囲・理由・出典を出し、記録の無い項目は「未登録」、一部を読み取れなかったときは 0 件に見せずにその旨を出します。省略可の `viewerRelation` で、閲覧者と対象の人が共有する閲覧可能な案件と両名の役割を 5 つの状態に分けて出し、人と人の直接の関係は出しません。辺の `reason` と出典の `sourceStatus` も出し、出典は許可したキーだけを文字として出します（URL は `http:` / `https:` のみで、リンクにはしません）。部品は認可を行わず、受け取った結果だけを描きます。これらの項目が無い旧応答では従来どおりに描きます。一覧の列、書き込みの操作、CSS は変わりません。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.31（npm公開前）
+
+0.52.29 の上に積む版です。0.52.30 は別の候補（#1344）に予約されています。
+
+onboarding で承認して Graph に登録した事実は、本文を `fact` 欄に持ちます。これまで `get_entity` の監査・`search`・所属の根拠は `fact` を本文として読まず、空でない事実でも `evidence_status: missing` を返していました（BB-241、develop #1345 の main 移植）。本文として読む欄（`BODY_EVIDENCE_FIELDS`）の最後に `fact` を足し、空でない文字列の `fact` を本文と見なします。空欄・空白だけ・文字列以外の `fact` は従来どおり missing です。根拠の判定（`source_status`）は変えません。`fact` は根拠に数えず、onboarding の `evidence_ids`・`evidence_ref`・`source_event_ids` も根拠の欄ではないので、onboarding の事実の `source_status` は missing のままです（出典は UNS-17634 で別に扱います）。既存の `content`・`statement` などの読み方と、`onb_onb_cand_` で始まる ID は変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.29（npm公開前）
+
+0.52.28 の上に積む版です。0.52.25 で出す予定だった候補（#1327）を、main に先に入った 0.52.28 の次の番号で出し直します。
+
+ADR-003 D1 の旧 Host 撤去に向けて、MCP サーバーの組み立てと HTTP 起動に注入口を足します（develop #1301 の main 移植）。`createServer` は `auth`（認証済みの呼び出し元）、`organizationTools`（組織側のツールの一覧と呼び出し）、`graphScope`（Graph の読み取り範囲の解決）を受けます。`startMcpHttpServer` は、リクエストごとに `createServer` か `serverOptions` を受け、認証済みの呼び出し元を `auth.principal` として渡します。型と既定値は `@unson/brainbase-mcp/server` の `BrainbaseHostInjection`・`BrainbaseServerAuth`・`BrainbaseOrganizationTools`・`BrainbaseGraphScopeResolver`・`LOCAL_GRAPH_SCOPE` として使えます。ステートレスの `statelessSessionId` は、MCP の `initialize` リクエストのときだけ呼ばれ、返した ID を `Mcp-Session-Id` として発行します。後続の POST は、クライアントがその ID を送り返してもステートレスに処理し、400「Server not initialized」にはしません。注入しなければ、これまでと同じローカル単一所有者の動きのままです。既存の export・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.28（npm公開前）
+
+0.52.22 の上に積む版です。0.52.23〜0.52.27 は別の候補（#1324・#1325・#1327・#1331・#1337）に予約されています。
+
+MCP の共通ローダー（`createLocalMcpServer`）に、任意の `toolIntent` を足します（#1341 の main 移植）。設定したホストだけ、`tools/list` の全道具に任意の引数 `intent`（道具を呼んだ目的を1文で）を足し、handler の前に外して、鍵・メール・電話番号・12桁以上の数字・URL の query を伏せた文を `record` へ渡します。記録は待たず、失敗しても呼び出しの結果は変わりません。設定しないホストの `tools/list` と呼び出しは従来と同じです。使いにくさを報告する `send_feedback` の共通部品（`createMcpSendFeedbackRuntimeTool`、`SEND_FEEDBACK_TOOL`、入力の検査と整形）も足します。保存はホストが行い、書き込みを許す面にだけ出す想定です。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.23（npm公開前）
+
+0.52.22（#1299）の公開後に出す版です。議事録の一覧・詳細・作成画面で、参加者の ID（`per_xxx`）を人物名で表示します。人物名を確認できないときは「名前未確認」と ID を補助として表示します。人物名は画面ごとに 1 回の Graph 読み取りで一括取得し、参加者ごとの問い合わせを行いません。共通 UI の `createMeetingMinutesUI` はホストから `loadParticipantNames` と `participantDisplay` を受け取れます。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.22（npm公開前）
+
+0.52.21（#1322）の公開後に出す版です。#1322 が先に公開される前提です。
+
+議事録の画面で、会議作成フォームの本文欄の見出しと入力案内を、利用側が `createBodyLabel` と `createBodyPlaceholder` で渡せるようにします。未指定または空白だけなら従来の「本文（任意）」「会議の本文を入力」のままで、送信する項目（`initial_body`）は変わりません。表形式の議事録画面（`pagePresentation: 'table'`）では、利用側が `recommendGrouping: 'project'` を渡したときだけ、おすすめタブの会議をプロジェクトごとの見出し（件数バッジつき）で括り、プロジェクトの無い会議は「未分類」として末尾にまとめます。他のタブと、指定しない利用側の表示は変わりません。共通部品 `workspaceSettingsSection` に、件数をバッジで出す `countAppearance: 'badge'` を足しました（未指定は従来の「n件」）。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.21（npm公開前）
+
+#1274 の世界モデル標準資源契約 `brainbase.world-model-resources.v1` を `@unson/brainbase-mcp/world-model-resources` から利用できるようになります。標準の変数・モデル・制約の定義、認知負荷と AI 作業の無駄の割合を評価する関数、業務資源の観測値を正規化する関数を提供します。欠測や期限切れの観測値は評価不能として扱います。
+
+## Candidate — v0.52.20（npm公開前）
+
+0.52.19（#1318）の上に積む版です。#1318 が先に合流する前提です。
+
+判断履歴のツール（組織版の一覧・詳細）が、組織 API の応答に入っている入口 `antigravity`（Antigravity の IDE / CLI）を受け付けるようになります。これまで `JUDGMENT_HISTORY_ENTRYPOINTS` に `antigravity` が無く、組織 API が `coverage.sources` に必ず含める `antigravity` のせいで、一覧も詳細もすべて `judgment_history_invalid_response` になっていました。契約に無いほかの入口は従来どおり `judgment_history_invalid_response` で拒否します。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
 ## Candidate — v0.52.19（npm公開前）
 
 ADR-003 D1 の残り 2 本（組織版の MCP 起動部と判断 Host）を公開版へ寄せるための 4 点を足します。`startMcpHttpServer` / `runServer` の HTTP 起動で、`protectedResource`（`createMcpProtectedResourceConfig`、または `MCP_HTTP_OAUTH_RESOURCE`・`MCP_HTTP_OAUTH_ISSUER` などの環境変数）を渡すと、OAuth の保護リソース情報（RFC 9728、`/.well-known/oauth-protected-resource`）を認証前に 200 で返し、未認証の 401 に `resource_metadata` 付きの `WWW-Authenticate` を付けます。設定がなければ従来どおり何も返さず、既定の値は持ちません。`startLocalKnowledgeDeliveryRecovery` は、Host の送信器へ任せる入力（`host`・`port`・`authMode`・`loadHost`）も受け、本人用ブリッジの判定（ポートなどの値は利用側が `ownerBridge` で渡す）に合うときだけ送信器を起動します。キューを自分で配る入力では `paths` を省いて `outboxDir` / `varDir` から送信ロックを導き、初回の配送失敗では起動を止めません。同梱の stdio MCP が `brainbase_resolve_turn` を一覧に出し、Host の解決接続（`judgmentResolution`）がなければ `judgment_resolution_unavailable` を返します。判断 CLI（`brainbase judgment:hook`）は、採用したターン入力を journal に `<turnRef>.turn-input.json` として保存し、Stop で消えていれば戻します。読み書きは `@unson/brainbase-mcp/judgment-turn-input` から使えます。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
 
-## Candidate — v0.52.18（npm公開前）
+## Released — v0.52.18（npm公開済み）
 
 退役 API が、型ごとの項目をまだ埋めていない Foundation Draft（目的・世界モデルなど）も退役できるようになります。Graph の履歴トリガー（`contracts/foundation/graph-history.sql` の `foundation-graph-history.v1`）は、これまで型ごとの項目の省略を `adoptionState` が `draft` の行にしか許さず、退役の書き込み（保管先 `candidate`、`authorizedUses` を `["draft"]` に絞る）で共通項目だけの Draft を SQLSTATE 23514 で拒否していました（Host では 503）。退役した行も、保管先 `candidate` かつ `authorizedUses` が `["draft"]` のときに限り Draft と同じ扱いにします。提案中・承認済みの行、判断に使う許可を持つ行、オントロジー側に保管された退役行は従来どおり厳格で、書かれている項目の型検査も変わりません。既存のexport・エラーコードは変わりません。認証・権限ポリシーの変更はありません。
 

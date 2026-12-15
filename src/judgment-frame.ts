@@ -3,6 +3,12 @@ import { createHash } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 
 import {
+  JUDGMENT_FRAME_KINDS as KINDS,
+  JUDGMENT_FRAME_ROLE_BY_KIND,
+  type JudgmentFrameKind,
+  type JudgmentFrameRole,
+} from './judgment-frame-kinds.js';
+import {
   JUDGMENT_MODEL_OUTCOME_ALTERNATIVES,
   JUDGMENT_MODEL_OUTCOME_CLAIM_TYPES,
   JUDGMENT_MODEL_OUTCOME_RECORD_VERSION,
@@ -19,7 +25,7 @@ import {
 /**
  * Judgment frame (brainbase-project ADR-014).
  *
- * A judgment-bearing turn selects the philosophy, objectives, and world models
+ * A judgment-bearing turn selects the philosophy, objectives, world models, and constraints
  * that bear on the decision from a compact catalog, and records how each
  * selected reference was used for each option. The catalog is small enough to
  * show in full; the record is checked structurally, never for semantic quality.
@@ -30,19 +36,10 @@ import {
 export const JUDGMENT_FRAME_CATALOG_VERSION = 'judgment-frame-catalog.v1' as const;
 export const JUDGMENT_FRAME_RECORD_VERSION = 'judgment-frame-record.v1' as const;
 
-export type JudgmentFrameKind = 'philosophy' | 'objective' | 'model';
+export { JUDGMENT_FRAME_ROLE_BY_KIND, type JudgmentFrameKind, type JudgmentFrameRole } from './judgment-frame-kinds.js';
 export type JudgmentFrameStatus = 'active' | 'draft' | 'adopted_unverified' | 'verified';
-export type JudgmentFrameRole = 'constraint' | 'criterion' | 'prediction';
 export type JudgmentFrameConstraintVerdict = 'satisfied' | 'violated' | 'tension';
 
-/** Each kind is used in exactly one way inside an option evaluation. */
-export const JUDGMENT_FRAME_ROLE_BY_KIND: Readonly<Record<JudgmentFrameKind, JudgmentFrameRole>> = Object.freeze({
-  philosophy: 'constraint',
-  objective: 'criterion',
-  model: 'prediction',
-});
-
-const KINDS: readonly JudgmentFrameKind[] = ['philosophy', 'objective', 'model'];
 const MAX_TEXT = 400;
 const MAX_APPLIES_WHEN = 160;
 const MAX_NOTE = 2_000;
@@ -75,6 +72,7 @@ export interface JudgmentFrameSourceRecord {
 export interface JudgmentFrameCatalogItem {
   readonly id: string;
   readonly kind: JudgmentFrameKind;
+  readonly role?: JudgmentFrameRole;
   readonly revision: string;
   readonly status: JudgmentFrameStatus;
   readonly text: string;
@@ -141,7 +139,7 @@ export interface JudgmentFrameUse {
   readonly ref: string;
   readonly role: JudgmentFrameRole;
   readonly note: string;
-  /** Required for constraint uses: how the option stands against the philosophy. */
+  /** Required for constraint uses: how the option stands against the philosophy or decision rule. */
   readonly verdict?: JudgmentFrameConstraintVerdict;
   /** Optional for prediction uses only. */
   readonly check?: JudgmentFramePredictionCheck;
@@ -329,10 +327,19 @@ export function judgmentFrameRecordDigest(value: JudgmentFrameRecord): `sha256:$
   return `sha256:${createHash('sha256').update(canonicalJson(publicFrameRecord(value)), 'utf8').digest('hex')}`;
 }
 
-function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): string | undefined {
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
-  if (kind === 'philosophy') {
-    const statement = text(payload.statement) ?? text(foundation.meaning);
+// Graph wraps definitions in foundation. A flat ConstraintDefinition carries
+// its own adoption state and revision. Never promote a nested draft using outer metadata.
+export function frameDefinition(kind: JudgmentFrameKind, payload: Record<string, unknown>): Record<string, unknown> {
+  if (isRecord(payload.foundation)) return payload.foundation;
+  return kind === 'constraint' && payload.foundation === undefined ? payload : {};
+}
+
+export function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): string | undefined {
+  const foundation = frameDefinition(kind, payload);
+  if (kind === 'philosophy' || kind === 'constraint') {
+    const statement = kind === 'constraint'
+      ? text(foundation.condition) ?? text(payload.condition) ?? text(foundation.meaning) ?? text(payload.statement) ?? text(payload.title)
+      : text(payload.statement) ?? text(foundation.meaning);
     const name = text(payload.display_name) ?? text(payload.title);
     if (!statement) return undefined;
     return name && name !== statement ? `${name}：${statement}` : statement;
@@ -342,11 +349,17 @@ function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): st
 }
 
 function catalogState(kind: JudgmentFrameKind, payload: Record<string, unknown>, lifecycle?: string): 'retired' | 'inactive' | 'active' | 'draft' {
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   if ([lifecycle, payload.status, foundation.adoptionState, foundation.lifecycle]
     .some((value) => typeof value === 'string' && /^(superseded|retired|rejected)/u.test(value))) return 'retired';
   if (lifecycle !== undefined && lifecycle !== 'active') return 'inactive';
   const adoption = text(foundation.adoptionState);
+  if (kind === 'constraint') {
+    const states = [payload.status, foundation.lifecycle, adoption];
+    if (states.includes('inactive')) return 'inactive';
+    if (states.includes('draft')) return 'draft';
+    return adoption === 'approved' || adoption === 'active' ? 'active' : 'draft';
+  }
   const legacyStatus = text(payload.status);
   const legacyActive = legacyStatus === 'active' || legacyStatus === 'approved';
   const legacyAdoptedModel = kind === 'model' && (
@@ -359,7 +372,7 @@ function catalogState(kind: JudgmentFrameKind, payload: Record<string, unknown>,
 
 function itemStatus(kind: JudgmentFrameKind, payload: Record<string, unknown>, state: 'active' | 'draft'): JudgmentFrameStatus {
   if (kind !== 'model') return state;
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   if (foundation.validationState === 'verified' || (foundation.adoptionState === undefined && payload.status === 'verified')) return 'verified';
   return state === 'active' ? 'adopted_unverified' : 'draft';
 }
@@ -403,11 +416,12 @@ export function buildJudgmentFrameCatalog(
       excluded.push({ id: record.id, reason: 'missing_text' });
       continue;
     }
-    const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+    const foundation = frameDefinition(kind, payload);
     const appliesWhen = kind === 'model' ? text(payload.applicability_text) : undefined;
     items.push({
       id: record.id,
       kind,
+      ...(kind === 'constraint' ? { role: JUDGMENT_FRAME_ROLE_BY_KIND[kind] } : {}),
       revision: text(foundation.revision) ?? String(record.version ?? '1'),
       status: itemStatus(kind, payload, state),
       text: clip(body, MAX_TEXT),
@@ -421,6 +435,7 @@ export function buildJudgmentFrameCatalog(
 
 const KIND_HEADINGS: Readonly<Record<JudgmentFrameKind, string>> = {
   philosophy: '哲学（constraintとして使う。verdictを付ける）',
+  constraint: '判断ルール（constraintとして使う。verdictを付ける）',
   objective: '目的（criterionとして使う）',
   model: '世界モデル（predictionとして使う。仮説であり、検証済みとは限らない）',
 };
@@ -453,8 +468,10 @@ export function renderJudgmentFrameCatalog(
 ): string {
   const lines = [`judgment frame catalog ${catalog.digest}`];
   for (const kind of KINDS) {
+    const items = catalog.items.filter((candidate) => candidate.kind === kind);
+    if (kind === 'constraint' && items.length === 0) continue;
     lines.push('', `## ${KIND_HEADINGS[kind]}`);
-    for (const item of catalog.items.filter((candidate) => candidate.kind === kind)) {
+    for (const item of items) {
       const outcome = kind === 'model' ? renderOutcomeSummary(outcomes.get(item.id)) : '';
       lines.push(`- ${item.id} [${item.status}] ${item.text}${item.applies_when ? `（適用：${item.applies_when}）` : ''}${outcome}`);
     }
@@ -664,6 +681,8 @@ export function validateJudgmentFrameRecord(
 
   const none = isRecord(value.none) ? value.none : {};
   for (const kind of KINDS) {
+    // A three-kind v1 catalog did not require a none.constraint reason.
+    if (kind === 'constraint' && !catalog.items.some((item) => item.kind === kind)) continue;
     const hasSelection = [...selected.values()].includes(kind);
     const reason = none[kind];
     if (hasSelection && reason !== undefined) {
@@ -848,12 +867,12 @@ const publicFrameSchema = {
 
 export const judgmentFrameTools: Tool[] = [{
   name: 'brainbase_judgment_frame_catalog',
-  description: 'On a judgment-bearing turn, read the catalog of philosophy, objectives, and world models visible to you. Select only what bears on this decision. Retired records are omitted. Draft objectives and models may be omitted by host policy. An adopted_unverified model remains a hypothesis. Then call brainbase_judgment_frame_record with the returned catalog_digest.',
+  description: 'On a judgment-bearing turn, read the catalog of philosophy, objectives, world models, and constraints visible to you. Select only what bears on this decision. Retired records are omitted. Draft objectives, models, and constraints may be omitted by host policy. An adopted_unverified model remains a hypothesis. Use brainbase_judgment_frame_read for selected references, then call brainbase_judgment_frame_record with the returned catalog_digest.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {} },
   annotations: { readOnlyHint: true, destructiveHint: false },
 }, {
   name: 'brainbase_judgment_frame_record',
-  description: 'Record the judgment frame: which catalog references you selected and why, and for each evaluated option how each selected reference was used. Philosophy is a constraint (give verdict satisfied, violated, or tension), an objective is a criterion, a world model is a prediction. Every selection must be used by at least one option. For a kind with no applicable reference, give the reason in none instead of selecting. Name the option you chose. For prediction checks, you may optionally include check.balance (claim_scope, population, supporting_summary, counter_summary, optional counter_representativeness, and competing_hypotheses) to record scope and counter-evidence balance; missing population/balance returns prediction_unbalanced_evidence, and failing a probabilistic claim with counter_representativeness: "anecdotal" returns prediction_scope_mismatch. The tool rejects references outside the catalog; it does not judge semantic quality. If escalations are returned, ask the human before acting on the chosen option. Always pass public_frame: { summary, reason }. Write both fields explicitly for the owner-only judgment history, using non-empty strings up to 2000 characters each. Exclude credentials, private source text, and internal reasoning. Core never derives or rewrites either field.',
+  description: 'Record the judgment frame: which catalog references you selected and why, and for each evaluated option how each selected reference was used. Philosophy and decision rules use the constraint role (give verdict satisfied, violated, or tension), an objective is a criterion, a world model is a prediction. Every selection must be used by at least one option. For a kind with no applicable reference, give the reason in none instead of selecting. Name the option you chose. For prediction checks, you may optionally include check.balance (claim_scope, population, supporting_summary, counter_summary, optional counter_representativeness, and competing_hypotheses) to record scope and counter-evidence balance; missing population/balance returns prediction_unbalanced_evidence, and failing a probabilistic claim with counter_representativeness: "anecdotal" returns prediction_scope_mismatch. The tool rejects references outside the catalog; it does not judge semantic quality. If escalations are returned, ask the human before acting on the chosen option. Always pass public_frame: { summary, reason }. Write both fields explicitly for the owner-only judgment history, using non-empty strings up to 2000 characters each. Exclude credentials, private source text, and internal reasoning. Core never derives or rewrites either field.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
