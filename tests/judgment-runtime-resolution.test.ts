@@ -209,6 +209,18 @@ const approvalPolicy = {
 };
 
 describe('judgment runtime resolution core', () => {
+  it('advertises all frame kinds only to clients that support judgment.frame', () => {
+    const options = { input: resolvedInput, manifest: fixtureManifest };
+    expect(resolveJudgmentRuntimeCore(options).required_capabilities).not.toContainEqual(
+      expect.objectContaining({ capability: 'judgment.frame' }),
+    );
+    const plan = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame'] });
+    expect(plan.required_capabilities).toContainEqual({
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model', 'constraint'] },
+    });
+  });
+
   it('keeps canonical digest bytes stable for the golden request vector', () => {
     const request = { b: ['x', 1], a: '日本語' };
     expect(canonicalJson(request)).toBe('{"a":"日本語","b":["x",1]}');

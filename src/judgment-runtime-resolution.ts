@@ -13,6 +13,7 @@
  * The implementation is kept behaviorally aligned with the former Unson
  * service so the Host can opt into it without changing live behavior.
  */
+import { JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
 import {
     JudgmentResolutionError,
     canonicalJson,
@@ -1460,8 +1461,8 @@ export function topologicallySortNodes(nodes: string[], edges: Array<[string, st
     return ordered;
 }
 
-// ADR-014 F1: every resolved turn selects the philosophy, objectives, and
-// world models that bear on the response and records how each was used.
+// ADR-014 F1: every resolved turn selects the philosophy, objectives, world models,
+// and constraints that bear on the response and records how each was used.
 // Emitted only to clients that declared support, because older MCP receipt
 // validators reject unknown capabilities and would break every turn.
 export const JUDGMENT_FRAME_CAPABILITY = 'judgment.frame';
@@ -1499,7 +1500,7 @@ export function frameCapabilities<Domain extends JudgmentRuntimeExtendedDomain =
         capability: JUDGMENT_FRAME_CAPABILITY,
         status: 'required',
         input: {
-            kinds: ['philosophy', 'objective', 'model'],
+            kinds: [...JUDGMENT_FRAME_KINDS],
             project_code: input.project_code
         },
         receipt_required: true
