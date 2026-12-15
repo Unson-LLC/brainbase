@@ -1,3 +1,4 @@
+import { JUDGMENT_CLIENT_CAPABILITIES } from '../src/judgment-resolution-tools.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -209,12 +210,20 @@ const approvalPolicy = {
 };
 
 describe('judgment runtime resolution core', () => {
-  it('advertises all frame kinds only to clients that support judgment.frame', () => {
+  it('negotiates the exact ordered kinds supported by each frame client', () => {
     const options = { input: resolvedInput, manifest: fixtureManifest };
     expect(resolveJudgmentRuntimeCore(options).required_capabilities).not.toContainEqual(
       expect.objectContaining({ capability: 'judgment.frame' }),
     );
-    const plan = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame'] });
+    expect(resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame.constraint'] })
+      .required_capabilities).not.toContainEqual(expect.objectContaining({ capability: 'judgment.frame' }));
+    const legacy = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame'] });
+    expect(legacy.required_capabilities).toContainEqual({
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model'] },
+    });
+    expect(JUDGMENT_CLIENT_CAPABILITIES).toEqual(['judgment.frame', 'judgment.frame.constraint']);
+    const plan = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: [...JUDGMENT_CLIENT_CAPABILITIES] });
     expect(plan.required_capabilities).toContainEqual({
       capability: 'judgment.frame', status: 'required', receipt_required: true,
       input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model', 'constraint'] },

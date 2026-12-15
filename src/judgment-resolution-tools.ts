@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { JUDGMENT_FRAME_KINDS, LEGACY_JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
+import { CONSTRAINT_FRAME_CAPABILITY, JUDGMENT_FRAME_KINDS, LEGACY_JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
 import { canonicalJson, computeRequestDigest } from './judgment-resolution-contract.js';
 
 const INTENTS = ['answer', 'investigate', 'diagnose', 'design', 'implement', 'review', 'operate'] as const;
@@ -214,7 +214,7 @@ function isSuppressedPolicy(value: unknown): boolean {
 
 // Optional receipt capabilities this validator accepts. The resolve request
 // declares them so the server never sends one an older client would reject.
-export const JUDGMENT_CLIENT_CAPABILITIES = ['judgment.frame'] as const;
+export const JUDGMENT_CLIENT_CAPABILITIES = ['judgment.frame', CONSTRAINT_FRAME_CAPABILITY] as const;
 
 // Validate the original ordered list without rewriting a historical receipt's plan digest.
 function isFrameKindList(value: unknown): boolean {

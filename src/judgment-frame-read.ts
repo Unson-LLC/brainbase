@@ -5,6 +5,7 @@ import {
   type JudgmentFrameKind,
   type JudgmentFrameRecordsPage,
   type JudgmentFrameSourceRecord,
+  frameDefinition,
   itemText,
 } from './judgment-frame.js';
 
@@ -100,7 +101,7 @@ function recordScope(
   record: JudgmentFrameSourceRecord,
 ): JudgmentFrameApplicabilityScope {
   const payload = isRecord(record.payload) ? record.payload : {};
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   const recordMetadata = record as unknown as Record<string, unknown>;
   const candidates: unknown[] = kind === 'model'
     ? [
@@ -119,6 +120,10 @@ function recordScope(
       payload.applicability,
       foundation.applicability,
     ];
+  if (kind === 'constraint') {
+    candidates.unshift(foundation.appliesTo);
+    if (foundation.type === 'constraint') candidates.push(foundation.scope);
+  }
   candidates.push(
     recordMetadata.applicability_scope,
     recordMetadata.applicability_text,
@@ -282,7 +287,7 @@ export async function handleJudgmentFrameReadToolCall(
     // are not silently discarded by the read step.
     const body = canonicalJson(payload);
     const bodyDigest = `sha256:${createHash('sha256').update(body, 'utf8').digest('hex')}` as `sha256:${string}`;
-    const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+    const foundation = frameDefinition(selection.kind, payload);
     const graphVersion = versionText(foundation.revision) ?? versionText(source.version);
     const version = graphVersion ?? bodyDigest;
     const versionSource = graphVersion ? 'graph' : 'body_digest';

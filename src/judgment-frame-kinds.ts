@@ -1,3 +1,4 @@
+export const CONSTRAINT_FRAME_CAPABILITY = 'judgment.frame.constraint';
 export const LEGACY_JUDGMENT_FRAME_KINDS = Object.freeze(['philosophy', 'objective', 'model'] as const);
 export const JUDGMENT_FRAME_KINDS = Object.freeze([...LEGACY_JUDGMENT_FRAME_KINDS, 'constraint'] as const);
 export type JudgmentFrameKind = typeof JUDGMENT_FRAME_KINDS[number];

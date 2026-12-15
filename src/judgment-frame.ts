@@ -342,11 +342,18 @@ export function objectiveBodyText(payload: Record<string, unknown>): string | un
   return text(foundation.desiredState) ?? text(foundation.meaning) ?? text(payload.statement);
 }
 
+// Graph wraps definitions in foundation. A flat ConstraintDefinition carries
+// its own adoption state and revision. Never promote a nested draft using outer metadata.
+export function frameDefinition(kind: JudgmentFrameKind, payload: Record<string, unknown>): Record<string, unknown> {
+  if (isRecord(payload.foundation)) return payload.foundation;
+  return kind === 'constraint' && payload.foundation === undefined ? payload : {};
+}
+
 export function itemText(kind: JudgmentFrameKind, payload: Record<string, unknown>): string | undefined {
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   if (kind === 'philosophy' || kind === 'constraint') {
     const statement = kind === 'constraint'
-      ? text(payload.condition) ?? text(foundation.meaning) ?? text(payload.statement) ?? text(payload.title)
+      ? text(foundation.condition) ?? text(payload.condition) ?? text(foundation.meaning) ?? text(payload.statement) ?? text(payload.title)
       : text(payload.statement) ?? text(foundation.meaning);
     const name = text(payload.display_name) ?? text(payload.title);
     if (!statement) return undefined;
@@ -357,7 +364,7 @@ export function itemText(kind: JudgmentFrameKind, payload: Record<string, unknow
 }
 
 function catalogState(kind: JudgmentFrameKind, payload: Record<string, unknown>, lifecycle?: string): 'retired' | 'inactive' | 'active' | 'draft' {
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   if ([lifecycle, payload.status, foundation.adoptionState, foundation.lifecycle]
     .some((value) => typeof value === 'string' && /^(superseded|retired|rejected)/u.test(value))) return 'retired';
   if (lifecycle !== undefined && lifecycle !== 'active') return 'inactive';
@@ -380,7 +387,7 @@ function catalogState(kind: JudgmentFrameKind, payload: Record<string, unknown>,
 
 function itemStatus(kind: JudgmentFrameKind, payload: Record<string, unknown>, state: 'active' | 'draft'): JudgmentFrameStatus {
   if (kind !== 'model') return state;
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   if (foundation.validationState === 'verified' || (foundation.adoptionState === undefined && payload.status === 'verified')) return 'verified';
   return state === 'active' ? 'adopted_unverified' : 'draft';
 }
@@ -424,7 +431,7 @@ export function buildJudgmentFrameCatalog(
       excluded.push({ id: record.id, reason: 'missing_text' });
       continue;
     }
-    const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+    const foundation = frameDefinition(kind, payload);
     const appliesWhen = kind === 'model' ? text(payload.applicability_text) : undefined;
     items.push({
       id: record.id,

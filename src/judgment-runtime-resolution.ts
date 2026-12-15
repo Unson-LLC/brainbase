@@ -13,7 +13,7 @@
  * The implementation is kept behaviorally aligned with the former Unson
  * service so the Host can opt into it without changing live behavior.
  */
-import { JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
+import { CONSTRAINT_FRAME_CAPABILITY, JUDGMENT_FRAME_KINDS, LEGACY_JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
 import {
     JudgmentResolutionError,
     canonicalJson,
@@ -1500,7 +1500,10 @@ export function frameCapabilities<Domain extends JudgmentRuntimeExtendedDomain =
         capability: JUDGMENT_FRAME_CAPABILITY,
         status: 'required',
         input: {
-            kinds: [...JUDGMENT_FRAME_KINDS],
+            // Legacy judgment.frame validators require exactly the original three kinds.
+            kinds: clientCapabilities.has(CONSTRAINT_FRAME_CAPABILITY)
+                ? [...JUDGMENT_FRAME_KINDS]
+                : [...LEGACY_JUDGMENT_FRAME_KINDS],
             project_code: input.project_code
         },
         receipt_required: true

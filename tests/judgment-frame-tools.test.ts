@@ -263,7 +263,7 @@ describe('判断の枠組みのMCPツール', () => {
 
 it('counts, renders and evaluates a decision rule with a constraint verdict', async () => {
   const deps = dependencies({ ...RECORDS, constraint: [{
-    id: 'rule', entity_type: 'constraint', payload: { condition: 'Check sources', foundation: { adoptionState: 'approved' } },
+    id: 'rule', entity_type: 'constraint', payload: { foundation: { type: 'constraint', condition: 'Check sources', meaning: 'Summary', adoptionState: 'approved' } },
   }] });
   const result = await handleJudgmentFrameToolCall('brainbase_judgment_frame_catalog', {}, deps);
   expect(result?.status).toBe('ok');
