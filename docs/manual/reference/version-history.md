@@ -2,7 +2,11 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
-## 0.52.34 candidate — npm公開前
+## 0.52.35 candidate — npm公開前
+
+判断ルール（`constraint`）は、下書き除外設定にかかわらず、採用状態（`adoptionState`）が `approved` または `active` のものだけを一覧と本文読取の対象にします。`foundation` 形式と直下の形式のどちらでも、未採用のルールは件数やカタログのダイジェストに影響しません。哲学・目的・世界モデルの扱いは従来どおりです。
+
+## 0.52.34 — npm公開済み
 
 Slack に投稿された文字起こしファイルを処理する公開モジュール `@unson/brainbase-mcp/slack-channel-transcript-intake` を追加します。`.txt`、`.vtt`、`.srt`、`.docx` に対応し、入力と DOCX の本文 XML はそれぞれ 2,000,000 バイトまでです。
 

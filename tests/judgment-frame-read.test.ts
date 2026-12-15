@@ -234,18 +234,21 @@ it('uses the same draft filter for the catalog digest and body read', async () =
   }
 });
 
-it.each(['foundation', 'flat'])('reads the complete %s condition and rejects excluded rules', async (shape) => {
+it.each(['foundation', 'flat'].flatMap(shape =>
+  [undefined, 'false', 'true'].map(setting => ({ shape, setting })),
+))('reads only adopted $shape rules with draft filter $setting', async ({ shape, setting }) => {
   const before = process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT;
   try {
-    process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = 'true';
+    if (setting === undefined) delete process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT;
+    else process.env.BRAINBASE_CATALOG_EXCLUDE_DRAFT = setting;
     const condition = 'Check the source. '.repeat(40);
-    const records = [...sourceRecords, ...['approved', 'draft', 'retired', 'inactive'].map((adoptionState) => {
+    const records = [...sourceRecords, ...['approved', 'active', 'draft', 'retired', 'inactive', undefined].map((adoptionState) => {
       const definition = {
         type: 'constraint', revision: '7', meaning: 'Summary', condition, adoptionState,
         appliesTo: shape === 'foundation' ? ['review'] : [], scope: { project: 'test' },
       };
       return {
-        id: adoptionState, entity_type: 'constraint',
+        id: adoptionState ?? 'unknown', entity_type: 'constraint',
         payload: shape === 'foundation' ? { foundation: definition } : definition,
       };
     })];
@@ -260,7 +263,8 @@ it.each(['foundation', 'flat'])('reads the complete %s condition and rejects exc
     assert.equal(record.version, '7');
     assert.equal(record.applicability_scope_source, 'graph');
     assert.equal(record.applicability_scope, shape === 'foundation' ? '["review"]' : '{"project":"test"}');
-    for (const ref of ['draft', 'retired', 'inactive']) {
+    assert.equal((await read('active'))?.status, 'ok');
+    for (const ref of ['draft', 'retired', 'inactive', 'unknown']) {
       const excluded = await read(ref);
       assert.equal(excluded?.status === 'error' && excluded.error.code, 'judgment_frame_ref_unknown');
     }
