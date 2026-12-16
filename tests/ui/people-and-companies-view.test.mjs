@@ -89,7 +89,11 @@ class DirectoryDocument extends FakeDocument {
     };
     node.append = (...children) => { for (const child of children.filter(Boolean)) { child.remove?.(); child.parentNode = node; node.children.push(child); } };
     node.replaceChildren = (...children) => { for (const child of [...node.children]) child.remove(); node.append(...children); };
-    node.focus = () => { this.activeElement = node; };
+    Object.defineProperty(node, 'isConnected', { get: () => this.body.contains(node) });
+    node.focus = () => {
+      const modal = this.body.children.find(child => child.tagName === 'DIALOG' && child.open);
+      if (!modal || modal.contains(node)) this.activeElement = node;
+    };
     node.setSelectionRange = (start, end) => { node.selectionStart = start; node.selectionEnd = end; };
     node.showModal = () => { node.open = true; };
     node.close = () => { node.open = false; node.dispatch('close'); };
@@ -120,6 +124,24 @@ describe('人と会社', () => {
     search.value = ''; search.dispatch('input');
     expect(findAll(root, node => node.className.includes('bb-pc-directory-row'))).toHaveLength(3);
     expect(doc.activeElement).toBe(search);
+    view.destroy();
+  });
+
+  it('returns focus to the collapsed directory row after Escape without a correction form', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const root = doc.createElement('div');
+    doc.body.append(root);
+    const { view } = await mountView({ root, presentation: 'directory', document: doc });
+    root.querySelector = selector => findAll(root, node => selector === `[data-key="${node.getAttribute('data-key')}"]`)[0];
+    const row = () => root.querySelector('[data-key="person-tanaka"]');
+    await view.openEntity('person-tanaka');
+    const dialog = findAll(doc.body, node => node.tagName === 'DIALOG' && node.open)[0];
+    expect(row().getAttribute('aria-expanded')).toBe('true');
+    dialog.dispatch('cancel');
+    expect(dialog.open).toBe(false);
+    expect(row().getAttribute('aria-expanded')).toBe('false');
+    expect(doc.activeElement).toBe(row());
     view.destroy();
   });
 
