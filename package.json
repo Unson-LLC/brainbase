@@ -143,6 +143,14 @@
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
     },
+    "./judgment-host-remote-resolver": {
+      "types": "./dist/judgment-host-remote-resolver.d.ts",
+      "import": "./dist/judgment-host-remote-resolver.js"
+    },
+    "./judgment-journal-records": {
+      "types": "./dist/judgment-journal-records.d.ts",
+      "import": "./dist/judgment-journal-records.js"
+    },
     "./judgment-host-compat": {
       "types": "./dist/judgment-host-compat.d.ts",
       "import": "./dist/judgment-host-compat.js"
