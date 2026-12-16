@@ -595,6 +595,31 @@ export interface SupportedJudgmentHostOptions extends Omit<JudgmentHostOptions, 
   onSupportedReasoningGateTelemetry?: (event: SupportedReasoningGateTelemetryEvent) => void;
 }
 
+type JudgmentExtendedOutputOptionKey =
+  | 'taskCompletion'
+  | 'preToolUse'
+  | 'stopPolicies'
+  | 'toolEvents'
+  | 'finalizeObservers'
+  | 'subagent'
+  | 'hookFailure';
+
+/**
+ * Host options without organization ports that introduce extended hook outputs
+ * (`PreToolUse` / `PostToolUse` outputs, `task_completion` / `stop_policy` stop blocks,
+ * or final-receipt warning suffixes). Calls with these options (or no options)
+ * preserve the legacy `processJudgmentHook` return type.
+ */
+export interface JudgmentLegacyHostOptions extends Omit<SupportedJudgmentHostOptions, JudgmentExtendedOutputOptionKey> {
+  taskCompletion?: undefined;
+  preToolUse?: undefined;
+  stopPolicies?: undefined;
+  toolEvents?: undefined;
+  finalizeObservers?: undefined;
+  subagent?: undefined;
+  hookFailure?: undefined;
+}
+
 export type JudgmentAutonomyMode = 'off' | 'canary' | 'on';
 
 interface LocalResolverOptions {
@@ -711,13 +736,59 @@ export interface JudgmentPostToolUseOutput {
   hookSpecificOutput?: { hookEventName: 'PostToolUse'; additionalContext: string };
 }
 
-export interface JudgmentStopBlock {
+export type JudgmentStopBlockKind =
+  | 'autonomy_continue'
+  | 'audit_repair'
+  | 'semantic_replan'
+  | 'personal_kg_answer_record';
+
+export type JudgmentOrganizationStopBlockKind =
+  | 'task_completion'
+  | 'stop_policy';
+
+export type JudgmentExtendedStopBlockKind =
+  | JudgmentStopBlockKind
+  | JudgmentOrganizationStopBlockKind;
+
+export interface JudgmentStopBlock<
+  TBlockKind extends JudgmentExtendedStopBlockKind = JudgmentStopBlockKind
+> {
   decision: 'block';
-  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | 'task_completion' | 'stop_policy';
-  /** Set when `block_kind` is `stop_policy`. */
-  policy_id?: string;
+  block_kind?: TBlockKind;
   reason: string;
 }
+
+export interface JudgmentTaskCompletionStopBlock extends JudgmentStopBlock<'task_completion'> {
+  block_kind: 'task_completion';
+}
+
+export interface JudgmentPolicyStopBlock extends JudgmentStopBlock<'stop_policy'> {
+  block_kind: 'stop_policy';
+  /** Set when `block_kind` is `stop_policy`. */
+  policy_id: string;
+}
+
+export type JudgmentOrganizationStopBlock =
+  | JudgmentTaskCompletionStopBlock
+  | JudgmentPolicyStopBlock;
+
+export type JudgmentExtendedStopBlock =
+  | JudgmentStopBlock
+  | JudgmentOrganizationStopBlock;
+
+export type JudgmentLegacyHookOutput =
+  | JudgmentHookOutput
+  | JudgmentFinalReceipt
+  | JudgmentStopBlock
+  | { systemMessage: string }
+  | Record<string, never>;
+
+export type JudgmentExtendedHookOutput =
+  | JudgmentLegacyHookOutput
+  | (JudgmentFinalReceipt & { systemMessage: string })
+  | JudgmentOrganizationStopBlock
+  | JudgmentPreToolUseOutput
+  | JudgmentPostToolUseOutput;
 
 const RUNTIME_VERSION = 'portable-judgment-runtime-1.0.0';
 const ZERO_CALL_DISPLAY_LINE = '📚 Brainbase未参照: 必須参照なし・実呼び出し0回 ✓';
@@ -2475,7 +2546,7 @@ async function evaluatePersonalKgAnswerStop(
 }
 
 type TaskCompletionStopDecision =
-  | { kind: 'block'; block: JudgmentStopBlock }
+  | { kind: 'block'; block: JudgmentTaskCompletionStopBlock }
   | { kind: 'warn'; result: JudgmentTaskCompletionResult }
   | null;
 
@@ -2536,7 +2607,7 @@ async function evaluateTaskCompletionStop(
 }
 
 type StopPolicyChainResult =
-  | { kind: 'block'; block: JudgmentStopBlock }
+  | { kind: 'block'; block: JudgmentPolicyStopBlock }
   | { kind: 'finalize'; notes: string[] };
 
 /** The marker of a policy's `count`-th send-back; the first keeps the v1 name. */
@@ -3497,8 +3568,16 @@ async function runFinalizeObservers(
   return notices;
 }
 
-type ProcessJudgmentHookOutput = Awaited<ReturnType<typeof processJudgmentHookEvent>>;
+type ProcessJudgmentHookOutput = JudgmentExtendedHookOutput;
 
+export function processJudgmentHook(
+  payload: JudgmentHookPayload,
+  options?: JudgmentLegacyHostOptions
+): Promise<JudgmentLegacyHookOutput>;
+export function processJudgmentHook(
+  payload: JudgmentHookPayload,
+  options?: SupportedJudgmentHostOptions
+): Promise<JudgmentExtendedHookOutput>;
 export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
@@ -3526,7 +3605,7 @@ async function processJudgmentHookWithTelemetry(
     hookEventName,
     stage: blocked ? 'blocked' : 'completed',
     turnId: payload.turn_id,
-    reason: blocked ? (output as JudgmentStopBlock).block_kind : undefined
+    reason: blocked ? (output as JudgmentExtendedStopBlock).block_kind : undefined
   }));
   return output;
 }
@@ -3863,7 +3942,7 @@ async function reconcileToolCompletions(
 async function processJudgmentHookEvent(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
-): Promise<JudgmentHookOutput | JudgmentFinalReceipt | (JudgmentFinalReceipt & { systemMessage: string }) | JudgmentStopBlock | JudgmentPreToolUseOutput | JudgmentPostToolUseOutput | { systemMessage: string } | Record<string, never>> {
+): Promise<JudgmentExtendedHookOutput> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   const env = options.env ?? process.env;
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
