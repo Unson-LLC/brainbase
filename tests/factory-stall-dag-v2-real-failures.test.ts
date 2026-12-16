@@ -328,7 +328,12 @@ describe('Dec 15–16 observation cuts', () => {
     const end = status === 'closed_topology_changed' ? FX02.sequence[1] : {
       ...start, observed_at_epoch: start.observed_at_epoch + 7201, running_now: null, flow_map_present: false,
     };
-    const tick = await runFactoryTick(root, observation(end));
+    const next = observation(end);
+    // FX-02 recovery on the same runners is comparable even when slots change.
+    if (status === 'closed_topology_changed') {
+      next.observation_sources!.flow_map!.enabled_runners = [...RUNNERS, 'new-runner'];
+    }
+    const tick = await runFactoryTick(root, next);
     expect(tick.status).toBe(status);
     const log = join(root, 'ticks.jsonl');
     await writeFile(log, [tick, { out: tick }].map(row => JSON.stringify(row)).join('\n'));
