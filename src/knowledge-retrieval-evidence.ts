@@ -1,5 +1,7 @@
 export const BODY_EVIDENCE_FIELDS = ['content', 'statement', 'decision', 'rationale', 'body',
-  'markdown', 'body_summary', 'summary', 'description', 'notes'] as const;
+  'markdown', 'body_summary', 'summary', 'description', 'notes',
+  // Onboarding promotion writes its one-line body to `fact`. Body only: `fact` never counts as a source.
+  'fact'] as const;
 export type BodyEvidenceField = (typeof BODY_EVIDENCE_FIELDS)[number];
 const EVIDENCE_FIELDS = [...BODY_EVIDENCE_FIELDS, 'source_pointer', 'provenance', 'review_promise'] as const;
 export type RetrievalEvidence = Partial<Record<(typeof EVIDENCE_FIELDS)[number], unknown>>;
