@@ -47,10 +47,11 @@ class FakeDocument {
 // Native-like parenting/listener behavior for the opt-in composed controls.
 class CompactElement extends FakeElement {
   constructor(tag, doc) {
-    super(tag); this.ownerDocument = doc;
+    super(tag); this.ownerDocument = doc; this.style = { setProperty(key, value) { this[key] = value; } };
     this.classList = {
       add: name => { if (!this.className.split(' ').includes(name)) this.className += ` ${name}`; },
       remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); },
+      toggle: (name, force) => force ? this.classList.add(name) : this.classList.remove(name),
       contains: name => this.className.split(' ').includes(name),
     };
   }
@@ -63,12 +64,18 @@ class CompactElement extends FakeElement {
     const old = this.listeners.get(name);
     this.listeners.set(name, old ? event => { old(event); callback(event); } : callback);
   }
+  prepend(...children) { this.replaceChildren(...children, ...this.children); }
+  replaceWith(node) { this.parentNode.replaceChildren(...this.parentNode.children.map(child => child === this ? node : child)); }
+  before(node) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 0, node); node.parentNode = this.parentNode; }
+  querySelectorAll(selector) { return findAll(this, node => selector === '[data-key]' && node.getAttribute('data-key') !== null); }
+  showModal() { this.open = true; }
   click() { this.listeners.get('click')?.({ target: this }); }
   querySelector(selector) {
     return findAll(this, node => selector === 'button' ? node.tagName === 'BUTTON' : selector.startsWith('.') ? node.className.split(' ').includes(selector.slice(1)) : ['INPUT', 'SELECT', 'BUTTON'].includes(node.tagName))[0] ?? null;
   }
 }
 class CompactDocument extends FakeDocument {
+  createElementNS(namespace, tag) { return this.createElement(tag); }
   createElement(tag) { return new CompactElement(tag, this); }
 }
 
@@ -1132,6 +1139,20 @@ describe('meeting minutes page review', () => {
       createBodyLabel: '要約（決定・宿題・未決）',
       createBodyPlaceholder: 'ここには要約（決定・宿題・未決）を入れる',
     })).toEqual({ label: '要約（決定・宿題・未決）', placeholder: 'ここには要約（決定・宿題・未決）を入れる' });
+  });
+
+  it.each([
+    [{ createBodyLabel: '要約' }, '要約'],
+    [{}, '本文'],
+    [{ createBodyLabel: '  ' }, '本文'],
+  ])('uses the expected table create form body label for %j', async (options, expected) => {
+    const document = new CompactDocument();
+    document.body = document.createElement('body');
+    const { root } = mount([], { document, pagePresentation: 'table', canCreateMeeting: () => true, ...options });
+    await flush();
+    findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0].click();
+    const input = findAll(document.body, node => node.getAttribute?.('name') === 'initial_body')[0];
+    expect(input.parentNode.querySelector('.bb-ws-form-label').textContent).toBe(expected);
   });
 
   function listTitles(root) {
