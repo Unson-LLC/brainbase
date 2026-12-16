@@ -198,6 +198,8 @@ Application must be explicit: do not style every `role=tablist` globally. Task l
 
 ホストは `createBodyLabel` と `createBodyPlaceholder` で、作成フォームの本文欄の見出しと入力案内を渡せる。送信する値と項目名（`initial_body`）は変えない。未指定または空文字なら従来の「本文（任意）」「会議の本文を入力」を使う。
 
+`summarizeTranscript(transcript: string): string | Promise<string>` を渡した場合だけ、作成フォームに「文字起こしを貼る」欄を追加する。「要約を生成」で原文をホストに渡し、空でない要約を編集可能な本文欄に反映する。本文があれば上書き前に確認し、失敗・取消時は両欄を保持する。保存時は編集後の本文を `initial_body`、空白以外の入力がある場合だけ原文を `transcript` として渡す。生成せずに保存した場合も同じ。
+
 ホストは `loadParticipantNames()` で人物 ID から表示名への対応表を一括取得して渡せる。一覧・詳細・作成画面は同じ取得結果を使い、取得は1画面1回に留める。`participantDisplay(value)` は `{ label, hint }` を返し、名前を確認できない人物は ID を補助表示に留める。手入力の参加者名と保存する参加者 ID は変えない。
 
 保存先が現在の一覧scope外なら、ホストは明示保存先でreadbackした後、`shouldOpenCreatedMeeting(created, projectCode)`でfalseを返せる。UIは一覧条件を変えず作成drawerを閉じ、誤った一覧scopeで詳細を再取得しない。未指定は従来の詳細表示を保持する。
@@ -703,3 +705,7 @@ close guards, releases each live slot, and removes the dialog.
 `.bb-ws-focus-only` keeps a supplementary keyboard action visually clipped until
 `:focus-visible` while retaining it in the accessibility tree and keyboard order.
 Its owner provides the name, action, and focused placement.
+
+### 世界ビューの計測用カスタムプロパティ
+
+世界ビューでは、集約ボタンが操作パネルに重ならないよう、実測した下端からの距離を `--bb-world-agent-cluster-bottom` に px で渡す。

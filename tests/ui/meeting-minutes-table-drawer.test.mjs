@@ -43,6 +43,30 @@ const canceledHost = {
 };
 
 describe('meeting minutes table drawer', () => {
+  it('restores both drawer actions after a failed create with transcript controls', async () => {
+    const { doc, ui } = mount({
+      fetcher: async path => {
+        if (path.includes('?')) return response({ absence_confirmed: true, meetings: [] });
+        throw new Error('作成失敗');
+      },
+      summarizeTranscript: async () => '要約',
+      createBodyLabel: '会議本文',
+    });
+    await flush();
+    startCreate(doc);
+    const actions = doc.querySelectorAll('dialog button');
+    const save = actions.find(button => button.getAttribute('form') === 'bb-minutes-create-body');
+    const generate = actions.find(button => button.textContent === '要約を生成');
+    expect(doc.querySelector('dialog form').textContent).toContain('会議本文');
+    expect(save.textContent).toBe('作成しています…');
+    expect(generate.disabled).toBe(true);
+    await flush();
+    expect(save.textContent).toBe('会議を作成');
+    expect(save.disabled).toBe(false);
+    expect(generate.disabled).toBe(false);
+    ui.destroy();
+  });
+
   it('clears the create form when the host cancels the write', async () => {
     const { doc, ui, view } = mount(canceledHost);
     await flush();
