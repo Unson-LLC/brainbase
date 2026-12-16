@@ -1239,38 +1239,42 @@ export function createMeetingMinutesUI({
     line.append(node);
   }
 
-  // Keep source notices compact; each denied document still explains its own edit decision.
-  function appendReadOnlyNotice(parent, version, detail, documentRecord) {
+  // Keep source notices compact; each distinct notice is shown once across documents.
+  function appendReadOnlyNotice(parent, version, detail, documentRecord, shownNotices) {
     const source = isRecord(version?.source_ref) ? version.source_ref : null;
-    const decision = editDecision(detail, documentRecord);
-    const editable = decision.allowed;
-    const needsProject = decision.reason === 'project_selection_required';
-    if (editable && !source) return false;
+    const { allowed, reason } = editDecision(detail, documentRecord);
+    const needsProject = reason === 'project_selection_required';
     const url = httpUrl(source?.locator);
     const provider = text(source?.provider, '元の記録');
     const notice = makeElement(doc, 'div', { className: 'bb-minutes-edit-guard is-info' });
-    if (!editable) {
-      notice.append(makeElement(doc, 'p', {
-        textContent: needsProject
-          ? '確認・編集するには、プロジェクトを1つ選んでください。'
-          : 'この画面では読むことだけができます。確認はプロジェクトの編集権限がある人が行います。',
-      }));
+    function appendOnce(key, message) {
+      if (shownNotices.has(key)) return null;
+      shownNotices.add(key);
+      const line = makeElement(doc, 'p', { textContent: message });
+      notice.append(line);
+      return line;
+    }
+
+    if (!allowed) {
+      if (needsProject) {
+        appendOnce('project-selection', '確認・編集するには、プロジェクトを1つ選んでください。');
+      } else {
+        appendOnce('permission', 'この画面では読むことだけができます。確認はプロジェクトの編集権限がある人が行います。');
+      }
     }
     if (url) {
-      const line = makeElement(doc, 'p', { textContent: '本文は元の記録にあります。本文を直すときは、元の記録で編集してください。' });
-      line.append(makeElement(doc, 'a', {
+      const line = appendOnce(url, '本文は元の記録にあります。本文を直すときは、元の記録で編集してください。');
+      line?.append(makeElement(doc, 'a', {
         className: 'bb-minutes-source-link',
         textContent: `元の記録を開く（${provider}）`,
         attrs: { href: url, target: '_blank', rel: 'noopener noreferrer' },
       }));
-      notice.append(line);
     } else if (source) {
-      notice.append(makeElement(doc, 'p', { textContent: '本文を直すときは、議事録を取り込んだ元で編集してください。' }));
-    } else if (!needsProject) {
-      notice.append(makeElement(doc, 'p', { textContent: '本文を直すのも、プロジェクトの編集権限がある人です。' }));
+      appendOnce('external-source', '本文を直すときは、議事録を取り込んだ元で編集してください。');
+    } else if (!allowed && !needsProject) {
+      appendOnce('body-permission', '本文を直すのも、プロジェクトの編集権限がある人です。');
     }
-    parent.append(notice);
-    return true;
+    if (notice.children.length) parent.append(notice);
   }
 
   function hasConnections() {
@@ -1810,7 +1814,7 @@ export function createMeetingMinutesUI({
     renderDetail(detail, documentRecord, version);
   }
 
-  function renderVersion(detail, documentRecord, selectedVersion, noticeState) {
+  function renderVersion(detail, documentRecord, selectedVersion, shownNotices) {
     const versions = detailVersions(detail, documentRecord.minutes_id);
     const latest = versions.find((version) => version.version_id === documentRecord.current_version_id) ?? versions[versions.length - 1] ?? null;
     const selected = selectedVersion ?? latest;
@@ -1891,7 +1895,7 @@ export function createMeetingMinutesUI({
     if (!withdrawal && state.withdrawingMinutesId === documentRecord.minutes_id && canEdit(detail, documentRecord) && mayWithdraw(documentRecord)) {
       section.append(renderWithdrawConfirm(detail, documentRecord, selected));
     }
-    if ((!noticeState.placed || !canEdit(detail, documentRecord)) && appendReadOnlyNotice(section, selected, detail, documentRecord)) noticeState.placed = true;
+    appendReadOnlyNotice(section, selected, detail, documentRecord, shownNotices);
     const content = makeElement(doc, 'div', { className: 'bb-minutes-version-content' });
     const bodyRoot = makeElement(doc, 'div', {
       className: 'bb-minutes-external-body-slot',
@@ -2273,11 +2277,10 @@ export function createMeetingMinutesUI({
       if (!tablePage) detailPane.append(connectionsSlot);
     }
     const documents = Array.isArray(detail.minutes) ? detail.minutes : [];
-    const noticeState = { placed: false };
+    const shownNotices = new Set();
     if (documents.length === 0) {
       detailPane.append(makeElement(doc, 'p', { className: 'bb-minutes-warning', textContent: '議事録文書を読み取れません。' }));
-      appendReadOnlyNotice(detailPane, null, detail, null);
-      noticeState.placed = true;
+      appendReadOnlyNotice(detailPane, null, detail, null, shownNotices);
     }
     if (tablePage && documents.length > 1) {
       const active = documentRecord?.minutes_id ?? selectedDocumentId ?? documents[0].minutes_id;
@@ -2291,7 +2294,7 @@ export function createMeetingMinutesUI({
         detail,
         documentRecordValue,
         documentRecordValue.minutes_id === documentRecord?.minutes_id ? selectedVersion : null,
-        noticeState,
+        shownNotices,
       ));
     }
     if (tablePage && connectionsSlot) { connectionsSlot.classList.add('mp-detail-section'); detailPane.append(connectionsSlot); }
