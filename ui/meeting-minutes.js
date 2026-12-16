@@ -117,6 +117,63 @@ function labelInput(doc, label, { type = 'text', value = '', name, placeholder }
   return { wrapper, input };
 }
 
+function transcriptControls(doc, body, summarizeTranscript, syncSave) {
+  const label = '文字起こしを貼る';
+  const { input, wrapper } = labelInput(doc, label, { type: 'textarea', name: 'transcript' });
+  input.rows = 5;
+  const generate = workspaceKit.workspaceButton(doc, { text: '要約を生成', onClick: generateSummary });
+  const actions = workspaceKit.workspaceActions(doc, [generate]);
+  const feedback = workspaceKit.makeWorkspaceElement(doc, 'div', { attrs: { 'aria-live': 'polite' } });
+
+  function show(message, tone = 'info') {
+    feedback.replaceChildren(workspaceKit.workspaceNotice(doc, { text: message, tone }));
+  }
+
+  function finish(message, tone) {
+    generate.disabled = false;
+    show(message, tone);
+    syncSave();
+  }
+
+  async function generateSummary() {
+    if (generate.disabled) return;
+    const transcript = input.value;
+    if (!transcript.trim()) return show('文字起こしを貼ってください。');
+    generate.disabled = true;
+    syncSave();
+    show('要約を生成しています…');
+    let summary;
+    try {
+      summary = await summarizeTranscript(transcript);
+    } catch {
+      return finish('要約を生成できませんでした。もう一度お試しください。', 'danger');
+    }
+    if (typeof summary !== 'string' || !summary.trim()) {
+      return finish('要約が空でした。もう一度お試しください。', 'danger');
+    }
+    const changed = () => finish('文字起こしが変わったため、要約を反映しませんでした。もう一度生成してください。');
+    function apply() {
+      if (input.value !== transcript) return changed();
+      body.value = summary;
+      finish('要約を反映しました。保存前に編集できます。');
+      body.focus();
+    }
+    if (input.value !== transcript) return changed();
+    if (!body.value) return apply();
+    show('入力済みの本文を生成した要約で上書きしますか？');
+    feedback.append(workspaceKit.workspaceActions(doc, [
+      { text: '上書きする', onClick: apply },
+      { text: 'キャンセル', onClick: () => finish('上書きを取り消しました。入力内容はそのままです。') },
+    ]));
+  }
+
+  return {
+    input,
+    generate,
+    rows: field => [field ? field(label, input, false, true) : wrapper, actions, feedback],
+  };
+}
+
 function parseDate(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   const date = new Date(value);
@@ -703,6 +760,8 @@ export function createMeetingMinutesUI({
   // Optional guidance for the create form body field. Blank or missing values keep the defaults.
   createBodyLabel,
   createBodyPlaceholder,
+  // Explicit generation only: (raw transcript: string) => string | Promise<string>.
+  summarizeTranscript,
   createMeeting,
   // The optional host callback receives a createMeeting or saveVersion intent and a view signal.
   // It returns confirmed with canonical detail, rejected with a display message, or unknown
@@ -2287,6 +2346,10 @@ export function createMeetingMinutesUI({
     });
     body.input.rows = 8;
     const save = makeElement(doc, 'button', { className: 'bb-minutes-button is-primary', textContent: tablePage ? '会議を作成' : '会議を保存', type: 'submit' });
+    let syncSave = () => { save.disabled = transcript.generate.disabled; };
+    const transcript = typeof summarizeTranscript === 'function'
+      ? transcriptControls(doc, body.input, summarizeTranscript, () => syncSave())
+      : null;
     title.input.required = true;
     if (tablePage) {
       form.className = 'mp-new-form';
@@ -2317,15 +2380,22 @@ export function createMeetingMinutesUI({
       const sync = () => {
         const titleValue=title.input.value.trim();
         preview.replaceChildren(pageUI.row({meeting:{title:titleValue||'会議の名前',scheduled_at:date.input.value,project_codes:projectCode?[projectCode]:[],participant_ids:[]},minutes:[{minutes_id:'preview-new',current_version_id:'preview-new'}],current_version_states:[{minutes_id:'preview-new',version_id:'preview-new',status:'pending'}]},{preview:true}));
-        save.disabled=!titleValue || (Array.isArray(projectOptions)&&!projectOptions.some(o=>o.value===projectCode));
+        save.disabled=transcript?.generate.disabled || !titleValue || (Array.isArray(projectOptions)&&!projectOptions.some(o=>o.value===projectCode));
       };
       form.addEventListener('input',sync);form.addEventListener('click',()=>{Promise.resolve().then(sync);});
       const hint=makeElement(doc,'span',{className:'mp-hint',textContent:'※の2つを入れると作成できます'});
       form.id='bb-minutes-create-body'; save.setAttribute('form',form.id); detailDrawer.footer.replaceChildren(hint,save);sync();
       detailDrawer.fields.classList.add('mp-create-fields');
-    } else form.append(title.wrapper, date.wrapper, participants.wrapper, minutesTitle.wrapper, body.wrapper, save);
+      syncSave = sync;
+      if (transcript) form.append(...transcript.rows(field));
+    } else {
+      form.append(title.wrapper, date.wrapper, participants.wrapper, minutesTitle.wrapper, body.wrapper);
+      if (transcript) form.append(...transcript.rows());
+      form.append(save);
+    }
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
+      if (transcript?.generate.disabled) return;
       if (!canCreate()) {
         save.disabled = true;
         renderList();
@@ -2337,6 +2407,7 @@ export function createMeetingMinutesUI({
         createProjectBox?.trigger.focus({ preventScroll: true }); return;
       }
       save.disabled = true;
+      if (transcript) transcript.generate.disabled = true;
       try {
         const scheduledAt = date.input.value ? new Date(date.input.value).toISOString() : undefined;
         const payload = {
@@ -2345,6 +2416,7 @@ export function createMeetingMinutesUI({
           participant_ids: [...new Set([...selectedParticipants, ...participants.input.value.split(/[、,]/u).map((value) => value.trim()).filter(Boolean)])],
           ...(minutesTitle.input.value.trim() ? { minutes_title: minutesTitle.input.value } : {}),
           initial_body: body.input.value,
+          ...(transcript?.input.value.trim() ? { transcript: transcript.input.value } : {}),
         };
         if (typeof runMinutesWrite === 'function' && createWriteScope) {
           await showMinutesWrite({
@@ -2365,6 +2437,7 @@ export function createMeetingMinutesUI({
             }
             if (!disposed && !state.listError && !state.detailError) setStatus('会議を保存しました。', 'success');
           }, save);
+          if (transcript && !save.disabled) transcript.generate.disabled = false;
           return;
         }
         const created = typeof createMeeting === 'function' && Array.isArray(projectOptions) ? await createMeeting(payload, projectCode) : await mutate('', payload);
@@ -2378,6 +2451,7 @@ export function createMeetingMinutesUI({
         }
       } catch (error) {
         save.disabled = false;
+        if (transcript) transcript.generate.disabled = false;
         setStatus(error instanceof Error ? error.message : '会議を保存できませんでした。', 'error');
       }
     });

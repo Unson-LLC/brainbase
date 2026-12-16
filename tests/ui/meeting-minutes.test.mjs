@@ -1123,6 +1123,118 @@ describe('meeting minutes page review', () => {
     expect(collectText(root)).not.toContain('保存された会議はありません');
   });
 
+  describe('optional transcript summary on creation', () => {
+    const raw = '  発言 A\n発言 B  ';
+    async function open(summarizeTranscript) {
+      const payloads = [];
+      const { root } = mount([], {
+        ...(summarizeTranscript ? { summarizeTranscript } : {}),
+        createProjectOptions: () => [{ value: 'a', label: 'A' }],
+        createProjectValue: () => 'a',
+        createMeeting: async payload => { payloads.push(payload); return {}; },
+      });
+      await flush();
+      const button = label => findAll(root, node => node.tagName === 'BUTTON' && node.textContent === label)[0];
+      const click = label => button(label).listeners.get('click')();
+      click('会議を作成');
+      const form = findAll(root, node => node.className === 'bb-minutes-create-form')[0];
+      const field = name => findAll(form, node => node.getAttribute('name') === name)[0];
+      field('title').value = '定例';
+      return {
+        form, payloads, click, button, body: field('initial_body'), transcript: field('transcript'),
+        submit: () => form.listeners.get('submit')({ preventDefault() {} }),
+      };
+    }
+
+    it('keeps the original controls and exact payload without a summarizer', async () => {
+      const { form, body, submit, payloads } = await open();
+      expect(form.children.map(node => node.tagName)).toEqual(['H2', 'DIV', 'P', 'LABEL', 'LABEL', 'LABEL', 'LABEL', 'LABEL', 'BUTTON']);
+      expect(findAll(form, node => node.tagName === 'TEXTAREA')).toEqual([body]);
+      expect(collectText(form)).not.toMatch(/文字起こし|要約を生成/);
+      body.value = '本文';
+      await submit();
+      expect(payloads).toEqual([{ title: '定例', participant_ids: [], minutes_title: '議事録', initial_body: '本文' }]);
+    });
+
+    it('generates only on request and separately submits the edited summary and verbatim input', async () => {
+      const calls = [];
+      const { form, body, transcript, click, button, submit, payloads } = await open(async value => {
+        calls.push(value);
+        return '要約案';
+      });
+      expect(collectText(form)).toContain('文字起こしを貼る');
+      expect(button('要約を生成').getAttribute('type')).toBe('button');
+      transcript.value = raw;
+      for (const event of ['paste', 'input']) transcript.listeners.get(event)?.({ target: transcript });
+      expect(calls).toEqual([]);
+      expect(body.value).toBe('');
+      await click('要約を生成');
+      expect(calls).toEqual([raw]);
+      expect(body.value).toBe('要約案');
+      expect(payloads).toEqual([]);
+      body.value = '編集済み';
+      await submit();
+      expect(payloads).toEqual([{ title: '定例', participant_ids: [], minutes_title: '議事録', initial_body: '編集済み', transcript: raw }]);
+    });
+
+    it.each(['', '  \n'])('skips generation and omits a blank transcript %j', async value => {
+      let calls = 0;
+      const { transcript, click, submit, payloads } = await open(() => { calls++; });
+      transcript.value = value;
+      await click('要約を生成');
+      await submit();
+      expect(calls).toBe(0);
+      expect(payloads[0]).not.toHaveProperty('transcript');
+    });
+
+    it('checks the latest body before overwriting and preserves both fields on cancel', async () => {
+      const { form, body, transcript, click, submit, payloads } = await open(async () => '要約案');
+      transcript.value = raw;
+      const pending = click('要約を生成');
+      body.value = ' 手入力 ';
+      await pending;
+      expect(body.value).toBe(' 手入力 ');
+      await submit();
+      expect(payloads).toEqual([]);
+      click('キャンセル');
+      expect(collectText(form)).toContain('上書きを取り消しました');
+      expect([body.value, transcript.value]).toEqual([' 手入力 ', raw]);
+      await click('要約を生成');
+      expect(body.value).toBe(' 手入力 ');
+      click('上書きする');
+      expect([body.value, transcript.value]).toEqual(['要約案', raw]);
+    });
+
+    it.each([
+      ['throw', () => { throw new Error('fixture'); }],
+      ['reject', async () => { throw new Error('fixture'); }],
+      ['empty', async () => '  '],
+      ['missing', async () => undefined],
+    ])('keeps both fields and reports %s', async (_, summarize) => {
+      const { form, body, transcript, click, button, payloads } = await open(summarize);
+      transcript.value = raw;
+      body.value = ' 手入力 ';
+      await click('要約を生成');
+      expect([body.value, transcript.value]).toEqual([' 手入力 ', raw]);
+      expect(collectText(form)).toContain('もう一度お試しください');
+      expect(button('要約を生成').disabled).toBe(false);
+      expect(payloads).toEqual([]);
+    });
+
+    it('ignores duplicate clicks and discards a result for changed input', async () => {
+      let calls = 0;
+      const { form, body, transcript, click } = await open(async () => { calls++; return '古い要約'; });
+      transcript.value = raw;
+      const pending = click('要約を生成');
+      click('要約を生成');
+      transcript.value = '変更後';
+      await pending;
+      expect(calls).toBe(1);
+      expect([body.value, transcript.value]).toEqual(['', '変更後']);
+      expect(collectText(form)).toContain('文字起こしが変わったため');
+    });
+  });
+
   it('uses host guidance for the create form body field and keeps the defaults when omitted', async () => {
     const bodyField = async (options) => {
       const { root } = mount([], { canCreateMeeting: () => true, ...options });
