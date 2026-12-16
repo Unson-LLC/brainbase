@@ -113,6 +113,94 @@ describe('hookFailure port: injected', () => {
     }, { env, hookFailure });
     expect(JSON.stringify(recorded)).toContain('Alpha');
   });
+
+  it('keeps the turn in start-failed mode through Stop when turnContext fails after episode creation', async () => {
+    const dir = await root();
+    const journal = join(dir, 'journal');
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
+    const options: JudgmentHostOptions = {
+      env,
+      hookFailure: { decide: () => 'continue' as const },
+      turnContext: { instructions: () => { throw new Error('turn context unavailable'); } }
+    };
+
+    const started = await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Alphaを検索して', ...identity }, options);
+    expect(started).toEqual({
+      kind: 'output',
+      output: { systemMessage: expect.stringContaining('judgment_turn_context_unavailable') }
+    });
+
+    const filesBeforeStop = (await readdir(journal, { recursive: true })).map(String);
+    expect(filesBeforeStop.some((name) => name.endsWith('.episode.json'))).toBe(true);
+    expect(filesBeforeStop.some((name) => name.startsWith('diagnostics/') && name.endsWith('.start-failure.json'))).toBe(true);
+
+    const pre = await hook({ hook_event_name: 'PreToolUse', ...identity, tool_name: 'Read', tool_input: {} }, options);
+    expect(JSON.stringify(pre)).toContain('judgment_start_failed');
+    expect(JSON.stringify(pre)).not.toContain('deny');
+
+    const post = await hook({
+      hook_event_name: 'PostToolUse', ...identity, tool_use_id: 'tool-1', tool_name: 'search',
+      tool_input: { query: 'Alpha' }, tool_response: { content: [{ type: 'text', text: '{"results":[]}' }] }
+    }, options);
+    expect(post).toEqual({ kind: 'output', output: {} });
+
+    const stop = await hook({ hook_event_name: 'Stop', ...identity, last_assistant_message: '回答' }, options);
+    expect(stop).toEqual({ kind: 'output', output: { systemMessage: expect.stringContaining('確定をしていません') } });
+
+    const filesAfterStop = (await readdir(journal, { recursive: true })).map(String);
+    expect(filesAfterStop.some((name) => name.endsWith('.final.json'))).toBe(false);
+  });
+
+  it('clears the start-failure diagnostic and finalizes on Stop once a retry succeeds through turnContext', async () => {
+    const dir = await root();
+    const journal = join(dir, 'journal');
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
+    const hookFailure = { decide: () => 'continue' as const };
+
+    let shouldFailContext = true;
+    const options: JudgmentHostOptions = {
+      env,
+      hookFailure,
+      turnContext: {
+        instructions: () => {
+          if (shouldFailContext) throw new Error('turn context unavailable');
+          return '組織指示: 完了前に根拠確認';
+        }
+      }
+    };
+
+    const firstStart = await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Alphaを検索して', ...identity }, options);
+    expect(firstStart).toEqual({
+      kind: 'output',
+      output: { systemMessage: expect.stringContaining('judgment_turn_context_unavailable') }
+    });
+
+    shouldFailContext = false;
+    const retryStart = await hook({ hook_event_name: 'UserPromptSubmit', prompt: 'Alphaを検索して', ...identity }, options);
+    expect(retryStart).toMatchObject({ kind: 'output', output: { receipt: expect.any(Object) } });
+    const additionalContext = (retryStart as { output: { hookSpecificOutput: { additionalContext: string } } })
+      .output.hookSpecificOutput.additionalContext;
+    expect(additionalContext).toContain('組織指示: 完了前に根拠確認');
+
+    const filesAfterRetry = (await readdir(journal, { recursive: true })).map(String);
+    expect(filesAfterRetry.some((name) => name.startsWith('diagnostics/') && name.endsWith('.start-failure.json'))).toBe(false);
+
+    const ownerLine = additionalContext.split('\n').find((line) => line.startsWith('🧠')) ?? '';
+    const post = await hook({
+      hook_event_name: 'PostToolUse', ...identity, tool_use_id: 'tool-1', tool_name: 'search',
+      tool_input: { query: 'Alpha' }, tool_response: { content: [{ type: 'text', text: '{"results":[]}' }] }
+    }, options);
+    const searchLine = (post as { output: { systemMessage: string } }).output.systemMessage;
+    expect(searchLine).toContain('Alpha');
+
+    const stop = await hook({
+      hook_event_name: 'Stop', ...identity, last_assistant_message: [ownerLine, searchLine, '回答'].join('\n')
+    }, options);
+    expect(stop).toMatchObject({ kind: 'output', output: { completion_status: 'complete' } });
+
+    const filesAfterStop = (await readdir(journal, { recursive: true })).map(String);
+    expect(filesAfterStop.some((name) => name.endsWith('.final.json'))).toBe(true);
+  });
 });
 
 describe('turnContext port', () => {

@@ -110,24 +110,26 @@ export async function withJournalLock<T>(
   operation: () => MaybePromise<T>,
   options: { timeoutMs?: number } = {}
 ): Promise<T> {
-  const attempts = options.timeoutMs === undefined
+  const waits = options.timeoutMs === undefined
     ? LOCK_ATTEMPTS
     : Math.ceil(assertJournalLockTimeoutMs(options.timeoutMs) / LOCK_WAIT_MS);
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
   let descriptor: number | null = null;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
+  for (let attempt = 0; attempt <= waits; attempt += 1) {
     try {
       descriptor = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
-      writeFileSync(descriptor, `${process.pid}\n`);
       break;
     } catch (error) {
       if (errorCode(error) !== 'EEXIST') throw error;
-      await new Promise((resolveWait) => setTimeout(resolveWait, LOCK_WAIT_MS));
+      if (attempt < waits) {
+        await new Promise((resolveWait) => setTimeout(resolveWait, LOCK_WAIT_MS));
+      }
     }
   }
   if (descriptor === null) throw new Error('judgment_episode_lock_timeout');
   let operationError: unknown;
   try {
+    writeFileSync(descriptor, `${process.pid}\n`);
     return await operation();
   } catch (error) {
     operationError = error;

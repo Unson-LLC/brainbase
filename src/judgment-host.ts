@@ -3614,14 +3614,26 @@ function startFailurePath(journalRootPath: string, sessionRef: string, turnId: s
   return join(journalRootPath, 'diagnostics', sessionRef, `${sha256(turnId)}.start-failure.json`);
 }
 
+function clearStartFailure(payload: JudgmentHookPayload, env: Environment): void {
+  const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
+  const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
+  if (!sessionId || !turnId) return;
+  try {
+    unlinkSync(startFailurePath(journalRoot(env), sha256(sessionId), turnId));
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+  }
+}
+
 function startFailed(payload: JudgmentHookPayload, env: Environment): boolean {
   const sessionId = typeof payload.session_id === 'string' ? payload.session_id : '';
   const turnId = typeof payload.turn_id === 'string' ? payload.turn_id.trim() : '';
   if (!sessionId || !turnId) return false;
   const sessionRef = sha256(sessionId);
-  // A later UserPromptSubmit of the same turn that did start wins.
-  return existsSync(startFailurePath(journalRoot(env), sessionRef, turnId))
-    && !existsSync(journalPaths(sessionRef, turnId, env).episode);
+  // Prioritize the diagnostic even if an episode was already saved (for example
+  // when turnContext.instructions failed after runJudgmentHost); it is cleared
+  // only once UserPromptSubmit for the same turn succeeds through instructions.
+  return existsSync(startFailurePath(journalRoot(env), sessionRef, turnId));
 }
 
 async function appendTurnInstructions(
@@ -3947,10 +3959,11 @@ async function processJudgmentHookEvent(
   const env = options.env ?? process.env;
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
   if (eventName === 'UserPromptSubmit') {
-    if (!options.turnRequest && !options.turnContext) return runJudgmentHost(payload, options);
     const request = options.turnRequest ? await resolveTurnRequest(payload, env, options.turnRequest) : payload;
     const output = await runJudgmentHost(request, options);
-    return options.turnContext ? appendTurnInstructions(request, output, options.turnContext) : output;
+    const result = options.turnContext ? await appendTurnInstructions(request, output, options.turnContext) : output;
+    clearStartFailure(request, env);
+    return result;
   }
   if (options.hookFailure && startFailed(payload, env)) {
     if (eventName === 'PreToolUse') return degradedJudgmentPreToolUseOutput('judgment_start_failed');

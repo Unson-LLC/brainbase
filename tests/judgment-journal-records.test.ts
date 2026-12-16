@@ -1,17 +1,36 @@
 import { createHash } from 'node:crypto';
+import { existsSync, unlinkSync } from 'node:fs';
 import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const fsMock = vi.hoisted(() => ({
+  writeFileSyncFailure: null as (() => Error | null) | null
+}));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    writeFileSync: (...args: Parameters<typeof actual.writeFileSync>) => {
+      const error = fsMock.writeFileSyncFailure?.();
+      if (error) throw error;
+      return actual.writeFileSync(...args);
+    }
+  };
+});
+
 import {
   openJudgmentScopeRecords,
   openJudgmentTurnRecords,
   processJudgmentHook,
+  withJournalLock,
   type JudgmentRecordStore
 } from '../src/judgment-host.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
+  fsMock.writeFileSyncFailure = null;
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -145,5 +164,57 @@ describe('default local journal store', () => {
   it('rejects a non-object value', async () => {
     const store = openJudgmentScopeRecords({ journalRoot: await root(), scope_ref: 's', namespace: 'org-budget' });
     expect(() => store.replace('budget', [1] as never)).toThrow('judgment_record_value_invalid');
+  });
+});
+
+describe('withJournalLock', () => {
+  it('closes and unlinks the lock file when PID write fails after exclusive creation, allowing recovery', async () => {
+    const dir = await root();
+    const lockPath = join(dir, 'turn.lock');
+    let failOnce = true;
+    fsMock.writeFileSyncFailure = () => {
+      if (!failOnce) return null;
+      failOnce = false;
+      return Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    };
+
+    await expect(withJournalLock(lockPath, () => 'never', { timeoutMs: 20 })).rejects.toMatchObject({ code: 'ENOSPC' });
+    expect(existsSync(lockPath)).toBe(false);
+
+    await expect(withJournalLock(lockPath, () => 'recovered', { timeoutMs: 20 })).resolves.toBe('recovered');
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('does not treat a post-create write EEXIST error as lock contention and releases the lock', async () => {
+    const dir = await root();
+    const lockPath = join(dir, 'turn-eexist.lock');
+    fsMock.writeFileSyncFailure = () => Object.assign(new Error('unexpected write eexist'), { code: 'EEXIST' });
+
+    await expect(withJournalLock(lockPath, () => 'never', { timeoutMs: 20 })).rejects.toThrow('unexpected write eexist');
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('retries after waiting when configured with the minimum timeoutMs (10 ms)', async () => {
+    const dir = await root();
+    const lockPath = join(dir, 'turn-min-timeout.lock');
+    await writeFile(lockPath, 'held\n');
+    const released = new Promise<void>((resolveRelease) => {
+      setTimeout(() => {
+        unlinkSync(lockPath);
+        resolveRelease();
+      }, 5);
+    });
+
+    await expect(withJournalLock(lockPath, () => 'acquired', { timeoutMs: 10 })).resolves.toBe('acquired');
+    await released;
+    expect(existsSync(lockPath)).toBe(false);
+  });
+
+  it('still times out at the minimum timeoutMs (10 ms) when the lock stays held', async () => {
+    const dir = await root();
+    const lockPath = join(dir, 'turn-min-timeout-held.lock');
+    await writeFile(lockPath, 'held\n');
+
+    await expect(withJournalLock(lockPath, () => 'never', { timeoutMs: 10 })).rejects.toThrow('judgment_episode_lock_timeout');
   });
 });
