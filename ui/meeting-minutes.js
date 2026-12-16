@@ -2281,7 +2281,8 @@ export function createMeetingMinutesUI({
     const date = labelInput(doc, '日時（任意）', { type: 'datetime-local', name: 'scheduled_at' });
     const participants = labelInput(doc, '参加者（任意・カンマ区切り）', { name: 'participant_ids' });
     const minutesTitle = labelInput(doc, '最初の議事録名', { name: 'minutes_title', value: '議事録' });
-    const body = labelInput(doc, text(createBodyLabel, '本文（任意）'), {
+    const bodyLabel = text(createBodyLabel, tablePage ? '本文' : '本文（任意）');
+    const body = labelInput(doc, bodyLabel, {
       type: 'textarea', name: 'initial_body', placeholder: text(createBodyPlaceholder, '会議の本文を入力'),
     });
     body.input.rows = 8;
@@ -2311,7 +2312,7 @@ export function createMeetingMinutesUI({
         paintChosen();
       };
       const people = makeElement(doc,'div',{className:'mp-participant-choices'});people.append(chosen,createParticipantBox.root);
-      form.append(field('参加した人',people),field('ほかの人',participants.input),field('日時',date.input),field('議事録の名前',minutesTitle.input),field('本文',body.input,false,true));
+      form.append(field('参加した人',people),field('ほかの人',participants.input),field('日時',date.input),field('議事録の名前',minutesTitle.input),field(bodyLabel,body.input,false,true));
       const preview = makeElement(doc,'div',{className:'mp-create-preview'}); detailDrawer.top.append(preview);
       const sync = () => {
         const titleValue=title.input.value.trim();
