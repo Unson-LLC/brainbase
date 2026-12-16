@@ -857,9 +857,94 @@ export function createGraphLayout(doc, { root, rail, label, className, contractV
 // Provenance and history
 
 /** Plain-Japanese provenance: kind, and the source record it resolves to. */
+/** Keys of a structured source the page may show; anything else in a host's source record stays hidden. */
+const SOURCE_ENTRY_TEXT_KEYS = Object.freeze(['label', 'title', 'kind', 'ref', 'path']);
+/** The most characters one shown source value may take, the ellipsis included. */
+const SOURCE_TEXT_LIMIT = 160;
+const SOURCE_TEXT_KEEP = SOURCE_TEXT_LIMIT - 1;
+
+/** A source value on one line, or null; C0 and C1 control characters and DEL (newlines included) never reach the page. */
+function flatSourceText(value) {
+  const text = textOrNull(value);
+  if (!text) return null;
+  return textOrNull(text.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' '));
+}
+
+/**
+ * A shown text within the source limit, counted in Unicode code points so an
+ * emoji or other astral character is never split: 160 or fewer stay whole, a
+ * longer text keeps 159 code points and gains the ellipsis.
+ */
+function clipSourceText(text) {
+  const points = Array.from(text);
+  return points.length > SOURCE_TEXT_LIMIT ? `${points.slice(0, SOURCE_TEXT_KEEP).join('')}…` : text;
+}
+
+/** A short, single-line text of a source value, or null; objects and other types are never dumped. */
+function sourceText(value) {
+  const flat = flatSourceText(value);
+  return flat ? clipSourceText(flat) : null;
+}
+
+/**
+ * An `http:` / `https:` URL as shown text, or null; any other scheme
+ * (javascript:, data:, file:) is dropped.  The whole value is parsed and
+ * normalized first (non-ASCII is percent-encoded), and only the final text is
+ * cut: a URL of 160 characters or fewer stays whole; a longer one keeps at most
+ * 159 characters, dropping a `%XX` escape that would straddle that boundary,
+ * and gains the ellipsis, so what is shown is at most 160 and is never a link.
+ */
+export function safeSourceUrl(value) {
+  const text = flatSourceText(value);
+  if (!text) return null;
+  let href;
+  try {
+    const url = new URL(text);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    href = url.href;
+  } catch {
+    return null;
+  }
+  if (href.length <= SOURCE_TEXT_LIMIT) return href;
+  let cut = SOURCE_TEXT_KEEP;
+  const escape = href.lastIndexOf('%', cut - 1);
+  if (escape >= 0 && escape > cut - 3) cut = escape;
+  return `${href.slice(0, cut)}…`;
+}
+
+function sourceDay(value) {
+  return formatDay(value) ?? (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value : null);
+}
+
+/**
+ * One allowlisted source entry of an organization Graph record as plain text:
+ * its label (or title), then kind / ref / path, a safe URL and the day it was
+ * recorded (`recorded_at` only; a camelCase `recordedAt` is not an allowed key
+ * and never replaces it).  Unknown keys and nested values are not read.
+ */
+export function sourceEntryText(entry) {
+  if (typeof entry === 'string') return sourceText(entry);
+  if (!isRecord(entry)) return null;
+  const [label, title, kind, ref, path] = SOURCE_ENTRY_TEXT_KEYS.map((key) => sourceText(entry[key]));
+  const parts = [kind, ref, path, safeSourceUrl(entry.url), sourceDay(entry.recorded_at)].filter(Boolean);
+  const head = label ?? title ?? parts.shift() ?? null;
+  if (!head) return null;
+  return parts.length > 0 ? `${head}（${parts.join('、')}）` : head;
+}
+
 export function provenanceSummary(provenance) {
-  const kind = GRAPH_SOURCE_KIND_LABELS[provenance?.sourceKind] ?? (textOrNull(provenance?.sourceKind) ?? '記録なし');
+  // Own keys only, so a kind such as `constructor` is shown as recorded text, never read from the prototype.
+  const kind = ownLabel(GRAPH_SOURCE_KIND_LABELS, provenance?.sourceKind) ?? (textOrNull(provenance?.sourceKind) ?? '記録なし');
+  // A host that says the record has no source (`sourceStatus: 'missing'`) is shown as such, never as a plain kind.
+  if (provenance?.sourceStatus === 'missing') {
+    const where = provenance?.sourceKind === 'organization_graph' ? '組織のGraph記録' : `${kind}の記録`;
+    return { kind: '未登録', reference: where, unresolved: false, missing: true };
+  }
   const reference = isRecord(provenance?.reference) ? provenance.reference : { status: 'none' };
+  if (reference.status === 'resolved' && reference.kind === 'organization_graph_record') {
+    const sources = Array.isArray(reference.sources) ? reference.sources.map(sourceEntryText).filter(Boolean) : [];
+    return { kind, reference: sources.length > 0 ? sources.join('、') : null, unresolved: false };
+  }
   if (reference.status === 'unresolved') {
     return { kind, reference: `出典 ${String(reference.sourceId)}（未解決）`, unresolved: true };
   }
@@ -1023,6 +1108,13 @@ export function buildCorrectionRequest(form) {
       if (!form.projects.some((project) => project.code === projectCode)) return { ok: false, message: '人を加えるプロジェクトを選んでください。' };
       entity.projectCode = projectCode;
     }
+    if (type === 'org' && Array.isArray(form.companyHomeOptions) && form.companyHomeOptions.length > 0) {
+      const homeCompanyId = String(form.draft.homeCompanyId ?? '');
+      if (!form.companyHomeOptions.some((option) => option.id === homeCompanyId)) {
+        return { ok: false, message: '保存先の基準組織を選んでください。' };
+      }
+      entity.homeCompanyId = homeCompanyId;
+    }
     const aliases = splitAliases(form.draft.aliases ?? '').filter((alias) => alias !== name);
     const summary = String(form.draft.summary ?? '').trim();
     if (aliases.length > 0) entity.aliases = aliases;
@@ -1084,9 +1176,13 @@ function readBackFields(form, payload) {
 /** What a new record is, as rows shown before its values. */
 function createdEntityRows(form, record) {
   const project = form.projects.find((candidate) => candidate.code === form.draft.projectCode);
+  const homeCompany = Array.isArray(form.companyHomeOptions)
+    ? form.companyHomeOptions.find((candidate) => candidate.id === form.draft.homeCompanyId)
+    : null;
   return [
     ['種類', form.typeNames[record?.type] ?? typeLabel(record?.type)],
     ...(project ? [['関わるプロジェクト', project.name ?? project.code]] : []),
+    ...(homeCompany ? [['保存先の基準組織', homeCompany.name]] : []),
   ];
 }
 
@@ -1172,10 +1268,10 @@ function reasonControl(doc, form, callbacks, { appearance } = {}) {
   return appearance === 'quiet' ? quietCorrectionField(doc, wrap, { id, label: '理由', required: true, top: true }) : wrap;
 }
 
-function selectControl(doc, { id, name, label, options, value, onChange, disabled = false }) {
+function selectControl(doc, { id, name, label, options, value, onChange, disabled = false, required = false }) {
   const wrap = makeElement(doc, 'div', { className: 'bb-graph-field' });
   wrap.append(makeElement(doc, 'label', { text: label, attrs: { for: id } }));
-  const select = makeElement(doc, 'select', { attrs: { id, name, disabled } });
+  const select = makeElement(doc, 'select', { attrs: { id, name, disabled, ...(required ? { required: true, 'aria-required': 'true' } : {}) } });
   for (const option of options) {
     const element = makeElement(doc, 'option', { text: option.label, attrs: { value: option.value } });
     if (option.value === value) {
@@ -1277,6 +1373,21 @@ function renderCreateEntityFields(doc, form, callbacks) {
     }));
     group.append(notice(doc, 'muted', '人はこのプロジェクトの関係者として記録されます。会社への所属は、作った後に加えてください。'));
   }
+  if (form.draft.type === 'org' && Array.isArray(form.companyHomeOptions) && form.companyHomeOptions.length > 0) {
+    group.append(selectControl(doc, {
+      id: `${form.formId}-home-company`,
+      name: 'homeCompanyId',
+      label: '保存先の基準組織（必須）',
+      required: true,
+      value: String(form.draft.homeCompanyId ?? ''),
+      options: [
+        { value: '', label: '選択してください' },
+        ...form.companyHomeOptions.map((option) => ({ value: option.id, label: companyHomeOptionLabel(option) })),
+      ],
+      onChange: (value) => callbacks.onInput('homeCompanyId', value),
+    }));
+    group.append(notice(doc, 'muted', '複数の会社に所属しているため、自動では決めません。この会社を記録する基準組織を選んでください。'));
+  }
   for (const field of form.fields) group.append(fieldControl(doc, form, field, callbacks));
   return group;
 }
@@ -1291,6 +1402,27 @@ function creationProjects(projects) {
     const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : null;
     return [{ code, name }];
   });
+}
+
+/** The writable home organizations a host offers for a new company, without duplicates. */
+function creationCompanyHomeOptions(options) {
+  const seen = new Set();
+  return (Array.isArray(options) ? options : []).flatMap((option) => {
+    if (!isRecord(option)) return [];
+    const id = typeof option.id === 'string' ? option.id.trim() : '';
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const name = typeof option.name === 'string' && option.name.trim() ? option.name.trim() : id;
+    const projectCode = typeof option.projectCode === 'string' && option.projectCode.trim() ? option.projectCode.trim() : undefined;
+    const normalized = { id, name };
+    if (projectCode) normalized.projectCode = projectCode;
+    if (option.isTenantGraphOrg === true) normalized.isTenantGraphOrg = true;
+    return [normalized];
+  });
+}
+
+function companyHomeOptionLabel(option) {
+  return option.isTenantGraphOrg === true ? `${option.name}（組織設定の基準組織）` : option.name;
 }
 
 /**
@@ -1457,7 +1589,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
           form.message = null;
         }
         form.draft[field] = value;
-        if (field === 'icon') redraw();
+        if (field === 'icon' || (field === 'type' && form.kind === 'create_entity' && form.companyHomeOptions?.length > 0)) redraw();
       }
     },
     async onIconFile(file) {
@@ -1593,7 +1725,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
      * `person` and `org` are created; others are dropped), `typeNames` their
      * labels.  Null outside the scope.
      */
-    openCreateEntity({ types = ['person', 'org'], type, typeNames = {}, title = '記録を加える', subject, projects = [] } = {}) {
+    openCreateEntity({ types = ['person', 'org'], type, typeNames = {}, title = '記録を加える', subject, projects = [], companyHomeOptions = [] } = {}) {
       const entityTypes = allowed.createEntities
         ? types.filter((candidate) => (candidate === 'person' || candidate === 'org') && allowed.entity(candidate))
         : [];
@@ -1606,8 +1738,9 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
         typeNames,
         fields,
         projects: entityTypes.length === 1 && entityTypes[0] === 'person' ? creationProjects(projects) : [],
+        companyHomeOptions: entityTypes.includes('org') ? creationCompanyHomeOptions(companyHomeOptions) : [],
         original: Object.fromEntries(fields.map((field) => [field, ''])),
-        draft: { type: entityTypes.includes(type) ? type : entityTypes[0], name: '', aliases: '', summary: '', validFrom: '', projectCode: '' },
+        draft: { type: entityTypes.includes(type) ? type : entityTypes[0], name: '', aliases: '', summary: '', validFrom: '', projectCode: '', homeCompanyId: '' },
       });
       redraw();
       return form;
