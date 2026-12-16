@@ -176,22 +176,20 @@ describe('Judgment DAG v2: no blind HEALTHY on real factory failures', () => {
 });
 
 describe('Judgment DAG v2: an open outcome source is never held forever', () => {
-  it('T04/M3 FX-02 slot change 55->53 with recovery closes the source as closed_topology_changed', async () => {
+  it('T04/M3 FX-02 slot change 55->53 with recovery attaches a measured outcome', async () => {
     const statuses = [];
     for (const tick of FX02.sequence as Tick[]) statuses.push(await runFactoryTick(root, observation(tick)));
     const [first, second, third] = statuses;
     expect(first.status).toBe('source_recorded');
     expect(second).toMatchObject({
       status: FX02.v2_expected.outcome_status, source_artifact_id_before: first.artifact_id, source_artifact_id: null,
-      comparability: { comparable: false, reasons: ['flow_map_slots_changed'] },
+      comparability: { comparable: true, recovery_observed: FX02.v2_expected.recovery_observed, slot_delta: -2 },
       outcome: {
-        status: 'closed_topology_changed', comparable: false, recovery_observed: FX02.v2_expected.recovery_observed,
-        slot_delta: -2, warn_for_reflect: false, run_artifact_id: first.artifact_id, source_run_artifact_id: second.artifact_id,
+        status: 'created', failed_for_llmops: false, run_artifact_id: first.artifact_id, source_run_artifact_id: second.artifact_id,
       },
     });
     expect(third).toMatchObject({ status: 'no_source', source_artifact_id_before: null });
-    // The closure never becomes an outcome binding, so it never enters an effect comparison.
-    expect(await bindings()).toEqual([]);
+    expect(await bindings()).toEqual([`${first.artifact_id!.slice(7)}.json`]);
   });
 
   it('a topology change that persists for two stalled ticks closes the source and restarts from the new stop', async () => {
