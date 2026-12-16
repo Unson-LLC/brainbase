@@ -42,7 +42,14 @@ describe('static empty states', () => {
     expectRegion(state);
     expect(text(state)).toBe('登録はありません');
     expect(state.children[0].attributes['aria-hidden']).toBe('true');
-    expect(state.children[2].children[0]).toBe(action);
+    const message = state.children.find(child => child.tagName === 'P');
+    const actions = state.children.find(child => child.className === 'bb-ws-empty-state-action');
+    expect(message).toBeDefined();
+    expect(actions).toBeDefined();
+    expectRegion(message);
+    expectRegion(actions);
+    expect(message.textContent).toBe('登録はありません');
+    expect(actions.children[0]).toBe(action);
   });
 
   it('hides the decorative mark in the unselected detail pane', () => {
