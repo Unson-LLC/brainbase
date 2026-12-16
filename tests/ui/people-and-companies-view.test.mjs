@@ -23,7 +23,7 @@ import {
   VIEWER_RELATION_TITLE,
 } from '../../ui/people-and-companies-view.js';
 import { EDGES, ENTITIES, writeGraphV2 } from '../graph-web-fixture.js';
-import { dayToRfc3339, provenanceSummary, safeSourceUrl, sourceEntryText } from '../../ui/graph-view-shared.js';
+import { buildCorrectionRequest, dayToRfc3339, provenanceSummary, safeSourceUrl, sourceEntryText } from '../../ui/graph-view-shared.js';
 import { createSurfaceCache, SURFACE_INVALIDATION_CHANNEL } from '../../ui/surface-cache.js';
 import {
   buttonsNamed,
@@ -503,6 +503,203 @@ describe('人と会社: writing (情報契約S3)', () => {
     const payload = { ownCompany: { id: null, reason: 'owner_not_found', candidateIds: [] }, people: [], companies: [], absenceConfirmed: true };
     expect(normalizePeopleAndCompanies({ state: 'ok', payload: { ...payload, personProjects: [{ code: '' }] } }).state).toBe('invalid');
     expect(normalizePeopleAndCompanies({ state: 'ok', payload: { ...payload, personProjects: [{ code: 'proj-a', name: 'A' }] } }).state).toBe('ok');
+  });
+
+  it('normalizes optional companyHomeOptions safely and defaults missing or non-array values to an empty array', () => {
+    const base = { ownCompany: { id: null, reason: 'owner_has_several_companies', candidateIds: ['org-a', 'org-b'] }, people: [], companies: [], absenceConfirmed: true };
+    const omitted = normalizePeopleAndCompanies({ state: 'ok', payload: base });
+    expect(omitted.state).toBe('ok');
+    expect(omitted.payload.companyHomeOptions).toEqual([]);
+
+    for (const invalidValue of [null, 'org-a', 42, { id: 'org-a', name: 'A' }]) {
+      const normalized = normalizePeopleAndCompanies({ state: 'ok', payload: { ...base, companyHomeOptions: invalidValue } });
+      expect(normalized.state).toBe('ok');
+      expect(normalized.payload.companyHomeOptions).toEqual([]);
+    }
+
+    const withOptions = normalizePeopleAndCompanies({
+      state: 'ok',
+      payload: {
+        ...base,
+        companyHomeOptions: [
+          { id: ' org-a ', name: ' Alpha株式会社 ', projectCode: ' proj-a ', isTenantGraphOrg: true },
+          { id: 'org-a', name: 'Duplicate Alpha' },
+          { id: 'org-b', name: 'Beta合同会社', isTenantGraphOrg: false },
+          { id: 'org-c', name: '' },
+          { id: '   ', name: 'Blank Id' },
+          null,
+        ],
+      },
+    });
+    expect(withOptions.state).toBe('ok');
+    expect(withOptions.payload.companyHomeOptions).toEqual([
+      { id: 'org-a', name: 'Alpha株式会社', projectCode: 'proj-a', isTenantGraphOrg: true },
+      { id: 'org-b', name: 'Beta合同会社', isTenantGraphOrg: false },
+      { id: 'org-c', name: 'org-c' },
+    ]);
+  });
+
+  it('requires an explicit home company choice without auto-selection when ownCompany is unsettled and companyHomeOptions are returned', async () => {
+    await writeGraphV2(dataDir);
+    api = await startGraphApi(dataDir);
+    const posts = [];
+    const fetcher = async (path, init = {}) => {
+      if (init.method === 'POST') {
+        const body = JSON.parse(init.body);
+        posts.push(body);
+        return jsonResponse(200, {
+          status: 'saved',
+          digest: 'digest-created-org',
+          record: {
+            id: 'org-new-partner',
+            type: 'org',
+            name: body.entity.name,
+            aliases: [],
+            summary: null,
+            validFrom: null,
+            validTo: null,
+          },
+          correction: { id: 'corr-1' },
+          readback: { verified: true, historyRecorded: true },
+        });
+      }
+      if (String(path).includes('/entities/org-new-partner')) {
+        return jsonResponse(200, {
+          status: 'ok',
+          entity: {
+            id: 'org-new-partner',
+            type: 'org',
+            name: 'Gamma株式会社',
+            aliases: [],
+            summary: null,
+            tags: [],
+            validFrom: null,
+            validTo: null,
+            active: true,
+            digest: 'digest-created-org',
+          },
+          outgoing: [],
+          incoming: [],
+        });
+      }
+      const response = await api.fetcher(path, init);
+      if (!String(path).includes('/people-and-companies')) return response;
+      const body = await response.json();
+      return jsonResponse(response.status, {
+        ...body,
+        ownCompany: { id: null, reason: 'owner_has_several_companies', candidateIds: ['org-home-a', 'org-home-b'] },
+        personProjects: [{ code: 'proj-a', name: 'プロジェクトA' }],
+        companyHomeOptions: [
+          { id: 'org-home-a', name: 'Alpha株式会社', projectCode: 'proj-a', isTenantGraphOrg: true },
+          { id: 'org-home-b', name: 'Beta合同会社', isTenantGraphOrg: false },
+        ],
+      });
+    };
+
+    const { root, view } = await mountView({ ...writable, fetcher });
+    buttonsNamed(root, '会社を加える')[0].dispatch('click');
+
+    const select = control(root, 'homeCompanyId');
+    expect(select).toBeDefined();
+    expect(select.attributes.required).toBe('');
+    expect(select.attributes['aria-required']).toBe('true');
+    // Never auto-selects even when isTenantGraphOrg is true; shows reference label only.
+    expect(select.value).toBe('');
+    expect(select.children.map((option) => [option.attributes.value, option.textContent, option.selected])).toEqual([
+      ['', '選択してください', true],
+      ['org-home-a', 'Alpha株式会社（組織設定の基準組織）', false],
+      ['org-home-b', 'Beta合同会社', false],
+    ]);
+
+    type(root, 'name', 'Gamma株式会社');
+    type(root, 'reason', '新しい取引先を追加する。');
+    // Unselected submission is blocked on the client before any POST is sent.
+    await submit(root);
+    expect(posts).toEqual([]);
+    expect(visibleText(section(root, '会社を加える'))).toContain('保存先の基準組織を選んでください。');
+
+    // Selecting explicitly sends entity.homeCompanyId in the correction payload.
+    type(root, 'homeCompanyId', 'org-home-b');
+    await submit(root);
+    expect(posts).toEqual([
+      {
+        kind: 'create_entity',
+        reason: '新しい取引先を追加する。',
+        entity: { type: 'org', name: 'Gamma株式会社', homeCompanyId: 'org-home-b' },
+      },
+    ]);
+    await waitFor(() => view.state.detail?.state === 'ok' && view.state.detail.payload.entity.id === 'org-new-partner');
+    expect(visibleText(section(root, '会社を加える'))).toContain('保存先の基準組織Beta合同会社');
+
+    // Person creation keeps existing personProjects behavior and never asks for homeCompanyId.
+    view.showList();
+    buttonsNamed(root, '人を加える')[0].dispatch('click');
+    expect(control(root, 'homeCompanyId')).toBeUndefined();
+    expect(control(root, 'projectCode')).toBeDefined();
+  });
+
+  it('omits homeCompanyId selection and payload field when companyHomeOptions are absent or ownCompany is already settled', async () => {
+    await writeGraphV2(dataDir, {
+      entities: [...Object.values(ENTITIES), GLOBEX],
+      edges: [...Object.values(EDGES), link('self', 'member_of', 'org-acme')],
+    });
+    api = await startGraphApi(dataDir);
+    const posts = [];
+    const fetcher = async (path, init = {}) => {
+      if (init.method === 'POST') {
+        posts.push(JSON.parse(init.body));
+        return jsonResponse(500, { error: { code: 'readback_mismatch', message: 'not saved in this test' } });
+      }
+      const response = await api.fetcher(path, init);
+      if (!String(path).includes('/people-and-companies')) return response;
+      const body = await response.json();
+      return jsonResponse(response.status, {
+        ...body,
+        companyHomeOptions: [{ id: 'org-acme', name: 'Acme', isTenantGraphOrg: true }],
+      });
+    };
+
+    // Settled ownCompany.id suppresses the home company picker even if companyHomeOptions are present.
+    const { root } = await mountView({ ...writable, fetcher });
+    buttonsNamed(root, '会社を加える')[0].dispatch('click');
+    expect(control(root, 'homeCompanyId')).toBeUndefined();
+    type(root, 'name', 'Delta株式会社');
+    type(root, 'reason', '新しい会社を追加する。');
+    await submit(root);
+    expect(posts).toEqual([{ kind: 'create_entity', reason: '新しい会社を追加する。', entity: { type: 'org', name: 'Delta株式会社' } }]);
+    expect(Object.hasOwn(posts[0].entity, 'homeCompanyId')).toBe(false);
+
+    // Direct buildCorrectionRequest compatibility checks (absent vs required vs selected vs person).
+    const baseForm = {
+      kind: 'create_entity',
+      reason: '新しい会社を記録する。',
+      entityTypes: ['org'],
+      projects: [],
+      draft: { type: 'org', name: 'Epsilon株式会社', aliases: '', summary: '', validFrom: '', projectCode: '', homeCompanyId: '' },
+    };
+    const withoutOptions = buildCorrectionRequest(baseForm);
+    expect(withoutOptions).toEqual({
+      ok: true,
+      body: { kind: 'create_entity', reason: '新しい会社を記録する。', entity: { type: 'org', name: 'Epsilon株式会社' } },
+    });
+    expect(Object.hasOwn(withoutOptions.body.entity, 'homeCompanyId')).toBe(false);
+
+    const options = [{ id: 'org-home-a', name: 'Alpha株式会社', isTenantGraphOrg: true }];
+    expect(buildCorrectionRequest({ ...baseForm, companyHomeOptions: options }).ok).toBe(false);
+    expect(buildCorrectionRequest({ ...baseForm, companyHomeOptions: options, draft: { ...baseForm.draft, homeCompanyId: 'unknown-org' } }).ok).toBe(false);
+    expect(buildCorrectionRequest({ ...baseForm, companyHomeOptions: options, draft: { ...baseForm.draft, homeCompanyId: 'org-home-a' } })).toEqual({
+      ok: true,
+      body: { kind: 'create_entity', reason: '新しい会社を記録する。', entity: { type: 'org', name: 'Epsilon株式会社', homeCompanyId: 'org-home-a' } },
+    });
+    expect(buildCorrectionRequest({
+      ...baseForm,
+      entityTypes: ['person', 'org'],
+      companyHomeOptions: options,
+      draft: { ...baseForm.draft, type: 'person', name: '鈴木 一郎' },
+    })).toEqual({
+      ok: true,
+      body: { kind: 'create_entity', reason: '新しい会社を記録する。', entity: { type: 'person', name: '鈴木 一郎' } },
+    });
   });
 
   it('shows the company text on a person whose company is not known as a note, not as a membership', async () => {

@@ -380,6 +380,24 @@ function markTone(id) {
   return hash % 6;
 }
 
+/** Normalizes optional writable home-organization choices without failing older or non-array payloads. */
+function normalizeCompanyHomeOptions(options) {
+  if (!Array.isArray(options)) return [];
+  const seen = new Set();
+  return options.flatMap((option) => {
+    if (!isRecord(option)) return [];
+    const id = typeof option.id === 'string' ? option.id.trim() : '';
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const name = typeof option.name === 'string' && option.name.trim() ? option.name.trim() : id;
+    const projectCode = typeof option.projectCode === 'string' && option.projectCode.trim() ? option.projectCode.trim() : undefined;
+    const normalized = { id, name };
+    if (projectCode) normalized.projectCode = projectCode;
+    if (typeof option.isTenantGraphOrg === 'boolean') normalized.isTenantGraphOrg = option.isTenantGraphOrg;
+    return [normalized];
+  });
+}
+
 /** The read is `ok` only when every person and company is well formed. */
 export function normalizePeopleAndCompanies(result) {
   if (result?.state !== 'ok') return result ?? INVALID;
@@ -393,7 +411,8 @@ export function normalizePeopleAndCompanies(result) {
   if (payload.personProjects !== undefined && !(Array.isArray(payload.personProjects) && payload.personProjects.every((project) => isRecord(project)
     && typeof project.code === 'string' && project.code.trim() && isTextOrNull(project.name)))) return INVALID;
   if (payload.people.length === 0 && payload.companies.length === 0 && payload.absenceConfirmed !== true) return { state: 'unknown' };
-  return { state: 'ok', payload };
+  const companyHomeOptions = normalizeCompanyHomeOptions(payload.companyHomeOptions);
+  return { state: 'ok', payload: { ...payload, companyHomeOptions } };
 }
 
 /**
@@ -457,6 +476,9 @@ export function personOrgNote(person, ownCompanyId) {
  *   A host that places people in projects lists the projects a new person may join as
  *   `personProjects` (`[{ code, name }]`) in its read; 人を加える then requires one and sends it as
  *   `entity.projectCode`.  Without that list (the local host) no project is asked or sent.
+ *   When `ownCompany.id` is unset and a host lists writable home organizations as
+ *   `companyHomeOptions` (`[{ id, name, projectCode?, isTenantGraphOrg? }]`), 会社を加える asks the
+ *   viewer to choose one explicitly (never auto-selected) and sends it as `entity.homeCompanyId`.
  * @param {string | ((subject: { id: string, type: string, name: string } | null) => string | null)} [options.readOnlyNote]
  *   Without writes, why the actions are disabled (for example who can write).  Without it a
  *   general sentence is shown; the part names no role itself.
@@ -832,12 +854,22 @@ export function createPeopleAndCompaniesView({
     if (directory) creating = true;
     // A host that places people in projects lists the ones a new person may join (`personProjects`).
     const projects = type === 'person' && state.list.state === 'ok' ? state.list.payload.personProjects ?? [] : [];
+    // When `ownCompany.id` is unsettled and the host offers writable home organizations (`companyHomeOptions`),
+    // pass them so the viewer explicitly picks the save target instead of guessing.
+    const companyHomeOptions = type === 'org'
+      && state.list.state === 'ok'
+      && !textOrNull(state.list.payload.ownCompany?.id)
+      && Array.isArray(state.list.payload.companyHomeOptions)
+      && state.list.payload.companyHomeOptions.length > 0
+      ? state.list.payload.companyHomeOptions
+      : [];
     correction.openCreateEntity({
       types: [type],
       typeNames: { person: '人', org: '会社' },
       title: type === 'org' ? '会社を加える' : '人を加える',
       subject: type === 'org' ? 'Graphに会社の記録を作ります。' : 'Graphに人の記録を作ります。',
       projects,
+      companyHomeOptions,
     });
   }
 
