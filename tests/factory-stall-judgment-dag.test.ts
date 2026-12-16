@@ -514,6 +514,19 @@ async function goldenRuns() {
 }
 
 describe('closed-loop outcomes and criterion gates through the compiled CLI', () => {
+  it('counts each bound run once across retries and excludes unbound IDs from successes', async () => {
+    const source = await run(staging());
+    const pending = await run(sharedBox());
+    const selection = [source, source, pending, pending].map(run => run.artifact_id).join(',');
+    for (let retry = 0; retry < 2; retry++) {
+      oneJSON(invoke('judgment:dag:attach-outcome', attachArgs(source.artifact_id), telemetry(values())));
+    }
+    expect(oneJSON(invoke('judgment:dag:eval', reportArgs(selection)))).toMatchObject({
+      observation_counts: { unevaluated_count: 1 },
+      summary_metrics: { evaluated_count: 1, stall_resolved_within_2h: 1 },
+    });
+  });
+
   it('4-a, T12 attaches strict metrics, validates known nodes, and derives flags and the composite', async () => {
     const source = await run(staging());
     const successful = telemetry(values());
