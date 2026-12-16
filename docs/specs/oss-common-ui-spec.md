@@ -687,3 +687,7 @@ close guards, releases each live slot, and removes the dialog.
 `.bb-ws-focus-only` keeps a supplementary keyboard action visually clipped until
 `:focus-visible` while retaining it in the accessibility tree and keyboard order.
 Its owner provides the name, action, and focused placement.
+
+### 世界ビューの計測用カスタムプロパティ
+
+世界ビューでは、集約ボタンが操作パネルに重ならないよう、実測した下端からの距離を `--bb-world-agent-cluster-bottom` に px で渡す。
