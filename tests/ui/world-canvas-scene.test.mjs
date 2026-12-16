@@ -6,6 +6,8 @@ import { FakeDocument, buttonsNamed, jsonResponse, waitFor } from './world-canva
 import { createWorldExtension, projectWorldFromGraph, projectWorldWork } from '../../src/world-extension.js';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 const runtime = vi.hoisted(() => ({ doc: null, renderers: [], controls: [], frames: [], observers: [] }));
 vi.mock('../../ui/world/world-vendor.js', async () => {
   const three = await import('three');

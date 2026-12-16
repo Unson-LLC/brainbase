@@ -24,6 +24,15 @@
  * A host may also give the tools a business uses (`businessExits`, story-world-business-exits-v1):
  * they are listed in the city details and stand as stations outside the district's gate.  The world
  * only links out to them; it never changes them.
+ *
+ * The world's sources (the businesses, and the judgments with their places) are read
+ * through `ui/surface-cache.js` under `${orgId || 'personal'}:${personId}:${sessionEpoch}`.
+ * Before the first complete read the common `workspaceSkeleton` stands in the stage.  A
+ * host that keeps the cache (`surface`) gets the world drawn at once from the last
+ * complete read on a revisit, read again behind it: a failed re-read says the drawn
+ * world is not the latest (INV-2), and a newer answer is kept for the next drawing and
+ * said to be there.  `detach()` drops reads in flight (INV-4); `attach()` reads again.
+ * Sign-out, 401/403 or an organization switch clears the world (INV-1).
  */
 
 import { THREE, MapControls } from './world-vendor.js';
@@ -42,7 +51,10 @@ import {
   workspaceDefinition,
   workspaceDetailEmpty,
   workspaceButton,
+  workspaceNotice,
 } from '../../workspace-kit.js';
+import { workspaceSkeleton } from '../../workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache } from '../../surface-cache.js';
 
 export const WORLD_VIEW_CONTRACT_VERSION = 'brainbase.world-view.v0';
 /** Optional full-canvas presentation; the standard host contract remains unchanged. */
@@ -89,7 +101,7 @@ const CITY_RING = 30;
 async function readJson(fetcher, path) {
   try {
     const response = await fetcher(path);
-    if (!response.ok) return { ok: false, error: `HTTP ${response.status}` };
+    if (!response.ok) return { ok: false, error: `HTTP ${response.status}`, status: response.status };
     return { ok: true, data: await response.json() };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
@@ -1831,6 +1843,32 @@ async function readWorldAgents(worldAgents, timeoutMs = WORLD_AGENTS_READ_TIMEOU
 
 /** How long the optional agents' read may take before it is said as unconfirmed (the world never waits for it). */
 export const WORLD_AGENTS_READ_TIMEOUT_MS = 15000;
+/** The scope a local single-owner host reads under when it names none. */
+export const WORLD_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const WORLD_STALE_TEXT = '最新の内容を読み込めませんでした。描いているのは前回読み込んだ内容で、最新ではありません。';
+const WORLD_NEWER_TEXT = '描いているのは前回読み込んだ内容です。新しい内容を読み込みました。この画面を開き直すと、新しい内容で描きます。';
+const WORLD_INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、描いていた世界を消しました。もう一度開いてください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、描いていた世界を消しました。もう一度開いてください。',
+});
+
+/**
+ * The read cache of the world's sources for one scope.  A host that wants the world drawn at
+ * once on a revisit keeps it and passes it as `surface`, then disposes it when the
+ * organization or the session changes.
+ */
+export function createWorldSurface(scope = WORLD_LOCAL_SCOPE, { window: host } = {}) {
+  return createSurfaceCache(scope, { window: host });
+}
+
+/** The world's sources as one comparable value (the cache keeps the earlier one when equal). */
+function sameWorldSources(left, right) {
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The path of the world's businesses.  `?include_test=1` on the page (an owner checking the display filter)
@@ -1866,7 +1904,7 @@ function defaultJudgmentHref(decisionAttemptId) {
   return decisionAttemptId ? `#value-proofs?decision=${encodeURIComponent(decisionAttemptId)}` : '#value-proofs';
 }
 
-export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null }) {
+export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null, scope = WORLD_LOCAL_SCOPE, surface: hostSurface, surfaceWindow }) {
   const exitsEnabled = typeof businessExits === 'function';
   /** The agents' projection once read: null while the host gives none (then nothing about agents is drawn). */
   let agentsProjection = null;
@@ -3113,31 +3151,102 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     container.append(section);
   }
 
-  async function load() {
-    const memoryRead = readMemoryStatus(memoryStatus);
-    const queuesRead = readWaitingQueues(waitingQueues);
-    const agentsRead = readWorldAgents(worldAgents);
+  // --- the world's sources through the surface cache (INV-1〜4) ------------------------------------
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const sourcesCache = hostSurface ?? createWorldSurface(scope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  let attachedView = true;
+  let worldNote = null;
+  /** Reads the businesses and the judgments with their places (one read of the world's sources). */
+  async function readSources() {
     const businessesResult = await readJson(fetcher, worldBusinessesPath());
-    if (disposed) return;
+    if (disposed) return null;
     // A world drawn from an organization's Graph shows only that organization's judgments: the host keeps
     // the others (another company's work, or unknown) back and sends only how many it kept back.
     const organizationScoped = businessesResult.ok && businessesResult.data?.status === 'ok'
       && businessesResult.data.source?.authority === 'organization_graph';
-    let homeResult;
-    let placesResult;
     if (organizationScoped) {
       const scoped = await readJson(fetcher, '/api/extensions/world/organization-judgments');
       const available = scoped.ok && scoped.data?.status === 'available';
-      withheld = available ? scoped.data.withheld : 0;
-      homeResult = available ? { ok: true, data: scoped.data.home } : scoped.ok ? { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } } : scoped;
-      placesResult = available ? { ok: true, data: { status: 'available', places: scoped.data.places } } : { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } };
-    } else {
-      [homeResult, placesResult] = await Promise.all([
-        readJson(fetcher, '/api/value-proofs/home'),
-        readJson(fetcher, '/api/extensions/world/judgment-places'),
-      ]);
+      return {
+        businessesResult,
+        withheld: available ? scoped.data.withheld : 0,
+        homeResult: available ? { ok: true, data: scoped.data.home } : scoped.ok ? { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } } : scoped,
+        placesResult: available ? { ok: true, data: { status: 'available', places: scoped.data.places } } : { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } },
+      };
     }
+    const [homeResult, placesResult] = await Promise.all([
+      readJson(fetcher, '/api/value-proofs/home'),
+      readJson(fetcher, '/api/extensions/world/judgment-places'),
+    ]);
+    return { businessesResult, withheld: 0, homeResult, placesResult };
+  }
+  const sessionEnded = (sources) => [sources?.businessesResult, sources?.homeResult, sources?.placesResult].some((result) => result?.status === 401 || result?.status === 403);
+  /**
+   * Settles one read of the sources: the businesses answering makes it complete (what the judgments
+   * could not answer is drawn as such); a failed read is kept apart from the last complete one.
+   */
+  function settleSources(requestGen, sources) {
+    if (!sources) return false;
+    if (sessionEnded(sources)) {
+      sourcesCache.invalidate({ type: 'session-invalidated' });
+      return false;
+    }
+    if (!sources.businessesResult.ok) return sourcesCache.fail(requestGen, { reason: sources.businessesResult.error, sources });
+    return sourcesCache.accept(requestGen, { data: sources, isComplete: true });
+  }
+  /** Says once, in the notes, how the drawn world stands against the last re-read. */
+  function noteFreshness(note, tone, textValue, summary) {
+    if (!note) return;
+    note('最新', textValue, tone, summary, null, tone === 'warning' ? { incident: true } : {});
+  }
+  /** Reads the sources again behind a world already drawn from the cache (revalidating). */
+  async function revalidate(drawn) {
+    if (disposed || !attachedView) return;
+    const requestGen = sourcesCache.begin();
+    const sources = await readSources();
     if (disposed) return;
+    // A newer read or leaving the screen superseded this one: it is dropped (INV-4).
+    if (!settleSources(requestGen, sources)) return;
+    const snapshot = sourcesCache.read();
+    if (snapshot.state === 'stale_error') {
+      noteFreshness(worldNote, 'warning', `${WORLD_STALE_TEXT}（${snapshot.error?.reason ?? '理由不明'}）`, '最新ではありません');
+    } else if (snapshot.state === 'ready' && !sameWorldSources(snapshot.data, drawn)) {
+      noteFreshness(worldNote, 'attention', WORLD_NEWER_TEXT, '新しい内容があります');
+    }
+  }
+  let drawnSources = null;
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the world (INV-1).
+  let stopInvalidation = sourcesCache.onInvalidate(function onInvalidate(event) {
+    if (disposed) return;
+    const reason = WORLD_INVALIDATED_TEXT[event?.type] ?? WORLD_INVALIDATED_TEXT['scope-invalidated'];
+    teardown();
+    root.replaceChildren(workspaceNotice(doc, { label: '表示を消しました', tone: 'warning', text: reason, role: 'status' }));
+  });
+
+  async function load() {
+    const memoryRead = readMemoryStatus(memoryStatus);
+    const queuesRead = readWaitingQueues(waitingQueues);
+    const agentsRead = readWorldAgents(worldAgents);
+    const cached = sourcesCache.read();
+    let sources;
+    if (cached.isComplete) {
+      // A revisit: the world is drawn at once from the last complete read, read again behind it.
+      sources = cached.data;
+      drawnSources = sources;
+    } else {
+      const skeleton = workspaceSkeleton(doc, { variant: 'cards', count: 3, ariaLabel: '世界を読み込み中' });
+      stage.append(skeleton);
+      const requestGen = sourcesCache.begin();
+      sources = await readSources();
+      skeleton.remove?.();
+      if (disposed || !sources) return;
+      settleSources(requestGen, sources);
+      if (disposed) return;
+      drawnSources = sources;
+    }
+    const { businessesResult, homeResult, placesResult } = sources;
+    withheld = sources.withheld;
     notices.replaceChildren();
     const note = (label, textValue, tone = 'info', summary = null, link = null, { action = null, reason = null, tier = null, incident = false } = {}) => {
       if (canvasUI) {
@@ -3149,6 +3258,8 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       if (link) line.append(el(doc, 'a', { className: link.className, text: link.label, attrs: { href: link.href } }));
       notices.append(line);
     };
+    worldNote = note;
+    if (cached.isComplete) void revalidate(drawnSources);
     const businessPayload = businessesResult.ok ? businessesResult.data : null;
     const businesses = businessPayload?.status === 'ok' ? businessPayload.businesses : [];
     if (businessPayload?.status === 'ok' && businessPayload.vocabulary) worldVocabulary = businessPayload.vocabulary;
@@ -3317,17 +3428,38 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     scene?.markChanges(changes);
   }
 
+  function teardown() {
+    disposed = true;
+    stopInvalidation();
+    clearInterval(pulseTimer);
+    clearTimeout(agentExpiryTimer);
+    doc.removeEventListener?.('visibilitychange', onVisible);
+    wrap.removeEventListener?.('keydown', onRootEscape, true);
+    canvasUI?.dispose();
+    district?.dispose();
+    scene?.dispose();
+    if (ownsSurface) sourcesCache.dispose();
+  }
+
   void load();
   return {
+    get surface() { return sourcesCache; },
+    get attached() { return attachedView; },
+    /** Leaves the screen without forgetting the world: a read in flight is dropped (INV-4). */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      sourcesCache.supersede();
+    },
+    /** Comes back: the drawn world stays, and its sources are read again behind it. */
+    attach({ revalidate: again = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      if (again && drawnSources) void revalidate(drawnSources);
+    },
     dispose() {
-      disposed = true;
-      clearInterval(pulseTimer);
-      clearTimeout(agentExpiryTimer);
-      doc.removeEventListener?.('visibilitychange', onVisible);
-      wrap.removeEventListener?.('keydown', onRootEscape, true);
-      canvasUI?.dispose();
-      district?.dispose();
-      scene?.dispose();
+      if (disposed) return;
+      teardown();
     },
   };
 }

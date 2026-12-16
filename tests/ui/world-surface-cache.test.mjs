@@ -1,0 +1,145 @@
+/* Shape C W2-8: the world's sources (businesses, judgments and their places) read through
+ * ui/surface-cache.js.  The world never writes, so INV-5〜8 are fixed as 該当操作なし. */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
+import { createWorldSurface, createWorldView } from '../../ui/world/world-view.js';
+import { SURFACE_INVALIDATION_CHANNEL } from '../../ui/surface-cache.js';
+import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';
+
+const ORG_SCOPE = Object.freeze({ orgId: 'org-a', personId: 'person-1', sessionEpoch: 'epoch-7' });
+const business = (code) => ({ id: `id-${code}`, code, name: code, kind: null, status: 'active', purpose: null, summary: code, engagements: [], activity: { decisions: 0, window_days: 30 } });
+const BUSINESSES = (...codes) => ({ status: 'ok', businesses: codes.map(business), unplaced: [], excluded: { inactive: 0 }, source: { authority: 'local_graph', server: null }, vocabulary: { kinds: [], statuses: [] } });
+
+const views = [];
+afterEach(() => { views.splice(0).forEach((view) => view.dispose()); vi.unstubAllGlobals(); });
+
+/** `reads` answers the businesses read: a body, a status with a body, or a promise held by the test. */
+function mount({ reads = [BUSINESSES('alpha')], ...extra } = {}) {
+  const doc = new FakeDocument();
+  const root = doc.createElement('main');
+  const rail = doc.createElement('aside');
+  doc.body.append(root, rail);
+  const calls = [];
+  const fetcher = async (path, init = {}) => {
+    calls.push({ path, method: init.method ?? 'GET' });
+    if (path.includes('/businesses')) {
+      const next = reads.length > 1 ? reads.shift() : reads[0];
+      const answer = await next;
+      return answer?.status && Number.isInteger(answer.status) ? jsonResponse(answer.status, answer.body) : jsonResponse(200, answer);
+    }
+    return jsonResponse(200, { status: 'unavailable', reason: 'not_connected' });
+  };
+  const view = createWorldView({ root, rail, presentation: 'canvas', document: doc, fetcher, selection: { read: () => ({}), write: () => {} }, ...extra });
+  views.push(view);
+  root.querySelector('.bb-world-stage')?.setRect?.({ width: 900, height: 600 });
+  return { root, view, calls };
+}
+
+const text = (root) => String(root.textContent);
+const skeletons = (root) => findAll(root, (node) => node.classList?.contains('bb-ws-skeleton'));
+const settle = async () => { for (let index = 0; index < 5; index += 1) await new Promise((resolve) => setTimeout(resolve, 0)); };
+function held() {
+  let resolve;
+  const promise = new Promise((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+describe('the world reads its sources through the surface cache (W2-8)', () => {
+  it('INV-1 reads under the org:person:sessionEpoch scope, and the local host under its personal scope', () => {
+    expect(mount().view.surface.scopeKey).toBe('personal:owner:local');
+    expect(mount({ scope: ORG_SCOPE }).view.surface.scopeKey).toBe('org-a:person-1:epoch-7');
+  });
+
+  it('INV-1 an invalidation from another tab clears the drawn world at once and says why', async () => {
+    const listeners = [];
+    const window = { addEventListener: (name, callback) => { if (name === 'storage') listeners.push(callback); }, removeEventListener() {}, localStorage: { setItem() {}, removeItem() {} } };
+    const { root, view } = mount({ scope: ORG_SCOPE, surfaceWindow: window });
+    await waitFor(() => text(root).includes('事業1件'));
+    for (const callback of listeners) callback({ key: SURFACE_INVALIDATION_CHANNEL, newValue: JSON.stringify({ type: 'session-invalidated', scopeKey: 'org-a:person-1:epoch-7' }) });
+    expect(text(root)).toContain('描いていた世界を消しました');
+    expect(root.querySelector('.bb-world-stage')).toBe(null);
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+  });
+
+  it('INV-1 a 401 read of the businesses ends the session: nothing is kept for the scope', async () => {
+    const { root, view } = mount({ reads: [{ status: 401, body: { error: 'unauthorized' } }] });
+    await waitFor(() => text(root).includes('ログインの状態が変わった'));
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+  });
+
+  it('INV-2 a revisit draws the last complete read at once; a failed re-read says it is not the latest', async () => {
+    const surface = createWorldSurface();
+    const first = mount({ surface });
+    await waitFor(() => text(first.root).includes('事業1件'));
+    first.view.dispose();
+    expect(surface.read()).toMatchObject({ state: 'ready', isComplete: true });
+    const gate = held();
+    const second = mount({ surface, reads: [gate.promise.then(() => ({ status: 502, body: { error: 'bad gateway' } }))] });
+    // Drawn from the cache before the re-read answers, with no skeleton.
+    await waitFor(() => text(second.root).includes('事業1件'));
+    expect(skeletons(second.root)).toHaveLength(0);
+    expect(surface.read().state).toBe('revalidating');
+    gate.resolve();
+    await waitFor(() => text(second.root).includes('最新ではありません'));
+    expect(surface.read().state).toBe('stale_error');
+    expect(text(second.root)).toContain('描いているのは前回読み込んだ内容で、最新ではありません');
+  });
+
+  it('INV-2 a newer answer behind a world drawn from the cache is kept and said to be there, never drawn as the old one', async () => {
+    const surface = createWorldSurface();
+    const first = mount({ surface });
+    await waitFor(() => text(first.root).includes('事業1件'));
+    first.view.dispose();
+    const second = mount({ surface, reads: [BUSINESSES('alpha', 'beta')] });
+    await waitFor(() => text(second.root).includes('新しい内容があります'));
+    expect(surface.read().data.businessesResult.data.businesses).toHaveLength(2);
+  });
+
+  it('INV-3 該当操作なし: the sources answer whole, and a partial snapshot is never drawn as the world', async () => {
+    const surface = createWorldSurface();
+    const gate = held();
+    const { root } = mount({ surface, reads: [gate.promise.then(() => BUSINESSES('alpha'))] });
+    await settle();
+    surface.accept(surface.read().requestGen, { data: { businessesResult: { ok: true, data: BUSINESSES('partial') } }, isComplete: false });
+    expect(text(root)).not.toContain('partial');
+    expect(skeletons(root)).toHaveLength(1);
+    gate.resolve();
+    await waitFor(() => text(root).includes('事業1件'));
+  });
+
+  it('INV-4 the first read shows the common skeleton; a re-read in flight when the screen is left is dropped', async () => {
+    const gate = held();
+    const { root, view } = mount({ reads: [gate.promise.then(() => BUSINESSES('alpha')), BUSINESSES('alpha', 'late')] });
+    await settle();
+    expect(skeletons(root)).toHaveLength(1);
+    expect(skeletons(root)[0].getAttribute('aria-busy')).toBe('true');
+    gate.resolve();
+    await waitFor(() => text(root).includes('事業1件'));
+    expect(skeletons(root)).toHaveLength(0);
+    view.detach();
+    view.attach({ revalidate: false });
+    const before = view.surface.read();
+    view.attach();
+    view.detach();
+    await settle();
+    // The re-read started by attach() was superseded by detach(): its answer is not taken.
+    expect(view.surface.read().data).toBe(before.data);
+    expect(view.surface.read().state).toBe('ready');
+  });
+
+  for (const [inv, what] of [
+    ['INV-5', 'no permission, adoption or deletion to confirm'],
+    ['INV-6', 'no pending overlay over the canonical records'],
+    ['INV-7', 'no write to roll back'],
+    ['INV-8', 'no write to race with a read'],
+  ]) {
+    it(`${inv} 該当操作なし: the world never writes, so there is ${what}`, async () => {
+      const { root, calls } = mount();
+      await waitFor(() => text(root).includes('事業1件'));
+      expect(calls.length).toBeGreaterThan(0);
+      expect(calls.every((call) => call.method === 'GET')).toBe(true);
+    });
+  }
+});

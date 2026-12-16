@@ -18,6 +18,14 @@
  *   working, and a failure there does not hide this section.
  *
  * Without `ownShare` nothing here is drawn or read (the local host).
+ *
+ * `createOwnShareView` and `createOwnObjectivesView` read through
+ * `ui/surface-cache.js` under `${orgId || 'personal'}:${personId}:${sessionEpoch}`:
+ * the common `workspaceSkeleton` until the first complete read, the last complete
+ * read at once on a revisit (`attach()` after `detach()`), read again behind it.
+ * The snapshot is the owner's own, so a failed re-read is stricter than a stale
+ * warning: the read's failure is shown and the old records are not (an open record
+ * closes), as before.  The section only reads; it has no write.
  */
 
 import {
@@ -50,6 +58,8 @@ import {
   workspaceRailHead,
   workspaceSectionTitle,
 } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache } from './surface-cache.js';
 
 export const GRAPH_OWN_SHARE_CONTRACT_VERSION = 'brainbase.graph-own-share.v1';
 export const GRAPH_OWN_SHARE_LABEL = '持ち込んだ記録';
@@ -64,6 +74,62 @@ const PARTICIPATION = Object.freeze({ participates_in: '参加', accountable_for
 const ADOPTION_LABELS = Object.freeze({ draft: '下書き', proposed: '提案中', approved: '承認済み', retired: '終了' });
 const VISIBILITY_LABELS = Object.freeze({ private: '本人だけ', project: 'プロジェクト', organization: '組織', public: '公開' });
 const INVALID = Object.freeze({ state: 'invalid', reason: '応答の形式が不正です' });
+/** The scope a local single-owner host reads under when it names none. */
+export const GRAPH_OWN_SHARE_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const INVALIDATED_NOTICES = Object.freeze({
+  'session-invalidated': Object.freeze({ state: 'error', code: 'session_invalidated', reason: 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+  'scope-invalidated': Object.freeze({ state: 'error', code: 'scope_invalidated', reason: '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+});
+
+/**
+ * The read cache of one own section (the records' search, or the objectives) for one
+ * scope, for a host that keeps it across `destroy()` and disposes it when the
+ * organization or the session changes.
+ */
+export function createOwnShareSurface(scope = GRAPH_OWN_SHARE_LOCAL_SCOPE, { window: host } = {}) {
+  return createSurfaceCache(scope, { window: host });
+}
+
+function ownSurfaceFor(doc, { scope, surface, surfaceWindow }) {
+  if (surface) return { cache: surface, owns: false };
+  const host = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  return { cache: createOwnShareSurface(scope, { window: host }), owns: true };
+}
+
+/** A read that did not answer: an error or a malformed answer (not_handed_over is an answer). */
+function isFailedRead(result) {
+  return result?.state === 'error' || result?.state === 'invalid';
+}
+
+/** Settles one read in its cache; a 401/403 ends the session for the whole scope (INV-1). */
+function settleOwnRead(cache, requestGen, result) {
+  if (isFailedRead(result)) {
+    if (result.status === 401 || result.status === 403) {
+      cache.invalidate({ type: 'session-invalidated' });
+      return false;
+    }
+    return cache.fail(requestGen, result);
+  }
+  return cache.accept(requestGen, { data: result, isComplete: true });
+}
+
+/** The own section's read as drawn: a complete answer, else its failure; never old records after a failure. */
+function ownReadFrom(snapshot) {
+  if (snapshot.isComplete && ['ready', 'revalidating'].includes(snapshot.state)) return snapshot.data;
+  if (['error', 'stale_error'].includes(snapshot.state)) return snapshot.error ?? INVALID;
+  return null;
+}
+
+/** A record still being read shows the common drawer skeleton; any other state its notice. */
+function ownDetailNotice(doc, detail, onRetry, ariaLabel) {
+  const read = detail ?? { state: 'loading' };
+  if (read.state === 'loading') return workspaceSkeleton(doc, { variant: 'drawer', count: 1, ariaLabel });
+  return graphStateNotice(doc, read, { onRetry });
+}
+
+function ownSkeleton(doc, readState, ariaLabel) {
+  return readState?.state === 'loading' ? workspaceSkeleton(doc, { variant: 'rows', count: 4, ariaLabel }) : null;
+}
 
 /**
  * The host's owner-private source, or null without one: a read-only client
@@ -173,7 +239,7 @@ export function ownProjectDetail(doc, detail, { onClose, onRetry } = {}) {
   const project = detail?.state === 'ok' ? detail.payload.project : { name: detail?.id ?? '', id: detail?.id ?? '' };
   wrap.append(workspaceRailHead(doc, { kicker: '持ち込んだ記録・プロジェクト', title: project.name, sub: project.id }), closeButton(doc, onClose));
   if (detail?.state !== 'ok') {
-    wrap.append(graphStateNotice(doc, detail ?? { state: 'loading' }, { onRetry, loadingText: 'このプロジェクトを読み込んでいます。' }));
+    wrap.append(ownDetailNotice(doc, detail, onRetry, 'このプロジェクトを読み込み中'));
     return wrap;
   }
   const { payload } = detail;
@@ -224,7 +290,7 @@ export function ownEntityDetail(doc, detail, { onClose, onRetry, onOpen, copy = 
   const close = closeButton(doc, onClose);
   if (close) wrap.append(close);
   if (!loaded) {
-    wrap.append(graphStateNotice(doc, detail ?? { state: 'loading' }, { onRetry, loadingText: 'この記録を読み込んでいます。' }));
+    wrap.append(ownDetailNotice(doc, detail, onRetry, 'この記録を読み込み中'));
     return wrap;
   }
   wrap.append(workspaceRailBlock(doc, {
@@ -282,7 +348,11 @@ function isOwnEntity(value) {
  * @param {boolean} [options.autoLoad=true] Runs the empty search on mount.
  * @param {'details-only'} [options.presentation] Opts into the shared drawer without a second list.
  * @param {Function} [options.onState] Reports original search read states in details-only presentation.
- * @returns The controller: `state`, `render()`, `search(query?)`, `openEntity(id, options?)`, `closeDetail()`, `destroy()`.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of the reads.
+ * @param {ReturnType<typeof createOwnShareSurface>} [options.surface] The search's read cache, kept by the host.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard.
+ * @returns The controller: `state`, `surface`, `attached`, `render()`, `search(query?)`, `openEntity(id, options?)`,
+ *   `closeDetail()`, `detach()`, `attach()`, `destroy()`.
  */
 export function createOwnShareView({
   root,
@@ -296,12 +366,17 @@ export function createOwnShareView({
   presentation,
   onState,
   detailCopy,
+  scope = GRAPH_OWN_SHARE_LOCAL_SCOPE,
+  surface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = explicitDocument ?? globalThis.document;
   const source = graphOwnShareSource({ basePath, label }, { fetcher });
+  const { cache, owns: ownsSurface } = ownSurfaceFor(doc, { scope, surface, surfaceWindow });
   const state = { query: '', applied: '', search: { state: 'loading' }, detail: null };
   let destroyed = false;
+  let attachedView = true;
   let generation = 0;
   const detailsOnly = presentation === 'details-only';
   let detailGeneration = 0;
@@ -350,8 +425,37 @@ export function createOwnShareView({
     return form;
   }
 
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the records
+  // and closes an open one (INV-1).
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = cache.onInvalidate((event) => {
+      if (destroyed) return;
+      generation++;
+      detailGeneration++;
+      state.search = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      if (detailsOnly && state.detail) {
+        controller.closeDetail({ restoreFocus: false, immediate: true });
+        drawer?.setContent();
+      }
+      state.detail = null;
+      watchInvalidation();
+      controller.render();
+      if (detailsOnly) onState?.(state.search);
+    });
+  }
+  watchInvalidation();
+  // A host that kept the cache shows the last complete search at once (a revisit).
+  const seeded = ownReadFrom(cache.read());
+  if (seeded?.result) {
+    state.search = seeded.result;
+    state.query = state.applied = seeded.applied;
+  }
+
   function body() {
-    const notice = ownShareStateNotice(doc, state.search, { onRetry: () => controller.search(), loadingText: '持ち込んだ記録を探しています。' });
+    const skeleton = ownSkeleton(doc, state.search, '持ち込んだ記録を読み込み中');
+    if (skeleton) return { children: [skeleton], handover: null };
+    const notice = ownShareStateNotice(doc, state.search, { onRetry: () => controller.search() });
     if (notice) return { children: [notice], handover: null };
     const { payload } = state.search;
     const asOf = payload.query?.asOf ?? now().toISOString();
@@ -394,8 +498,10 @@ export function createOwnShareView({
 
   const controller = {
     get state() { return state; },
+    get surface() { return cache; },
+    get attached() { return attachedView; },
     render() {
-      if (destroyed) return controller;
+      if (destroyed || !attachedView) return controller;
       if (detailsOnly) { renderDrawer(); return controller; }
       const { children, handover } = body();
       root.replaceChildren(ownShareSection(doc, { label: source.label, lead, handover, children, className: 'bb-graph-own-view' }));
@@ -407,14 +513,25 @@ export function createOwnShareView({
       const requestGeneration = ++generation;
       state.query = String(query ?? '');
       state.applied = state.query.trim();
-      state.search = { state: 'loading' };
-      controller.render();
-      if (detailsOnly) onState?.(state.search);
+      const applied = state.applied;
+      // The same search read before shows at once while it is read again (revalidating);
+      // another search shows the skeleton.
+      const previous = cache.read();
+      const cachedSame = previous.isComplete && previous.data?.applied === applied;
+      const requestGen = cache.begin();
+      if (!(cachedSame && state.search.state === 'ok')) {
+        state.search = { state: 'loading' };
+        controller.render();
+        if (detailsOnly) onState?.(state.search);
+      }
       if (destroyed || requestGeneration !== generation) return state.search;
-      const result = await source.client.read('/search', { q: state.applied, limit: GRAPH_OWN_SHARE_SEARCH_LIMIT });
+      const answer = await source.client.read('/search', { q: applied, limit: GRAPH_OWN_SHARE_SEARCH_LIMIT });
       if (destroyed || requestGeneration !== generation) return state.search;
       // An empty answer is an answer here: the host confirms the whole snapshot was searched.
-      state.search = result.state === 'ok' && !(Array.isArray(result.payload?.results) && result.payload.results.every(isOwnEntity)) ? INVALID : result;
+      const result = answer.state === 'ok' && !(Array.isArray(answer.payload?.results) && answer.payload.results.every(isOwnEntity)) ? INVALID : answer;
+      // A newer search or leaving the screen superseded this read: it is dropped (INV-4).
+      if (!settleOwnRead(cache, requestGen, isFailedRead(result) ? result : { applied, result })) return state.search;
+      state.search = isFailedRead(result) ? result : ownReadFrom(cache.read())?.result ?? INVALID;
       const openId = state.detail?.id;
       if (!detailsOnly && openId && !(state.search.state === 'ok' && state.search.payload.results.some((entity) => entity.id === openId))) state.detail = null;
       if (detailsOnly && state.detail && (state.search.state !== 'ok' || !sameSnapshot(state.detail.expectedHandover, state.search.payload.handover))) {
@@ -460,7 +577,36 @@ export function createOwnShareView({
       return state.detail;
     },
     closeDetail(options) { if (!detailsOnly) return controller.openEntity(null); state.detail = null; detailGeneration++; drawer?.close(options); },
-    destroy() { destroyed = true; generation++; detailGeneration++; drawer?.dispose(); drawer = null; root.replaceChildren(); },
+    /** Leaves the screen without forgetting it: reads in flight cannot redraw or reopen it (INV-4). */
+    detach() {
+      if (destroyed || !attachedView) return;
+      attachedView = false;
+      generation++;
+      detailGeneration++;
+      cache.supersede();
+      state.detail = null;
+      drawer?.dispose(); drawer = null;
+      root.replaceChildren();
+    },
+    /** Comes back: the last complete search shows at once, then is read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (destroyed || attachedView) return;
+      attachedView = true;
+      const cached = ownReadFrom(cache.read());
+      if (cached) {
+        state.search = cached.result ?? cached;
+        if (cached.applied !== undefined) state.query = state.applied = cached.applied;
+      }
+      controller.render();
+      if (detailsOnly && cached) onState?.(state.search);
+      if (revalidate) void controller.search(state.applied);
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true; generation++; detailGeneration++; drawer?.dispose(); drawer = null; root.replaceChildren();
+      stopInvalidation();
+      if (ownsSurface) cache.dispose();
+    },
   };
   controller.render();
   if (autoLoad) void controller.search('');
@@ -511,7 +657,10 @@ function periodText(period) {
  * @param {string} [options.basePath='/api/graph/own'] The host's owner-private routes.
  * @param {string} [options.label] The section label (default 持ち込んだ目的).
  * @param {boolean} [options.autoLoad=true]
- * @returns The controller: `state`, `render()`, `load()`, `select(id)`.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of the read.
+ * @param {ReturnType<typeof createOwnShareSurface>} [options.surface] The objectives' read cache, kept by the host.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard.
+ * @returns The controller: `state`, `surface`, `attached`, `render()`, `load()`, `select(id)`, `detach()`, `attach()`, `destroy()`.
  */
 export function createOwnObjectivesView({
   root,
@@ -523,12 +672,32 @@ export function createOwnObjectivesView({
   compact = false,
   onState,
   onNotice,
+  scope = GRAPH_OWN_SHARE_LOCAL_SCOPE,
+  surface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = explicitDocument ?? globalThis.document;
   const source = graphOwnShareSource({ basePath, label }, { fetcher });
+  const { cache, owns: ownsSurface } = ownSurfaceFor(doc, { scope, surface, surfaceWindow });
   const state = { list: { state: 'loading' }, selectedId: null };
-  let destroyed = false, generation = 0;
+  let destroyed = false, generation = 0, attachedView = true;
+
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the objectives (INV-1).
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = cache.onInvalidate((event) => {
+      if (destroyed) return;
+      generation++;
+      state.list = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      state.selectedId = null;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+  watchInvalidation();
+  const seededList = ownReadFrom(cache.read());
+  if (seededList && !isFailedRead(seededList)) state.list = seededList;
 
   function detail(objective) {
     const wrap = makeElement(doc, 'div', { className: 'bb-graph-own-detail', attrs: { 'aria-label': '選んだ目的（持ち込んだ記録）' } });
@@ -561,7 +730,9 @@ export function createOwnObjectivesView({
   }
 
   function body() {
-    const notice = ownShareStateNotice(doc, state.list, { onRetry: () => controller.load(), loadingText: '持ち込んだ目的を読み込んでいます。' });
+    const skeleton = ownSkeleton(doc, state.list, '持ち込んだ目的を読み込み中');
+    if (skeleton) return [skeleton];
+    const notice = ownShareStateNotice(doc, state.list, { onRetry: () => controller.load() });
     if (notice) {
       if (compact && state.list.state !== 'loading' && state.list.state !== 'not_handed_over') {
         onNotice?.({ title: label, message: `${state.list.reason ?? '持ち込んだ目的を取得できません。'} 0件ではありません。`, onRetry: () => controller.load() });
@@ -601,8 +772,10 @@ export function createOwnObjectivesView({
 
   const controller = {
     get state() { return state; },
+    get surface() { return cache; },
+    get attached() { return attachedView; },
     render() {
-      if (destroyed) return controller;
+      if (destroyed || !attachedView) return controller;
       const handover = state.list.state === 'ok' ? state.list.payload.handover : null;
       if (compact) {
         const facts = makeElement(doc, 'p', { className: 'bb-graph-own-facts', text: '読み取りのみ' });
@@ -617,16 +790,44 @@ export function createOwnObjectivesView({
     async load() {
       if (destroyed) return state.list;
       const requestGeneration = ++generation;
-      state.list = { state: 'loading' };
-      controller.render();
-      const result = await source.client.read('/objectives');
+      // Objectives read before show at once while they are read again (revalidating).
+      const requestGen = cache.begin();
+      if (state.list.state !== 'ok') {
+        state.list = { state: 'loading' };
+        controller.render();
+      }
+      const result = normalizeOwnObjectives(await source.client.read('/objectives'));
       if (destroyed || requestGeneration !== generation) return state.list;
-      state.list = normalizeOwnObjectives(result);
+      // A newer read or leaving the screen superseded this one: it is dropped (INV-4).
+      if (!settleOwnRead(cache, requestGen, result)) return state.list;
+      state.list = ownReadFrom(cache.read()) ?? INVALID;
       if (state.list.state !== 'ok' || !state.list.payload.objectives.some((objective) => objective.id === state.selectedId)) state.selectedId = null;
       controller.render();
       return state.list;
     },
-    destroy() { destroyed = true; generation++; root.replaceChildren(); },
+    /** Leaves the screen without forgetting it: a read in flight cannot redraw it (INV-4). */
+    detach() {
+      if (destroyed || !attachedView) return;
+      attachedView = false;
+      generation++;
+      cache.supersede();
+      root.replaceChildren();
+    },
+    /** Comes back: the last complete read shows at once, then is read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (destroyed || attachedView) return;
+      attachedView = true;
+      const cached = ownReadFrom(cache.read());
+      if (cached) state.list = cached;
+      controller.render();
+      if (revalidate) void controller.load();
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true; generation++; root.replaceChildren();
+      stopInvalidation();
+      if (ownsSurface) cache.dispose();
+    },
     select(id) {
       state.selectedId = textOrNull(id);
       return controller.render();
