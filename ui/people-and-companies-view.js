@@ -35,6 +35,17 @@
  * instead of being guessed.  Ended records stay out of the ledgers and are
  * only counted.
  *
+ * A person's page splits the outgoing `member_of` by what it points at: a
+ * company goes under 所属（会社） and is the only membership ended from the
+ * page; a project goes under the projects; an unresolved counterpart stays
+ * under the companies, marked, and is never ended here.  An organization host
+ * may add `projectRoles` / `projectRolesStatus`, `viewerRelation`, an edge's
+ * `reason` and a source's `sourceStatus` (BB-225).  They are optional: an
+ * older host keeps the page as it was.  The part shows only what the host
+ * already authorized for the viewer, says 未登録 for what is not recorded, and
+ * never shows a partial read as none.  See
+ * docs/stories/story-people-and-companies-project-roles-v1.md.
+ *
  * The host injects the fetcher, base path, right rail and page context; this
  * module keeps no global state.
  */
@@ -49,6 +60,7 @@ import {
   graphHostEmptyNotice,
   graphPageContext,
   graphStateNotice,
+  GRAPH_SOURCE_KIND_LABELS,
   isEdgeView,
   isEntityView,
   isRecord,
@@ -104,6 +116,141 @@ const OWN_COMPANY_REASONS = Object.freeze({
   owner_has_several_companies: 'あなた（本人）が複数の会社に所属しているため、自社を1つに決められません。',
   owner_not_found: 'Graphに、あなた（本人）の記録がありません。',
 });
+
+/** Plain labels of how a person is tied to a project in the optional `projectRoles` answer. */
+export const PROJECT_ROLE_KIND_LABELS = Object.freeze({
+  raci_assignment: 'RACI',
+  project_membership: 'プロジェクト所属',
+  participation: '参加',
+});
+const PROJECT_ROLES_STATUSES = Object.freeze(['complete', 'partial', 'unknown']);
+/** The five states of the optional `viewerRelation` answer; a person-to-person edge is never one of them. */
+export const VIEWER_RELATION_STATES = Object.freeze(['self', 'shared_projects', 'no_shared_projects', 'viewer_unlinked', 'unavailable']);
+export const PERSON_PROJECTS_TITLE = '関わるプロジェクト・役割（RACI）';
+export const VIEWER_RELATION_TITLE = 'あなたとの関係';
+export const PERSON_COMPANIES_TITLE = '所属（会社）';
+export const VIEWER_RELATION_MESSAGES = Object.freeze({
+  no_shared_projects: '閲覧できる共通のプロジェクトはありません。人と人の直接関係は対象外です。',
+  viewer_unlinked: '本人の人物記録と紐付いていないため確認できません。',
+  unavailable: '一部を読み取れなかったため確認できません。',
+  invalid: 'あなたとの関係の応答の形式が不正なため、確認できません。',
+});
+export const PROJECT_ROLES_MESSAGES = Object.freeze({
+  empty: '関わるプロジェクト・役割の記録はありません。',
+  partial: '一部を読み取れませんでした。ここに出ているのは読み取れた分だけです。',
+  unknown: '一部を読み取れませんでした。関わるプロジェクト・役割が無いとは言えません。',
+  invalid: '関わるプロジェクト・役割の応答の形式が不正なため、表示できません。',
+});
+
+const isOptionalText = (value) => value === undefined || value === null || typeof value === 'string';
+/** A kind is a string the part knows; an array or object that would coerce to a known key is not one. */
+const isProjectRoleKind = (value) => typeof value === 'string' && Object.hasOwn(PROJECT_ROLE_KIND_LABELS, value);
+const SOURCE_STATUSES = Object.freeze(['present', 'missing']);
+
+/**
+ * A project role's source: absent, or a record whose `sourceKind` is one of
+ * the known source kinds and whose `sourceStatus`, when sent, is present or
+ * missing.  Anything else makes the projects block say the answer is malformed.
+ */
+function isProjectSource(provenance) {
+  if (provenance === undefined || provenance === null) return true;
+  if (!isRecord(provenance)) return false;
+  const kind = provenance.sourceKind;
+  if (!(kind === undefined || kind === null || (typeof kind === 'string' && Object.hasOwn(GRAPH_SOURCE_KIND_LABELS, kind)))) return false;
+  if (!(provenance.sourceStatus === undefined || SOURCE_STATUSES.includes(provenance.sourceStatus))) return false;
+  return provenance.reference === undefined || isRecord(provenance.reference);
+}
+const isOptionalBoolean = (value) => value === undefined || typeof value === 'boolean';
+
+function isProjectRole(item) {
+  return isRecord(item) && typeof item.projectId === 'string' && item.projectId.trim() !== ''
+    && isProjectRoleKind(item.kind)
+    && ['projectCode', 'projectName', 'role', 'roleCode', 'authorityScope', 'validFrom', 'validTo', 'reason'].every((key) => isOptionalText(item[key]))
+    && isOptionalBoolean(item.active)
+    && isProjectSource(item.provenance);
+}
+
+function isRoleList(value) {
+  return Array.isArray(value) && value.every((role) => typeof role === 'string'
+    || (isRecord(role) && isOptionalText(role.role) && isOptionalText(role.roleCode) && (role.kind === undefined || isProjectRoleKind(role.kind))));
+}
+
+function isSharedProject(item) {
+  return isRecord(item) && typeof item.projectId === 'string' && item.projectId.trim() !== ''
+    && isOptionalText(item.projectCode) && isOptionalText(item.projectName)
+    && isRoleList(item.viewerRoles) && isRoleList(item.targetRoles);
+}
+
+/**
+ * The optional project roles of a person's page.  `absent` when an older host
+ * did not send them (the page falls back to the relations), `invalid` when the
+ * answer is malformed, and otherwise the items with how complete the read was.
+ * A missing status is `unknown`: zero items are shown as "none" only when the
+ * host says the read was complete.
+ */
+export function normalizeProjectRoles(payload) {
+  if (!isRecord(payload) || (payload.projectRoles === undefined && payload.projectRolesStatus === undefined)) return { state: 'absent' };
+  if (!Array.isArray(payload.projectRoles) || !payload.projectRoles.every(isProjectRole)) return { state: 'invalid' };
+  const status = payload.projectRolesStatus === undefined ? 'unknown' : payload.projectRolesStatus;
+  if (!PROJECT_ROLES_STATUSES.includes(status)) return { state: 'invalid' };
+  return { state: status, items: payload.projectRoles };
+}
+
+/**
+ * The optional relation between the viewer and the person on the page:
+ * `absent` for an older host, `invalid` for a malformed answer, otherwise one
+ * of the five states.  `shared_projects` must carry at least one project, so
+ * zero shared projects never hide behind it.
+ */
+export function normalizeViewerRelation(payload) {
+  if (!isRecord(payload) || payload.viewerRelation === undefined) return { state: 'absent' };
+  const relation = payload.viewerRelation;
+  if (!isRecord(relation) || !VIEWER_RELATION_STATES.includes(relation.state)) return { state: 'invalid' };
+  if (relation.state === 'shared_projects') {
+    if (!Array.isArray(relation.sharedProjects) || relation.sharedProjects.length === 0 || !relation.sharedProjects.every(isSharedProject)) return { state: 'invalid' };
+    return { state: 'shared_projects', sharedProjects: relation.sharedProjects };
+  }
+  return { state: relation.state };
+}
+
+/** A role in plain text (`role`, else `roleCode`), or null when neither is recorded. */
+export function projectRoleText(item) {
+  if (typeof item === 'string') return textOrNull(item);
+  return textOrNull(item?.role) ?? textOrNull(item?.roleCode);
+}
+
+/** A list of roles as one line; no recorded role reads 役割未登録 instead of nothing. */
+export function roleListText(roles) {
+  const all = (roles ?? []).map(projectRoleText);
+  const texts = [...new Set(all.filter(Boolean))];
+  // A role without a recorded name is said as such even next to recorded ones, so a mix never reads as complete.
+  if (all.some((text) => !text)) texts.push('役割未登録');
+  return texts.length > 0 ? texts.join('・') : '役割未登録';
+}
+
+/** A project's shown name: its name, else its code, else its id. */
+function projectTitle(item) {
+  const name = textOrNull(item.projectName);
+  const code = textOrNull(item.projectCode);
+  if (name && code && name !== code) return `${name}（${code}）`;
+  return name ?? code ?? item.projectId;
+}
+
+/**
+ * A person's outgoing `member_of` relations split by what they point at: a
+ * company (`org`), a project, or a counterpart whose type the host did not
+ * resolve.  Only company memberships can be ended from a person's page.
+ */
+export function splitPersonMemberships(outgoing) {
+  const memberships = (outgoing ?? []).filter((edge) => edge.relation === 'member_of');
+  const type = (edge) => edge.counterpart?.type;
+  return {
+    companies: memberships.filter((edge) => type(edge) === 'org'),
+    // Not confirmed as a company: an unresolved type, or any type other than a company or a project.
+    unresolved: memberships.filter((edge) => type(edge) !== 'org' && type(edge) !== 'project'),
+    projects: memberships.filter((edge) => type(edge) === 'project'),
+  };
+}
 
 function isIdList(value) {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
@@ -784,7 +931,8 @@ export function createPeopleAndCompaniesView({
       ? [actionButton('所属する人を加える', can.addMembership, () => openMembership(entity), { variant: 'primary', reasonId, adds: true })]
       : [
         actionButton('所属を付ける', can.addMembership, () => openMembership(entity), { variant: 'primary', reasonId, adds: true }),
-        ...memberships.filter((edge) => edge.active).map((edge) => actionButton(
+        // Only a membership of a company is ended here; a project membership or an unresolved one never is.
+        ...memberships.filter((edge) => edge.active && edge.counterpart?.type === 'org').map((edge) => actionButton(
           `「${edge.counterpart.name}」の所属を終える`,
           can.endMembership,
           () => openEndMembership(edge, entity),
@@ -851,9 +999,10 @@ export function createPeopleAndCompaniesView({
     const standing = entity.type === 'person' && listed
       ? personStanding(listed, ownId)
       : entity.type === 'org' && entity.id === ownId ? '自社' : companyKindLabel(company) || null;
+    const personMemberships = entity.type === 'org' ? null : splitPersonMemberships(outgoing);
     const memberships = entity.type === 'org'
       ? incoming.filter((edge) => edge.relation === 'member_of')
-      : outgoing.filter((edge) => edge.relation === 'member_of');
+      : personMemberships.companies;
     const page = makeElement(doc, 'article', { className: 'bb-pc-detail', attrs: { 'aria-label': `${entity.type === 'org' ? '会社' : '人'}「${entity.name}」` } });
     detailTop = page;
     page.append(detailNav(entity), detailHeadOf(entity, standing, company));
@@ -873,10 +1022,14 @@ export function createPeopleAndCompaniesView({
       if (company && company.deals.length > 0) page.append(detailBlock('提案中の案件', dealList(company.deals)));
     } else {
       page.append(
-        // A person's memberships are ended from the actions under the head.
-        detailBlock('所属', edgeList(memberships, '会社への所属の記録はありません。')),
-        detailBlock('関わるプロジェクト', edgeList(outgoing.filter((edge) => edge.relation === 'participates_in' || edge.relation === 'accountable_for'), '関わるプロジェクトの記録はありません。')),
+        // A person's company memberships are ended from the actions under the head.
+        detailBlock(PERSON_COMPANIES_TITLE, edgeList([...memberships, ...personMemberships.unresolved], '会社への所属の記録はありません。', {
+          note: (edge) => (edge.counterpart?.type === 'org' ? null : '相手が会社か確認できない記録です'),
+        })),
+        guardedBlock(PERSON_PROJECTS_TITLE, PROJECT_ROLES_MESSAGES.invalid, () => projectsBlock(detail.payload, outgoing, personMemberships.projects)),
       );
+      const relation = guardedBlock(VIEWER_RELATION_TITLE, VIEWER_RELATION_MESSAGES.invalid, () => viewerRelationBlock(detail.payload, entity, listed));
+      if (relation) page.append(relation);
     }
     return [page];
   }
@@ -884,7 +1037,7 @@ export function createPeopleAndCompaniesView({
   // -------------------------------------------------------------------------
   // Rail
 
-  function edgeList(edges, empty, { roleLabel = textOrNull, actions } = {}) {
+  function edgeList(edges, empty, { roleLabel = textOrNull, actions, note } = {}) {
     if (edges.length === 0) return makeElement(doc, 'p', { className: 'bb-pc-empty', text: empty });
     const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
     for (const edge of edges) {
@@ -896,8 +1049,10 @@ export function createPeopleAndCompaniesView({
         head,
         makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
           validityLabel(edge, asOf()),
-          roleLabel(edge.role) ? `役割: ${roleLabel(edge.role)}` : null,
-          `出典: ${source.kind}${source.reference ? `（${source.reference}）` : ''}`,
+          note?.(edge) ?? null,
+          roleLine(edge, roleLabel),
+          reasonText(edge),
+          sourceLine(source),
         ].filter(Boolean).join('　') }),
       );
       const controls = actions?.(edge) ?? [];
@@ -909,6 +1064,118 @@ export function createPeopleAndCompaniesView({
       list.append(item);
     }
     return list;
+  }
+
+  /**
+   * 役割: the recorded role, else the role code.  A host that answers roles
+   * (it sends `roleCode`) gets 役割: 未登録 for a membership without one; an
+   * older host's answer shows no role line, as before.
+   */
+  function roleLine(edge, roleLabel) {
+    const role = roleLabel(edge.role) ?? textOrNull(edge.roleCode);
+    if (role) return `役割: ${role}`;
+    return Object.hasOwn(edge, 'roleCode') ? '役割: 未登録' : null;
+  }
+
+  /** 理由 only when the host answers it: a recorded reason, or 未登録 when it says there is none. */
+  function reasonText(item) {
+    if (!Object.hasOwn(item, 'reason')) return null;
+    const reason = textOrNull(item.reason);
+    return `理由: ${reason ?? '未登録'}`;
+  }
+
+  function sourceLine(source) {
+    return `出典: ${source.kind}${source.reference ? `（${source.reference}）` : ''}`;
+  }
+
+  /**
+   * A person's projects.  With the host's `projectRoles`, the roles it read for
+   * the viewer (RACI, project membership, participation), with what is not
+   * recorded said as such and a partial read never shown as none.  An older
+   * host without them keeps the relations, now with project memberships.
+   */
+  function projectsBlock(payload, outgoing, projectMemberships) {
+    const roles = normalizeProjectRoles(payload);
+    if (roles.state === 'absent') {
+      const edges = [
+        ...projectMemberships,
+        ...outgoing.filter((edge) => edge.relation === 'participates_in' || edge.relation === 'accountable_for'),
+      ];
+      return detailBlock('関わるプロジェクト', edgeList(edges, '関わるプロジェクトの記録はありません。'));
+    }
+    if (roles.state === 'invalid') {
+      return detailBlock(PERSON_PROJECTS_TITLE, workspaceNotice(doc, { label: '読み取れません', tone: 'danger', text: PROJECT_ROLES_MESSAGES.invalid }));
+    }
+    const content = [];
+    if (roles.state !== 'complete') content.push(workspaceNotice(doc, { label: '一部を読み取れません', tone: 'warning', text: PROJECT_ROLES_MESSAGES[roles.state] }));
+    if (roles.items.length > 0) content.push(projectRoleList(roles.items));
+    else if (roles.state === 'complete') content.push(makeElement(doc, 'p', { className: 'bb-pc-empty', text: PROJECT_ROLES_MESSAGES.empty }));
+    return detailBlock(PERSON_PROJECTS_TITLE, content);
+  }
+
+  /** A block built from a host's optional answer; if it cannot be drawn, only that block says so and the page stays. */
+  function guardedBlock(title, message, build) {
+    try {
+      return build();
+    } catch {
+      return detailBlock(title, workspaceNotice(doc, { label: '読み取れません', tone: 'danger', text: message }));
+    }
+  }
+
+  function projectRoleList(items) {
+    const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
+    for (const item of items) {
+      const ended = item.active === false;
+      const row = makeElement(doc, 'li', { className: `bb-pc-relation${ended ? ' is-ended' : ''}` });
+      const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
+      head.append(makeElement(doc, 'strong', { text: projectTitle(item) }), badge(doc, ownKey(PROJECT_ROLE_KIND_LABELS, item.kind), 'muted'));
+      if (ended) head.append(badge(doc, '終了', 'muted'));
+      row.append(
+        head,
+        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: item.active !== false }, asOf()),
+          `役割: ${projectRoleText(item) ?? '未登録'}`,
+          `責任範囲: ${textOrNull(item.authorityScope) ?? '未登録'}`,
+          `理由: ${textOrNull(item.reason) ?? '未登録'}`,
+          sourceLine(provenanceSummary(item.provenance ?? { sourceStatus: 'missing' })),
+        ].join('　') }),
+      );
+      list.append(row);
+    }
+    return list;
+  }
+
+  /**
+   * あなたとの関係: only the projects the viewer can read that both share, and
+   * each one's roles there.  A person-to-person relation is never shown.  On
+   * the viewer's own page (`self`) and for an older host there is no block.
+   */
+  function viewerRelationBlock(payload, entity, listed) {
+    const relation = normalizeViewerRelation(payload);
+    if (relation.state === 'absent' || relation.state === 'self' || listed?.isOwner) return null;
+    if (relation.state === 'shared_projects') {
+      const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
+      for (const project of relation.sharedProjects) {
+        const row = makeElement(doc, 'li', { className: 'bb-pc-relation' });
+        const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
+        head.append(makeElement(doc, 'strong', { text: projectTitle(project) }), badge(doc, '共通のプロジェクト', 'muted'));
+        row.append(
+          head,
+          makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: `あなた: ${roleListText(project.viewerRoles)}　${entity.name}: ${roleListText(project.targetRoles)}` }),
+        );
+        list.append(row);
+      }
+      return detailBlock(VIEWER_RELATION_TITLE, [
+        list,
+        makeElement(doc, 'p', { className: 'bb-pc-empty', text: 'あなたが閲覧できる同じプロジェクトと、そこでの両名の役割だけを示します。人と人の直接関係は対象外です。' }),
+      ]);
+    }
+    if (relation.state === 'no_shared_projects') {
+      return detailBlock(VIEWER_RELATION_TITLE, makeElement(doc, 'p', { className: 'bb-pc-empty', text: VIEWER_RELATION_MESSAGES.no_shared_projects }));
+    }
+    const tone = relation.state === 'invalid' ? 'danger' : relation.state === 'viewer_unlinked' ? 'info' : 'warning';
+    const label = relation.state === 'viewer_unlinked' ? '本人の記録が未紐付け' : '確認できません';
+    return detailBlock(VIEWER_RELATION_TITLE, workspaceNotice(doc, { label, tone, text: VIEWER_RELATION_MESSAGES[relation.state], role: 'status' }));
   }
 
   function dealList(deals) {

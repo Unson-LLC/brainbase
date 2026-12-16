@@ -157,6 +157,8 @@ Application must be explicit: do not style every `role=tablist` globally. Task l
 
 会議作成は一覧scopeとは独立して `createProjectOptions()` と `createProjectValue()` で保存先を選べる。候補にない保存先は送信せず、`createMeeting(payload, projectCode)` へ明示scopeを渡す。ホストが既存の認可・mutation・詳細readbackを担当する。callback未指定は従来の `mutate` を保つ。作成可否は引き続きホストの `canCreateMeeting` で決まる。
 
+ホストは `createBodyLabel` と `createBodyPlaceholder` で、作成フォームの本文欄の見出しと入力案内を渡せる。送信する値と項目名（`initial_body`）は変えない。未指定または空文字なら従来の「本文（任意）」「会議の本文を入力」を使う。
+
 保存先が現在の一覧scope外なら、ホストは明示保存先でreadbackした後、`shouldOpenCreatedMeeting(created, projectCode)`でfalseを返せる。UIは一覧条件を変えず作成drawerを閉じ、誤った一覧scopeで詳細を再取得しない。未指定は従来の詳細表示を保持する。
 
 

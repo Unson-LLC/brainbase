@@ -94,6 +94,7 @@ const importSpecs = [
   ['@unson/brainbase-mcp/remote-judgment-hook-http', 'handleRemoteJudgmentHookRequest'],
   ['@unson/brainbase-mcp/judgment-lifecycle-core', 'createJudgmentLifecycleCore'],
   ['@unson/brainbase-mcp/judgment-host-contract', 'runManagedJudgmentTurn'],
+  ['@unson/brainbase-mcp/judgment-host-remote-resolver', 'createRemoteJudgmentResolver'],
   ['@unson/brainbase-mcp/judgment-audit-tools', 'handleJudgmentAuditToolCall'],
   ['@unson/brainbase-mcp/judgment-node-tools', 'handleJudgmentNodeToolCall'],
   ['@unson/brainbase-mcp/judgment-resolution-tools', 'handleJudgmentResolutionToolCall'],
@@ -107,6 +108,11 @@ const importSpecs = [
   ['@unson/brainbase-mcp/judgment-event-outbox', 'enqueueJudgmentKnowledgeEvent'],
   ['@unson/brainbase-mcp/judgment-reasoning-audit', 'auditJudgmentReasoning']
 ];
+for (const exportKey of ['readJudgmentTurnJournal', 'handleJudgmentHookFailure', 'normalizeJudgmentToolCompletions', 'normalizeJudgmentSubagentBinding', 'judgmentStopInterrupted', 'assertJudgmentJournalLifecyclePort', 'normalizeJudgmentAuditLines']) {
+  if (typeof host[exportKey] !== 'function') {
+    throw new Error(\`missing export \${exportKey} from @unson/brainbase-mcp/judgment-host\`);
+  }
+}
 const imports = [];
 for (const [subpath, exportKey] of importSpecs) {
   imports.push(await assertSubpath(subpath, exportKey));

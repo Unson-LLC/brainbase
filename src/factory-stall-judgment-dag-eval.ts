@@ -19,11 +19,14 @@ import {
 } from './judgment-dag-replay-evaluation.js';
 import {
   createFactoryStallJudgmentDAGRunners, factoryStallPreviousArtifactId, factoryStallCliResult,
+  isFactoryStallHistoryDAG,
 } from './factory-stall-judgment-dag.js';
 
-
-const standardSuite = createRequire(import.meta.url)('../contracts/judgment-dag/criteria/factory-stall-v1.json') as
+const require = createRequire(import.meta.url);
+const standardSuite = require('../contracts/judgment-dag/criteria/factory-stall-v1.json') as
   typeof import('../contracts/judgment-dag/criteria/factory-stall-v1.json');
+const goldenSuiteV2 = require('../contracts/judgment-dag/criteria/factory-stall-v2.json') as
+  typeof import('../contracts/judgment-dag/criteria/factory-stall-v2.json');
 
 const CUT = 'resource.authority_and_branch_cut';
 const TOP = 'decision.select_top_bottleneck';
@@ -211,6 +214,50 @@ const runObservations = z.object({
   observations: z.array(z.object({ entity_id: z.string(), output_delta: z.number().nullable() })),
 });
 
+// A slot change prevents a capacity comparison, but cannot explain away a
+// measured transition from zero to active on the very same runner set.
+// Require a single factory target and healthy primary sensors on both runs.
+const recoveryInput = z.object({
+  observed_at_epoch: z.number(), previous_run_artifact_id: artifactId.nullish(),
+  entities: z.tuple([z.object({ entity_id: nonempty, entity_kind: z.literal('factory'),
+    blocker_code: z.literal('FACTORY_RUNNING_ZERO_STOP_FILL') })]),
+  factory_metrics: z.object({
+    running_now: z.number().int().nonnegative(), enabled_slots: z.number().int().nonnegative(),
+    stop_fill_active: z.boolean(), planned_maintenance: z.literal(false),
+  }),
+  factory_observation: z.object({
+    factory_id: nonempty, producer: nonempty, maintenance_valid_until_epoch: z.number(),
+    flow_map: z.object({ enabled_slots: z.number(), enabled_runner_digest: artifactId, source_url: nonempty }),
+  }),
+}).refine(input => {
+  const { factory_id, producer, flow_map, maintenance_valid_until_epoch } = input.factory_observation;
+  return factory_id === `factory:${producer}` && input.entities[0].entity_id === factory_id &&
+    maintenance_valid_until_epoch > input.observed_at_epoch &&
+    input.factory_metrics.enabled_slots === flow_map.enabled_slots &&
+    input.factory_metrics.running_now <= flow_map.enabled_slots;
+});
+
+export function factorySlotRecovery(
+  previous: JudgmentDAGRunArtifactReference, current: JudgmentDAGRunArtifactReference,
+): number | null {
+  const before = recoveryInput.safeParse(previous.record.input);
+  const after = recoveryInput.safeParse(current.record.input);
+  if (!before.success || !after.success) return null;
+  const a = before.data, b = after.data;
+  const from = a.factory_observation.flow_map, to = b.factory_observation.flow_map;
+  if (b.previous_run_artifact_id !== previous.artifact_id || b.observed_at_epoch <= a.observed_at_epoch ||
+      a.factory_observation.factory_id !== b.factory_observation.factory_id ||
+      from.source_url !== to.source_url || from.enabled_runner_digest !== to.enabled_runner_digest ||
+      from.enabled_slots === to.enabled_slots || a.factory_metrics.running_now !== 0 ||
+      !a.factory_metrics.stop_fill_active || b.factory_metrics.running_now <= 0 || b.factory_metrics.stop_fill_active) return null;
+  // Observation health includes Flow-map freshness and critical sensor errors.
+  const start = factoryStallCliResult(previous).observation_health;
+  const end = factoryStallCliResult(current).observation_health;
+  if ((start !== 'OK_WITH_ACTIVE_STALL' && start !== 'DEGRADED_WITH_ACTIVE_STALL') ||
+      (end !== 'OK' && end !== 'DEGRADED_AUXILIARY')) return null;
+  return to.enabled_slots - from.enabled_slots;
+}
+
 /**
  * Runs from the factory observation path carry Flow-map provenance. When the
  * stall node could not compare the two running counts (another runner set,
@@ -256,17 +303,18 @@ function deriveOutcome(previous: JudgmentDAGRunArtifactReference, current: Judgm
   const elapsed = (after.observed_at_epoch - before.observed_at_epoch) / 60;
   if (current.artifact_id === previous.artifact_id || elapsed < 0 ||
       (after.previous_run_artifact_id && after.previous_run_artifact_id !== previous.artifact_id) ||
-      !isDeepStrictEqual(current.record.dag, previous.record.dag)) {
+      !isFactoryStallHistoryDAG(previous.record.dag, current.record.dag)) {
     contract('current run must follow the previous artifact in the same DAG scope');
   }
-  if (incomparableFactoryObservation(previous, current)) return undefined;
+  const slotRecovery = factorySlotRecovery(previous, current) !== null;
+  if (!slotRecovery && incomparableFactoryObservation(previous, current)) return undefined;
   const planned = factoryStallCliResult(previous);
   const measured = factoryStallCliResult(current);
   // Elapsed time alone never settles an outcome. Only before/after primary
   // measurements of the original targets can resolve it or record a failure.
   const deltas = comparableTargetDeltas(previous, current, after.previous_run_artifact_id ?? null);
-  if (deltas.length === 0) return undefined;
-  const resolved = measured.evaluation.verdict === 'resolved' && deltas.some(value => value > 0);
+  if (!slotRecovery && deltas.length === 0) return undefined;
+  const resolved = slotRecovery || (measured.evaluation.verdict === 'resolved' && deltas.some(value => value > 0));
   if (!resolved && elapsed <= SLA) return undefined;
   const cut = previous.record.nodes.find(node => node.node_id === CUT)?.output;
   const candidates = z.object({ allowed_branches: z.array(z.string()) }).safeParse(cut);
@@ -766,7 +814,7 @@ const eventSetSchema = z.object({
 const EPSILON = 1e-12;
 const suiteSchema = z.strictObject({
   schema_version: z.literal('factory-stall-dag.criterion-suite.v1'),
-  suite_id: z.literal(standardSuite.suite_id),
+  suite_id: z.enum([standardSuite.suite_id, goldenSuiteV2.suite_id]),
   weights: z.object({
     [OWNER]: z.literal(standardSuite.weights[OWNER]), [RESOLVED]: z.literal(standardSuite.weights[RESOLVED]),
     [FALSE_ESC]: z.literal(standardSuite.weights[FALSE_ESC]), [TIME]: z.literal(standardSuite.weights[TIME]),
@@ -784,6 +832,9 @@ const suiteSchema = z.strictObject({
       new Set(bindings.map(([, id]) => id)).size !== bindings.length ||
       bindings.some(([eventId]) => !ids.has(eventId))) {
     ctx.addIssue({ code: 'custom', message: 'golden event IDs and artifact bindings must be unique and declared' });
+  }
+  if (suite.suite_id === goldenSuiteV2.suite_id && goldenSuiteV2.mandatory_golden_event_ids.some(id => !ids.has(id))) {
+    ctx.addIssue({ code: 'custom', message: 'v2 criterion suite must require every v2 golden event' });
   }
 });
 

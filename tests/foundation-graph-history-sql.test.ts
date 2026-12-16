@@ -104,6 +104,33 @@ const row = (
   version: 1,
 });
 
+type FoundationType = 'objective' | 'variable' | 'model' | 'constraint';
+const foundationTypes: readonly FoundationType[] = ['model', 'objective', 'variable', 'constraint'];
+
+/* Common fields only (model keeps epistemicState, which drafts also require). */
+const partialDraftFixtures: ReadonlyArray<{ type: FoundationType; missing: readonly string[] }> = [
+  { type: 'model', missing: ['inputVariableRefs', 'outputVariableRefs', 'applicability', 'relationship', 'uncertainty', 'validationState'] },
+  { type: 'objective', missing: ['beneficiaryIds', 'desiredState', 'criteria', 'evaluationPeriod'] },
+  { type: 'variable', missing: ['subject', 'valueKind', 'aggregation', 'granularity', 'measurementMethod'] },
+  { type: 'constraint', missing: ['condition', 'appliesTo', 'exceptions', 'adoptionBasis'] },
+];
+
+const partialDraft = (type: FoundationType, id: string, missing: readonly string[]) =>
+  withoutFields(foundation(type, id, '1', 'project-a'), missing);
+
+/* Mirrors retireFoundationGraphDefinition: same storage, adoptionState retired, authorizedUses ["draft"]. */
+const retiredPayload = (current: Record<string, unknown>, revision: string) => ({
+  foundation: { ...current, revision, adoptionState: 'retired', authorizedUses: ['draft'] },
+  status: 'retired',
+  retirement: {
+    retiredBy: 'person-a',
+    authorityRef: 'authority:test',
+    retiredRevision: current.revision,
+    retiredDigest: `sha256:${'a'.repeat(64)}`,
+    retiredAt: '2026-12-13T00:00:00Z',
+  },
+});
+
 let db: TestDb | undefined;
 const TEST_TIMEOUT_MS = 30_000;
 
@@ -111,6 +138,22 @@ const query = async <T = Record<string, unknown>>(sql: string, values: unknown[]
   if (!db) throw new Error('test database is not initialized');
   return db.query<T>(sql, values);
 };
+
+const insertGraphFoundation = async (id: string, type: string, definition: Record<string, unknown>) =>
+  query(
+    `INSERT INTO public.graph_entities
+      (id, entity_type, project_id, payload, role_min, sensitivity, lifecycle_status, version)
+     VALUES ($1, $2, 'project-a', $3::jsonb, 'reader', 'normal', 'active', 1)`,
+    [id, type, JSON.stringify({ foundation: definition })]
+  );
+
+const historyRevisions = async (id: string, type: string) =>
+  (await query<{ revision: string }>(
+    `SELECT revision FROM public.graph_foundation_revisions
+     WHERE entity_id = $1 AND entity_type = $2
+     ORDER BY revision::numeric`,
+    [id, type]
+  )).rows.map(({ revision }) => revision);
 
 const setRuntimeProject = async (projectId: string) => {
   await query('RESET ROLE');
@@ -597,6 +640,151 @@ describe('canonical Graph Foundation history SQL', () => {
           [draft.id, draft.type, 'project-a', JSON.stringify({ foundation: draft.definition })]
         )
       ).rejects.toThrow(new RegExp(`GRAPH_FOUNDATION_HISTORY_${draft.type.toUpperCase()}_FIELDS_INVALID`, 'u'));
+    }
+  });
+
+  it('retires partial Foundation Drafts for every type, advancing v1 to v2 with exactly one new history row', { timeout: TEST_TIMEOUT_MS }, async () => {
+    await createDatabase();
+    await setOwner();
+
+    for (const { type, missing } of partialDraftFixtures) {
+      const id = `${type}-partial-retire`;
+      const draft = partialDraft(type, id, missing);
+      await insertGraphFoundation(id, type, draft);
+      await expect(historyRevisions(id, type)).resolves.toEqual(['1']);
+
+      await query('UPDATE public.graph_entities SET payload = $1::jsonb WHERE id = $2', [
+        JSON.stringify(retiredPayload(draft, '2')),
+        id,
+      ]);
+
+      await expect(historyRevisions(id, type)).resolves.toEqual(['1', '2']);
+      const current = await query<{ payload: { foundation: Record<string, unknown>; status: string } }>(
+        'SELECT payload FROM public.graph_entities WHERE id = $1',
+        [id]
+      );
+      expect(current.rows[0]?.payload.status).toBe('retired');
+      expect(current.rows[0]?.payload.foundation).toMatchObject({
+        revision: '2', adoptionState: 'retired', storage: 'candidate', authorizedUses: ['draft'],
+      });
+      for (const field of missing) expect(current.rows[0]?.payload.foundation).not.toHaveProperty(field);
+    }
+  });
+
+  it('follows the retirement statechart: draft and adopted rows retire, rejected transitions leave the row and history unchanged', { timeout: TEST_TIMEOUT_MS }, async () => {
+    await createDatabase();
+    await setOwner();
+
+    const allowed: Array<{ name: string; type: FoundationType; before: Record<string, unknown> }> = [
+      ...partialDraftFixtures.map(({ type, missing }) => ({
+        name: `draft -> retired (${type}, partial)`,
+        type,
+        before: partialDraft(type, `${type}-sc-draft`, missing),
+      })),
+      ...foundationTypes.map((type) => ({
+        name: `approved -> retired (${type}, ontology)`,
+        type,
+        before: foundation(type, `${type}-sc-approved`, '1', 'project-a', {
+          adoptionState: 'approved', storage: 'ontology', authorizedUses: ['judgment'],
+        }),
+      })),
+      ...foundationTypes.map((type) => ({
+        name: `approved -> retired (${type}, candidate)`,
+        type,
+        before: foundation(type, `${type}-sc-approved-candidate`, '1', 'project-a', {
+          adoptionState: 'approved', storage: 'candidate', authorizedUses: ['draft'],
+        }),
+      })),
+    ];
+    for (const transition of allowed) {
+      const id = String(transition.before.id);
+      await insertGraphFoundation(id, transition.type, transition.before);
+      await query('UPDATE public.graph_entities SET payload = $1::jsonb WHERE id = $2', [
+        JSON.stringify(retiredPayload(transition.before, '2')),
+        id,
+      ]);
+      await expect(historyRevisions(id, transition.type), transition.name).resolves.toEqual(['1', '2']);
+    }
+
+    const rejected: Array<{ name: string; type: FoundationType; before: Record<string, unknown>; after: Record<string, unknown> }> = [
+      ...partialDraftFixtures.map(({ type, missing }) => {
+        const before = foundation(type, `${type}-sc-approved-stripped`, '1', 'project-a', {
+          adoptionState: 'approved', storage: 'ontology', authorizedUses: ['judgment'],
+        });
+        return {
+          name: `approved(ontology) -> retired with ${type} fields removed`,
+          type,
+          before,
+          after: retiredPayload(withoutFields(before, missing), '2'),
+        };
+      }),
+      ...partialDraftFixtures.map(({ type, missing }) => {
+        const before = partialDraft(type, `${type}-sc-draft-widened`, missing);
+        return {
+          name: `draft -> retired (${type}) while widening authorizedUses`,
+          type,
+          before,
+          after: { ...retiredPayload(before, '2'), foundation: { ...retiredPayload(before, '2').foundation, authorizedUses: ['judgment'] } },
+        };
+      }),
+      ...partialDraftFixtures.map(({ type, missing }) => {
+        const before = partialDraft(type, `${type}-sc-draft-skip`, missing);
+        return {
+          name: `draft -> retired (${type}) skipping a revision`,
+          type,
+          before,
+          after: retiredPayload(before, '3'),
+        };
+      }),
+    ];
+    for (const transition of rejected) {
+      const id = String(transition.before.id);
+      await insertGraphFoundation(id, transition.type, transition.before);
+      const rowBefore = await query<{ payload: unknown; version: number; lifecycle_status: string }>(
+        'SELECT payload, version, lifecycle_status FROM public.graph_entities WHERE id = $1',
+        [id]
+      );
+      await expect(
+        query('UPDATE public.graph_entities SET payload = $1::jsonb, version = version + 1 WHERE id = $2', [
+          JSON.stringify(transition.after),
+          id,
+        ]),
+        transition.name
+      ).rejects.toThrow(/GRAPH_FOUNDATION_HISTORY_[A-Z_]+/u);
+      const rowAfter = await query<{ payload: unknown; version: number; lifecycle_status: string }>(
+        'SELECT payload, version, lifecycle_status FROM public.graph_entities WHERE id = $1',
+        [id]
+      );
+      expect(rowAfter.rows, transition.name).toEqual(rowBefore.rows);
+      await expect(historyRevisions(id, transition.type), transition.name).resolves.toEqual(['1']);
+    }
+  });
+
+  it('keeps adopted, active and retired non-candidate rows strict when type-specific fields are missing', { timeout: TEST_TIMEOUT_MS }, async () => {
+    await createDatabase();
+    await setOwner();
+
+    const strictStates: Array<{ label: string; overrides: Record<string, unknown> }> = [
+      { label: 'proposed', overrides: { adoptionState: 'proposed', storage: 'candidate', authorizedUses: ['draft'] } },
+      { label: 'approved-candidate', overrides: { adoptionState: 'approved', storage: 'candidate', authorizedUses: ['draft'] } },
+      { label: 'approved-active', overrides: { adoptionState: 'approved', storage: 'ontology', authorizedUses: ['judgment', 'evaluation'] } },
+      { label: 'retired-ontology', overrides: { adoptionState: 'retired', storage: 'ontology', authorizedUses: ['draft'] } },
+      { label: 'retired-widened', overrides: { adoptionState: 'retired', storage: 'candidate', authorizedUses: ['draft', 'judgment'] } },
+    ];
+    for (const { type, missing } of partialDraftFixtures) {
+      for (const state of strictStates) {
+        const id = `${type}-strict-${state.label}`;
+        const definition = withoutFields(foundation(type, id, '1', 'project-a', state.overrides), missing);
+        await expect(
+          insertGraphFoundation(id, type, definition),
+          `${type}/${state.label}`
+        ).rejects.toThrow(new RegExp(`GRAPH_FOUNDATION_HISTORY_${type.toUpperCase()}_FIELDS_INVALID`, 'u'));
+        const leftover = await query<{ count: string }>(
+          'SELECT count(*)::text AS count FROM public.graph_entities WHERE id = $1',
+          [id]
+        );
+        expect(leftover.rows[0]?.count).toBe('0');
+      }
     }
   });
 

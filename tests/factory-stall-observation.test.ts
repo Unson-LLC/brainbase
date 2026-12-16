@@ -67,6 +67,74 @@ function runMetric(outcome: { attachment: { observations: Array<{ metric_id: str
 }
 
 describe('factory-tick: Flow-map observation and the outcome source reference', () => {
+  it('binds a slots-only recovery 50 -> 33 exactly once without crediting a missed SLA', async () => {
+    const first = await runFactoryTick(root, observation(at, { flow: { enabled_slots: 50 } }));
+    const second = await runFactoryTick(root, observation(at + 8991, {
+      running: 10, stopFill: false, flow: { enabled_slots: 33 },
+    }));
+    expect(second).toMatchObject({
+      status: 'attached', source_artifact_id: null,
+      comparability: { comparable: true, recovery_observed: true, slot_delta: -17 },
+      outcome: { status: 'created', failed_for_llmops: true },
+    });
+    const retry = await attachFactoryStallOutcome(root, first.artifact_id!, { fromRun: second.artifact_id! });
+    expect(retry.status).toBe('existing');
+    expect(runMetric(retry as Parameters<typeof runMetric>[0], 'time_to_unblock_minutes')).toBe(149.85);
+    expect(await bindings()).toEqual([`${first.artifact_id!.slice(7)}.json`]);
+  });
+
+  it.each([
+    ['runner set', { flow: { enabled_runners: ['another'] } }],
+    ['source URL', { flow: { source_url: 'https://other.example' } }],
+    ['stale count', { flow: { age_sec: 181 } }],
+    ['missing maintenance', { planned: null }],
+    ['STOP_FILL still active', { stopFill: true }],
+    ['blind sensor', { errors: ['observation_sources.flow_map.collection_error'] }],
+  ] as [string, Options][])('does not bind a slots change with %s, even by direct attachment', async (_, options) => {
+    const first = await runFactoryTick(root, observation(at));
+    const second = await runFactoryTick(root, observation(at + 9000, {
+      running: 10, stopFill: false, ...options, flow: { enabled_slots: 33, ...options.flow },
+    }));
+    expect(second.comparability.comparable).toBe(false);
+    expect(await attachFactoryStallOutcome(root, first.artifact_id!, { fromRun: second.artifact_id! }))
+      .toMatchObject({ status: 'pending' });
+    expect(await bindings()).toEqual([]);
+  });
+
+  it.each(['2026-12-08.1', '2026-12-09.10'])('expires only earlier releases and persists closure once (%s)', async version => {
+    const { snapshot, factoryId } = factoryObservationSnapshot(observation(at), null);
+    const record = await executeFactoryStallJudgmentDAG(snapshot);
+    const old = await saveJudgmentDAGRunArtifact({ root, record: { ...record, dag: { ...record.dag, version } } });
+    const identity = { dag_id: record.dag.id, version, scope_id: record.dag.nodes[0].scope.id, factory_id: factoryId };
+    const key = createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+    const directory = join(root, 'outcome-source');
+    await mkdir(directory, { mode: 0o700 });
+    const file = join(directory, `${key}.json`);
+    await writeFile(file, JSON.stringify({
+      schema_version: 'factory-stall-dag.outcome-source.v1', reference_key: `sha256:${key}`,
+      dag_id: identity.dag_id, scope_id: identity.scope_id, factory_id: factoryId,
+      source_artifact_id: old.artifact_id, high_water_epoch: at,
+    }), { mode: 0o600 });
+    await runFactoryTick(root, observation(at + MIN), { scopeId: 'different' });
+    await runFactoryTick(root, { ...observation(at + MIN), producer: 'another' });
+    expect(JSON.parse(await readFile(file, 'utf8')).source_artifact_id).toBe(old.artifact_id);
+    const next = await runFactoryTick(root, observation(at + MIN));
+    if (version === '2026-12-09.10') {
+      expect(next).not.toHaveProperty('version_closures');
+      expect(JSON.parse(await readFile(file, 'utf8')).source_artifact_id).toBe(old.artifact_id);
+      return;
+    }
+    const closure = {
+      status: 'expired_uncomparable', reason: 'dag_version_changed', comparable: false,
+      run_artifact_id: old.artifact_id, source_run_artifact_id: next.artifact_id,
+      previous_version: version, current_version: record.dag.version,
+    };
+    expect(next).toMatchObject({ status: 'source_recorded', version_closures: [closure] });
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ source_artifact_id: null, version_closure: closure });
+    expect(await runFactoryTick(root, observation(at + 2 * MIN))).not.toHaveProperty('version_closures');
+    expect(await bindings()).toEqual([]);
+  });
+
   it('records a measured STOP_FILL stall and settles it when the same Flow-map count recovers', async () => {
     const first = await runFactoryTick(root, observation(at));
     expect(first).toMatchObject({
@@ -136,13 +204,14 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
     ['slot count', { flow: { enabled_slots: 59 } }, 'flow_map_slots_changed'],
     ['source URL', { flow: { source_url: 'http://127.0.0.1:9999/api/flow-map' } }, 'flow_map_source_changed'],
     ['stale Flow-map age', { flow: { age_sec: 181 } }, 'flow_map_stale'],
-    ['Flow-map far from the tick', { flow: { collected_at_epoch: at + 150 * MIN - 400 } }, 'flow_map_stale'],
+    ['Flow-map far from the tick', { flow: { collected_at_epoch: at + 30 * MIN - 400 } }, 'flow_map_stale'],
     ['missing source URL', { flow: { source_url: null } }, 'flow_map_incomplete'],
-    ['expired maintenance window', { until: at + 150 * MIN }, 'planned_maintenance_expired'],
+    ['expired maintenance window', { until: at + 30 * MIN }, 'planned_maintenance_expired'],
     ['planned maintenance', { planned: true }, 'zero_outside_stop_fill_stall'],
   ] as const)('holds the outcome when the %s makes the counts incomparable', async (_name, options, reason) => {
+    // One incomparable tick of a still stalled factory within the TTL holds the source.
     const source = await runFactoryTick(root, observation(at));
-    const later = await runFactoryTick(root, observation(at + 150 * MIN, options as Options));
+    const later = await runFactoryTick(root, observation(at + 30 * MIN, options as Options));
     expect(later).toMatchObject({ status: 'pending', source_artifact_id: source.artifact_id });
     expect(later.comparability.reasons).toContain(reason);
     expect(await bindings()).toEqual([]);
@@ -159,8 +228,8 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
 
   it('keeps an incomparable tick pending when its run is passed to attach-outcome --from-run', async () => {
     const source = await runFactoryTick(root, observation(at));
-    const moved = await runFactoryTick(root, observation(at + 121 * MIN, {
-      running: 2, flow: { enabled_runners: ['other-runner'] },
+    const moved = await runFactoryTick(root, observation(at + 100 * MIN, {
+      running: 0, flow: { enabled_runners: ['other-runner'] },
     }));
     expect(moved).toMatchObject({ status: 'pending', source_artifact_id: source.artifact_id });
     const shared = await attachFactoryStallOutcome(root, source.artifact_id!, { fromRun: moved.artifact_id! });

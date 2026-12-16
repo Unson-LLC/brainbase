@@ -1,0 +1,183 @@
+{
+  "schema_version": "exp29-real-failure-fixtures.v1",
+  "generated_at_jst": "2026-12-13T08:38:00+09:00",
+  "source_evidence": {
+    "cli_commit": "Unson-LLC/brainbase@develop 740bbd482bf9c9b6d7cf4a02aafb3ff898b8979d",
+    "dag_source_blob_sha": "df89ac041c2a289fa22d50d436a26c6b5930d051",
+    "artifacts_analyzed": 139,
+    "tick_jsonl_rows_analyzed": 144,
+    "blind_healthy_observed": "139/139 (100.0%)",
+    "attached_outcomes_observed": "0/139 (35 consecutive pending after source_recorded=1)"
+  },
+  "fixtures": [
+    {
+      "fixture_id": "FX-01-REAL-STOP-FILL-BLIND-HEALTHY",
+      "category": "blind_healthy_on_real_stall",
+      "derived_from_artifact": "sha256:84943bece5c88a691f6d865f74aea4cd0318cb6212dadcb00ff4f12ce76ded6e",
+      "description": "Real factory total stop (running_now=0, stop_fill_active=true, 11 source_errors, enabled_slots=55) where v1 returned HEALTHY because factoryObservationSnapshot strips priority_weight/blocker_stage/stalled_since_epoch.",
+      "input": {
+        "observed_at_epoch": 1797053718,
+        "factory_metrics": {
+          "running_now": 0,
+          "enabled_slots": 55,
+          "stop_fill_active": true,
+          "planned_maintenance": false
+        },
+        "flow_map_present": true,
+        "source_errors": [
+          "factory_idle.consecutive_low_running_ticks_unavailable",
+          "factory_idle.running_now_unavailable",
+          "fuel_shortage.eligible_todo_count_unavailable",
+          "worker_evidence_unavailable"
+        ],
+        "entities": [
+          {
+            "entity_id": "factory:dev-stall-watch",
+            "entity_kind": "factory",
+            "blocker_code": "FACTORY_RUNNING_ZERO_STOP_FILL",
+            "priority_weight": null,
+            "blocker_stage": null,
+            "stalled_since_epoch": null,
+            "outcome_metric": null,
+            "claimed_activity": []
+          }
+        ],
+        "measurement_only_shadow": true
+      },
+      "v1_actual": {
+        "circuit_state": "HEALTHY",
+        "autonomous_action": "skipped_no_trip"
+      },
+      "v2_expected": {
+        "circuit_state": "WATCH",
+        "observation_health": "DEGRADED_WITH_ACTIVE_STALL",
+        "autonomous_action": "suppressed_shadow_mode",
+        "must_not_be": "HEALTHY"
+      }
+    },
+    {
+      "fixture_id": "FX-02-SLOTS-CHANGED-PENDING-DEADLOCK",
+      "category": "outcome_source_permanent_pending_deadlock",
+      "derived_from_artifacts": [
+        "sha256:84943bece5c88a691f6d865f74aea4cd0318cb6212dadcb00ff4f12ce76ded6e",
+        "sha256:bc30b3cdf41a0bd670e105a3c8c27a65360f60be4eee41ca92c4b57d0b90593d"
+      ],
+      "description": "Source recorded at enabled_slots=55 (running_now=0, stop_fill=true). Next 31 ticks have enabled_slots=53 (and factory recovered to running_now=11, stop_fill=false), yet v1 keeps source_artifact_id locked forever in pending with flow_map_slots_changed.",
+      "sequence": [
+        {
+          "tick": 1,
+          "observed_at_epoch": 1797053718,
+          "running_now": 0,
+          "enabled_slots": 55,
+          "stop_fill_active": true,
+          "flow_map_present": true,
+          "source_errors": ["worker_evidence_unavailable"]
+        },
+        {
+          "tick": 2,
+          "observed_at_epoch": 1797055518,
+          "running_now": 11,
+          "enabled_slots": 53,
+          "stop_fill_active": false,
+          "flow_map_present": true,
+          "source_errors": []
+        },
+        {
+          "tick": 3,
+          "observed_at_epoch": 1797057318,
+          "running_now": 11,
+          "enabled_slots": 53,
+          "stop_fill_active": false,
+          "flow_map_present": true,
+          "source_errors": []
+        }
+      ],
+      "v1_actual": {
+        "source_cleared": false,
+        "consecutive_pending_ticks_observed": 35,
+        "attached_outcomes": 0
+      },
+      "v2_expected": {
+        "outcome_status": "attached",
+        "recovery_observed": true,
+        "source_cleared": true,
+        "deadlock_prevented": true
+      }
+    },
+    {
+      "fixture_id": "FX-03-FLOW-MAP-MISSING-BLIND-HEALTHY",
+      "category": "blind_healthy_on_missing_primary_sensor",
+      "derived_from_artifact": "sha256:0ff611520d921fc61f832c9daf2a2bd04114a8bb5a9d927e8e9d0f58dc49d18d",
+      "description": "Primary flow_map sensor failed (flow_map=null, running_now=null, 9 source_errors including observation_sources.flow_map.collection_error), yet v1 emitted circuit_state=HEALTHY.",
+      "input": {
+        "observed_at_epoch": 1797116718,
+        "factory_metrics": {
+          "running_now": null,
+          "enabled_slots": null,
+          "stop_fill_active": false,
+          "planned_maintenance": false
+        },
+        "flow_map_present": false,
+        "source_errors": [
+          "factory_idle.running_now_unavailable",
+          "fuel_shortage.eligible_todo_count_unavailable",
+          "worker_evidence_unavailable",
+          "observation_sources.flow_map.collection_error"
+        ],
+        "entities": [
+          {
+            "entity_id": "factory:dev-stall-watch",
+            "entity_kind": "factory",
+            "blocker_code": "FACTORY_RUNNING_ZERO_STOP_FILL",
+            "priority_weight": null,
+            "blocker_stage": null,
+            "stalled_since_epoch": null,
+            "outcome_metric": null,
+            "claimed_activity": []
+          }
+        ],
+        "measurement_only_shadow": true
+      },
+      "v1_actual": {
+        "circuit_state": "HEALTHY"
+      },
+      "v2_expected": {
+        "circuit_state": "OBSERVATION_BLIND",
+        "must_not_be": "HEALTHY"
+      }
+    },
+    {
+      "fixture_id": "FX-04-HEALTHY-CONTROL",
+      "category": "healthy_negative_control",
+      "description": "All required sensors present (flow_map ok, running_now=11, enabled_slots=53, stop_fill=false, zero critical source_errors). Must stay HEALTHY with zero false alerts.",
+      "input": {
+        "observed_at_epoch": 1797060000,
+        "factory_metrics": {
+          "running_now": 11,
+          "enabled_slots": 53,
+          "stop_fill_active": false,
+          "planned_maintenance": false
+        },
+        "flow_map_present": true,
+        "source_errors": [],
+        "entities": [
+          {
+            "entity_id": "factory:dev-stall-watch",
+            "entity_kind": "factory",
+            "blocker_code": null,
+            "priority_weight": null,
+            "blocker_stage": null,
+            "stalled_since_epoch": null,
+            "outcome_metric": { "name": "running_now", "value": 11 },
+            "claimed_activity": []
+          }
+        ],
+        "measurement_only_shadow": true
+      },
+      "v2_expected": {
+        "circuit_state": "HEALTHY",
+        "autonomous_action": "skipped_no_trip"
+      }
+    }
+  ]
+}

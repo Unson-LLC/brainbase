@@ -246,6 +246,86 @@ describe('handleClaudeCodeJudgmentHook', () => {
     expect(String(output.systemMessage)).toContain('r-0123456789abcdef');
   });
 
+  describe('a Personal KG read without an answer record at Stop', () => {
+    const reason = 'brainbase_personal_kg_answer_recordを記録してから回答を終えてください';
+    function personalKgHost(blockKind = 'personal_kg_answer_record') {
+      return host((body) => ({
+        status: 200,
+        body: {
+          schema_version: '1', accepted: true, hook_event_name: body.hook_event_name, session_id: body.session_id,
+          turn_id: body.turn_id,
+          output: body.hook_event_name === 'Stop' && body.stop_hook_active !== true
+            ? { decision: 'block', block_kind: blockKind, reason } : {},
+        },
+      }));
+    }
+    async function started(fetchImpl: typeof fetch) {
+      const { repo, env } = await setup();
+      const options = { env, fetch: fetchImpl, accessToken: token, registrationId: REG };
+      await handleClaudeCodeJudgmentHook({ hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo }, options);
+      const stop = (extra: Record<string, unknown> = {}) => handleClaudeCodeJudgmentHook(
+        { hook_event_name: 'Stop', session_id: 's1', prompt_id: 'p1', cwd: repo, ...extra }, options);
+      return stop;
+    }
+
+    it('sends the answer back to the model once with the Host reason', async () => {
+      const { fetchImpl, sent } = personalKgHost();
+      const stop = await started(fetchImpl);
+      expect(await stop({ stop_hook_active: false })).toEqual({ decision: 'block', reason });
+      // Claude Code's second Stop of the turn: the Host is told and the turn is not sent back again.
+      const second = await stop({ stop_hook_active: true });
+      expect(second).not.toHaveProperty('decision');
+      expect(sent.filter((item) => item.body.hook_event_name === 'Stop').map((item) => item.body.stop_hook_active)).toEqual([false, true]);
+    });
+
+    it('does not send back a second block of the same turn even without stop_hook_active', async () => {
+      const { fetchImpl } = host((body) => ({
+        status: 200,
+        body: {
+          schema_version: '1', accepted: true, hook_event_name: body.hook_event_name, session_id: body.session_id,
+          turn_id: body.turn_id,
+          output: body.hook_event_name === 'Stop' ? { decision: 'block', block_kind: 'personal_kg_answer_record', reason } : {},
+        },
+      }));
+      const stop = await started(fetchImpl);
+      expect(await stop()).toEqual({ decision: 'block', reason });
+      expect(await stop()).not.toHaveProperty('decision');
+    });
+
+    it('does not send back a Stop that Claude Code already marks as stop_hook_active', async () => {
+      const { fetchImpl } = host((body) => ({
+        status: 200,
+        body: {
+          schema_version: '1', accepted: true, hook_event_name: body.hook_event_name, session_id: body.session_id,
+          turn_id: body.turn_id,
+          output: body.hook_event_name === 'Stop' ? { decision: 'block', block_kind: 'personal_kg_answer_record', reason } : {},
+        },
+      }));
+      const stop = await started(fetchImpl);
+      expect(await stop({ stop_hook_active: true })).not.toHaveProperty('decision');
+    });
+
+    it('does not send back when the Host does not block', async () => {
+      const { fetchImpl } = host((body) => ({
+        status: 200,
+        body: {
+          schema_version: '1', accepted: true, hook_event_name: body.hook_event_name, session_id: body.session_id,
+          turn_id: body.turn_id, output: {},
+        },
+      }));
+      const stop = await started(fetchImpl);
+      expect(await stop()).toEqual({});
+    });
+
+    it('keeps other Host repair requests as a notice', async () => {
+      const { fetchImpl } = personalKgHost('audit_repair');
+      const stop = await started(fetchImpl);
+      const output = await stop();
+      expect(output).not.toHaveProperty('decision');
+      expect(String(output.systemMessage)).toContain('回答は差し戻しません');
+    });
+  });
+
   it('warns with the Host reason when the project cannot be decided, and records the turn as not started', async () => {
     const { repo, env } = await setup();
     const { fetchImpl, sent } = host(() => ({ status: 400, body: { error: 'judgment_project_unresolved' } }));

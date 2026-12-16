@@ -52,7 +52,8 @@ jobs:
     needs: merge-group-guard
     # Same events as before (no fork filter on PRs), plus merge groups after the guard.
     if: ${{ !cancelled() }}
-    runs-on: [self-hosted, Linux, X64, unson-ci-linux]
+    # No dependency install, services, containers, or secrets: fits the light runners.
+    runs-on: [self-hosted, Linux, X64, unson-ci-light]
     timeout-minutes: 10
     steps:
       # A failed or skipped guard must fail this required context, not skip it.

@@ -8,10 +8,19 @@ import {
   createPeopleAndCompaniesView,
   groupPeople,
   normalizePeopleAndCompanies,
+  normalizeProjectRoles,
+  normalizeViewerRelation,
   PEOPLE_LEDGER_COLUMNS,
+  PERSON_PROJECTS_TITLE,
+  PROJECT_ROLES_MESSAGES,
+  roleListText,
+  splitPersonMemberships,
+  VIEWER_RELATION_MESSAGES,
+  VIEWER_RELATION_STATES,
+  VIEWER_RELATION_TITLE,
 } from '../../ui/people-and-companies-view.js';
 import { EDGES, ENTITIES, writeGraphV2 } from '../graph-web-fixture.js';
-import { dayToRfc3339 } from '../../ui/graph-view-shared.js';
+import { dayToRfc3339, provenanceSummary, safeSourceUrl, sourceEntryText } from '../../ui/graph-view-shared.js';
 import {
   buttonsNamed,
   control,
@@ -246,7 +255,7 @@ describe('人と会社', () => {
     expect(ledgerByLabel(root, '所属未確認の人')).toBeUndefined();
     expect(findAll(root, (node) => node.tagName === 'H2' && node.textContent === '田中 太郎')).toHaveLength(1);
     expect(visibleText(root)).toContain('人 · 所属未確認（自社が未設定）');
-    expect(visibleText(section(root, '所属'))).toContain('Acme');
+    expect(visibleText(section(root, '所属（会社）'))).toContain('Acme');
     expect(visibleText(section(root, '関わるプロジェクト'))).toContain('Atlas導入');
     expect(visibleText(section(root, '関わるプロジェクト'))).toContain('出典: オンボーディング');
     // The facts sit in the host's rail.
@@ -414,7 +423,7 @@ describe('人と会社: writing (情報契約S3)', () => {
     await submit(root);
     expect(api.posts()[0].body).toEqual({ kind: 'create_edge', reason: 'Acmeの社員だと確かめた。', edge: { fromId: 'person-sato', relation: 'member_of', toId: 'org-acme' } });
     // Read back from the host: the ledger and the page show the new membership.
-    await waitFor(() => visibleText(section(root, '所属')).includes('Acme')
+    await waitFor(() => visibleText(section(root, '所属（会社）')).includes('Acme')
       && view.state.list.payload.people.find((person) => person.id === 'person-sato').companyIds.includes('org-acme'));
     expect(visibleText(root)).toContain('保存しました。保存後に読み直し');
 
@@ -429,10 +438,10 @@ describe('人と会社: writing (情報契約S3)', () => {
     await submit(root);
     const ended = api.posts()[1].body;
     expect(ended).toMatchObject({ kind: 'update_edge', reason: '9月に退職した。', changes: { validTo: dayToRfc3339('2026-09-01') } });
-    await waitFor(() => visibleText(section(root, '所属')).includes('2026-09-01 に終了')
+    await waitFor(() => visibleText(section(root, '所属（会社）')).includes('2026-09-01 に終了')
       && !view.state.list.payload.people.find((person) => person.id === 'person-sato').companyIds.includes('org-acme'));
     // An ended membership offers no button, and nothing deletes a record.
-    expect(buttonsNamed(section(root, '所属'), '所属を終える').filter((node) => visibleText(node.parentNode?.parentNode).includes('Acme'))).toHaveLength(0);
+    expect(buttonsNamed(section(root, '所属（会社）'), '所属を終える').filter((node) => visibleText(node.parentNode?.parentNode).includes('Acme'))).toHaveLength(0);
     expect(findAll(root, (node) => node.tagName === 'BUTTON' && /削除|消す/u.test(node.textContent))).toEqual([]);
     expect(findAll(root, (node) => node.tagName === 'BUTTON' && /削除|消す/u.test(node.textContent))).toEqual([]);
     expect(api.posts().every((request) => !/delete/u.test(request.body.kind))).toBe(true);
@@ -550,7 +559,7 @@ describe('人と会社: writing (情報契約S3)', () => {
     await view.openEntity('person-sato');
     await waitFor(() => view.state.detail?.state === 'ok');
     expect(visibleText(rail)).toContain('記録上のメモ雲孫 / BAAO（人物の記録に文字で残っている会社名です。所属の記録ではありません）');
-    expect(visibleText(section(root, '所属'))).toContain('会社への所属の記録はありません。');
+    expect(visibleText(section(root, '所属（会社）'))).toContain('会社への所属の記録はありません。');
   });
 });
 
@@ -601,5 +610,279 @@ describe('人と会社: the record page (story-people-and-companies-detail-page-
     await view.openEntity('org-acme');
     await waitFor(() => view.state.detail?.state === 'ok');
     expect(visibleText(section(root, '詳細'))).toContain('IDorg-acme');
+  });
+});
+
+// BB-225 (P0-PREQ 3-2): the optional projectRoles / viewerRelation / reason / provenance answers of an organization BFF.
+describe('人と会社: project roles and the relation to the viewer (BB-225)', () => {
+  const ORG_SOURCE = (sources) => ({ sourceKind: 'organization_graph', sourceId: 'row-1', sourceStatus: 'present', reference: { status: 'resolved', kind: 'organization_graph_record', sources } });
+  const MISSING_SOURCE = { sourceKind: 'organization_graph', sourceId: null, sourceStatus: 'missing', reference: { status: 'none' } };
+  const RACI = {
+    projectId: 'project-atlas', projectCode: 'atlas', projectName: 'Atlas導入', kind: 'raci_assignment',
+    role: '実行責任', roleCode: 'R', authorityScope: '導入計画の確定', active: true, validFrom: '2026-01-01T00:00:00.000Z', validTo: null,
+    reason: '導入責任者として指名', provenance: ORG_SOURCE([{ label: '9月定例の決定', kind: 'meeting', recorded_at: '2026-09-01' }]),
+  };
+  const BARE = { projectId: 'project-zeta', projectCode: 'zeta', projectName: null, kind: 'project_membership', role: null, roleCode: null, authorityScope: null, active: true, validFrom: null, validTo: null, reason: null, provenance: MISSING_SOURCE };
+
+  /** The real local host, with the BFF's optional fields added to one person's record. */
+  async function bffView(extra, { entityId = 'person-tanaka', edgeExtra, edges, addOutgoing } = {}) {
+    if (edges) await writeGraphV2(dataDir, { entities: [...Object.values(ENTITIES), GLOBEX], edges: [...Object.values(EDGES), ...edges] });
+    else await writeGraphV2(dataDir);
+    api = await startGraphApi(dataDir);
+    const fetcher = async (path, init) => {
+      const response = await api.fetcher(path, init);
+      if (!String(path).includes(`/entities/${entityId}`)) return response;
+      const body = await response.json();
+      if (edgeExtra) for (const edge of body.outgoing ?? []) Object.assign(edge, edgeExtra(edge) ?? {});
+      if (addOutgoing) body.outgoing = [...body.outgoing, ...addOutgoing(body.outgoing)];
+      return jsonResponse(response.status, { ...body, ...extra });
+    };
+    const mounted = await mountView({ fetcher });
+    await mounted.view.openEntity(entityId);
+    await waitFor(() => mounted.view.state.detail?.state && mounted.view.state.detail.state !== 'loading');
+    expect(mounted.view.state.detail).toMatchObject({ state: 'ok' });
+    return mounted;
+  }
+
+  it('keeps the older answer without the optional fields: the relations, no RACI or relation block, no reason line', async () => {
+    const { root } = await bffView({});
+    expect(section(root, '関わるプロジェクト')).toBeDefined();
+    expect(section(root, PERSON_PROJECTS_TITLE)).toBeUndefined();
+    expect(section(root, VIEWER_RELATION_TITLE)).toBeUndefined();
+    expect(visibleText(section(root, '所属（会社）'))).toContain('Acme');
+    expect(visibleText(root)).not.toContain('理由:');
+    expect(visibleText(root)).not.toContain('責任範囲');
+    // The four ledger columns are unchanged.
+    expect(PEOPLE_LEDGER_COLUMNS).toEqual(['名前', '会社', '関わるプロジェクト', '有効期間']);
+  });
+
+  it('puts a project membership under projects, never under the company memberships or their end buttons', async () => {
+    // The local ontology keeps member_of to a company; an organization host also allows it to a project.
+    const { root } = await bffView({}, {
+      edges: [link('person-tanaka', 'member_of', 'org-globex')],
+      addOutgoing: (outgoing) => {
+        const acme = outgoing.find((edge) => edge.relation === 'member_of' && edge.counterpart.id === 'org-acme');
+        return [
+          { ...acme, id: 'edge-project-member', digest: 'd-project', toId: 'project-atlas', role: null, roleCode: 'R', counterpart: { ...acme.counterpart, id: 'project-atlas', type: 'project', name: 'Atlas導入' } },
+          { ...acme, id: 'edge-unresolved', digest: 'd-unresolved', toId: 'unknown-1', counterpart: { ...acme.counterpart, id: 'unknown-1', type: null, name: '不明な行き先' } },
+        ];
+      },
+    });
+    const companies = visibleText(section(root, '所属（会社）'));
+    expect(companies).toContain('Acme');
+    expect(companies).toContain('Globex');
+    expect(companies).not.toContain('Atlas導入');
+    expect(visibleText(section(root, '関わるプロジェクト'))).toContain('役割: R');
+    // A counterpart whose type is not resolved stays under the companies, marked, and is never ended here.
+    expect(companies).toContain('不明な行き先');
+    expect(companies).toContain('相手が会社か確認できない記録です');
+    expect(buttonsNamed(root, '「不明な行き先」の所属を終える')).toEqual([]);
+    expect(buttonsNamed(root, '「Acme」の所属を終える')).toHaveLength(1);
+    expect(buttonsNamed(root, '「Globex」の所属を終える')).toHaveLength(1);
+    expect(buttonsNamed(root, '「Atlas導入」の所属を終える')).toEqual([]);
+  });
+
+  it('shows a member_of whose counterpart type is not resolved as unconfirmed, without an end button', () => {
+    const edge = (id, type) => ({ id, relation: 'member_of', counterpart: { id, name: id, type } });
+    const split = splitPersonMemberships([edge('a', 'org'), edge('b', 'project'), edge('c', null), edge('d', undefined), { ...edge('e', 'org'), relation: 'participates_in' }]);
+    expect(split.companies.map((item) => item.id)).toEqual(['a']);
+    expect(split.projects.map((item) => item.id)).toEqual(['b']);
+    expect(split.unresolved.map((item) => item.id)).toEqual(['c', 'd']);
+  });
+
+  it('shows the RACI role, responsibility, reason and source, and says what is not recorded instead of guessing', async () => {
+    const { root } = await bffView({ projectRoles: [RACI, BARE, { ...RACI, projectId: 'project-old', projectName: '旧案件', active: false, validTo: '2026-03-01T00:00:00.000Z' }], projectRolesStatus: 'complete' });
+    const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+    expect(text).toContain('Atlas導入（atlas）');
+    expect(text).toContain('役割: 実行責任');
+    expect(text).toContain('責任範囲: 導入計画の確定');
+    expect(text).toContain('理由: 導入責任者として指名');
+    expect(text).toContain('出典: 組織のGraph（9月定例の決定（meeting、2026-09-01））');
+    // Missing values read 未登録.
+    expect(text).toContain('zeta');
+    expect(text).toContain('役割: 未登録');
+    expect(text).toContain('責任範囲: 未登録');
+    expect(text).toContain('理由: 未登録');
+    expect(text).toContain('出典: 未登録（組織のGraph記録）');
+    // An ended role stays apart as ended.
+    expect(text).toContain('終了');
+    expect(findAll(section(root, PERSON_PROJECTS_TITLE), (node) => node.className?.includes?.('is-ended'))).toHaveLength(1);
+    expect(section(root, '関わるプロジェクト')).toBeUndefined();
+  });
+
+  it('tells a complete read with no roles from a partial, unknown or malformed one', async () => {
+    const cases = [
+      [{ projectRoles: [], projectRolesStatus: 'complete' }, PROJECT_ROLES_MESSAGES.empty, null],
+      [{ projectRoles: [], projectRolesStatus: 'partial' }, PROJECT_ROLES_MESSAGES.partial, PROJECT_ROLES_MESSAGES.empty],
+      [{ projectRoles: [], projectRolesStatus: 'unknown' }, PROJECT_ROLES_MESSAGES.unknown, PROJECT_ROLES_MESSAGES.empty],
+      // No status is not a complete read.
+      [{ projectRoles: [] }, PROJECT_ROLES_MESSAGES.unknown, PROJECT_ROLES_MESSAGES.empty],
+      [{ projectRoles: [RACI], projectRolesStatus: 'partial' }, PROJECT_ROLES_MESSAGES.partial, null],
+      [{ projectRoles: 'x', projectRolesStatus: 'complete' }, PROJECT_ROLES_MESSAGES.invalid, PROJECT_ROLES_MESSAGES.empty],
+      [{ projectRoles: [{ ...RACI, kind: 'person_to_person' }], projectRolesStatus: 'complete' }, PROJECT_ROLES_MESSAGES.invalid, '実行責任'],
+      [{ projectRoles: [], projectRolesStatus: 'done' }, PROJECT_ROLES_MESSAGES.invalid, PROJECT_ROLES_MESSAGES.empty],
+    ];
+    for (const [extra, shown, hidden] of cases) {
+      const { root } = await bffView(extra);
+      const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+      expect(text, JSON.stringify(extra)).toContain(shown);
+      if (hidden) expect(text, JSON.stringify(extra)).not.toContain(hidden);
+      // A malformed optional answer never breaks the rest of the page.
+      expect(visibleText(section(root, '所属（会社）'))).toContain('Acme');
+      await api.close();
+      api = null;
+    }
+  });
+
+  it('keeps the five viewer states apart and never shows a person-to-person relation', async () => {
+    const shared = { state: 'shared_projects', sharedProjects: [
+      { projectId: 'project-atlas', projectCode: 'atlas', projectName: 'Atlas導入', viewerRoles: [{ kind: 'raci_assignment', role: '説明責任', roleCode: 'A' }], targetRoles: [{ kind: 'raci_assignment', role: null, roleCode: 'R' }, 'メンバー'] },
+      { projectId: 'project-zeta', projectCode: 'zeta', projectName: null, viewerRoles: [], targetRoles: [] },
+    ] };
+    {
+      const { root } = await bffView({ viewerRelation: shared });
+      const text = visibleText(section(root, VIEWER_RELATION_TITLE));
+      expect(text).toContain('Atlas導入（atlas）');
+      expect(text).toContain('あなた: 説明責任');
+      expect(text).toContain('田中 太郎: R・メンバー');
+      expect(text).toContain('あなた: 役割未登録　田中 太郎: 役割未登録');
+      expect(text).toContain('人と人の直接関係は対象外です');
+      await api.close(); api = null;
+    }
+    const expected = {
+      no_shared_projects: VIEWER_RELATION_MESSAGES.no_shared_projects,
+      viewer_unlinked: VIEWER_RELATION_MESSAGES.viewer_unlinked,
+      unavailable: VIEWER_RELATION_MESSAGES.unavailable,
+    };
+    for (const [state, message] of Object.entries(expected)) {
+      const { root } = await bffView({ viewerRelation: { state } });
+      const text = visibleText(section(root, VIEWER_RELATION_TITLE));
+      expect(text).toContain(message);
+      for (const other of Object.values(expected)) if (other !== message) expect(text).not.toContain(other);
+      await api.close(); api = null;
+    }
+    {
+      // On the viewer's own page there is no comparison block.
+      const { root } = await bffView({ viewerRelation: { state: 'self' } });
+      expect(section(root, VIEWER_RELATION_TITLE)).toBeUndefined();
+      await api.close(); api = null;
+    }
+    // A malformed answer (an unknown state such as a direct person relation, or shared with nothing) is not a state.
+    for (const relation of [{ state: 'direct_person' }, { state: 'shared_projects', sharedProjects: [] }, 'self', { state: 'shared_projects', sharedProjects: [{ projectId: 'p', viewerRoles: 'x', targetRoles: [] }] }]) {
+      const { root } = await bffView({ viewerRelation: relation });
+      const text = visibleText(section(root, VIEWER_RELATION_TITLE));
+      expect(text).toContain(VIEWER_RELATION_MESSAGES.invalid);
+      expect(text).not.toContain(VIEWER_RELATION_MESSAGES.no_shared_projects);
+      await api.close(); api = null;
+    }
+    expect(VIEWER_RELATION_STATES).toEqual(['self', 'shared_projects', 'no_shared_projects', 'viewer_unlinked', 'unavailable']);
+  });
+
+  it('shows the membership reason and a missing source as 未登録, and renders a host source only through the allowlist as text', async () => {
+    const hostile = ORG_SOURCE([
+      { label: '<img src=x onerror=alert(1)>', url: 'javascript:alert(1)', metadata: { secret: 'メモ本文' } },
+      { title: '契約書', path: 'docs/contract.md', url: 'https://example.com/a', body: '議事録の本文' },
+      { kind: 'minutes', ref: 'mtg-1\n2行目' },
+      { nested: { label: '見せない' } },
+      42,
+    ]);
+    const { root } = await bffView({}, {
+      edgeExtra: (edge) => (edge.relation === 'member_of'
+        ? { reason: null, provenance: MISSING_SOURCE }
+        : { reason: '導入の窓口', provenance: hostile }),
+    });
+    const companies = visibleText(section(root, '所属（会社）'));
+    expect(companies).toContain('理由: 未登録');
+    expect(companies).toContain('出典: 未登録（組織のGraph記録）');
+    const projects = visibleText(section(root, '関わるプロジェクト'));
+    expect(projects).toContain('理由: 導入の窓口');
+    expect(projects).toContain('<img src=x onerror=alert(1)>');
+    expect(projects).toContain('契約書（docs/contract.md、https://example.com/a）');
+    expect(projects).toContain('minutes（mtg-1 2行目）');
+    for (const hidden of ['javascript:', 'メモ本文', '議事録の本文', '見せない', '42', '{']) expect(projects).not.toContain(hidden);
+    // Nothing becomes markup: no link or image is made from a source.
+    expect(findAll(root, (node) => node.tagName === 'IMG')).toEqual([]);
+    expect(findAll(section(root, '関わるプロジェクト'), (node) => node.tagName === 'A')).toEqual([]);
+  });
+
+  it('summarizes sources without dumping objects, and keeps the older source kinds as they were', () => {
+    expect(provenanceSummary(MISSING_SOURCE)).toMatchObject({ kind: '未登録', reference: '組織のGraph記録' });
+    expect(provenanceSummary({ sourceKind: 'organization_graph', reference: { status: 'none' } })).toMatchObject({ kind: '組織のGraph', reference: null });
+    expect(provenanceSummary({ sourceKind: 'migration', sourceStatus: 'missing', reference: { status: 'none' } })).toMatchObject({ kind: '未登録', reference: '移行の記録' });
+    expect(provenanceSummary({ sourceKind: 'onboarding', reference: { status: 'unresolved', sourceId: 's1' } })).toMatchObject({ reference: '出典 s1（未解決）', unresolved: true });
+    expect(safeSourceUrl('javascript:alert(1)')).toBeNull();
+    expect(safeSourceUrl('data:text/html,x')).toBeNull();
+    expect(safeSourceUrl('http://example.com/x')).toBe('http://example.com/x');
+    expect(sourceEntryText({ label: 'a'.repeat(400) }).length).toBeLessThanOrEqual(161);
+    expect(sourceEntryText({ url: 'file:///etc/passwd' })).toBeNull();
+  });
+
+  it('shows no RACI or relation block on a company page even when a host sends them', async () => {
+    const { root } = await bffView({ projectRoles: [RACI], projectRolesStatus: 'complete', viewerRelation: { state: 'unavailable' } }, { entityId: 'org-acme' });
+    expect(section(root, PERSON_PROJECTS_TITLE)).toBeUndefined();
+    expect(section(root, VIEWER_RELATION_TITLE)).toBeUndefined();
+    expect(visibleText(section(root, '所属する人'))).toContain('田中 太郎');
+  });
+
+  it('checks kinds and project source kinds as known strings, and keeps a bad value inside its own block (Codex R1)', async () => {
+    const malformed = [
+      { projectRoles: [{ ...RACI, kind: ['raci_assignment'] }], projectRolesStatus: 'complete' },
+      { projectRoles: [{ ...RACI, kind: 'constructor' }], projectRolesStatus: 'complete' },
+      { projectRoles: [{ ...RACI, provenance: { ...RACI.provenance, sourceKind: 'constructor' } }], projectRolesStatus: 'complete' },
+      { projectRoles: [{ ...RACI, provenance: { ...RACI.provenance, sourceKind: ['organization_graph'] } }], projectRolesStatus: 'complete' },
+      { projectRoles: [{ ...RACI, provenance: { ...RACI.provenance, sourceKind: 'raw_minutes' } }], projectRolesStatus: 'complete' },
+      { projectRoles: [{ ...RACI, provenance: { ...RACI.provenance, sourceStatus: 'maybe' } }], projectRolesStatus: 'complete' },
+      { projectRoles: [{ ...RACI, provenance: { ...RACI.provenance, reference: 'x' } }], projectRolesStatus: 'complete' },
+    ];
+    for (const extra of malformed) {
+      const { root } = await bffView({ ...extra, viewerRelation: { state: 'no_shared_projects' } });
+      const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+      expect(text, JSON.stringify(extra)).toContain(PROJECT_ROLES_MESSAGES.invalid);
+      expect(text, JSON.stringify(extra)).not.toContain('実行責任');
+      // The rest of the page, the other optional block included, still shows.
+      expect(visibleText(section(root, '所属（会社）'))).toContain('Acme');
+      expect(visibleText(section(root, VIEWER_RELATION_TITLE))).toContain(VIEWER_RELATION_MESSAGES.no_shared_projects);
+      await api.close(); api = null;
+    }
+    for (const kind of [['raci_assignment'], 'constructor', 7]) {
+      const relation = { state: 'shared_projects', sharedProjects: [{ projectId: 'p', viewerRoles: [{ kind, role: 'A' }], targetRoles: [] }] };
+      const { root } = await bffView({ viewerRelation: relation, projectRoles: [RACI], projectRolesStatus: 'complete' });
+      expect(visibleText(section(root, VIEWER_RELATION_TITLE))).toContain(VIEWER_RELATION_MESSAGES.invalid);
+      expect(visibleText(section(root, PERSON_PROJECTS_TITLE))).toContain('実行責任');
+      await api.close(); api = null;
+    }
+    // A known source kind without a status keeps working.
+    expect(normalizeProjectRoles({ projectRoles: [{ ...RACI, provenance: { sourceKind: 'migration', reference: { status: 'none' } } }], projectRolesStatus: 'complete' }).state).toBe('complete');
+    // On a relation, an unknown source kind is shown as text, never read from the prototype.
+    expect(provenanceSummary({ sourceKind: 'constructor', reference: { status: 'none' } }).kind).toBe('constructor');
+  });
+
+  it('says 役割: 未登録 for a company membership without a role from a host that answers roles, and not for an older host', async () => {
+    const { root } = await bffView({}, {
+      edges: [link('person-tanaka', 'member_of', 'org-globex')],
+      edgeExtra: (edge) => (edge.counterpart.id === 'org-globex' ? { role: null, roleCode: null } : { role: null, roleCode: 'CTO' }),
+    });
+    const companies = visibleText(section(root, '所属（会社）'));
+    expect(companies).toContain('役割: CTO');
+    expect(companies).toContain('役割: 未登録');
+    await api.close(); api = null;
+    const older = await bffView({});
+    expect(visibleText(section(older.root, '所属（会社）'))).not.toContain('役割');
+  });
+
+  it('says 役割未登録 next to recorded roles when only some roles are recorded', async () => {
+    expect(roleListText([{ role: '説明責任' }, { role: null, roleCode: null }])).toBe('説明責任・役割未登録');
+    expect(roleListText(['R', 'R'])).toBe('R');
+    expect(roleListText([])).toBe('役割未登録');
+    expect(roleListText([{ role: null }, ''])).toBe('役割未登録');
+    const relation = { state: 'shared_projects', sharedProjects: [{ projectId: 'pj-atlas', projectName: 'Atlas導入', viewerRoles: [{ role: '説明責任' }, { roleCode: null }], targetRoles: ['R', { role: null }] }] };
+    const { root } = await bffView({ viewerRelation: relation });
+    expect(visibleText(section(root, VIEWER_RELATION_TITLE))).toContain('あなた: 説明責任・役割未登録　田中 太郎: R・役割未登録');
+  });
+
+  it('normalizes the optional answers as absent for an older host', () => {
+    expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
+    expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });
+    expect(normalizeProjectRoles({ projectRolesStatus: 'complete' })).toEqual({ state: 'invalid' });
   });
 });

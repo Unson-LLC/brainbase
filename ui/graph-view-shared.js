@@ -857,9 +857,63 @@ export function createGraphLayout(doc, { root, rail, label, className, contractV
 // Provenance and history
 
 /** Plain-Japanese provenance: kind, and the source record it resolves to. */
+/** Keys of a structured source the page may show; anything else in a host's source record stays hidden. */
+const SOURCE_ENTRY_TEXT_KEYS = Object.freeze(['label', 'title', 'kind', 'ref', 'path']);
+const SOURCE_TEXT_LIMIT = 160;
+
+/** A short, single-line text of a source value, or null; objects and other types are never dumped. */
+function sourceText(value) {
+  const text = textOrNull(value);
+  if (!text) return null;
+  // Control characters (newlines included) never reach the page.
+  const flat = text.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim();
+  return flat.length > SOURCE_TEXT_LIMIT ? `${flat.slice(0, SOURCE_TEXT_LIMIT)}…` : flat;
+}
+
+/** An `http:` / `https:` URL as text, or null; any other scheme (javascript:, data:, file:) is dropped. */
+export function safeSourceUrl(value) {
+  const text = sourceText(value);
+  if (!text) return null;
+  try {
+    const url = new URL(text);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function sourceDay(value) {
+  return formatDay(value) ?? (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) ? value : null);
+}
+
+/**
+ * One allowlisted source entry of an organization Graph record as plain text:
+ * its label (or title), then kind / ref / path, a safe URL and the day it was
+ * recorded.  Unknown keys and nested values are not read.
+ */
+export function sourceEntryText(entry) {
+  if (typeof entry === 'string') return sourceText(entry);
+  if (!isRecord(entry)) return null;
+  const [label, title, kind, ref, path] = SOURCE_ENTRY_TEXT_KEYS.map((key) => sourceText(entry[key]));
+  const parts = [kind, ref, path, safeSourceUrl(entry.url), sourceDay(entry.recordedAt ?? entry.recorded_at)].filter(Boolean);
+  const head = label ?? title ?? parts.shift() ?? null;
+  if (!head) return null;
+  return parts.length > 0 ? `${head}（${parts.join('、')}）` : head;
+}
+
 export function provenanceSummary(provenance) {
-  const kind = GRAPH_SOURCE_KIND_LABELS[provenance?.sourceKind] ?? (textOrNull(provenance?.sourceKind) ?? '記録なし');
+  // Own keys only, so a kind such as `constructor` is shown as recorded text, never read from the prototype.
+  const kind = ownLabel(GRAPH_SOURCE_KIND_LABELS, provenance?.sourceKind) ?? (textOrNull(provenance?.sourceKind) ?? '記録なし');
+  // A host that says the record has no source (`sourceStatus: 'missing'`) is shown as such, never as a plain kind.
+  if (provenance?.sourceStatus === 'missing') {
+    const where = provenance?.sourceKind === 'organization_graph' ? '組織のGraph記録' : `${kind}の記録`;
+    return { kind: '未登録', reference: where, unresolved: false, missing: true };
+  }
   const reference = isRecord(provenance?.reference) ? provenance.reference : { status: 'none' };
+  if (reference.status === 'resolved' && reference.kind === 'organization_graph_record') {
+    const sources = Array.isArray(reference.sources) ? reference.sources.map(sourceEntryText).filter(Boolean) : [];
+    return { kind, reference: sources.length > 0 ? sources.join('、') : null, unresolved: false };
+  }
   if (reference.status === 'unresolved') {
     return { kind, reference: `出典 ${String(reference.sourceId)}（未解決）`, unresolved: true };
   }
