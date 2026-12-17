@@ -178,6 +178,41 @@ describe('meeting minutes table drawer', () => {
     });
   }
 
+  // PR #1337 review P1 (third round): a list refresh during a direct create that drops the previously opened
+  // meeting advances the detail generation while the drawer stays open. It must not be taken for a close.
+  it('opens the created meeting when a competing refresh dropped the previous meeting while the create was pending', async () => {
+    const older = { meeting_id: 'old-1', title: '以前の会議', participant_ids: [] };
+    let releaseCreate;
+    let listCalls = 0;
+    const createCalls = [];
+    const { doc, ui, dialog, view } = mount({
+      fetcher: async path => {
+        if (path.includes('old-1')) return response({ ...detail, meeting: older });
+        if (!path.includes('?')) return response(detail);
+        listCalls += 1;
+        return response({ absence_confirmed: true, meetings: listCalls === 1 ? [{ meeting: older }] : listCalls === 2 ? [] : [{ meeting }] });
+      },
+      createProjectOptions: projectOptions,
+      createProjectValue: () => 'p1',
+      createMeeting: () => { createCalls.push('called'); return new Promise(resolve => { releaseCreate = resolve; }); },
+    });
+    await flush();
+    await ui.openMeeting('old-1');
+    await flush();
+    startCreate(doc);
+    await flush();
+    expect(createCalls).toEqual(['called']);
+    await ui.refresh({ quiet: true });
+    await flush();
+    expect(dialog().open).toBe(true);
+    releaseCreate({ meeting });
+    await flush();
+    expect(view().selected).toBe('new-1');
+    expect(dialog().open).toBe(true);
+    expect(view().text).not.toContain('議事録を選ぶと');
+    ui.destroy();
+  });
+
   // PR #1337 review P2: without a clipboard the copy button must report the failure, not success.
   it('reports a failed copy when the clipboard is unavailable', async () => {
     const withIds = { ...detail, meeting: { ...meeting, project_codes: ['p1'] } };

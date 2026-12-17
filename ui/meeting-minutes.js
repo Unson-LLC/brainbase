@@ -811,6 +811,9 @@ export function createMeetingMinutesUI({
   let listRequestGeneration = 0;
   let seenListCursors = new Set();
   let detailRequestGeneration = 0;
+  // Advances only when the table page's drawer actually closes. detailRequestGeneration also advances when
+  // a list reload drops the selected meeting while the drawer stays open, so it cannot tell a close apart.
+  let drawerCloseGeneration = 0;
   let pendingWrite = null;
   // Set only while the list reloads after a successful create, so the drawer keeps the create form
   // instead of flashing the "choose a meeting" text before the created meeting opens.
@@ -892,7 +895,7 @@ export function createMeetingMinutesUI({
   const detailDrawer = tablePage ? workspaceKit.workspaceInputFrame(doc, {
     title: '議事録の詳細', showTitle: false, tools: [detailNotice],
     beforeClose: () => requestLeave(() => detailDrawer.close()),
-    onClose: () => { cleanupCreateProject(); advanceDetailGeneration(); draft = null; state.editingMinutesId = null; setDetailTools(); },
+    onClose: () => { drawerCloseGeneration += 1; cleanupCreateProject(); advanceDetailGeneration(); draft = null; state.editingMinutesId = null; setDetailTools(); },
     opener: () => listPane.querySelector('.mp-row[aria-expanded="true"]') ?? listPane,
   }) : detailPresentation === 'drawer' ? workspaceDetailDrawer(doc, {
     title: '議事録の詳細', onClose: () => {
@@ -2513,12 +2516,13 @@ export function createMeetingMinutesUI({
           if (transcript && !save.disabled) transcript.generate.disabled = false;
           return;
         }
-        const generation = detailRequestGeneration;
+        const closeGeneration = drawerCloseGeneration;
         const created = typeof createMeeting === 'function' && Array.isArray(projectOptions) ? await createMeeting(payload, projectCode) : await mutate('', payload);
         const id = created?.meeting?.meeting_id;
         setStatus('会議を保存しました。', 'success');
-        // Closing the drawer while the create was in flight advances the generation: keep it closed.
-        const drawerClosed = tablePage && generation !== detailRequestGeneration;
+        // Only an actual close of the drawer while the create was in flight keeps it closed. A list refresh that
+        // dropped the previous meeting also advances detailRequestGeneration, but the drawer is still open then.
+        const drawerClosed = tablePage && closeGeneration !== drawerCloseGeneration;
         if (!disposed && !drawerClosed) {
           // Still the current operation: drop the previous selection before reloading, as the host path does.
           // Otherwise a previously opened meeting missing from the first page advances the generation and swallows the detail open.
@@ -2528,11 +2532,13 @@ export function createMeetingMinutesUI({
           state.detail = null;
           state.detailError = null;
         }
+        // Measured after the selection was cleared, so the reload below cannot advance it by dropping the old meeting.
+        const generation = detailRequestGeneration;
         if (drawerClosed) await loadMeetings(); else await reloadAfterCreate();
         if (disposed) return;
         if (typeof id === 'string') {
           if (tablePage) {
-            if (drawerClosed || generation !== detailRequestGeneration) pageUI.highlightCreated(id);
+            if (drawerClosed || closeGeneration !== drawerCloseGeneration || generation !== detailRequestGeneration) pageUI.highlightCreated(id);
             else { await loadDetail(id); pageUI.highlightCreated(id); }
           }
           else if (typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(created, projectCode) !== false) await loadDetail(id);
