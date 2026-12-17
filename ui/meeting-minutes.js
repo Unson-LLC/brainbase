@@ -811,7 +811,13 @@ export function createMeetingMinutesUI({
   let listRequestGeneration = 0;
   let seenListCursors = new Set();
   let detailRequestGeneration = 0;
+  // Advances only when the table page's drawer actually closes. detailRequestGeneration also advances when
+  // a list reload drops the selected meeting while the drawer stays open, so it cannot tell a close apart.
+  let drawerCloseGeneration = 0;
   let pendingWrite = null;
+  // Set only while the list reloads after a successful create, so the drawer keeps the create form
+  // instead of flashing the "choose a meeting" text before the created meeting opens.
+  let reloadingAfterCreate = false;
 
   function advanceDetailGeneration() {
     pendingWrite?.abort();
@@ -850,7 +856,7 @@ export function createMeetingMinutesUI({
   let selectedDocumentId = null;
   let versionBox = null;
   const detailNotice = makeElement(doc,'span',{className:'mp-saved',attrs:{role:'status'}});
-  const detailTools = makeElement(doc, 'div', { className: 'mp-detail-tools' });
+  let identifiersSurface = null;
   const searchBand = !tablePage && toolbarPresentation === 'search-band';
   if (searchBand && typeof workspaceSearchBand !== 'function') {
     throw new Error('検索帯の共通部品を読み込めませんでした。ページを再読み込みしてください。');
@@ -887,9 +893,9 @@ export function createMeetingMinutesUI({
     refreshParticipantFacts = undefined;
   };
   const detailDrawer = tablePage ? workspaceKit.workspaceInputFrame(doc, {
-    title: '議事録の詳細', showTitle: false, tools: [detailTools],
+    title: '議事録の詳細', showTitle: false, tools: [detailNotice],
     beforeClose: () => requestLeave(() => detailDrawer.close()),
-    onClose: () => { cleanupCreateProject(); advanceDetailGeneration(); draft = null; state.editingMinutesId = null; detailTools.replaceChildren(); },
+    onClose: () => { drawerCloseGeneration += 1; cleanupCreateProject(); advanceDetailGeneration(); draft = null; state.editingMinutesId = null; setDetailTools(); },
     opener: () => listPane.querySelector('.mp-row[aria-expanded="true"]') ?? listPane,
   }) : detailPresentation === 'drawer' ? workspaceDetailDrawer(doc, {
     title: '議事録の詳細', onClose: () => {
@@ -899,6 +905,8 @@ export function createMeetingMinutesUI({
   }) : null;
   if (detailDrawer) {
     if (searchBand) detailDrawer.dialog.classList.add('bb-ws-search-band-drawer');
+    // The table page drawer is one sheet of paper. Its view is named on the dialog (detail, edit or create).
+    if (tablePage) detailDrawer.dialog.classList.add('mp-drawer');
     columns.classList.add('bb-minutes-details-in-drawer');
     columns.append(listPane);
     const scope = makeElement(doc, 'div', { className: 'bb-minutes-screen bb-minutes-drawer-content' });
@@ -987,26 +995,60 @@ export function createMeetingMinutesUI({
     return false;
   }
   function runLeave(action) { if (requestLeave(action)) action(); }
+  function setDetailTools(...tools) {
+    identifiersSurface?.destroy(); identifiersSurface = null;
+    detailDrawer?.setTools?.(detailNotice, ...tools);
+  }
+  function setDrawerView(view) {
+    if (tablePage) detailDrawer.dialog.setAttribute('data-minutes-drawer', view);
+  }
+  // 管理番号 (meeting, minutes and version IDs) sit behind the drawer's "more" icon, not under the body.
+  function identifiersButton(detail, documentRecord, selected) {
+    const rows = [['会議', detail?.meeting?.meeting_id], ['議事録', documentRecord?.minutes_id], ['版', selected?.version_id]]
+      .filter(([, value]) => typeof value === 'string' && value);
+    if (!rows.length) return null;
+    const more = workspaceKit.workspaceButton(doc, { attrs: { 'aria-label': '管理番号を見る', title: '管理番号' } });
+    more.append(workspaceKit.workspaceActionIcon(doc, 'more'));
+    const content = makeElement(doc, 'div', { className: 'mp-identifiers' });
+    content.append(makeElement(doc, 'p', { className: 'mp-identifiers-title', textContent: '管理番号' }));
+    for (const [label, value] of rows) {
+      const row = makeElement(doc, 'div', { className: 'mp-identifiers-row' });
+      row.append(makeElement(doc, 'span', { textContent: label }), makeElement(doc, 'code', { textContent: value }));
+      content.append(row);
+    }
+    const copy = workspaceKit.workspaceButton(doc, { text: 'まとめてコピー', size: 'compact', onClick: async () => {
+      try {
+        const clipboard = doc.defaultView?.navigator?.clipboard;
+        if (typeof clipboard?.writeText !== 'function') throw new Error('clipboard unavailable');
+        await clipboard.writeText(rows.map(([label, value]) => `${label}: ${value}`).join('\n'));
+        copy.textContent = 'コピーしました';
+      } catch { copy.textContent = 'コピーできませんでした'; }
+    } });
+    content.append(copy);
+    more.addEventListener('click', (event) => {
+      identifiersSurface ??= workspaceKit.workspaceAnchoredPopover(doc, { anchor: more, content, label: '管理番号', align: 'end', width: 320 });
+      if (identifiersSurface.isOpen) identifiersSurface.close();
+      else identifiersSurface.open({ focus: event?.detail === 0 });
+    });
+    return more;
+  }
   function decorateDetailTools(documentRecord, selected, versions, detail) {
-    detailTools.replaceChildren(detailNotice);
+    const more = identifiersButton(detail, documentRecord, selected);
     const native = selected && typeof selected.body === 'string' && !isRecord(selected.source_ref);
     const latest = documentRecord.current_version_id === selected?.version_id;
-    if (!native || !latest || documentRecord.withdrawal || !canEdit(detail, documentRecord)) return;
     const editing = state.editingMinutesId === documentRecord.minutes_id;
-    const toggle = workspaceKit.workspaceButton(doc, {
-      attrs: { 'aria-label': editing ? '編集をやめる' : '本文を編集する', title: editing ? '編集をやめる' : '本文を編集する' },
+    // While editing, the only way out is the footer's やめる, so the pencil is not shown.
+    if (editing || !native || !latest || documentRecord.withdrawal || !canEdit(detail, documentRecord)) { setDetailTools(more); return; }
+    const edit = workspaceKit.workspaceButton(doc, {
+      attrs: { 'aria-label': '本文を編集する', title: '本文を編集する' },
       onClick: () => {
-        const act = () => {
-          state.editingMinutesId = editing ? null : documentRecord.minutes_id;
-          draft = editing ? null : { original: selected.body, body: selected.body };
-          rerender(detail, documentRecord, selected);
-        };
-        if (editing) runLeave(act); else act();
+        state.editingMinutesId = documentRecord.minutes_id;
+        draft = { original: selected.body, body: selected.body };
+        rerender(detail, documentRecord, selected);
       },
     });
-    if (editing) toggle.classList.add('is-editing');
-    toggle.append(workspaceKit.workspaceActionIcon(doc, editing ? 'undo' : 'edit'));
-    detailTools.append(toggle);
+    edit.append(workspaceKit.workspaceActionIcon(doc, 'edit'));
+    setDetailTools(edit, more);
   }
 
 
@@ -1318,7 +1360,13 @@ export function createMeetingMinutesUI({
   function fillConnections(slot, rows) {
     slot.replaceChildren(makeElement(doc, 'h3', { className: 'bb-minutes-connections-title', textContent: 'この会議から' }));
     const list = makeElement(doc, 'div', { className: 'bb-minutes-connection-list' });
-    for (const [key, label] of CONNECTION_ROWS) {
+    // In the drawer, the project is already under the title and judgments are in 決定と未決.
+    // Only recorded links are listed, and the section is hidden when none exist.
+    const shown = tablePage
+      ? CONNECTION_ROWS.filter(([key]) => key !== 'project' && key !== 'decisions' && rows?.[key]?.status === 'recorded')
+      : CONNECTION_ROWS;
+    if (tablePage) slot.hidden = shown.length === 0;
+    for (const [key, label] of shown) {
       const row = makeElement(doc, 'div', { className: 'bb-minutes-connection-row', attrs: { 'data-connection': key } });
       row.append(
         makeElement(doc, 'span', { className: 'bb-minutes-connection-label', textContent: label }),
@@ -1823,7 +1871,7 @@ export function createMeetingMinutesUI({
     const native = isRecord(selected) && typeof selected.body === 'string' && !isRecord(selected.source_ref);
     const editing = state.editingMinutesId === documentRecord.minutes_id && native && !viewingOld && !withdrawal && canEdit(detail, documentRecord);
     const section = makeElement(doc, 'section', { className: tablePage ? 'mp-detail-section' : 'bb-minutes-document' });
-    if (tablePage) decorateDetailTools(documentRecord, selected, versions, detail);
+    if (tablePage) { decorateDetailTools(documentRecord, selected, versions, detail); setDrawerView(editing ? 'edit' : 'detail'); }
     if (withdrawal) {
       const when = formatStamp(withdrawal.withdrawn_at);
       const who = text(withdrawal.actor_id);
@@ -1832,7 +1880,8 @@ export function createMeetingMinutesUI({
         textContent: `取り下げ済み（${[who, when].filter(Boolean).join('・') || '取り下げた人と日時は未記録'}）。プロジェクトの議事録の一覧には出ません。`,
       }));
     }
-    if (viewingOld) {
+    // In the drawer, the version line above the body becomes the old-version notice (below).
+    if (viewingOld && !tablePage) {
       const banner = makeElement(doc, 'div', { className: 'bb-minutes-old-version' });
       const latestName = latestState.code === 'confirmed' ? '確認済み' : latestState.label;
       banner.append(makeElement(doc, 'p', {
@@ -1883,7 +1932,8 @@ export function createMeetingMinutesUI({
         }, { className: 'bb-minutes-button is-quiet' }));
       }
     }
-    if (tablePage) { detailDrawer.footer.replaceChildren(...actions.children); }
+    // The drawer's title already shows the state; the footer repeats it only for an old version.
+    if (tablePage) { detailDrawer.footer.replaceChildren(...[...actions.children].filter((child, index) => index > 0 || viewingOld)); }
     else section.append(actions);
     if (!withdrawal && canEdit(detail, documentRecord) && !mayWithdraw(documentRecord)) {
       section.append(makeElement(doc, 'p', { className: 'bb-minutes-withdraw-guard', textContent: '取り下げられるのは、この議事録を作った人だけです。' }));
@@ -1909,7 +1959,8 @@ export function createMeetingMinutesUI({
       className: 'bb-minutes-item-meta',
       textContent: [`${selectedLabel}${latestMark}`, historyStamp(selected, clock()), creatorFact(selected)].join('・'),
     }));
-    section.append(meta);
+    // In the drawer, which version is being read comes before the text.
+    if (tablePage) section.insertBefore(meta, content); else section.append(meta);
     if (tablePage && versions.length >= 2) {
       versionBox?.destroy();
       versionBox = workspaceCombobox(doc, {
@@ -1919,6 +1970,17 @@ export function createMeetingMinutesUI({
         onChange: value => runLeave(() => { state.editingMinutesId=null; draft=null; rerender(detail,documentRecord,versions.find(v=>v.version_id===value)); }),
       });
       meta.prepend(versionBox.root); meta.classList.add('mp-version-line');
+      // The dropdown names the version, so the text beside it does not repeat it.
+      const fact = meta.querySelector('.bb-minutes-item-meta');
+      if (viewingOld) {
+        const latestName = latestState.code === 'confirmed' ? '確認済み' : latestState.label;
+        meta.classList.add('is-old');
+        fact.textContent = `古い版です。最新は${versionLabel(versions, latest)}（${latestName}）`;
+        fact.setAttribute('role', 'status');
+        meta.append(button(doc, '最新の版に戻る', () => rerender(detail, documentRecord, latest)));
+      } else {
+        fact.textContent = [historyStamp(selected, clock()), creatorFact(selected)].join('・');
+      }
     }
     if (!tablePage && versions.length >= 2) {
       const history = makeElement(doc, 'div', { className: 'bb-minutes-version-history is-collapsed', attrs: { 'aria-label': '版の履歴' } });
@@ -1970,7 +2032,7 @@ export function createMeetingMinutesUI({
         bodyRoot,
       });
     }
-    appendIdentifiers(doc, section, {
+    if (!tablePage) appendIdentifiers(doc, section, {
       meetingId: detail.meeting?.meeting_id,
       minutesId: documentRecord.minutes_id,
       versionId: selected?.version_id,
@@ -2034,7 +2096,7 @@ export function createMeetingMinutesUI({
         await onConfirmed(detail);
       } else if (rejected) {
         pendingWrite = null;
-        if (create) createSubmit.disabled = false;
+        if (create) { createSubmit.disabled = false; if (tablePage) createSubmit.textContent = '会議を作成'; }
         detailPane.replaceChildren(...original);
         const message = result.message || '保存できませんでした。';
         const error = makeElement(doc, 'p', { className: 'bb-minutes-warning bb-minutes-write-error', textContent: message, attrs: { role: 'alert', tabindex: '-1' } });
@@ -2083,8 +2145,11 @@ export function createMeetingMinutesUI({
       field.wrapper.querySelector('.bb-minutes-label')?.classList.add('bb-ws-visually-hidden');
       field.input.addEventListener('input', () => { draft = { original: selected.body, body: field.input.value }; });
     }
-    if (tablePage) form.classList.add('mp-edit-form');
-    form.append(
+    if (tablePage) {
+      form.classList.add('mp-edit-form');
+      // The text being read becomes the field in place; CSS field-sizing grows it with its content.
+      form.append(field.wrapper, makeElement(doc, 'p', { className: 'bb-minutes-edit-note', textContent: '公開済みのGitとSlackの内容は、前の版のまま変わりません。' }));
+    } else form.append(
       field.wrapper,
       makeElement(doc, 'p', { className: 'bb-minutes-edit-note', textContent: `保存すると第${versions.length + 1}版になります。前の版は残ります。` }),
       makeElement(doc, 'p', { className: 'bb-minutes-edit-note', textContent: '公開したときにGitへ書き出した分とSlackの知らせは、前の版のまま変わりません。' }),
@@ -2095,8 +2160,14 @@ export function createMeetingMinutesUI({
       rerender(detail, documentRecord, selected);
     });
     const row = makeElement(doc, 'div', { className: 'bb-minutes-actions' });
+    let stop = null;
     if (tablePage) {
-      form.id = 'bb-minutes-edit-body'; save.setAttribute('form',form.id); detailDrawer.footer.replaceChildren(save);
+      form.id = 'bb-minutes-edit-body'; save.setAttribute('form',form.id);
+      const hint = makeElement(doc, 'span', { className: 'mp-hint', textContent: `保存すると第${versions.length + 1}版になります。前の版は残ります。` });
+      // やめる asks first when there are unsaved changes.
+      stop = button(doc, 'やめる', () => runLeave(() => { state.editingMinutesId = null; draft = null; rerender(detail, documentRecord, selected); }), { className: 'bb-minutes-button is-quiet' });
+      detailDrawer.footer.replaceChildren(hint, stop, save);
+      (doc.defaultView?.requestAnimationFrame ?? ((run) => run()))(() => field.input.focus?.({ preventScroll: true }));
     } else { row.append(save, cancel); form.append(row); }
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
@@ -2122,7 +2193,7 @@ export function createMeetingMinutesUI({
       save.disabled = true;
       if (tablePage) {
         draft.saving=true; field.input.readOnly=true;
-        detailTools.querySelector('button')?.setAttribute('disabled','');
+        stop?.setAttribute('disabled','');
         versionBox?.update({disabled:true}); save.textContent='保存しています。';
       }
       const generation = detailRequestGeneration;
@@ -2136,7 +2207,7 @@ export function createMeetingMinutesUI({
         else if (tablePage && savedDraft) { savedDraft.saving=false; draft=savedDraft; state.editingMinutesId=documentRecord.minutes_id; rerender(detail,documentRecord,selected); }
       } catch (error) {
         save.disabled = false;
-        if (tablePage) { draft.saving=false; field.input.readOnly=false; detailTools.querySelector('button')?.removeAttribute('disabled'); versionBox?.update({disabled:false}); save.textContent='新しい版として保存'; }
+        if (tablePage) { draft.saving=false; field.input.readOnly=false; stop?.removeAttribute('disabled'); versionBox?.update({disabled:false}); save.textContent='新しい版として保存'; }
         setStatus(error instanceof Error ? error.message : '新しい版を保存できませんでした。', 'error');
       }
     });
@@ -2193,9 +2264,12 @@ export function createMeetingMinutesUI({
 
   function renderDetail(detail, documentRecord = null, selectedVersion = null) {
     if (pendingWrite) return;
+    // Reloading the list after create used to flash the "choose a meeting" text inside the closing create form.
+    // Every other empty render (a canceled write included) still clears the drawer.
+    if (tablePage && reloadingAfterCreate && !state.detailError && (!detail || !isRecord(detail.meeting))) return;
     detailDrawer?.setTitle?.('議事録の詳細');
     versionBox?.destroy(); versionBox = null;
-    if (tablePage) { detailDrawer.dialog.classList.add('has-tools'); detailDrawer.top.replaceChildren(); detailDrawer.footer.replaceChildren(); detailTools.replaceChildren(); }
+    if (tablePage) { detailDrawer.dialog.classList.add('has-tools'); setDrawerView('detail'); detailDrawer.top.replaceChildren(); detailDrawer.footer.replaceChildren(); setDetailTools(); }
     clear(detailPane);
     connectionsSlot = null;
     participantsSlot = null;
@@ -2234,7 +2308,6 @@ export function createMeetingMinutesUI({
     if (tablePage) {
       const context = pageUI.project(meeting);
       const card = makeElement(doc, 'div', { className: 'mp-detail-card' });
-      card.style.setProperty('--mp-project-stripe', context.stripe);
       card.append(makeElement(doc, 'h2', { textContent: text(meeting.title, '無題の会議') }));
       const meta = makeElement(doc, 'div', { className: 'mp-card-meta' });
       meta.append(minutesConfirmation(doc, minutesListState(detail)), context.root); card.append(meta);
@@ -2252,7 +2325,8 @@ export function createMeetingMinutesUI({
       if (hasParticipants()) { participantsSlot=people; participantsSlot.classList.add('mp-participants-control'); }
       const currentDocument = (detail.minutes ?? []).find(d => d.minutes_id === selectedDocumentId) ?? detail.minutes?.[0];
       const currentVersion = detail.versions.find(v => v.version_id === currentDocument?.current_version_id);
-      facts.append(workspaceKit.workspaceFormRow(doc, { label: '確認', control: makeElement(doc, 'span', { textContent: currentVersion?.confirmation ? confirmationDetail(currentVersion.confirmation) : 'まだだれも確認していません' }), appearance: 'quiet' }));
+      // Before anyone confirms, the 確認待ち mark under the title already says so.
+      if (currentVersion?.confirmation) facts.append(workspaceKit.workspaceFormRow(doc, { label: '確認', control: makeElement(doc, 'span', { textContent: confirmationDetail(currentVersion.confirmation) }), appearance: 'quiet' }));
       detailPane.append(facts);
     } else detailPane.append(header);
     if (!tablePage) participantsSlot = null;
@@ -2306,7 +2380,7 @@ export function createMeetingMinutesUI({
 
   function renderCreateForm() {
     detailDrawer?.setTitle?.('会議を作成');
-    if (tablePage) { detailDrawer.dialog.classList.remove('has-tools'); detailTools.replaceChildren(); detailDrawer.top.replaceChildren(makeElement(doc, 'h2', { textContent: '会議を作成' })); detailDrawer.footer.replaceChildren(); }
+    if (tablePage) { detailDrawer.dialog.classList.remove('has-tools'); setDrawerView('create'); setDetailTools(); detailDrawer.top.replaceChildren(makeElement(doc, 'h2', { textContent: '会議を作成' })); detailDrawer.footer.replaceChildren(); }
     advanceDetailGeneration();
     detailDrawer?.open();
     clear(detailPane);
@@ -2322,7 +2396,8 @@ export function createMeetingMinutesUI({
       return;
     }
     const form = makeElement(doc, 'form', { className: 'bb-minutes-create-form' });
-    form.append(makeElement(doc, 'h2', { textContent: '会議を作成' }));
+    // The drawer already has the title at its top.
+    if (!tablePage) form.append(makeElement(doc, 'h2', { textContent: '会議を作成' }));
     const projectOptions = typeof createProjectOptions === 'function' ? createProjectOptions() : null;
     const ownIds = typeof participantIdentities === 'function' ? participantIdentities() : [typeof currentPrincipalId === 'function' ? currentPrincipalId() : currentPrincipalId];
     const myProject = tablePage ? state.meetings.filter(e => (e.meeting?.participant_ids ?? []).some(id => ownIds.includes(id))).flatMap(e => e.meeting.project_codes ?? []).find(code => projectOptions?.some(o => o.value === code)) : '';
@@ -2353,8 +2428,8 @@ export function createMeetingMinutesUI({
     title.input.required = true;
     if (tablePage) {
       form.className = 'mp-new-form';
-      form.style.padding = '6px 28px 24px';
-      const field = (label, control, required=false, top=false) => workspaceKit.workspaceFormRow(doc,{label,control,required,top,appearance:'quiet'});
+      form.style.padding = '6px var(--mp-drawer-gutter, 28px) 24px';
+      const field = (label, control, required=false, top=false) => workspaceKit.workspaceFormRow(doc,{label,control,required,top,appearance:'boxed'});
       form.append(field('会議の名前',title.input,true));
       if (createProjectBox) form.append(field('プロジェクト',createProjectBox.root,true),projectError);
       const participantOptions = () => [...new Set(state.meetings.flatMap(participantsOf))].map(participantOption);
@@ -2376,10 +2451,8 @@ export function createMeetingMinutesUI({
       };
       const people = makeElement(doc,'div',{className:'mp-participant-choices'});people.append(chosen,createParticipantBox.root);
       form.append(field('参加した人',people),field('ほかの人',participants.input),field('日時',date.input),field('議事録の名前',minutesTitle.input),field(bodyLabel,body.input,false,true));
-      const preview = makeElement(doc,'div',{className:'mp-create-preview'}); detailDrawer.top.append(preview);
       const sync = () => {
         const titleValue=title.input.value.trim();
-        preview.replaceChildren(pageUI.row({meeting:{title:titleValue||'会議の名前',scheduled_at:date.input.value,project_codes:projectCode?[projectCode]:[],participant_ids:[]},minutes:[{minutes_id:'preview-new',current_version_id:'preview-new'}],current_version_states:[{minutes_id:'preview-new',version_id:'preview-new',status:'pending'}]},{preview:true}));
         save.disabled=transcript?.generate.disabled || !titleValue || (Array.isArray(projectOptions)&&!projectOptions.some(o=>o.value===projectCode));
       };
       form.addEventListener('input',sync);form.addEventListener('click',()=>{Promise.resolve().then(sync);});
@@ -2407,6 +2480,7 @@ export function createMeetingMinutesUI({
         createProjectBox?.trigger.focus({ preventScroll: true }); return;
       }
       save.disabled = true;
+      if (tablePage) save.textContent = '作成しています…';
       if (transcript) transcript.generate.disabled = true;
       try {
         const scheduledAt = date.input.value ? new Date(date.input.value).toISOString() : undefined;
@@ -2427,10 +2501,12 @@ export function createMeetingMinutesUI({
             state.detail = null;
             state.detailError = null;
             const generation = detailRequestGeneration;
-            await loadMeetings();
+            await reloadAfterCreate();
             if (disposed || generation !== detailRequestGeneration) return;
-            if (typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(confirmed, projectCode) !== false) {
+            // The drawer always opens what was created: the list's current filter may not show it.
+            if (tablePage || typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(confirmed, projectCode) !== false) {
               await loadDetail(id, confirmed);
+              if (tablePage) pageUI.highlightCreated?.(id);
             } else {
               detailDrawer?.close();
               renderDetail(null);
@@ -2440,22 +2516,47 @@ export function createMeetingMinutesUI({
           if (transcript && !save.disabled) transcript.generate.disabled = false;
           return;
         }
+        const closeGeneration = drawerCloseGeneration;
         const created = typeof createMeeting === 'function' && Array.isArray(projectOptions) ? await createMeeting(payload, projectCode) : await mutate('', payload);
         const id = created?.meeting?.meeting_id;
         setStatus('会議を保存しました。', 'success');
-        await loadMeetings();
+        // Only an actual close of the drawer while the create was in flight keeps it closed. A list refresh that
+        // dropped the previous meeting also advances detailRequestGeneration, but the drawer is still open then.
+        const drawerClosed = tablePage && closeGeneration !== drawerCloseGeneration;
+        if (!disposed && !drawerClosed) {
+          // Still the current operation: drop the previous selection before reloading, as the host path does.
+          // Otherwise a previously opened meeting missing from the first page advances the generation and swallows the detail open.
+          state.meetingId = null;
+          state.minutesId = null;
+          state.versionId = null;
+          state.detail = null;
+          state.detailError = null;
+        }
+        // Measured after the selection was cleared, so the reload below cannot advance it by dropping the old meeting.
+        const generation = detailRequestGeneration;
+        if (drawerClosed) await loadMeetings(); else await reloadAfterCreate();
+        if (disposed) return;
         if (typeof id === 'string') {
-          if (tablePage) { detailDrawer.close(); pageUI.highlightCreated(id); }
+          if (tablePage) {
+            if (drawerClosed || closeGeneration !== drawerCloseGeneration || generation !== detailRequestGeneration) pageUI.highlightCreated(id);
+            else { await loadDetail(id); pageUI.highlightCreated(id); }
+          }
           else if (typeof shouldOpenCreatedMeeting !== 'function' || shouldOpenCreatedMeeting(created, projectCode) !== false) await loadDetail(id);
           else { detailDrawer?.close(); renderDetail(null); if (!state.listError) setStatus('会議を保存しました。', 'success'); }
         }
       } catch (error) {
         save.disabled = false;
+        if (tablePage) save.textContent = '会議を作成';
         if (transcript) transcript.generate.disabled = false;
         setStatus(error instanceof Error ? error.message : '会議を保存できませんでした。', 'error');
       }
     });
     detailPane.append(form);
+  }
+
+  async function reloadAfterCreate() {
+    reloadingAfterCreate = true;
+    try { return await loadMeetings(); } finally { reloadingAfterCreate = false; }
   }
 
   async function loadMeetings({ restoreFocus = false, quiet = false, append = false } = {}) {
