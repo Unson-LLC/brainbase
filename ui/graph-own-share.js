@@ -566,6 +566,11 @@ export function createOwnShareView({
       controller.render();
       if (detailsOnly) ensureDrawer().open();
       const result = await source.client.read(`/entities/${encodeURIComponent(target)}`);
+      // A 401/403 on a record ends the session just as one on the list does: the cached list goes too (INV-1).
+      if (!destroyed && result.state === 'error' && (result.status === 401 || result.status === 403)) {
+        cache.invalidate({ type: 'session-invalidated' });
+        return state.detail;
+      }
       if (destroyed || state.detail?.id !== target || detailsOnly && requestGeneration !== detailGeneration) return state.detail;
       const base = { id: target, pending: state.detail.pending, ...(detailsOnly ? { expectedHandover: expectedIdentity } : {}) };
       if (result.state === 'error' && result.status === 404) state.detail = { ...base, state: 'not_found', reason: 'この記録は、持ち込んだ記録の中に見つかりません。' };

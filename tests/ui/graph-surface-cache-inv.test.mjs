@@ -196,6 +196,25 @@ describe('持ち込んだ記録・目的 (graph-own-share)', () => {
     expect(view.state.detail).toBe(null);
   });
 
+  it('INV-1 a 403 on a record clears the cached records, so a revisit before the next answer shows none', async () => {
+    const surface = createOwnShareSurface();
+    const root = new FakeElement('div');
+    const options = { root, document: new FakeDocument(), surface, autoLoad: false,
+      fetcher: async (path) => (path.includes('/search') ? jsonResponse(200, OWN_SEARCH('田中')) : jsonResponse(403, { error: { code: 'forbidden' } })) };
+    const view = createOwnShareView(options);
+    await view.search('');
+    expect(visibleText(root)).toContain('田中');
+    await view.openEntity('person-0');
+    expect(view.state.detail).toBe(null);
+    expect(surface.read().state).toBe('empty');
+    expect(visibleText(root)).not.toContain('田中');
+    expect(visibleText(root)).toContain('ログインの状態が変わった');
+    view.destroy();
+    createOwnShareView({ ...options, autoLoad: true, fetcher: () => new Promise(() => {}) });
+    expect(visibleText(root)).not.toContain('田中');
+    expect(surface.read().state).not.toBe('ready');
+  });
+
   it('INV-1 an invalidation from another tab clears the objectives', async () => {
     const window = fakeWindow();
     const host = scripted();
