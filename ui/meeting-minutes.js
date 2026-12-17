@@ -1015,7 +1015,9 @@ export function createMeetingMinutesUI({
     }
     const copy = workspaceKit.workspaceButton(doc, { text: 'まとめてコピー', size: 'compact', onClick: async () => {
       try {
-        await doc.defaultView?.navigator?.clipboard?.writeText(rows.map(([label, value]) => `${label}: ${value}`).join('\n'));
+        const clipboard = doc.defaultView?.navigator?.clipboard;
+        if (typeof clipboard?.writeText !== 'function') throw new Error('clipboard unavailable');
+        await clipboard.writeText(rows.map(([label, value]) => `${label}: ${value}`).join('\n'));
         copy.textContent = 'コピーしました';
       } catch { copy.textContent = 'コピーできませんでした'; }
     } });
@@ -2517,6 +2519,15 @@ export function createMeetingMinutesUI({
         setStatus('会議を保存しました。', 'success');
         // Closing the drawer while the create was in flight advances the generation: keep it closed.
         const drawerClosed = tablePage && generation !== detailRequestGeneration;
+        if (!disposed && !drawerClosed) {
+          // Still the current operation: drop the previous selection before reloading, as the host path does.
+          // Otherwise a previously opened meeting missing from the first page advances the generation and swallows the detail open.
+          state.meetingId = null;
+          state.minutesId = null;
+          state.versionId = null;
+          state.detail = null;
+          state.detailError = null;
+        }
         if (drawerClosed) await loadMeetings(); else await reloadAfterCreate();
         if (disposed) return;
         if (typeof id === 'string') {

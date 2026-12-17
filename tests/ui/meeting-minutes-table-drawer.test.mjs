@@ -36,6 +36,8 @@ function startCreate(doc) {
   doc.querySelector('dialog form').requestSubmit();
 }
 
+const projectOptions = () => [{ value: 'p1', label: 'プロジェクト1' }];
+
 const canceledHost = {
   fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [] } : detail),
   runMinutesWrite: async () => ({ outcome: 'canceled' }),
@@ -99,12 +101,18 @@ describe('meeting minutes table drawer', () => {
   it('keeps the drawer closed when it was closed before a direct create answered', async () => {
     let release;
     const write = new Promise(resolve => { release = resolve; });
+    const calls = [];
     const { doc, ui, dialog, view } = mount({
       fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [] } : detail),
-      createMeeting: () => write,
+      createProjectOptions: projectOptions,
+      createProjectValue: () => 'p1',
+      createMeeting: (payload, projectCode) => { calls.push(projectCode); return write; },
     });
     await flush();
     startCreate(doc);
+    await flush();
+    // The pending direct create must have been called before the drawer closes.
+    expect(calls).toEqual(['p1']);
     doc.querySelector('dialog button[aria-label="閉じる"]').click();
     await flush();
     release({ meeting });
@@ -135,6 +143,55 @@ describe('meeting minutes table drawer', () => {
     expect(view().text).not.toContain('議事録を選ぶと');
     expect(view().selected).toBe('new-1');
     expect(dialog().open).toBe(true);
+    ui.destroy();
+  });
+
+  // PR #1337 review P1: a previously selected meeting that is absent from the reloaded first page must not
+  // swallow the detail navigation of a directly created meeting.
+  for (const [name, closeFirst] of [['closed the drawer of', true], ['left open', false]]) {
+    it(`opens the created meeting when the previously selected meeting (${name}) is no longer listed`, async () => {
+      const older = { meeting_id: 'old-1', title: '以前の会議', participant_ids: [] };
+      let listCalls = 0;
+      const { doc, ui, dialog, view } = mount({
+        fetcher: async path => {
+          if (path.includes('old-1')) return response({ ...detail, meeting: older });
+          if (!path.includes('?')) return response(detail);
+          listCalls += 1;
+          return response({ absence_confirmed: true, meetings: listCalls === 1 ? [{ meeting: older }] : [{ meeting: { ...meeting, meeting_id: 'other-1' } }] });
+        },
+        createProjectOptions: projectOptions,
+        createProjectValue: () => 'p1',
+        createMeeting: async () => ({ meeting }),
+      });
+      await flush();
+      await ui.openMeeting('old-1');
+      await flush();
+      expect(view().selected).toBe('old-1');
+      if (closeFirst) { doc.querySelector('dialog button[aria-label="閉じる"]').click(); await flush(); }
+      startCreate(doc);
+      await flush();
+      expect(view().selected).toBe('new-1');
+      expect(dialog().open).toBe(true);
+      expect(view().pending).toBe(false);
+      expect(view().text).not.toContain('作成しています');
+      ui.destroy();
+    });
+  }
+
+  // PR #1337 review P2: without a clipboard the copy button must report the failure, not success.
+  it('reports a failed copy when the clipboard is unavailable', async () => {
+    const withIds = { ...detail, meeting: { ...meeting, project_codes: ['p1'] } };
+    const { doc, ui } = mount({ fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [{ meeting: withIds.meeting }] } : withIds) });
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    await flush();
+    const more = doc.querySelectorAll('button').find(button => button.getAttribute('aria-label') === '管理番号を見る');
+    expect(more).toBeTruthy();
+    more.click();
+    const copy = doc.querySelectorAll('button').find(button => button.textContent === 'まとめてコピー');
+    copy.click();
+    await flush();
+    expect(copy.textContent).toBe('コピーできませんでした');
     ui.destroy();
   });
 });
