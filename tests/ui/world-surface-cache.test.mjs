@@ -129,6 +129,38 @@ describe('the world reads its sources through the surface cache (W2-8)', () => {
     expect(view.surface.read().state).toBe('ready');
   });
 
+  it('INV-4 leaving during the first read drops its answer, and coming back reads it again', async () => {
+    const gate = held();
+    const { root, view, calls } = mount({ reads: [gate.promise.then(() => BUSINESSES('alpha')), BUSINESSES('alpha', 'beta')] });
+    await settle();
+    view.detach();
+    gate.resolve();
+    await settle();
+    expect(view.attached).toBe(false);
+    expect(text(root)).not.toContain('事業1件');
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    const reads = calls.filter((call) => call.path.includes('/businesses')).length;
+    view.attach();
+    await waitFor(() => text(root).includes('事業2件'));
+    expect(calls.filter((call) => call.path.includes('/businesses')).length).toBe(reads + 1);
+    expect(skeletons(root)).toHaveLength(0);
+    expect(view.surface.read()).toMatchObject({ state: 'ready', isComplete: true });
+  });
+
+  it('INV-4 coming back while the dropped first read is still out shows one skeleton and draws only the new read', async () => {
+    const gate = held();
+    const { root, view } = mount({ reads: [gate.promise.then(() => BUSINESSES('alpha', 'late', 'old')), BUSINESSES('alpha')] });
+    await settle();
+    view.detach();
+    view.attach();
+    await waitFor(() => text(root).includes('事業1件'));
+    gate.resolve();
+    await settle();
+    expect(text(root)).not.toContain('事業3件');
+    expect(skeletons(root)).toHaveLength(0);
+    expect(view.surface.read().data.businessesResult.data.businesses).toHaveLength(1);
+  });
+
   for (const [inv, what] of [
     ['INV-5', 'no permission, adoption or deletion to confirm'],
     ['INV-6', 'no pending overlay over the canonical records'],

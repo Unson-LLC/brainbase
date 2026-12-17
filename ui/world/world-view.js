@@ -3221,9 +3221,12 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     if (disposed) return;
     const reason = WORLD_INVALIDATED_TEXT[event?.type] ?? WORLD_INVALIDATED_TEXT['scope-invalidated'];
     teardown();
+    // The standard presentation writes the rail outside root (showRail): it is this screen's, so it goes too.
+    if (!canvasUI) rail?.replaceChildren();
     root.replaceChildren(workspaceNotice(doc, { label: '表示を消しました', tone: 'warning', text: reason, role: 'status' }));
   });
 
+  let firstReadSkeleton = null;
   async function load() {
     const memoryRead = readMemoryStatus(memoryStatus);
     const queuesRead = readWaitingQueues(waitingQueues);
@@ -3236,13 +3239,16 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       drawnSources = sources;
     } else {
       const skeleton = workspaceSkeleton(doc, { variant: 'cards', count: 3, ariaLabel: '世界を読み込み中' });
+      // A first read dropped by leaving the screen is replaced by this one: one skeleton, not two.
+      firstReadSkeleton?.remove?.();
+      firstReadSkeleton = skeleton;
       stage.append(skeleton);
       const requestGen = sourcesCache.begin();
       sources = await readSources();
       skeleton.remove?.();
       if (disposed || !sources) return;
-      settleSources(requestGen, sources);
-      if (disposed) return;
+      // Left during the first read (or the session ended): its answer is dropped, not drawn (INV-4).
+      if (!settleSources(requestGen, sources) || disposed) return;
       drawnSources = sources;
     }
     const { businessesResult, homeResult, placesResult } = sources;
@@ -3456,6 +3462,8 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       if (disposed || attachedView) return;
       attachedView = true;
       if (again && drawnSources) void revalidate(drawnSources);
+      // The first read was dropped when the screen was left: nothing is drawn, so read it now.
+      else if (!drawnSources) void load();
     },
     dispose() {
       if (disposed) return;

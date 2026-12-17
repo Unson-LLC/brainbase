@@ -476,6 +476,11 @@ export function createGraphRegistryView({
       if (disposed) return;
       const notice = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
       if (correction.form) correction.close();
+      // A search waiting to start, or a redraw held back for an open conversion, must not keep the
+      // old results on screen: both are dropped and the notice is drawn now, mid-conversion or not.
+      cancelScheduledSearch();
+      composing = false;
+      renderDeferred = false;
       state.search = notice;
       state.searching = false;
       state.ontology = notice;

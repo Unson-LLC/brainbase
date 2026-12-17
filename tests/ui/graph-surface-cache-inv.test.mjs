@@ -298,6 +298,40 @@ describe('情報と関係 (graph-registry-view)', () => {
     expect(visibleText(root)).not.toContain('田中');
   });
 
+  const nameField = (root) => findAll(root, (node) => node.attributes?.id === 'bb-gr-q')[0];
+
+  it('INV-1 a 401 read that answers mid-conversion clears the results at once, without waiting for the conversion to end', async () => {
+    const { host, root, view } = mount();
+    void view.search();
+    await host.answer('/search', 200, SEARCH('田中'));
+    expect(names(root)).toEqual(['田中']);
+    void view.search();
+    nameField(root).dispatch('compositionstart');
+    await host.answer('/search', 401, { error: { code: 'unauthorized' } });
+    expect(view.surface.search.read().state).toBe('empty');
+    expect(visibleText(root)).not.toContain('田中');
+    expect(visibleText(root)).toContain('ログインの状態が変わった');
+    view.destroy();
+  });
+
+  it('INV-1 an invalidation from another tab mid-conversion clears the results and cancels the search waiting to start', async () => {
+    const window = fakeWindow();
+    const { host, root, view } = mount({ scope: ORG_SCOPE, surfaceWindow: window, searchDelayMs: 20 });
+    void view.search();
+    await host.answer('/search', 200, SEARCH('田中'));
+    const field = nameField(root);
+    field.value = '佐';
+    field.dispatch('input');
+    field.dispatch('compositionstart');
+    const reads = host.calls.length;
+    window.fromAnotherTab({ type: 'session-invalidated', scopeKey: 'org-a:person-1:epoch-7' });
+    expect(visibleText(root)).not.toContain('田中');
+    expect(visibleText(root)).toContain('ログインの状態が変わった');
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(host.calls.length).toBe(reads);
+    view.destroy();
+  });
+
   it('INV-2 a failed re-read of the same search keeps the results as not the latest; another search shows its failure', async () => {
     const { host, root, view } = mount();
     void view.search();
