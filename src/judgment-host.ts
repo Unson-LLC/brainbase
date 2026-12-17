@@ -1637,6 +1637,10 @@ function journalLifecyclePort(options: { journalLifecycle?: JudgmentJournalLifec
   return options.journalLifecycle === undefined ? null : assertJudgmentJournalLifecyclePort(options.journalLifecycle);
 }
 
+function cloneFrozenSnapshot<T>(value: T): T {
+  return Object.freeze(structuredClone(value));
+}
+
 function readEpisode(path: string): JudgmentEpisode {
   const value = readJsonArtifact(path);
   if (value.schema_version !== 'brainbase-judgment-episode-v1'
@@ -2222,7 +2226,7 @@ async function startJudgmentEpisode(payload: JudgmentHookPayload, options: Suppo
         session_id: sessionId,
         cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
         turn_id: episode.turn_id,
-        episode: Object.freeze({ ...episode }),
+        episode: cloneFrozenSnapshot(episode),
         request: request.request,
         project_code: request.project_code ?? adoption.receipt.project_code ?? null
       })));
@@ -2663,12 +2667,12 @@ async function evaluateStopPolicyChain(
           project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
           selected_dag_ids: Object.freeze([...episode.adoption.receipt.selected_dag_ids]),
           final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
-          events,
-          organization_events: readOrganizationEvents(paths.organizationEvents),
+          events: cloneFrozenSnapshot(events),
+          organization_events: cloneFrozenSnapshot(readOrganizationEvents(paths.organizationEvents)),
           sent_back: Object.freeze(sentBack),
           sent_back_counts: Object.freeze(counts),
           continuation,
-          receipt: episode.adoption.receipt,
+          receipt: cloneFrozenSnapshot(episode.adoption.receipt),
           interrupted
         }));
       } catch {
@@ -3081,8 +3085,8 @@ async function finalizeEpisode(
         request: episode.adoption.request.request,
         project_code: projectCode ?? null,
         selected_dag_ids: Object.freeze([...episode.adoption.receipt.selected_dag_ids]),
-        events: Object.freeze([...events]),
-        organization_events: Object.freeze([...organizationEvents]),
+        events: cloneFrozenSnapshot(events),
+        organization_events: cloneFrozenSnapshot(organizationEvents),
         host_lines: Object.freeze([...hostAuditLines])
       })));
       expectedAuditLines = [...hostAuditLines, ...normalizeJudgmentAuditLines(extra, hostAuditLines)];
@@ -3094,12 +3098,12 @@ async function finalizeEpisode(
       cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
       turn_id: turnId,
       episode_digest: episode.episode_digest,
-      final: Object.freeze({ ...final }),
+      final: cloneFrozenSnapshot(final),
       request: episode.adoption.request.request,
       project_code: projectCode ?? null,
       final_answer: answer,
-      events: Object.freeze([...events]),
-      organization_events: Object.freeze([...organizationEvents])
+      events: cloneFrozenSnapshot(events),
+      organization_events: cloneFrozenSnapshot(organizationEvents)
     });
     const episodeFinalized = async (final: JudgmentFinalReceipt): Promise<void> => {
       if (!lifecycle?.episodeFinalized) return;
@@ -3544,22 +3548,24 @@ async function runFinalizeObservers(
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, env);
   const episode = readEpisode(paths.episode);
-  const context = Object.freeze({
+  const events = readEvents(paths.events);
+  const organizationEvents = readOrganizationEvents(paths.organizationEvents);
+  const observerContext = () => Object.freeze({
     session_ref: sessionRef,
     session_id: payload.session_id as string,
     cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
     turn_id: turnId,
-    final: Object.freeze({ ...final }),
+    final: cloneFrozenSnapshot(final),
     request: episode.adoption.request.request,
     project_code: episode.adoption.request.project_code ?? episode.adoption.receipt.project_code ?? null,
     final_answer: typeof payload.last_assistant_message === 'string' ? payload.last_assistant_message : '',
-    events: readEvents(paths.events),
-    organization_events: readOrganizationEvents(paths.organizationEvents)
+    events: cloneFrozenSnapshot(events),
+    organization_events: cloneFrozenSnapshot(organizationEvents)
   });
   const notices: string[] = [];
   for (const observer of observers) {
     try {
-      const notice = normalizeJudgmentFinalizeObserverResult(await observer.observe(context));
+      const notice = normalizeJudgmentFinalizeObserverResult(await observer.observe(observerContext()));
       if (notice) notices.push(notice);
     } catch {
       notices.push(judgmentFinalizeObserverFailureNotice(observer.id));

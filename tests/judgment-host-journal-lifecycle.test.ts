@@ -6,7 +6,7 @@
  * step may change and how a failure stops the hook.
  */
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -153,6 +153,31 @@ describe('episodeStarted', () => {
     expect(existsSync(paths.episode)).toBe(true);
     expect(calls).toBe(2);
   });
+
+  it('isolates nested episode fields so callback mutations do not corrupt the persisted episode or replay digest', async () => {
+    const paths = await journal();
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: paths.journalRoot };
+    const payload = { hook_event_name: 'UserPromptSubmit', prompt: 'Alphaを検索して', ...identity };
+    const first = await processJudgmentHook(payload, {
+      env,
+      journalLifecycle: {
+        episodeStarted({ episode }) {
+          episode.adoption.request.request = '[redacted]';
+          episode.adoption.receipt.selected_dag_ids.length = 0;
+        }
+      }
+    });
+    expect(first.continue).toBe(true);
+    const persisted = JSON.parse(readFileSync(paths.episode, 'utf8')) as {
+      adoption: { request: { request: string }; receipt: { selected_dag_ids: string[] } };
+    };
+    expect(persisted.adoption.request.request).toBe('Alphaを検索して');
+    expect(persisted.adoption.receipt.selected_dag_ids).toContain('knowledge.v1');
+    const replay1 = await processJudgmentHook(payload, { env });
+    const replay2 = await processJudgmentHook(payload, { env });
+    expect(replay1.continue).toBe(true);
+    expect(replay2.continue).toBe(true);
+  });
 });
 
 describe('auditLines', () => {
@@ -186,6 +211,31 @@ describe('auditLines', () => {
     await expect(duplicate.stop()).rejects.toThrow('judgment_journal_audit_lines_invalid');
     const failing = await turn({ journalLifecycle: { auditLines: () => { throw new Error('down'); } } });
     await expect(failing.stop()).rejects.toThrow('judgment_journal_audit_lines_failed');
+  });
+
+  it('isolates nested event fields so callback mutations do not alter completion checks or finalize contexts', async () => {
+    const beforeSatisfies: string[][] = [];
+    const afterSatisfies: string[][] = [];
+    const t = await turn({
+      journalLifecycle: {
+        auditLines({ events }) {
+          events[0].satisfies.length = 0;
+          events[0].success = false;
+          return null;
+        },
+        beforeFinalize({ events }) {
+          beforeSatisfies.push([...events[0].satisfies]);
+          events[0].satisfies.length = 0;
+        },
+        episodeFinalized({ events }) {
+          afterSatisfies.push([...events[0].satisfies]);
+        }
+      }
+    });
+    const final = await t.stop();
+    expect(final).toMatchObject({ completion_status: 'complete', owner_audit_complete: true });
+    expect(beforeSatisfies).toEqual([['knowledge.resolve']]);
+    expect(afterSatisfies).toEqual([['knowledge.resolve']]);
   });
 });
 
