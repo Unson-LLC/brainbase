@@ -468,6 +468,76 @@ describe('情報と関係: corrections through optimistic-action (graph-registry
     expect(visibleText(root)).toContain('直せない内容です');
   });
 
+  for (const [answer, respond] of [
+    ['a refusal', async () => jsonResponse(400, { error: { code: 'invalid_correction', message: '直せない内容です' } })],
+    ['an unknown answer', async () => { throw new Error('connection reset'); }],
+  ]) {
+    it(`INV-1 a correction sent before the session ended reads nothing back when ${answer} arrives after it`, async () => {
+      let releasePost;
+      const postHeld = new Promise((resolve) => { releasePost = resolve; });
+      let releaseSearch;
+      let holdSearch = false;
+      let readsAfterInvalidation = 0;
+      let invalidated = false;
+      const { root, view } = await openForm(async (path, init) => {
+        if (init?.method === 'POST') {
+          await postHeld;
+          return respond();
+        }
+        if (invalidated) readsAfterInvalidation += 1;
+        if (holdSearch && path.startsWith('/api/graph/search')) {
+          holdSearch = false;
+          await new Promise((resolve) => { releaseSearch = resolve; });
+        }
+        return api.fetcher(path, init);
+      });
+      holdSearch = true;
+      void view.refreshResults();
+      const saving = submit(root);
+      await settle();
+      expect(view.lastWrite?.state).toBe('pending');
+      view.surface.search.invalidate({ type: 'session-invalidated' });
+      view.surface.ontology.invalidate({ type: 'session-invalidated' });
+      invalidated = true;
+      expect(visibleText(root)).not.toContain('田中');
+      releaseSearch();
+      await settle();
+      releasePost();
+      await saving;
+      await settle();
+      expect(readsAfterInvalidation).toBe(0);
+      expect(view.lastWrite?.state).toBe('canceled');
+      expect(view.surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      expect(visibleText(root)).not.toContain('田中');
+    });
+  }
+
+  it('INV-1 a 403 on the counterpart candidates of 関係を加える ends the session: a revisit draws nothing from the cache', async () => {
+    const surface = createGraphRegistrySurface(undefined, { window: fakeWindow() });
+    const fetcher = async (path, init) => (path.includes('limit=100')
+      ? jsonResponse(403, { error: { code: 'forbidden', message: 'candidate read denied' } })
+      : api.fetcher(path, init));
+    const root = new FakeElement('div');
+    const view = createGraphRegistryView({ root, document: new FakeDocument(), fetcher, token: TOKEN, autoLoad: false, surface });
+    await view.load();
+    await view.openEntity('person-tanaka');
+    expect(surface.search.read().state).toBe('ready');
+    view.correction.openCreate(view.state.detail.payload.entity);
+    await settle();
+    expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(visibleText(root)).toContain('ログインの状態が変わった');
+    view.destroy();
+    root.replaceChildren();
+    const held = new Promise(() => {});
+    const revisited = createGraphRegistryView({ root, document: new FakeDocument(), fetcher: () => held, token: TOKEN, surface });
+    await settle();
+    expect(visibleText(root)).not.toContain('田中');
+    expect(revisited.state.search.state).toBe('loading');
+    revisited.destroy();
+    surface.dispose();
+  });
+
   it('INV-8 a search that left before a correction is dropped and read again; an unknown answer reconciles instead of rolling back', async () => {
     let holdSearch = false;
     let answerHeld;

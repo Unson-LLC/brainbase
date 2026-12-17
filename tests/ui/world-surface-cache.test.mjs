@@ -161,6 +161,89 @@ describe('the world reads its sources through the surface cache (W2-8)', () => {
     expect(view.surface.read().data.businessesResult.data.businesses).toHaveLength(1);
   });
 
+  it('INV-1 a world that clears its own surface still tells the other tabs (the channel closes after the message)', async () => {
+    const tab = () => {
+      const doc = new FakeDocument();
+      doc.defaultView.BroadcastChannel = globalThis.BroadcastChannel;
+      const root = doc.createElement('main');
+      const rail = doc.createElement('aside');
+      doc.body.append(root, rail);
+      const fetcher = async (path) => (path.includes('/businesses') ? jsonResponse(200, BUSINESSES('alpha')) : jsonResponse(200, { status: 'unavailable', reason: 'not_connected' }));
+      const view = createWorldView({ root, rail, presentation: 'canvas', document: doc, fetcher, scope: ORG_SCOPE, selection: { read: () => ({}), write: () => {} } });
+      views.push(view);
+      return { root, view };
+    };
+    const first = tab();
+    const second = tab();
+    await waitFor(() => text(first.root).includes('事業1件') && text(second.root).includes('事業1件'));
+    expect(() => first.view.surface.invalidate({ type: 'session-invalidated' })).not.toThrow();
+    expect(text(first.root)).toContain('描いていた世界を消しました');
+    await waitFor(() => text(second.root).includes('描いていた世界を消しました'));
+    expect(second.view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(text(second.root)).not.toContain('alpha');
+  });
+
+  it('INV-1 a 403 on the work summary ends the session: a revisit draws nothing from the cache', async () => {
+    const host = { addEventListener() {}, removeEventListener() {}, localStorage: { setItem() {}, removeItem() {} } };
+    const surface = createWorldSurface(undefined, { window: host });
+    const first = mount({
+      surface,
+      fetcher: async (path) => {
+        if (path === '/api/extensions/world/work-summary') return jsonResponse(403, { error: 'forbidden' });
+        if (path.includes('/businesses')) return jsonResponse(200, BUSINESSES('alpha'));
+        return jsonResponse(200, { status: 'unavailable', reason: 'not_connected' });
+      },
+    });
+    await waitFor(() => text(first.root).includes('描いていた世界を消しました'));
+    expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    first.view.dispose();
+    const pending = new Promise(() => {});
+    const second = mount({ surface, fetcher: async (path) => (path.includes('/businesses') ? pending : jsonResponse(200, { status: 'not_connected' })) });
+    await settle();
+    expect(text(second.root)).not.toContain('alpha');
+    expect(skeletons(second.root)).toHaveLength(1);
+    surface.dispose();
+  });
+
+  it('INV-1 a 403 on a district\'s work ends the session like the sources', async () => {
+    const { root, view } = mount({
+      fetcher: async (path) => {
+        if (path.includes('/work')) return jsonResponse(path.endsWith('/work-summary') ? 200 : 401, { status: 'ok', businesses: [] });
+        if (path.includes('/businesses')) return jsonResponse(200, BUSINESSES('alpha'));
+        return jsonResponse(200, { status: 'unavailable', reason: 'not_connected' });
+      },
+      selection: { read: () => ({ business: 'alpha' }), write: () => {} },
+    });
+    await waitFor(() => text(root).includes('描いていた世界を消しました'));
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+  });
+
+  it('INV-1 a fetcher that rejects with HTTP 403 ends the session as a 403 response does', async () => {
+    const { root, view } = mount({
+      fetcher: async (path) => {
+        if (path.includes('/businesses')) throw Object.assign(new Error('forbidden'), { status: 403 });
+        return jsonResponse(200, { status: 'unavailable', reason: 'not_connected' });
+      },
+    });
+    await waitFor(() => text(root).includes('ログインの状態が変わった'));
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+  });
+
+  it('INV-2 a successful re-read takes back the earlier 最新ではありません', async () => {
+    const surface = createWorldSurface();
+    const first = mount({ surface });
+    await waitFor(() => text(first.root).includes('事業1件'));
+    first.view.dispose();
+    const second = mount({ surface, reads: [{ status: 502, body: { error: 'bad gateway' } }, BUSINESSES('alpha')] });
+    await waitFor(() => text(second.root).includes('最新ではありません'));
+    second.view.detach();
+    second.view.attach();
+    await waitFor(() => surface.read().state === 'ready');
+    await settle();
+    expect(text(second.root)).not.toContain('最新ではありません');
+    expect(text(second.root)).not.toContain('新しい内容があります');
+  });
+
   for (const [inv, what] of [
     ['INV-5', 'no permission, adoption or deletion to confirm'],
     ['INV-6', 'no pending overlay over the canonical records'],

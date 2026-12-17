@@ -476,6 +476,9 @@ export function createGraphRegistryView({
       if (disposed) return;
       const notice = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
       if (correction.form) correction.close();
+      // A correction sent before the session ended must not read the cleared screen back when it
+      // answers (a refresh after a refusal, or a reconcile after an unknown answer): it ends here.
+      if (['pending', 'reconciling_unknown'].includes(lastWrite?.read().state)) lastWrite.cancel();
       // A search waiting to start, or a redraw held back for an open conversion, must not keep the
       // old results on screen: both are dropped and the notice is drawn now, mid-conversion or not.
       cancelScheduledSearch();
@@ -532,6 +535,8 @@ export function createGraphRegistryView({
     });
     lastWrite = action;
     const settled = await action.run();
+    // The session or the scope ended while the correction was out: nothing is read back (INV-1).
+    if (settled.state === 'canceled' || disposed) return result;
     const status = settled.response?.status;
     if (status === 401 || status === 403) endSession();
     // A confirmed save and a conflict read back on their own (onSaved, onConflict).
@@ -546,8 +551,15 @@ export function createGraphRegistryView({
     return result;
   }
 
+  /** A read made for a correction (the counterpart candidates): a 401/403 ends the session too (INV-1). */
+  async function readForCorrection(path, params) {
+    const result = await client.read(path, params);
+    if (isFailedRead(result) && (result.status === 401 || result.status === 403)) endSession();
+    return result;
+  }
+
   const correction = createGraphCorrection({
-    client: Object.freeze({ ...client, correct: correctThroughAction }),
+    client: Object.freeze({ ...client, read: readForCorrection, correct: correctThroughAction }),
     now,
     scope: correctionScope,
     rerender: () => controller.render(),

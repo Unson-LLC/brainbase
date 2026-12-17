@@ -226,6 +226,34 @@ describe('judgment view on the surface cache (INV-1〜8)', () => {
     expect(collectText(root)).not.toContain('pilot');
   });
 
+  for (const [how, rejection] of [
+    ['an injected api rejecting with status 403', () => Object.assign(new Error('forbidden'), { status: 403 })],
+    ['a fetcher rejecting with response.status 401', () => Object.assign(new Error('unauthorized'), { response: { status: 401 } })],
+  ]) {
+    it(`INV-1 ${how} ends the session: the last trace is not kept as stale`, async () => {
+      const broadcasts = [];
+      const window = { addEventListener() {}, removeEventListener() {}, localStorage: { setItem: (key, value) => broadcasts.push(JSON.parse(value)), removeItem() {} } };
+      let calls = 0;
+      const root = new FakeElement('div');
+      const controller = createJudgmentViewUI({
+        root, document: new FakeDocument(), runId: 'run-1', autoLoad: false, surfaceWindow: window,
+        api: async () => {
+          calls += 1;
+          if (calls === 1) return choice('pilot');
+          throw rejection();
+        },
+      });
+      await controller.load();
+      expect(collectText(root)).toContain('pilot');
+      await controller.load();
+      expect(controller.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(collectText(root)).not.toContain('pilot');
+      expect(collectText(root)).toContain('ログインの状態が変わった');
+      expect(broadcasts.filter((message) => message.type === 'session-invalidated')).toHaveLength(1);
+      controller.destroy();
+    });
+  }
+
   it('INV-2 a failed re-read keeps the trace but says it is not the latest, until a re-read succeeds', async () => {
     const { root, controller, answer } = mount();
     void controller.load();

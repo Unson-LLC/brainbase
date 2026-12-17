@@ -104,9 +104,15 @@ async function readJson(fetcher, path) {
     if (!response.ok) return { ok: false, error: `HTTP ${response.status}`, status: response.status };
     return { ok: true, data: await response.json() };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
+    // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 is read as
+    // the end of the session like a response answering 401/403 (INV-1).
+    const status = error?.status ?? error?.response?.status;
+    const failure = { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
+    return Number.isInteger(status) && status > 0 ? { ...failure, error: `HTTP ${status}`, status } : failure;
   }
 }
+
+const endsSession = (result) => result?.status === 401 || result?.status === 403;
 
 function rowLabel(row) {
   if (row.source === 'unrecorded') return '種類の記録なし';
@@ -2598,7 +2604,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const previous = growthFor(code)?.seen ?? readSnapshot(code);
     const request = Symbol(code);
     workRequests.set(code, request);
-    const result = await readJson(fetcher, `/api/extensions/world/businesses/${encodeURIComponent(code)}/work`);
+    const result = await readWorld(`/api/extensions/world/businesses/${encodeURIComponent(code)}/work`);
     if (disposed || workRequests.get(code) !== request) return;
     const work = result.ok ? result.data : { status: 'unavailable', reason: result.error };
     workCache.set(code, work);
@@ -2695,7 +2701,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     if (workConnected === false || workCache.has(business.code)) return workCache.get(business.code) ?? null;
     const request = Symbol(business.code);
     workRequests.set(business.code, request);
-    const result = await readJson(fetcher, `/api/extensions/world/businesses/${encodeURIComponent(business.code)}/work`);
+    const result = await readWorld(`/api/extensions/world/businesses/${encodeURIComponent(business.code)}/work`);
     if (disposed || workRequests.get(business.code) !== request) return null;
     const work = result.ok ? result.data : { status: 'unavailable', reason: result.error };
     if (work?.status === 'not_connected') workConnected = false;
@@ -2872,7 +2878,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   }
 
   async function loadWorkSummary(note) {
-    const result = await readJson(fetcher, '/api/extensions/world/work-summary');
+    const result = await readWorld('/api/extensions/world/work-summary');
     if (disposed) return;
     if (!result.ok) {
       note('仕事', `仕事の要約を読めません（${result.error}）。都市を選ぶと、その事業の仕事を読みにいきます。0件とは確認できません。`, 'warning', '仕事の要約：読込失敗', null, { incident: true });
@@ -3157,16 +3163,25 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   const ownsSurface = !hostSurface;
   let attachedView = true;
   let worldNote = null;
+  /**
+   * Every read of this screen goes through here: a 401/403 on any of them (the sources, the work
+   * summary, a district's work) ends the session for the scope, here and in other tabs (INV-1).
+   */
+  async function readWorld(path) {
+    const result = await readJson(fetcher, path);
+    if (endsSession(result)) sourcesCache.invalidate({ type: 'session-invalidated' });
+    return result;
+  }
   /** Reads the businesses and the judgments with their places (one read of the world's sources). */
   async function readSources() {
-    const businessesResult = await readJson(fetcher, worldBusinessesPath());
+    const businessesResult = await readWorld(worldBusinessesPath());
     if (disposed) return null;
     // A world drawn from an organization's Graph shows only that organization's judgments: the host keeps
     // the others (another company's work, or unknown) back and sends only how many it kept back.
     const organizationScoped = businessesResult.ok && businessesResult.data?.status === 'ok'
       && businessesResult.data.source?.authority === 'organization_graph';
     if (organizationScoped) {
-      const scoped = await readJson(fetcher, '/api/extensions/world/organization-judgments');
+      const scoped = await readWorld('/api/extensions/world/organization-judgments');
       const available = scoped.ok && scoped.data?.status === 'available';
       return {
         businessesResult,
@@ -3176,12 +3191,12 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       };
     }
     const [homeResult, placesResult] = await Promise.all([
-      readJson(fetcher, '/api/value-proofs/home'),
-      readJson(fetcher, '/api/extensions/world/judgment-places'),
+      readWorld('/api/value-proofs/home'),
+      readWorld('/api/extensions/world/judgment-places'),
     ]);
     return { businessesResult, withheld: 0, homeResult, placesResult };
   }
-  const sessionEnded = (sources) => [sources?.businessesResult, sources?.homeResult, sources?.placesResult].some((result) => result?.status === 401 || result?.status === 403);
+  const sessionEnded = (sources) => [sources?.businessesResult, sources?.homeResult, sources?.placesResult].some(endsSession);
   /**
    * Settles one read of the sources: the businesses answering makes it complete (what the judgments
    * could not answer is drawn as such); a failed read is kept apart from the last complete one.
@@ -3196,9 +3211,21 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     return sourcesCache.accept(requestGen, { data: sources, isComplete: true });
   }
   /** Says once, in the notes, how the drawn world stands against the last re-read. */
+  let freshnessLine = null;
+  /** Takes back what the last re-read said about freshness: only the latest re-read is described. */
+  function clearFreshness() {
+    let removed = false;
+    for (const key of [...canvasNotes.keys()]) {
+      if (key.startsWith('最新:')) removed = canvasNotes.delete(key) || removed;
+    }
+    if (removed) renderCanvasNotes();
+    freshnessLine?.remove?.();
+    freshnessLine = null;
+  }
   function noteFreshness(note, tone, textValue, summary) {
+    clearFreshness();
     if (!note) return;
-    note('最新', textValue, tone, summary, null, tone === 'warning' ? { incident: true } : {});
+    freshnessLine = note('最新', textValue, tone, summary, null, tone === 'warning' ? { incident: true } : {}) ?? null;
   }
   /** Reads the sources again behind a world already drawn from the cache (revalidating). */
   async function revalidate(drawn) {
@@ -3213,6 +3240,9 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       noteFreshness(worldNote, 'warning', `${WORLD_STALE_TEXT}（${snapshot.error?.reason ?? '理由不明'}）`, '最新ではありません');
     } else if (snapshot.state === 'ready' && !sameWorldSources(snapshot.data, drawn)) {
       noteFreshness(worldNote, 'attention', WORLD_NEWER_TEXT, '新しい内容があります');
+    } else if (snapshot.state === 'ready') {
+      // The re-read answered with what is drawn: an earlier 最新ではありません no longer holds.
+      clearFreshness();
     }
   }
   let drawnSources = null;
@@ -3263,6 +3293,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       line.append(el(doc, 'strong', { text: label }), el(doc, 'span', { text: textValue }));
       if (link) line.append(el(doc, 'a', { className: link.className, text: link.label, attrs: { href: link.href } }));
       notices.append(line);
+      return line;
     };
     worldNote = note;
     if (cached.isComplete) void revalidate(drawnSources);

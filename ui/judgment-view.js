@@ -492,6 +492,12 @@ export function createJudgmentViewSurface(scope = JUDGMENT_VIEW_LOCAL_SCOPE, { w
   return createSurfaceCache(scope, { window: host });
 }
 
+/** The HTTP status a rejected read carries (`status`, or `response.status`), or 0 when none. */
+function httpStatusOf(error) {
+  const status = error?.status ?? error?.response?.status;
+  return Number.isInteger(status) && status > 0 ? status : 0;
+}
+
 class JudgmentViewReadError extends Error {
   constructor(status, reason) {
     super(reason);
@@ -617,7 +623,11 @@ export function createJudgmentViewUI({
         const body = response && typeof response.json === 'function' ? await response.json() : response;
         model = normalizeJudgmentView(body);
       } catch (error) {
-        failure = error instanceof JudgmentViewReadError ? error : new JudgmentViewReadError(0, error instanceof Error ? error.message : 'request_failed');
+        // An injected api or fetcher may reject with the HTTP status it got: keep it, so a
+        // 401/403 ends the session here as a Response answering 401/403 does (INV-1).
+        failure = error instanceof JudgmentViewReadError
+          ? error
+          : new JudgmentViewReadError(httpStatusOf(error), error instanceof Error ? error.message : 'request_failed');
       }
       if (disposed) return state.model;
       // A newer read or leaving the screen has superseded this one: it is dropped (INV-4).
