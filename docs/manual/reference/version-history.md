@@ -8,6 +8,11 @@
 
 共通部品に `workspaceInputMode(document)`（マウスやタッチで押したボタンに枠線を出さず、キー操作のときだけ出す）、`workspaceFormRow({ appearance: 'boxed' })`（入力欄とプルダウンを同じ枠にそろえる）、`workspaceInputFrame` の `setTools()` と `closeButton`、`workspaceActionIcon(doc, 'more')` を足します。既存のexportは変わりません。DB・認証・権限ポリシーの変更はありません。
 
+## 0.52.37 candidate — npm公開前
+
+0.52.36 の上に積む版です。
+
+判断履歴で、判断契約が確定しなかった通常の記録（`missing_fields` に `judgment.contract_unresolved` を含む記録）は、「判断の内容は記録されていません」ではなく「判断契約が確定しなかったため内容を表示できません」と表示します。詳細の判断の理由は「判断契約が確定しなかったため理由を表示できません。」とし、足りない項目には「判断契約の確定」を示します。要約や理由がある記録の表示は従来どおりです。
 
 ## 0.52.36 candidate — npm公開前
 
