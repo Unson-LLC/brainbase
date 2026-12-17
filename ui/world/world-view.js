@@ -106,13 +106,21 @@ async function readJson(fetcher, path) {
   } catch (error) {
     // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 is read as
     // the end of the session like a response answering 401/403 (INV-1).
-    const status = error?.status ?? error?.response?.status;
+    const status = rejectionStatus(error);
     const failure = { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
-    return Number.isInteger(status) && status > 0 ? { ...failure, error: `HTTP ${status}`, status } : failure;
+    return status ? { ...failure, error: `HTTP ${status}`, status } : failure;
   }
 }
 
+/** The HTTP status a rejected read carries (`error.status` or `error.response.status`), or null. */
+function rejectionStatus(error) {
+  const status = error?.status ?? error?.response?.status;
+  return Number.isInteger(status) && status > 0 ? status : null;
+}
+
 const endsSession = (result) => result?.status === 401 || result?.status === 403;
+/** A host reader (agents, memory, queues, exits) that rejected with 401/403 ends the session too (INV-1). */
+const rejectionEndsSession = (error) => endsSession({ status: rejectionStatus(error) });
 
 function rowLabel(row) {
   if (row.source === 'unrecorded') return '種類の記録なし';
@@ -1720,12 +1728,13 @@ function addressSelection() {
  *   A part that is null was not read and is shown as unknown, never as zero.  Without it the world says 未接続.
  * @typedef {{ status: string, night?: object | null, candidates?: object | null, review_href?: string }} MemoryStatusAnswer
  */
-async function readMemoryStatus(memoryStatus) {
+async function readMemoryStatus(memoryStatus, onSessionEnd = null) {
   if (typeof memoryStatus !== 'function') return { status: 'not_connected' };
   try {
     const answer = await memoryStatus();
     return answer && typeof answer === 'object' ? answer : { status: 'failed', reason: 'invalid_answer' };
   } catch (error) {
+    if (rejectionEndsSession(error)) onSessionEnd?.();
     return { status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' };
   }
 }
@@ -1773,12 +1782,13 @@ function memoryLines(answer) {
  *   inside the host (`/…`, `?…`); others get no link.  Without it the world is drawn exactly as before.
  * @typedef {{ status: string, reason?: string, queues?: object[] }} WaitingQueuesAnswer
  */
-async function readWaitingQueues(waitingQueues) {
+async function readWaitingQueues(waitingQueues, onSessionEnd = null) {
   if (typeof waitingQueues !== 'function') return null;
   try {
     const answer = await waitingQueues();
     return answer && typeof answer === 'object' ? answer : { status: 'failed', reason: 'invalid_answer' };
   } catch (error) {
+    if (rejectionEndsSession(error)) onSessionEnd?.();
     return { status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' };
   }
 }
@@ -1833,13 +1843,17 @@ function waitingLines(proofs, judgmentHref) {
  *   world-extension).  Without it, or when it answers null (the host's feature flag is off or it has no such
  *   projection, e.g. a 404), the world is drawn exactly as before.  A failed read is said as 稼働未確認, never 0.
  */
-async function readWorldAgents(worldAgents, timeoutMs = WORLD_AGENTS_READ_TIMEOUT_MS) {
+async function readWorldAgents(worldAgents, { timeoutMs = WORLD_AGENTS_READ_TIMEOUT_MS, onSessionEnd = null } = {}) {
   if (typeof worldAgents !== 'function') return null;
   let timer = null;
   try {
     // A read that never answers is said as unconfirmed after a while, never left as nothing (P9).
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); });
-    return normalizeWorldAgents(await Promise.race([Promise.resolve().then(() => worldAgents()), timeout]));
+    const read = Promise.resolve().then(() => worldAgents());
+    // A 401/403 ends the session even when it comes after the timeout (INV-1): the agents' read is not a
+    // failure to draw as 稼働未確認 while the world of the ended session stays on the screen and in the cache.
+    read.catch((error) => { if (rejectionEndsSession(error)) onSessionEnd?.(); });
+    return normalizeWorldAgents(await Promise.race([read, timeout]));
   } catch (error) {
     return normalizeWorldAgents({ status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' });
   } finally {
@@ -1900,7 +1914,8 @@ export function fetchWorldAgents(fetcher, path = '/api/extensions/world/agents')
   return async () => {
     const response = await fetcher(path);
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    // The status is kept on the error, so a 401/403 ends the session like the world's other reads (INV-1).
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     return response.json();
   };
 }
@@ -2359,6 +2374,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       try {
         return normalizeBusinessExits(await businessExits(business));
       } catch (error) {
+        if (rejectionEndsSession(error)) endSession();
         return { ...normalizeBusinessExits({ status: 'failed', exits: [] }), reason: error instanceof Error ? error.message : 'request_failed' };
       }
     })();
@@ -3166,11 +3182,16 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   /**
    * Every read of this screen goes through here: a 401/403 on any of them (the sources, the work
    * summary, a district's work) ends the session for the scope, here and in other tabs (INV-1).
+   * The host's readers (agents, memory, queues, exits) end it through endSession() in the same way.
    */
   async function readWorld(path) {
     const result = await readJson(fetcher, path);
-    if (endsSession(result)) sourcesCache.invalidate({ type: 'session-invalidated' });
+    if (endsSession(result)) endSession();
     return result;
+  }
+  /** Ends the session for the scope: the cache is dropped here and in other tabs, and the world is cleared (INV-1). */
+  function endSession() {
+    sourcesCache.invalidate({ type: 'session-invalidated' });
   }
   /** Reads the businesses and the judgments with their places (one read of the world's sources). */
   async function readSources() {
@@ -3204,7 +3225,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   function settleSources(requestGen, sources) {
     if (!sources) return false;
     if (sessionEnded(sources)) {
-      sourcesCache.invalidate({ type: 'session-invalidated' });
+      endSession();
       return false;
     }
     if (!sources.businessesResult.ok) return sourcesCache.fail(requestGen, { reason: sources.businessesResult.error, sources });
@@ -3258,9 +3279,10 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
 
   let firstReadSkeleton = null;
   async function load() {
-    const memoryRead = readMemoryStatus(memoryStatus);
-    const queuesRead = readWaitingQueues(waitingQueues);
-    const agentsRead = readWorldAgents(worldAgents);
+    // The host's readers are read under the same session: a 401/403 from any of them ends it (INV-1).
+    const memoryRead = readMemoryStatus(memoryStatus, endSession);
+    const queuesRead = readWaitingQueues(waitingQueues, endSession);
+    const agentsRead = readWorldAgents(worldAgents, { onSessionEnd: endSession });
     const cached = sourcesCache.read();
     let sources;
     if (cached.isComplete) {

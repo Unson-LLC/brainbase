@@ -112,6 +112,18 @@ describe('情報の種類とつながり方 (graph-ontology-view)', () => {
     expect(visibleText(root)).toContain('ログインの状態が変わった');
   });
 
+  it('INV-1 a fetcher that rejects with HTTP 401 ends the session as a 401 response does', async () => {
+    const { host, view } = mount();
+    void view.load();
+    await host.answer('/ontology', 200, ONTOLOGY('v1'));
+    expect(view.surface.read().state).toBe('ready');
+    const rejecting = mount({ surface: view.surface, fetcher: async () => { throw Object.assign(new Error('unauthorized'), { status: 401 }); } });
+    await rejecting.view.load();
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(visibleText(rejecting.root)).toContain('ログインの状態が変わった');
+    expect(visibleText(rejecting.root)).not.toContain('定義の版 v1');
+  });
+
   it('INV-2 a failed re-read keeps the definitions but says they are not the latest, until a re-read succeeds', async () => {
     const { host, root, view } = mount();
     void view.load();
@@ -194,6 +206,21 @@ describe('持ち込んだ記録・目的 (graph-own-share)', () => {
     expect(visibleText(root)).not.toContain('田中');
     expect(visibleText(root)).toContain('ログインの状態が変わった');
     expect(view.state.detail).toBe(null);
+  });
+
+  it('INV-1 a fetcher that rejects with HTTP 403 ends the session as a 403 response does', async () => {
+    const surface = createOwnShareSurface();
+    const host = scripted();
+    const first = createOwnShareView({ root: new FakeElement('div'), document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+    void first.search('');
+    await host.answer('/search', 200, OWN_SEARCH('田中'));
+    expect(surface.read().state).toBe('ready');
+    const root = new FakeElement('div');
+    const second = createOwnShareView({ root, document: new FakeDocument(), fetcher: async () => { throw Object.assign(new Error('forbidden'), { status: 403 }); }, autoLoad: false, surface });
+    await second.search('');
+    expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(visibleText(root)).not.toContain('田中');
+    expect(visibleText(root)).toContain('ログインの状態が変わった');
   });
 
   it('INV-1 a 403 on a record clears the cached records, so a revisit before the next answer shows none', async () => {
@@ -315,6 +342,20 @@ describe('情報と関係 (graph-registry-view)', () => {
     expect(view.surface.ontology.read().state).toBe('empty');
     expect(visibleText(root)).toContain('ログインの状態が変わった');
     expect(visibleText(root)).not.toContain('田中');
+  });
+
+  it('INV-1 a fetcher that rejects with HTTP 403 clears the results and the kinds of the whole scope', async () => {
+    const { host, view } = mount();
+    void view.load();
+    await host.answer('/ontology', 200, ONTOLOGY('v1'));
+    await host.answer('/search', 200, SEARCH('田中'));
+    expect(view.surface.search.read().state).toBe('ready');
+    const rejecting = mount({ surface: view.surface, fetcher: async () => { throw Object.assign(new Error('forbidden'), { status: 403 }); } });
+    await rejecting.view.load();
+    expect(view.surface.search.read().state).toBe('empty');
+    expect(view.surface.ontology.read().state).toBe('empty');
+    expect(visibleText(rejecting.root)).toContain('ログインの状態が変わった');
+    expect(visibleText(rejecting.root)).not.toContain('田中');
   });
 
   const nameField = (root) => findAll(root, (node) => node.attributes?.id === 'bb-gr-q')[0];

@@ -499,6 +499,12 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
       try {
         response = await request(url(path, params));
       } catch (error) {
+        // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 ends the
+        // session like a response answering 401/403 (INV-1), never read as a network failure.
+        const status = error?.status ?? error?.response?.status;
+        if (Number.isInteger(status) && status > 0) {
+          return { state: 'error', code: `http_${status}`, reason: error instanceof Error ? error.message : `HTTP ${status}`, status };
+        }
         return { state: 'error', code: 'network_error', reason: error instanceof Error ? error.message : 'ホストに接続できません', status: 0 };
       }
       const payload = await readJson(response);

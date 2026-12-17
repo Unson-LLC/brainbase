@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
 vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
 vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
-import { createWorldSurface, createWorldView } from '../../ui/world/world-view.js';
+import { createWorldSurface, createWorldView, fetchWorldAgents } from '../../ui/world/world-view.js';
 import { SURFACE_INVALIDATION_CHANNEL } from '../../ui/surface-cache.js';
 import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 
@@ -228,6 +228,58 @@ describe('the world reads its sources through the surface cache (W2-8)', () => {
     await waitFor(() => text(root).includes('ログインの状態が変わった'));
     expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
   });
+
+  it('INV-1 a 403 on the AI agents\' read ends the session: a revisit after it does not show the last businesses', async () => {
+    const host = { addEventListener() {}, removeEventListener() {}, localStorage: { setItem() {}, removeItem() {} } };
+    const surface = createWorldSurface(undefined, { window: host });
+    const first = mount({ surface });
+    await waitFor(() => text(first.root).includes('事業1件'));
+    first.view.dispose();
+    expect(surface.read()).toMatchObject({ state: 'ready', isComplete: true });
+    // The session ended while away: the revisit draws the cached world, then the agents' projection answers 403.
+    const agents = held();
+    const second = mount({
+      surface,
+      reads: [new Promise(() => {})],
+      worldAgents: fetchWorldAgents(async () => { await agents.promise; return jsonResponse(403, { error: 'forbidden' }); }),
+    });
+    await waitFor(() => text(second.root).includes('事業1件'));
+    agents.resolve();
+    await waitFor(() => text(second.root).includes('ログインの状態が変わった'));
+    expect(text(second.root)).not.toContain('alpha');
+    expect(text(second.root)).not.toContain('稼働未確認');
+    expect(surface.read()).toMatchObject({ state: 'empty', data: undefined, isComplete: false });
+    second.view.dispose();
+    const third = mount({ surface, reads: [new Promise(() => {})] });
+    await settle();
+    expect(text(third.root)).not.toContain('alpha');
+    expect(skeletons(third.root)).toHaveLength(1);
+    surface.dispose();
+  });
+
+  it('INV-1 a 401 on the AI agents\' read during the first read drops the businesses it answered', async () => {
+    const { root, view } = mount({ worldAgents: fetchWorldAgents(async () => jsonResponse(401, { error: 'unauthorized' })) });
+    await waitFor(() => text(root).includes('ログインの状態が変わった'));
+    expect(text(root)).not.toContain('alpha');
+    expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+  });
+
+  it('INV-1 a failure of the AI agents\' read that is not 401/403 keeps the world and its cache (稼働未確認)', async () => {
+    const { root, view } = mount({ worldAgents: fetchWorldAgents(async () => jsonResponse(500, { error: 'boom' })) });
+    await waitFor(() => text(root).includes('事業1件'));
+    await settle();
+    expect(text(root)).not.toContain('描いていた世界を消しました');
+    expect(view.surface.read()).toMatchObject({ state: 'ready', isComplete: true });
+  });
+
+  for (const [reader, status] of [['memoryStatus', 403], ['waitingQueues', 401], ['businessExits', 403]]) {
+    it(`INV-1 a ${status} rejection from the host's ${reader} ends the session like the world's own reads`, async () => {
+      const { root, view } = mount({ [reader]: async () => { throw Object.assign(new Error('denied'), { status }); } });
+      await waitFor(() => text(root).includes('ログインの状態が変わった'));
+      expect(text(root)).not.toContain('alpha');
+      expect(view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    });
+  }
 
   it('INV-2 a successful re-read takes back the earlier 最新ではありません', async () => {
     const surface = createWorldSurface();
