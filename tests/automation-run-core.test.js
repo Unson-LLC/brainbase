@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     AutomationRunService,
@@ -12,12 +15,13 @@ import {
     createDefaultWorkflowHandlers,
     InMemoryWorkflowCheckpointRepository,
     InMemoryWorkflowRepository,
+    JsonFileWorkflowRepository,
+    PostgresWorkflowCheckpointRepository,
     reviewLoopPackDesign,
     WorkflowRunner
 } from '../src/automation-run-core/index.js';
 
-function setup() {
-    const repository = new InMemoryWorkflowRepository();
+function setup(repository = new InMemoryWorkflowRepository(), runPorts) {
     const projectAccessPolicy = {
         prepare: async () => {},
         assertProjectAccess(projectId, actor) {
@@ -25,12 +29,12 @@ function setup() {
         },
         assertProjectSelectable: async () => {},
         assertOrgReferenceAllowed() {},
-        canAccessProject: (projectId, actor) => actor.projectId === projectId,
+        canAccessProject: (projectId, actor) => actor.projectId === projectId || actor.projectCodes?.includes(projectId),
         canManageGlobalWorkflowTemplate: () => false,
         canAccessGlobalWorkflowTemplate: () => false
     };
-    const services = createAutomationRuntimeServices({ repository, projectAccessPolicy });
     const runner = new WorkflowRunner({ repository, handlers: createDefaultWorkflowHandlers() });
+    const services = createAutomationRuntimeServices({ repository, projectAccessPolicy, runner, runPorts });
     return { repository, runner, ...services };
 }
 
@@ -88,6 +92,101 @@ describe('automation run core', () => {
         expect(listed).toEqual([expect.objectContaining({ id: intent.id })]);
         expect(listed[0]).not.toHaveProperty('input_payload');
         expect((await loopIntentService.list({}, { projectId: 'beta' })).loop_intents).toEqual([]);
+    });
+
+    it('runs, reads and retries workflows through the injected access policy', async () => {
+        const { automationRunService } = setup();
+        await expect(automationRunService.runWorkflow('brainbase-alive')).rejects.toThrow('Forbidden');
+        const actor = { sub: 'owner', projectCodes: ['general'] };
+        const { run } = await automationRunService.runWorkflow('brainbase-alive', {
+            actorId: actor.sub, projectCodes: actor.projectCodes
+        });
+        await expect(automationRunService.getRun(run.id, {})).rejects.toThrow('Forbidden');
+        expect((await automationRunService.getRun(run.id, actor)).outputs).toHaveLength(1);
+        const retry = await automationRunService.rerun(run.id, {}, actor);
+        expect(retry.run).toMatchObject({ parent_run_id: run.id, status: 'success' });
+    });
+
+    it('authorizes human decisions and uses the injected approval-only rule', async () => {
+        const assertHumanStepAccess = vi.fn((step, actor) => {
+            if (actor.sub !== 'approver') throw new Error('Approver required');
+        });
+        const { repository, automationRunService, companionApprovalInboxService } = setup(undefined, {
+            assertHumanStepAccess,
+            approvalOnlyWorkflows: new Map([['brainbase-alive', { label: 'Smoke approval', prefix: 'workflow.smoke' }]])
+        });
+        repository.upsertWorkflow({ ...createBrainbaseAliveWorkflow(), hitl_policy: 'required' });
+        const actor = { sub: 'approver', projectCodes: ['general'] };
+        const { run } = await automationRunService.runWorkflow('brainbase-alive', {
+            actorId: actor.sub, projectCodes: actor.projectCodes
+        });
+        expect((await companionApprovalInboxService.list({}, actor)).items).toHaveLength(1);
+        const [step] = repository.listHumanSteps(run.id);
+        await expect(automationRunService.resolveHumanStep(step.id, {}, { ...actor, sub: 'other' }))
+            .rejects.toThrow('Approver required');
+        const result = await automationRunService.resolveHumanStep(step.id, {}, actor);
+        expect(result.human_step.status).toBe('approved');
+        expect(result.resumed_run).toMatchObject({ id: run.id, status: 'success' });
+        expect((await companionApprovalInboxService.list({}, actor)).items).toEqual([]);
+    });
+
+    it('reads a JSON ledger across instances without losing concurrent writes', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'brainbase-workflow-'));
+        try {
+            const filePath = join(dir, 'ledger.json');
+            const first = new JsonFileWorkflowRepository({ filePath });
+            const second = new JsonFileWorkflowRepository({ filePath });
+            await Promise.all([
+                first.transaction(() => first.upsertWorkflow({ ...createBrainbaseAliveWorkflow(), id: 'one' })),
+                second.transaction(() => second.upsertWorkflow({ ...createBrainbaseAliveWorkflow(), id: 'two' }))
+            ]);
+            await first.sync();
+            expect(first.listWorkflows().map(({ id }) => id).sort()).toEqual(['one', 'two']);
+            const { automationRunService } = setup(second);
+            const { run } = await automationRunService.runWorkflow('one', { projectCodes: ['general'] });
+            await first.sync();
+            expect(first.getRun(run.id).status).toBe('success');
+        } finally {
+            await rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('awaits the workflow lock port and keeps a contended run from executing', async () => {
+        const repository = new InMemoryWorkflowRepository();
+        repository.acquireWorkflowLock = vi.fn().mockResolvedValue(null);
+        const handler = vi.fn();
+        const runner = new WorkflowRunner({ repository, handlers: { 'brainbase-alive': handler } });
+        const { run } = await runner.runWorkflow(createBrainbaseAliveWorkflow());
+        expect(run.status).toBe('skipped');
+        expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('delegates external run identity to the durable execution port', async () => {
+        const externalRunService = { start: vi.fn().mockResolvedValue({ replayed: true }) };
+        const { automationRunService } = setup(undefined, { externalRunService });
+        await expect(automationRunService.runWorkflow('scheduled', {
+            externalRunId: 'delivery-1', organizationId: 'tenant', input: { source: 'test' }
+        })).resolves.toEqual({ replayed: true });
+        expect(externalRunService.start).toHaveBeenCalledWith(expect.objectContaining({
+            workflowId: 'scheduled',
+            externalRunId: 'delivery-1',
+            organizationId: 'tenant',
+            payload: { source: 'test' }
+        }));
+    });
+
+    it('checks the injected checkpoint writer and rolls back on failure', async () => {
+        const failure = new Error('writer changed');
+        const client = { query: vi.fn(), release: vi.fn() };
+        const assertWriter = vi.fn().mockRejectedValue(failure);
+        const pool = { connect: vi.fn().mockResolvedValue(client) };
+        const repo = new PostgresWorkflowCheckpointRepository({
+            operationRepository: { pool, writerToken: 'test-writer', assertWriter }
+        });
+        await expect(repo.prepare({ operationKey: 'key', fingerprint: 'fp' })).rejects.toBe(failure);
+        expect(assertWriter).toHaveBeenCalledWith(client);
+        expect(client.query.mock.calls).toEqual([['BEGIN'], ['ROLLBACK']]);
+        expect(client.release).toHaveBeenCalledOnce();
     });
 
     it('blocks unsafe side effects without a human gate', () => {

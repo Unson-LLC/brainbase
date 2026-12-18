@@ -1,7 +1,0 @@
-# Build context for Dockerfile.hosted (BuildKit reads <Dockerfile>.dockerignore). Only these are copied.
-*
-!package.json
-!package-lock.json
-!tsconfig.json
-!contracts/
-!src/

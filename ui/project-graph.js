@@ -147,8 +147,8 @@ export function normalizeProjectGraph(input = {}) {
     });
   });
 
-  const sortedNodes = nodes.toSorted(compareNodes);
-  const sortedEdges = edges.toSorted(compareEdges);
+  const sortedNodes = nodes.slice().sort(compareNodes);
+  const sortedEdges = edges.slice().sort(compareEdges);
   return {
     nodes: sortedNodes,
     edges: sortedEdges,
@@ -256,7 +256,7 @@ export function computeProjectGraphLayout(nodes, edges = EMPTY_ARRAY, { selected
   const list = (Array.isArray(nodes) ? nodes : EMPTY_ARRAY).filter((node) => stringValue(node?.id));
   if (!list.length) return {};
   const byId = new Map(list.map((node) => [node.id, node]));
-  const anchorId = selectedId && byId.has(selectedId) ? selectedId : list.toSorted(compareNodes)[0].id;
+  const anchorId = selectedId && byId.has(selectedId) ? selectedId : list.slice().sort(compareNodes)[0].id;
   const neighborIds = projectGraphNeighborIds(list, edges, anchorId);
   // A null-prototype map keeps a host supplied id such as "__proto__" from
   // changing the layout object itself.
@@ -321,11 +321,31 @@ export function computeProjectGraphLayout(nodes, edges = EMPTY_ARRAY, { selected
 /** Creates the fully positioned graph model used by the browser entry. */
 export function createProjectGraphModel(input = {}, options = {}) {
   const normalized = normalizeProjectGraph(input);
+  if (options.layout === 'project-detail') {
+    const order = new Map();
+    (input.nodes ?? []).forEach((node, index) => { if (node?.id && !order.has(node.id)) order.set(node.id, index); });
+    const nodes = normalized.nodes.slice().sort((a, b) => order.get(a.id) - order.get(b.id));
+    const positions = computeProjectDetailGraphLayout(nodes, options.selectedId);
+    return { ...normalized, nodes: nodes.map(node => ({ ...node, ...positions[node.id], size: node.id === options.selectedId ? 17 : 8 })) };
+  }
   const positions = computeProjectGraphLayout(normalized.nodes, normalized.edges, options);
   return {
     ...normalized,
     nodes: normalized.nodes.map((node) => ({ ...node, ...positions[node.id] })),
   };
+}
+
+/** Existing input order and real nodes only. Sigma y points up: SVG y=540-y. */
+export function computeProjectDetailGraphLayout(nodes, rootId) {
+  const result = Object.create(null);
+  const peers = nodes.filter(node => node.id !== rootId);
+  if (nodes.some(node => node.id === rootId)) result[rootId] = { x: 380, y: 290 };
+  peers.forEach((node, index) => {
+    const angle = -Math.PI / 2 + index / peers.length * Math.PI * 2;
+    const radius = index % 2 ? 190 : 140;
+    result[node.id] = { x: Number((380 + Math.cos(angle) * radius * 1.12).toFixed(1)), y: Number((290 - Math.sin(angle) * radius).toFixed(1)), detailCos: Math.cos(angle) };
+  });
+  return result;
 }
 
 /**

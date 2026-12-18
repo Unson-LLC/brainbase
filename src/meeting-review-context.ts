@@ -5,7 +5,7 @@ import {
     type MeetingAutomationRuntimePorts,
 } from './meeting-automation-runtime.js';
 
-type ReviewInput = Omit<MeetingAutomationRuntimeInput, 'org_id' | 'project_id' | 'review_package'> & {
+export type MeetingReviewInput = Omit<MeetingAutomationRuntimeInput, 'org_id' | 'project_id' | 'review_package'> & {
     org_id?: string;
     project_id?: string;
     review_package: MeetingReviewPackage;
@@ -33,12 +33,7 @@ function resolveId(field: string, values: readonly string[], fallback: string) {
     return candidates[0];
 }
 
-/** Authenticate the resolved scope before reading any ledger state or running host ports. */
-export async function runScopedMeetingReview<Actor>(
-    input: ReviewInput,
-    actor: Actor,
-    ports: MeetingReviewContextPorts<Actor>,
-) {
+export function resolveMeetingReviewScope(input: MeetingReviewInput) {
     const review = input.review_package;
     const identity = review.meeting_identity;
     const meeting = identity && typeof identity === 'object' && !Array.isArray(identity)
@@ -52,12 +47,21 @@ export async function runScopedMeetingReview<Actor>(
         input.project_id?.trim() ?? '',
         readString(review, 'project_id', 'projectId'),
     ], readString(meeting, 'candidate_project_id', 'candidateProjectId'));
-    await ports.authorize({ org_id, project_id }, actor);
-    return runMeetingAutomationRuntime({
-        ...input,
+    return {
         org_id,
         project_id,
         case_scope: input.case_scope ?? (readString(review, 'case_scope', 'caseScope') ||
             readString(meeting, 'case_scope', 'caseScope') || null),
-    }, ports.runtime);
+    };
+}
+
+/** Authenticate the resolved scope before reading any ledger state or running host ports. */
+export async function runScopedMeetingReview<Actor>(
+    input: MeetingReviewInput,
+    actor: Actor,
+    ports: MeetingReviewContextPorts<Actor>,
+) {
+    const scope = resolveMeetingReviewScope(input);
+    await ports.authorize({ org_id: scope.org_id, project_id: scope.project_id }, actor);
+    return runMeetingAutomationRuntime({ ...input, ...scope }, ports.runtime);
 }
