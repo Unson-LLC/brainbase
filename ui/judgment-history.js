@@ -20,13 +20,14 @@ const {
   workspaceDefinition,
   workspaceDetailEmpty,
   workspaceLedger,
-  workspaceNotice,
   workspacePageHeader,
   workspaceRailBlock,
   workspaceRailHead,
   workspaceLoadingStage,
   workspaceSkeleton,
 } = workspaceKit;
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const JUDGMENT_HISTORY_UI_CONTRACT_VERSION = 'brainbase.judgment-history-ui.v1';
 
@@ -35,21 +36,16 @@ const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 const PERIODS = Object.freeze({ week: 'week', past30days: 'past30days', all: 'all' });
 const PERIOD_LABELS = Object.freeze({ week: '今週', past30days: '過去30日', all: '全期間' });
 const SECTION_KEYS = Object.freeze(['needs_human', 'blocked', 'continued', 'other']);
-const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'opencode', 'antigravity', 'mana', 'company_os', 'unknown']);
+const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'mana', 'company_os', 'unknown']);
 // Where the judgment was made.  "company_os" is the organization server's own
 // runs, so it is named after what the person sees rather than the module.
 const NORMAL_ENTRYPOINT_LABELS = Object.freeze({
   codex: 'Codex',
   claude_code: 'Claude Code',
-  opencode: 'OpenCode',
-  antigravity: 'Antigravity',
   mana: 'Mana',
   company_os: '組織のBrainbase',
   unknown: '記録元が不明',
 });
-// Antigravity is named in rows, but the OSS reader cannot filter by it yet, so
-// the filter offers it only when the API reports it as a filter, source or row.
-const NORMAL_FILTER_DEFAULT_ENTRYPOINTS = Object.freeze(NORMAL_ENTRYPOINTS.filter((entrypoint) => entrypoint !== 'antigravity'));
 // The filter names the organization source a little more fully than a row.
 const NORMAL_ENTRYPOINT_FILTER_LABELS = Object.freeze({
   company_os: '組織のBrainbase（自動の判断）',
@@ -308,7 +304,6 @@ function normalizeNormalRecord(value) {
     record: value,
     recordId,
     entrypoint: normalEntrypoint(value.entrypoint),
-    actorSlug: text(value.actor_slug) || null,
     recordedAt,
     projectCode: value.project_code === null || value.project_code === undefined ? null : text(value.project_code) || null,
     turnRef: value.turn_ref === null || value.turn_ref === undefined ? null : text(value.turn_ref) || null,
@@ -354,7 +349,7 @@ function normalizePagination(pagination) {
     nextCursor,
     previousCursor,
     limit,
-    hasNext: pagination.has_next === true || pagination.hasNext === true || pagination.has_more === true || Boolean(nextCursor),
+    hasNext: pagination.has_next === true || pagination.hasNext === true || Boolean(nextCursor),
   };
 }
 
@@ -428,7 +423,7 @@ export function normalizeJudgmentHistoryHome(payload) {
     const records = payload.records.map(normalizeNormalRecord).filter(Boolean);
     const invalidRecordCount = records.filter((record) => record.invalidFields.length > 0).length;
     const invalidCount = payload.records.length - records.length + invalidRecordCount;
-    const sourceGaps = coverage.sources.filter((source) => source.status === 'partial' || sourceUnconnected(source));
+    const sourceGaps = coverage.sources.filter((source) => ['partial', 'unavailable'].includes(source.status));
     const status = rawStatus === 'partial' || payload.isComplete === false || coverage.complete === false || invalidCount > 0 || sourceGaps.length > 0 ? 'partial' : 'available';
     const reason = text(payload.reason ?? coverage.reason)
       || sourceGaps.find((source) => source.reason)?.reason
@@ -596,7 +591,7 @@ function proofSearchText(proof, references) {
 }
 
 function sortItems(items) {
-  return items.toSorted((left, right) => {
+  return [...items].sort((left, right) => {
     const at = timestamp(right.proof.recorded_at) - timestamp(left.proof.recorded_at);
     if (at !== 0) return at;
     const attempt = text(right.proof.decision_attempt_id).localeCompare(text(left.proof.decision_attempt_id));
@@ -639,7 +634,6 @@ function normalRecordSearchText(record) {
   const references = Array.isArray(record.selectedReferences) ? record.selectedReferences : [];
   return [
     record.recordId,
-    record.actorSlug,
     record.entrypoint,
     NORMAL_ENTRYPOINT_LABELS[record.entrypoint],
     record.projectCode,
@@ -668,56 +662,10 @@ function outcomeConfirmed(record) {
   return events.some((event) => text(event?.content?.outcome_status).toLowerCase() === 'confirmed');
 }
 
-function judgmentActorLabel(row) {
-  return row.actorSlug || NORMAL_ENTRYPOINT_LABELS[row.entrypoint] || NORMAL_ENTRYPOINT_LABELS.unknown;
-}
-
-function judgmentPrinciples(references) {
-  const principles = new Map();
-  for (const reference of references ?? []) {
-    if (judgmentReferenceKind(reference) === 'philosophy' && !principles.has(reference.ref)) {
-      principles.set(reference.ref, reference);
-    }
-  }
-  return principles;
-}
-
-function normalValueMetrics(rows) {
-  const actors = new Map();
-  const principles = new Map();
-  let delegated = 0;
-  let directMemory = 0;
-  let ownerCards = 0;
-  for (const row of rows) {
-    if (!judgmentStatusLabel(row.judgment.status)) {
-      delegated++;
-      const key = row.actorSlug ? `actor:${row.actorSlug}` : `entrypoint:${row.entrypoint}`;
-      const actor = actors.get(key) ?? { label: judgmentActorLabel(row), count: 0 };
-      actor.count++;
-      actors.set(key, actor);
-    }
-    for (const [id, reference] of judgmentPrinciples(row.references)) {
-      const principle = principles.get(id) ?? { reference, count: 0 };
-      principle.count++;
-      principles.set(id, principle);
-    }
-    if (row.references?.some((ref) => ref.kind === 'personal_knowledge')) directMemory++;
-    if (row.references?.some((ref) => ref.kind === 'model' && /^fnd_model_owner_card_odc0[1-6]$/u.test(ref.ref))) ownerCards++;
-  }
-  return {
-    delegated,
-    actors: [...actors.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
-    principles: [...principles.values()].sort((a, b) => b.count - a.count || a.reference.ref.localeCompare(b.reference.ref)).slice(0, 3),
-    directMemory,
-    ownerCards,
-  };
-}
-
 function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIODS.past30days, query = '' } = {}) {
   const empty = {
     mode: 'normal',
     rows: [],
-    diagnosticRows: [],
     stats: {
       judgments: null,
       references: null,
@@ -745,23 +693,19 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
   const nowMs = normalizedNow(now);
   const start = periodStart(normalizedPeriod(period), nowMs);
   const needle = text(query).toLocaleLowerCase('ja-JP');
-  const matchingRows = [];
-  const seen = new Set();
+  const rows = [];
   for (const record of home.records ?? []) {
-    if (seen.has(record.recordId)) continue;
-    seen.add(record.recordId);
     const recorded = timestamp(record.recordedAt);
     if (recorded === null || recorded < start || recorded > nowMs) continue;
     const searchText = normalRecordSearchText(record);
     if (needle && !searchText.includes(needle)) continue;
-    matchingRows.push({
+    rows.push({
       mode: 'normal',
       key: record.recordId,
       recordId: record.recordId,
       recordedAt: record.recordedAt,
       record: record.record,
       entrypoint: record.entrypoint,
-      actorSlug: record.actorSlug,
       projectCode: record.projectCode,
       turnRef: record.turnRef,
       judgment: record.judgment,
@@ -773,12 +717,10 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
       searchText,
     });
   }
-  matchingRows.sort((left, right) => {
+  rows.sort((left, right) => {
     const date = timestamp(right.recordedAt) - timestamp(left.recordedAt);
     return date || right.recordId.localeCompare(left.recordId);
   });
-  const rows = matchingRows.filter((row) => text(row.judgment.summary));
-  const diagnosticRows = matchingRows.filter((row) => !text(row.judgment.summary));
   const references = new Map();
   let referencesUnconfirmed = false;
   for (const row of rows) {
@@ -792,16 +734,10 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
     }
   }
   const metricsUnconfirmed = home.status === 'partial' && rows.length === 0;
-  // API totals count all scoped records, including blank summaries. Count
-  // judgments only after verifying the loaded set covers the selected period.
-  const requestedPeriod = normalizedPeriod(period);
-  const sourcePeriod = home.filters?.period;
-  const periodCovered = sourcePeriod === PERIODS.all || sourcePeriod === requestedPeriod
-    || (sourcePeriod === PERIODS.past30days && requestedPeriod === PERIODS.week);
+  // A page length is a retrieved count, never proof of the whole range.
   const countComplete = home.status === 'available' && home.coverage?.complete === true
-    && periodCovered && !home.pagination?.hasNext && home.coverage.total === seen.size;
-  const valueMetrics = normalValueMetrics(rows);
-  const judgments = countComplete ? valueMetrics.delegated : null;
+    && nonNegativeInteger(home.coverage?.total) !== null && !needle;
+  const judgments = countComplete ? home.coverage.total : null;
   const referenceCount = metricsUnconfirmed || referencesUnconfirmed ? null : references.size;
   const confirmedOutcomes = metricsUnconfirmed
     ? null
@@ -809,20 +745,19 @@ function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIOD
   return {
     ...empty,
     rows,
-    diagnosticRows,
     stats: {
-      ...valueMetrics,
       judgments,
       references: referenceCount,
       equivalent: judgments,
       outcomes: confirmedOutcomes,
+      delegated: judgments,
       judgmentCount: judgments,
       referenceCount,
       equivalentJudgments: judgments,
       confirmedOutcomes,
     },
     visibleCount: rows.length,
-    retrievedCount: matchingRows.length,
+    retrievedCount: rows.length,
     countComplete,
     totalCount: home.status === 'available' && home.coverage?.complete === true ? nonNegativeInteger(home.coverage?.total) : null,
   };
@@ -971,15 +906,11 @@ function referenceKindCounts(references) {
   return [...counts].map(([kind, count]) => `${kind} ${count}`).join('・');
 }
 
-function makeReferenceSummary(doc, references, labels = null, prioritizePrinciples = false) {
+function makeReferenceSummary(doc, references, labels = null) {
   if (references === null || references === undefined) return makeWorkspaceElement(doc, 'span', { className: 'bb-jh-unrecorded', text: '参照は記録されていません' });
   // Personal KG records are summarized by the owner badge only, never by name.
   // Past judgments read are not part of the frame and have no Graph name.
   const shown = references.filter((ref) => ![PERSONAL_KNOWLEDGE_KIND, JUDGMENT_HISTORY_KIND].includes(judgmentReferenceKind(ref)));
-  if (prioritizePrinciples) {
-    const principles = judgmentPrinciples(shown);
-    shown.splice(0, shown.length, ...principles.values(), ...shown.filter((ref) => judgmentReferenceKind(ref) !== 'philosophy'));
-  }
   if (!shown.length) {
     return makeWorkspaceElement(doc, 'span', {
       className: 'bb-jh-unrecorded',
@@ -1022,15 +953,26 @@ function judgmentStatusDetail(status) {
   return labels[text(status)] ?? null;
 }
 
-// The record API marks a turn whose judgment contract never resolved with
-// judgment.contract_unresolved. Its summary is withheld on purpose, so say why
-// instead of reporting that nothing was recorded.
-const CONTRACT_UNRESOLVED_FIELD = 'judgment.contract_unresolved';
+// A normal record whose judgment contract never resolved lists
+// judgment.contract_unresolved in missing_fields. Its summary and reason are
+// withheld on purpose, so the empty text names that cause instead of saying
+// nothing was recorded. Records that carry a summary or reason are unchanged.
+const JUDGMENT_CONTRACT_UNRESOLVED = 'judgment.contract_unresolved';
+
+function judgmentContractUnresolved(missingFields) {
+  return Array.isArray(missingFields) && missingFields.includes(JUDGMENT_CONTRACT_UNRESOLVED);
+}
 
 export function missingJudgmentSummaryText(missingFields) {
-  return Array.isArray(missingFields) && missingFields.includes(CONTRACT_UNRESOLVED_FIELD)
+  return judgmentContractUnresolved(missingFields)
     ? '判断契約が確定しなかったため内容を表示できません'
     : '判断の内容は記録されていません';
+}
+
+export function missingJudgmentReasonText(missingFields) {
+  return judgmentContractUnresolved(missingFields)
+    ? '判断契約が確定しなかったため理由を表示できません。'
+    : '理由は記録されていません。';
 }
 
 function makeDecisionSummary(doc, row) {
@@ -1257,7 +1199,7 @@ function personalMemoryExcerpt(value) {
 
 /**
  * The used memories the host resolved for this viewer: an opening and a link
- * to マイメモリ.  Only the owner's host resolves them; without that, or when
+ * to あなたの記憶.  Only the owner's host resolves them; without that, or when
  * the lookup failed, this stays the count only.
  */
 function ownerMemoryLinks(doc, references, memories) {
@@ -1581,7 +1523,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   const homeRecord = row?.mode === 'normal' ? normalizeNormalRecord(row.record) : null;
   const record = detail ?? homeRecord ?? row;
   rail.append(workspaceRailHead(doc, {
-    kicker: `${judgmentActorLabel(record)}の判断`,
+    kicker: `${NORMAL_ENTRYPOINT_LABELS[record.entrypoint] ?? NORMAL_ENTRYPOINT_LABELS.unknown}の判断`,
     title: text(record.judgment?.summary) || missingJudgmentSummaryText(record.missingFields),
     sub: formatDate(record.recordedAt),
   }));
@@ -1604,10 +1546,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '判断の理由',
-    content: appendTextParts(doc, [text(record.judgment?.reason)
-      || (record.missingFields?.includes(CONTRACT_UNRESOLVED_FIELD)
-        ? '判断契約が確定しなかったため理由を表示できません。'
-        : '理由は記録されていません。')]),
+    content: appendTextParts(doc, [text(record.judgment?.reason) || missingJudgmentReasonText(record.missingFields)]),
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '比べた案',
@@ -1702,8 +1641,10 @@ function publicErrorText(error) {
   return '';
 }
 
-function sourceDetailBody(doc, home, className) {
-  const body = makeWorkspaceElement(doc, 'div', { className });
+function sourceDetail(doc, home) {
+  const details = makeWorkspaceElement(doc, 'details', { className: 'bb-jh-source-detail' });
+  details.append(makeWorkspaceElement(doc, 'summary', { text: '取得元の詳細' }));
+  const body = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-source-detail-body' });
   const storage = home?.coverage?.storage;
   if (storage) body.append(makeWorkspaceElement(doc, 'p', { text: `保存先: ${normalStorageLabel(storage)}` }));
   const sources = Array.isArray(home?.coverage?.sources) ? home.coverage.sources : [];
@@ -1711,9 +1652,8 @@ function sourceDetailBody(doc, home, className) {
     if (!source?.reason) continue;
     body.append(makeWorkspaceElement(doc, 'p', { text: `理由コード: ${source.reason}` }));
   }
-  const reason = home?.coverage?.reason ?? home?.reason;
-  if (reason && !sources.some((source) => source.reason === reason)) {
-    body.append(makeWorkspaceElement(doc, 'p', { text: `理由コード: ${reason}` }));
+  if (home?.coverage?.reason && !sources.some((source) => source?.reason === home.coverage.reason)) {
+    body.append(makeWorkspaceElement(doc, 'p', { text: `理由コード: ${home.coverage.reason}` }));
   }
   const rejected = home?.coverage?.rejected;
   if (Number.isInteger(rejected) && rejected > 0) {
@@ -1722,7 +1662,8 @@ function sourceDetailBody(doc, home, className) {
   if (text(home?.coverage?.reason) === 'journal_scan_capped') {
     body.append(makeWorkspaceElement(doc, 'p', { text: '記録が多いため、新しい順に上限まで読みました。古い判断が抜けている可能性があります。' }));
   }
-  return body;
+  details.append(body);
+  return details;
 }
 
 function sourceChips(doc, sources) {
@@ -1741,12 +1682,7 @@ function historyBanner(doc, { label, tone, role, sources, home, note, reload }) 
   banner.setAttribute('role', role ?? 'status');
   const details = findFirst(banner, node => node.tagName === 'DETAILS');
   if (sources?.length) details.append(sourceChips(doc, sources));
-  if (home) {
-    const sourceDetails = makeWorkspaceElement(doc, 'details', { className: 'bb-jh-source-detail' });
-    sourceDetails.append(makeWorkspaceElement(doc, 'summary', { text: '取得元の詳細' }),
-      sourceDetailBody(doc, home, 'bb-jh-source-detail-body'));
-    details.append(sourceDetails);
-  }
+  if (home) details.append(sourceDetail(doc, home));
   if (reload) banner.append(reload);
   return banner;
 }
@@ -1782,15 +1718,6 @@ function statusNotice(doc, phase, error, home, onRetry, { loading = false, slow 
     });
   }
   if (loading) return null;
-  if (home?.status === 'partial' && home.mode === 'normal') {
-    const connected = home.coverage?.sources?.filter((source) => ['available', 'partial'].includes(source.status) && !sourceUnconnected(source)) ?? [];
-    return workspaceNotice(doc, {
-      label: '接続中の記録元を表示中',
-      text: connected.length ? connected.map((source) => sourceChipText({ ...source, reason: null })).join('、') : '',
-      tone: 'info',
-      role: 'status',
-    });
-  }
   if (home?.status === 'partial') {
     return historyBanner(doc, {
       label: '一部の記録だけを表示中',
@@ -1866,11 +1793,6 @@ function normalSourceStatusLabel(status) {
   return labels[status] ?? '未確認';
 }
 
-function sourceUnconnected(source) {
-  return ['unavailable', 'unknown'].includes(source.status)
-    || ['source_not_connected', 'unconnected', 'mana_not_connected', 'company_os_native_source_not_connected'].includes(source.reason);
-}
-
 function sourceChipText(source) {
   const name = NORMAL_ENTRYPOINT_LABELS[normalEntrypoint(source.entrypoint)] ?? NORMAL_ENTRYPOINT_LABELS.unknown;
   if (source?.status === 'pending' || source?.status === 'loading') return `${name}：確認中…`;
@@ -1908,11 +1830,8 @@ function normalFilterControls(doc, home, state, onChange) {
   const sources = Array.isArray(home?.coverage?.sources) ? home.coverage.sources : [];
   const unconnected = new Set(sources.filter((source) => source.status === 'unavailable').map((source) => normalEntrypoint(source.entrypoint)));
   const entrypoints = [...(filters.entrypoints ?? [])];
-  const knownEntrypoints = [
-    ...(home?.records ?? []).map((record) => record.entrypoint),
-    ...sources.map((source) => normalEntrypoint(source.entrypoint)),
-  ].filter(Boolean);
-  for (const entrypoint of [...NORMAL_FILTER_DEFAULT_ENTRYPOINTS, ...knownEntrypoints]) {
+  const knownEntrypoints = (home?.records ?? []).map((record) => record.entrypoint).filter(Boolean);
+  for (const entrypoint of [...NORMAL_ENTRYPOINTS, ...knownEntrypoints]) {
     if (!entrypoints.some((option) => option.value === entrypoint)) {
       entrypoints.push({ value: entrypoint, label: NORMAL_ENTRYPOINT_LABELS[entrypoint] ?? entrypoint });
     }
@@ -1945,9 +1864,14 @@ function normalFilterControls(doc, home, state, onChange) {
 function paginationControls(doc, aggregate, onNext) {
   if (aggregate?.mode !== 'normal') return null;
   const pagination = aggregate?.pagination;
-  if (!pagination?.nextCursor) return null;
+  const total = aggregate?.totalCount;
+  if (!pagination?.hasNext && total === null) return null;
   const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-pagination' });
-  wrap.append(workspaceButton(doc, { text: '次のページ', variant: 'quiet', onClick: onNext, attrs: { 'data-action': 'next-page' } }));
+  const count = total === null ? '同じ範囲の件数は未確認' : `${aggregate.query ? '検索前の全件数' : '同じ範囲の件数'}: ${total}件`;
+  wrap.append(makeWorkspaceElement(doc, 'span', { className: 'bb-jh-pagination-count', text: count }));
+  if (pagination?.hasNext) {
+    wrap.append(workspaceButton(doc, { text: '次のページ', variant: 'quiet', onClick: onNext, attrs: { 'data-action': 'next-page' } }));
+  }
   return wrap;
 }
 
@@ -1957,14 +1881,9 @@ function makeEntrypointStatus(doc, row) {
     wrap.append(makeWorkspaceElement(doc, 'strong', { text: row.delegated ? 'Brainbase' : '本人' }));
     return wrap;
   }
-  wrap.append(makeWorkspaceElement(doc, 'strong', { text: judgmentActorLabel(row) }));
+  wrap.append(makeWorkspaceElement(doc, 'strong', { text: NORMAL_ENTRYPOINT_LABELS[row.entrypoint] ?? NORMAL_ENTRYPOINT_LABELS.unknown }));
   const status = judgmentStatusLabel(row.judgment?.status);
   if (status) wrap.append(makeWorkspaceElement(doc, 'small', { className: 'bb-jh-waiting', text: status }));
-  const confirmed = outcomeConfirmed(row);
-  wrap.append(makeWorkspaceElement(doc, 'small', {
-    className: `bb-jh-owner-badge${confirmed ? ' is-applied' : ''}`,
-    text: confirmed ? '結果確認済み' : '結果未確認',
-  }));
   return wrap;
 }
 
@@ -1982,49 +1901,6 @@ function loadingLine(doc) {
     text: '判断の履歴を読み込んでいます…',
     attrs: { role: 'status', 'aria-live': 'polite' },
   });
-}
-
-function judgmentValueSummary(doc, aggregate, labels) {
-  const { stats } = aggregate;
-  const count = (value) => Number.isInteger(value) ? `${value}件` : '未確認';
-  const scope = aggregate.countComplete
-    ? (aggregate.query ? '選択期間の検索結果' : '選択期間')
-    : '取得済みの範囲（期間全体は未確認）';
-  const actors = stats.actors?.map(({ label, count: value }) => `${label} ${count(value)}`).join('、');
-  const principles = stats.principles?.map(({ reference, count: value }) =>
-    `${referenceDisplayName(reference, labels).text} ${count(value)}`).join('、');
-  const displayCount = (value) => !aggregate.countComplete && !aggregate.rows.length ? '未確認' : count(value);
-  const summary = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-summary', attrs: { 'aria-live': 'polite' } });
-  summary.append(makeWorkspaceElement(doc, 'strong', { text: scope }));
-  summary.append(workspaceDefinition(doc, [
-    ['代理判断', actors ? `${count(stats.delegated)}（${actors}）` : displayCount(stats.delegated)],
-    ['判断原則 上位3', principles || (aggregate.countComplete ? '該当なし' : '未確認')],
-    ['マイメモリ直接参照', displayCount(stats.directMemory)],
-    ['オーナー判断カード適用', displayCount(stats.ownerCards)],
-    ['結果確認済み', displayCount(stats.confirmedOutcomes)],
-  ]));
-  return summary;
-}
-
-function judgmentDiagnostics(doc, home, rows, ledger, open) {
-  const missing = rows.length;
-  const coverage = home.coverage;
-  const unconnected = coverage.sources.filter(sourceUnconnected);
-  if (!missing && !unconnected.length && home.status !== 'partial') return null;
-  const details = makeWorkspaceElement(doc, 'details', {
-    className: 'bb-jh-record-details',
-    attrs: { 'data-judgment-diagnostics': '', ...(open ? { open: '' } : {}) },
-  });
-  details.append(makeWorkspaceElement(doc, 'summary', { text: '記録の診断' }));
-  if (home.status === 'partial' || unconnected.length) {
-    const body = sourceDetailBody(doc, home);
-    const incomplete = coverage.sources.filter((source) => sourceUnconnected(source) || source.status === 'partial');
-    if (incomplete.length) body.append(sourceChips(doc, incomplete));
-    details.append(body);
-  }
-  if (home.invalidCount > 0) details.append(makeWorkspaceElement(doc, 'p', { text: `形式を確認できなかった記録 ${home.invalidCount}件` }));
-  if (missing) details.append(makeWorkspaceElement(doc, 'p', { text: `判断の要約がない記録 ${missing}件` }), ledger);
-  return details;
 }
 
 function summaryLine(doc, aggregate, { loading = false, retrievedCount } = {}) {
@@ -2066,8 +1942,8 @@ function formatCheckedAt(value) {
   }
 }
 
-function makeRows(doc, rows, selectedKey, onSelect, labels = null) {
-  return rows.map((row) => ({
+function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
+  return aggregate.rows.map((row) => ({
     key: row.key,
     label: `${formatDate(row.recordedAt)} ${row.mode === 'normal' ? text(row.judgment?.summary) || '判断履歴' : text(row.proof?.decision?.summary) || '判断履歴'}`,
     selected: row.key === selectedKey,
@@ -2076,19 +1952,70 @@ function makeRows(doc, rows, selectedKey, onSelect, labels = null) {
     cells: [
       makeWorkspaceElement(doc, 'span', { className: 'bb-jh-date', text: formatDate(row.recordedAt) }),
       makeDecisionSummary(doc, row),
-      makeReferenceSummary(doc, row.references, row.mode === 'normal' ? labels : null, row.mode === 'normal'),
+      makeReferenceSummary(doc, row.references, row.mode === 'normal' ? labels : null),
       makeEntrypointStatus(doc, row),
     ],
   }));
 }
 
 /**
+ * Write modes of the judgment history screen (INV-5). Appending feedback to the
+ * judgment journal has no restore operation, so it is confirmed_only: nothing is
+ * shown as saved until the canonical record reads it back.
+ * @type {Readonly<{ feedback: 'confirmed_only' }>}
+ */
+export const JUDGMENT_HISTORY_WRITE_MODES = Object.freeze({ feedback: 'confirmed_only' });
+
+/**
+ * The write intent for one feedback append. The journal keeps every appended
+ * event and offers no restore, so the action is irreversible and always
+ * confirmed_only; a requested mode or overlay is ignored (INV-5).
+ * @param {{
+ *   eventId: string,
+ *   submit: (request: { headers: Readonly<Record<string, string>>, signal: AbortSignal }) => Promise<{ status: number }>,
+ *   lookup: (request: { retry: boolean }) => Promise<{ outcome: 'confirmed' | 'rejected' | 'unknown' }>,
+ *   mode?: 'confirmed_only',
+ * }} options
+ */
+export function createJudgmentFeedbackAction({ eventId, submit, lookup }) {
+  return createOptimisticAction({
+    mode: JUDGMENT_HISTORY_WRITE_MODES.feedback,
+    irreversible: true,
+    submit,
+    lookup,
+    idempotencyKey: eventId,
+  });
+}
+
+// surfaceScopeKey() joins the scope with ':' and rejects components containing it.
+// Escape '%' and ':' so any host identifier maps to one colon-free component;
+// identifiers without them, such as UUIDs, are passed through unchanged.
+function surfaceScopeComponent(value) {
+  return String(value).replace(/%/gu, '%25').replace(/:/gu, '%3A');
+}
+
+/**
+ * The surface scope of a host scope, or null when signed out. A host that
+ * invalidates the judgment history screen from elsewhere uses the same key.
+ */
+export function judgmentHistorySurfaceScope(scope) {
+  if (!scope?.personId || scope.sessionEpoch == null || scope.sessionEpoch === '') return null;
+  return {
+    orgId: scope.orgId ? surfaceScopeComponent(scope.orgId) : null,
+    personId: surfaceScopeComponent(scope.personId),
+    sessionEpoch: surfaceScopeComponent(scope.sessionEpoch),
+  };
+}
+
+/**
  * Create the shared judgment history controller and canonical feedback adapter.
  *
  * An authenticated host supplies getScope and subscribeScope from the same
- * session owner. The subscription returns an unsubscribe function. For
- * cross-tab logout, the host can also change the localStorage entry
- * brainbase:session-invalidated without storing any credentials in it.
+ * session owner. The subscription returns an unsubscribe function. Read snapshots
+ * live in one ui/surface-cache.js cache per scope. Cross-tab invalidation uses only
+ * that module's channel, 'brainbase:surface-cache:invalidate', with
+ * { type: 'session-invalidated' | 'scope-invalidated', scopeKey } and no
+ * credentials; scopeKey is surfaceScopeKey(judgmentHistorySurfaceScope(scope)).
  */
 export function createJudgmentHistoryUI({
   root,
@@ -2114,7 +2041,7 @@ export function createJudgmentHistoryUI({
   resolveReferenceLabels = null,
   // Optional owner-only port: refs [string] -> Promise<Map|object of ref -> { excerpt, href }>.
   // A host passes it only to the owner; the 本人の考え block then shows the
-  // opening of each used memory with a link to マイメモリ.
+  // opening of each used memory with a link to あなたの記憶.
   resolvePersonalMemory = null,
 } = {}) {
   if (!root) throw new TypeError('root is required');
@@ -2251,7 +2178,6 @@ export function createJudgmentHistoryUI({
     if (event?.key === 'Escape' && !drawer) closeSelected();
   }
 
-  const snapshots = new Map();
   const detailRequests = new Map();
   const writes = new Map();
   let attached = false;
@@ -2262,14 +2188,74 @@ export function createJudgmentHistoryUI({
   let authFailure;
   // Exact operations with an unresolved write outcome, retained across detach.
   const pendingFeedback = new Map();
-  const storageKey = 'brainbase:session-invalidated';
   const window = doc.defaultView;
+  // Read snapshots of the current scope: one surface cache whose complete data
+  // holds the last confirmed page per filter path, most recently used last.
+  let surface = null;
+  let surfaceScope = null;
+  const SNAPSHOT_LIMIT = 20;
+
+  function readSurfaceScope() {
+    const scope = judgmentHistorySurfaceScope(getScope());
+    return scope ? { scope, key: surfaceScopeKey(scope) } : null;
+  }
 
   function readScope() {
-    const scope = getScope();
-    return scope?.personId && scope.sessionEpoch != null
-      ? JSON.stringify([scope.orgId || 'personal', scope.personId, scope.sessionEpoch])
-      : null;
+    return readSurfaceScope()?.key ?? null;
+  }
+
+  function snapshotEntries() {
+    const data = surface?.read().data;
+    return Array.isArray(data) ? data : [];
+  }
+
+  function readSnapshot(cacheKey) {
+    return snapshotEntries().find(([key]) => key === cacheKey)?.[1] ?? null;
+  }
+
+  function withSnapshot(cacheKey, entry) {
+    const entries = snapshotEntries().filter(([key]) => key !== cacheKey);
+    entries.push([cacheKey, Object.freeze(entry)]);
+    return Object.freeze(entries.slice(-SNAPSHOT_LIMIT));
+  }
+
+  function storeSnapshot(cacheKey, entry, requestGen = surface?.begin()) {
+    if (!surface || requestGen == null) return false;
+    return surface.accept(requestGen, { data: withSnapshot(cacheKey, entry), isComplete: true });
+  }
+
+  function watchSurface(cache) {
+    cache.onInvalidate((message) => {
+      if (cache !== surface) return;
+      if (message?.type === 'session-invalidated') {
+        invalidateAuth('storage');
+        return;
+      }
+      // Another tab dropped this scope: discard what was read and read again.
+      clearScope();
+      if (attached && !state.disposed) void load();
+    });
+  }
+
+  function openSurface(scope) {
+    surfaceScope = scope;
+    surface = createSurfaceCache(scope, { window });
+    watchSurface(surface);
+  }
+
+  // Drop the snapshots of this tab only; other tabs keep theirs.
+  function dropSnapshots() {
+    if (!surface) return;
+    const scope = surfaceScope;
+    closeSurface();
+    openSurface(scope);
+  }
+
+  function closeSurface() {
+    const cache = surface;
+    surface = null;
+    surfaceScope = null;
+    cache?.dispose();
   }
 
   function cancelReads() {
@@ -2285,7 +2271,8 @@ export function createJudgmentHistoryUI({
     cancelReads();
     lifetime.abort();
     lifetime = new AbortController();
-    snapshots.clear();
+    closeSurface();
+    scopeKey = undefined;
     writes.clear();
     pendingFeedback.clear();
     for (const map of [state.details, state.sourceReads, state.personalMemories, state.feedbackDrafts]) map.clear();
@@ -2305,12 +2292,15 @@ export function createJudgmentHistoryUI({
   }
 
   function syncScope() {
-    const identity = readScope();
+    if (state.disposed) return;
+    const current = readSurfaceScope();
+    const identity = current?.key ?? null;
     const next = identity === blockedScope ? null : identity;
     if (next === scopeKey) return;
     clearScope();
     scopeKey = next;
     authFailure = next === null ? 'signed_out' : null;
+    if (next !== null) openSurface(current.scope);
   }
 
   function active(signal) {
@@ -2320,6 +2310,11 @@ export function createJudgmentHistoryUI({
 
   function invalidateAuth(reason = 'request') {
     const identity = scopeKey ?? blockedScope;
+    // A rejected request ends the session for this scope in every tab (INV-1).
+    const cache = surface;
+    surface = null;
+    if (reason === 'request') cache?.invalidate({ type: 'session-invalidated' });
+    cache?.dispose();
     clearScope();
     scopeKey = null;
     blockedScope = identity;
@@ -2341,15 +2336,6 @@ export function createJudgmentHistoryUI({
     if (!attached || scopeKey === previous) return;
     if (scopeKey) void load();
     else render();
-  }
-
-  function onStorage(event) {
-    if (event.key === storageKey) {
-      // If the host already rotated its epoch, this notification targets the previous scope.
-      const identity = readScope();
-      if (identity && (scopeKey === identity || blockedScope === identity)) invalidateAuth('storage');
-      else onScopeChange();
-    }
   }
 
   function renderAuthorizationError() {
@@ -2540,54 +2526,72 @@ export function createJudgmentHistoryUI({
     const cacheKey = historyPath(normalizedBasePath);
     writes.set(row.recordId, signal);
     cancelReads();
-    snapshots.clear();
+    // Snapshots read before the write may no longer be the canonical record.
+    dropSnapshots();
     if (state.phase === 'revalidating') state.phase = 'stale_error';
     updateFeedbackDraft(row.recordId, { summary: written, phase: 'submitting', status: '' });
     render();
-    try {
-      let response;
-      try {
+    let response;
+    let responsePayload = null;
+    let detail;
+    async function readBackDetail() {
+      try { detail = await readDetail(row); } catch { detail = undefined; /* The outcome stays unconfirmed. */ }
+      return detail;
+    }
+    // confirmed_only (INV-5): no overlay; the draft shows saved only after readback.
+    const action = createJudgmentFeedbackAction({
+      eventId,
+      async submit({ headers }) {
+        // A transport failure rejects: the server may have applied the write (INV-8).
         response = checkedResponse(await request(`${state.activeBasePath}/feedback`, {
           method: 'POST',
           signal,
           headers: {
             'content-type': 'application/json',
-            'Idempotency-Key': eventId,
+            ...headers,
             ...(token ? { 'x-brainbase-review-token': token } : {}),
           },
           body: JSON.stringify({ record_id: row.recordId, event_id: eventId, kind, content }),
         }), signal);
-      } catch {
-        // The server may have applied the write before the connection failed.
-      }
-      if (!active(signal)) return false;
-      const statusCode = response?.status;
-      const ambiguous = !statusCode || statusCode === 408 || statusCode >= 500;
-      const conflict = statusCode === 409;
-      if (!response?.ok && !ambiguous && !conflict) {
+        if (response?.ok && typeof response.json === 'function') {
+          try { responsePayload = await response.json(); } catch { /* Reconcile through the record. */ }
+        }
+        return { status: Number(response?.status) || 0 };
+      },
+      async lookup() {
+        if (!active(signal)) return { outcome: 'unknown' };
+        return { outcome: feedbackReadbackMatches(await readBackDetail(), expected) ? 'confirmed' : 'unknown' };
+      },
+    });
+    const cancelAction = () => action.cancel();
+    signal.addEventListener('abort', cancelAction, { once: true });
+    try {
+      const outcome = (await action.run()).state;
+      if (!active(signal) || outcome === 'canceled') return false;
+      // 409: the record changed or already holds this event. Nothing was shown as
+      // saved, so read the canonical record back and keep only what it says (INV-7).
+      const conflict = response?.status === 409;
+      if (outcome === 'rolled_back' && !conflict) {
         pendingFeedback.delete(operation);
         updateFeedbackDraft(row.recordId, { phase: 'unavailable', status: '記録先が変更を受け付けませんでした。' });
         return false;
       }
-      let responsePayload = null;
-      if (response?.ok && typeof response.json === 'function') {
-        try { responsePayload = await response.json(); } catch { /* Reconcile through the record. */ }
-      }
-      if (!active(signal)) return false;
-      updateFeedbackDraft(row.recordId, { phase: ambiguous ? 'reconciling_unknown' : 'readback', status: '' });
+      const unknown = outcome === 'reconciling_unknown';
+      updateFeedbackDraft(row.recordId, { phase: unknown ? 'reconciling_unknown' : 'readback', status: '' });
       render();
-      let detail;
-      try { detail = await readDetail(row); } catch { /* A read failure leaves the outcome unconfirmed. */ }
+      if (unknown) await action.reconcile();
+      else await readBackDetail();
       if (!active(signal)) return false;
       const confirmed = feedbackReadbackMatches(detail, expected) || responseFeedbackReadback(responsePayload, expected);
       if (confirmed || (conflict && detail)) pendingFeedback.delete(operation);
       updateFeedbackDraft(row.recordId, { phase: confirmed ? 'saved' : conflict && detail ? 'unavailable' : 'unconfirmed', status: '' });
       if (detail && cacheKey === historyPath(normalizedBasePath) && applyFeedbackToHome(row.recordId, detail.feedbackEvents)) {
-        snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
+        storeSnapshot(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
       }
       if (state.selectedKey === row.key) state.detailPhase = detail || confirmed ? 'ready' : 'stale_error';
       return confirmed;
     } finally {
+      signal.removeEventListener('abort', cancelAction);
       if (writes.get(row.recordId) === signal) writes.delete(row.recordId);
       if (active(signal)) {
         const listPending = state.phase === 'loading' || state.phase === 'revalidating';
@@ -2790,8 +2794,6 @@ export function createJudgmentHistoryUI({
     filterComboboxes = [];
     const previousSearchInput = findFirst(root, isSearchInput);
     const focusedRowKey = attributeValue(doc.activeElement, 'data-key');
-    const previousDiagnostics = findFirst(root, (node) => attributeValue(node, 'data-judgment-diagnostics') !== null);
-    const diagnosticSummaryFocused = previousDiagnostics && previousDiagnostics.children[0] === doc.activeElement;
     const previousSearchSelection = previousSearchInput && Number.isInteger(previousSearchInput.selectionStart)
       ? { start: previousSearchInput.selectionStart, end: previousSearchInput.selectionEnd ?? previousSearchInput.selectionStart }
       : null;
@@ -2887,55 +2889,40 @@ export function createJudgmentHistoryUI({
     toolbarStatus.append(reloadButton);
     controls.append(toolbarStatus);
     wrapper.append(controls);
-    if (loading || aggregate.mode !== 'normal') {
-      wrapper.append(summaryLine(doc, aggregate, {
-        loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
-      }));
-    } else {
-      wrapper.append(judgmentValueSummary(doc, aggregate, state.sourceReads));
-    }
+    wrapper.append(summaryLine(doc, aggregate, {
+      loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
+    }));
     const emptyText = loading ? '' : state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete)
-      ? '取得済みの範囲に表示できる判断履歴はありません。'
-      : aggregate.query ? 'この検索条件の判断履歴はありません。' : 'この期間の判断履歴はありません。';
-    const diagnosticRows = aggregate.diagnosticRows ?? [];
-    const rowsByKey = new Map([...aggregate.rows, ...diagnosticRows].map((row) => [row.key, row]));
+      ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
+      : 'この期間の判断履歴はありません。';
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
-    const onSelect = (key) => {
+    const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
       if (!active(renderSignal)) return;
       if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
       state.selectedKey = key;
-      const selectedRow = rowsByKey.get(key);
+      const selectedRow = aggregate.rows.find((row) => row.key === key);
       state.selectedRow = selectedRow;
       if (selectedRow?.mode !== 'normal') render();
       if (selectedRow?.mode === 'normal') void loadDetail(selectedRow);
-    };
+    }, state.sourceReads);
+    const ledger = workspaceLedger(doc, {
+      className: 'bb-jh-ledger',
+      ariaLabel: '判断履歴',
+      columns: ['日時', '行った判断', '使った参照', '判断したAI'],
+      rows: dataRows,
+      empty: emptyText,
+    });
+    const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
     const onCandidate = (event) => {
       if (!active(renderSignal)) return;
       const key = event.target?.closest?.('[data-key]')?.getAttribute('data-key');
       prefetchDetail(rowsByKey.get(key));
     };
-    const historyLedger = (rows, ariaLabel, empty) => {
-      const ledger = workspaceLedger(doc, {
-        className: 'bb-jh-ledger',
-        ariaLabel,
-        columns: ['日時', '行った判断', aggregate.mode === 'normal' ? '使った原則・参照' : '使った参照', '判断したAI'],
-        rows: makeRows(doc, rows, state.selectedKey, onSelect, state.sourceReads),
-        empty,
-      });
-      ledger.addEventListener('pointerover', onCandidate);
-      ledger.addEventListener('focusin', onCandidate);
-      return ledger;
-    };
-    wrapper.append(historyLedger(aggregate.rows, '判断履歴', emptyText));
-    const diagnosticsOpen = previousDiagnostics?.open || attributeValue(previousDiagnostics, 'open') !== null
-      || diagnosticRows.some((row) => row.key === state.selectedKey);
-    const diagnostics = !loading && sourceHome?.mode === 'normal'
-      ? judgmentDiagnostics(doc, sourceHome, diagnosticRows, diagnosticRows.length
-        ? historyLedger(diagnosticRows, '要約がない記録', '') : null, diagnosticsOpen)
-      : null;
-    if (diagnostics) wrapper.append(diagnostics);
+    ledger.addEventListener('pointerover', onCandidate);
+    ledger.addEventListener('focusin', onCandidate);
+    wrapper.append(ledger);
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
       if (active(renderSignal) && aggregate.pagination?.nextCursor) {
@@ -2954,7 +2941,6 @@ export function createJudgmentHistoryUI({
       replaceNode(nextSearchInput, previousSearchInput);
     }
     root.replaceChildren(wrapper);
-    if (diagnosticSummaryFocused) diagnostics?.children[0]?.focus?.();
     if (filterFocus) {
       const field = findFirst(controls, node => (filterFocus.filter
         ? attributeValue(node, 'data-filter') === filterFocus.filter
@@ -2971,7 +2957,7 @@ export function createJudgmentHistoryUI({
       input?.setSelectionRange?.(start, end);
       state.focusSearch = false;
     }
-    const selected = rowsByKey.get(state.selectedKey) ?? state.selectedRow;
+    const selected = aggregate.rows.find((row) => row.key === state.selectedKey) ?? state.selectedRow;
     state.selectedRow = selected;
     const selectedDetail = selected ? state.details.get(selected.recordId) ?? null : null;
     const railOptions = selected?.mode === 'normal'
@@ -3055,7 +3041,13 @@ export function createJudgmentHistoryUI({
     const generation = ++state.generation;
     const current = () => active(signal) && generation === state.generation;
     const cacheKey = historyPath(normalizedBasePath);
-    const cached = snapshots.get(cacheKey);
+    const cached = readSnapshot(cacheKey);
+    // The cache generation guards the snapshot as state.generation guards the view (INV-4).
+    const cache = surface;
+    const cacheGen = cache?.begin();
+    const settleCache = (error) => {
+      if (cache && cache === surface) cache.fail(cacheGen, error);
+    };
     state.appendFailed = false;
     if (!append) {
       state.error = null;
@@ -3076,6 +3068,7 @@ export function createJudgmentHistoryUI({
       state.showSkeleton = false;
       state.phase = 'error';
       state.error = 'fetch_unavailable';
+      settleCache(new Error(state.error));
       render();
       return null;
     }
@@ -3119,18 +3112,7 @@ export function createJudgmentHistoryUI({
           knownRecordIds.add(record.recordId);
           records.push(record);
         }
-        const previous = state.home;
-        const sameScope = ['period', 'project', 'entrypoint'].every((field) => previous.filters?.[field] === normalized.filters?.[field]);
-        const complete = previous.coverage.complete && normalized.coverage.complete
-          && previous.coverage.total === normalized.coverage.total && sameScope;
-        state.home = {
-          ...normalized,
-          status: complete ? normalized.status : 'partial',
-          coverage: { ...normalized.coverage, complete },
-          invalidCount: previous.invalidCount + normalized.invalidCount,
-          reason: previous.reason ?? normalized.reason,
-          records,
-        };
+        state.home = { ...normalized, records, coverage: normalized.coverage ?? state.home.coverage };
       } else {
         state.home = normalized;
       }
@@ -3146,14 +3128,17 @@ export function createJudgmentHistoryUI({
       state.arrived = null;
       state.checkedAt = readNow();
       state.phase = ['available', 'partial'].includes(state.home.status) ? 'ready' : 'error';
-      if (state.phase === 'ready' && !writes.size) {
-        snapshots.delete(cacheKey);
-        snapshots.set(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath });
-        if (snapshots.size > 20) snapshots.delete(snapshots.keys().next().value);
+      if (state.phase === 'ready' && !writes.size && cache === surface) {
+        storeSnapshot(cacheKey, { home: state.home, checkedAt: state.checkedAt, activePath }, cacheGen);
+      } else if (state.phase !== 'ready') {
+        settleCache(new Error(state.home.reason ?? state.home.status));
+      } else if (cache === surface) {
+        // A feedback write is unresolved: this page is not a confirmed snapshot.
+        cache?.supersede();
       }
       state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
       if (state.pendingDecisionId) {
-        const pending = [...state.aggregate.rows, ...(state.aggregate.diagnosticRows ?? [])].find((row) => row.decisionAttemptId === state.pendingDecisionId || row.recordId === state.pendingDecisionId);
+        const pending = state.aggregate.rows.find((row) => row.decisionAttemptId === state.pendingDecisionId || row.recordId === state.pendingDecisionId);
         state.pendingDecisionId = null;
         if (pending) {
           state.selectedKey = pending.key;
@@ -3165,6 +3150,7 @@ export function createJudgmentHistoryUI({
       return state.aggregate;
     } catch (error) {
       if (!current()) return null;
+      settleCache(error);
       clearLoadTimers();
       state.showSkeleton = false;
       state.slow = false;
@@ -3186,7 +3172,7 @@ export function createJudgmentHistoryUI({
       state.pendingDecisionId = id;
       return true;
     }
-    const row = [...state.aggregate.rows, ...(state.aggregate.diagnosticRows ?? [])].find((candidate) => candidate.decisionAttemptId === id || candidate.recordId === id);
+    const row = state.aggregate?.rows?.find((candidate) => candidate.decisionAttemptId === id || candidate.recordId === id);
     if (!row) return false;
     if (state.selectedKey !== row.key) clearSelection();
     state.selectedKey = row.key;
@@ -3216,7 +3202,7 @@ export function createJudgmentHistoryUI({
     lifetime.abort();
     lifetime = new AbortController();
     if (writes.size) {
-      snapshots.clear();
+      dropSnapshots();
       state.details.clear();
     }
     writes.clear();
@@ -3242,7 +3228,6 @@ export function createJudgmentHistoryUI({
   function dispose() {
     if (state.disposed) return;
     unsubscribe?.();
-    window?.removeEventListener('storage', onStorage);
     detach();
     clearScope();
     state.disposed = true;
@@ -3250,7 +3235,6 @@ export function createJudgmentHistoryUI({
 
   const controller = { load, render, attach, detach, dispose, destroy: dispose, openDecision, get state() { return { ...state }; } };
   const unsubscribe = subscribeScope?.(onScopeChange);
-  window?.addEventListener('storage', onStorage);
   attach({ reload: autoLoad });
   return controller;
 }
