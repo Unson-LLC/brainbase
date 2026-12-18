@@ -14,6 +14,13 @@
   },
   "include": [
     "src/**/*.ts",
+    "src/pg-knowledge-event-repository.js",
+    "src/info-ssot-knowledge-graph-repository.js",
+    "src/knowledge-feedback-service.js",
+    "src/knowledge-event-ingestion-service.js",
+    "src/repository-knowledge-cycle-query-service.js",
+    "src/promotion-gate-service.js",
+    "src/learning-promotion-service.js",
     "src/judgment-value-proof-adapter.js",
     "src/judgment-event-outbox-http.js",
     "src/automation-run-core/**/*.js"

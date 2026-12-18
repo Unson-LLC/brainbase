@@ -43,7 +43,7 @@ CIの通常jobは、組織のself-hosted runnerである次のラベルだけで
 runs-on: [self-hosted, Linux, X64, unson-ci-linux]
 ```
 
-`unson-ci-linux`は「CIの標準環境（Ubuntu 24.04、x64のNode 22、python3、PostgreSQL 16、共有の`~/.npm`）を入れ終えたLinuxランナー」を表す組織共通の目印で、特定の機械を指さない。EVO-X2のWSLのLinuxランナー12本に付いており、ほかの機械（Beelinkなど）は環境を確かめてから同じ目印を付けて加える。workflowで新しい目印を使う前に、必ずランナー側へ先に付ける。付いたランナーが1本もないと、jobは待ちのまま止まる。自前のランナーが止まったときや詰まったときは、対象ラベルのランナーの稼働状況と待ち行列を確認する。
+`unson-ci-linux`は「CIの標準環境（Ubuntu 24.04、x64のNode 22、python3、PostgreSQL 16、共有の`~/.npm`）を入れ終えたLinuxランナー」を表す組織共通の目印で、特定の機械を指さない。EVO-X2のWSLのLinuxランナー12本に付いており、ほかの機械（Beelinkなど）は環境を確かめてから同じ目印を付けて加える。workflowで新しい目印を使う前に、必ずランナー側へ先に付ける。付いたランナーが1本もないと、jobは待ちのまま止まる。自前のランナーが止まったときや詰まったときは、変数`CI_RUNNER_BACKUP`を`on`にしてGitHub-hosted runner（`ubuntu-latest`）へ逃がす。
 
 例外は、npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish jobだけで、`runs-on: ubuntu-latest`で実行する。npmはprovenanceをGitHub-hosted runnerからしか受け付けず、self-hosted runnerでは`npm publish --provenance`が`E422 Unsupported GitHub Actions runner environment: "self-hosted"`で拒否される（2026-10-15、0.41.5のrun 38713407935）。`test.yml`の`formal-release-validate-linux`は同じself-hostedラベルで実行する。このjobは`contents: read`だけを持ち、Secrets・OIDC・npm公開・deploy権限を持たない。publish jobはpull requestのheadを読まず、`main`とvalidate jobが作ったartifactだけを使う。
 
@@ -76,23 +76,6 @@ if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.re
 各`uses`は、公式リポジトリのタグと一致する40文字のcommit SHAに固定し、行末にそのタグのコメントを付ける。
 
 `pull_request`のworkflow定義は、対象PRの内容が使われる。forkが`if`を消したworkflowを送った場合、GitHubが外部コラボレーターのworkflow承認を維持していることが残りの境界になる。承認後も、このリポジトリの既定workflowはfork headをself-hostedで実行しない。
-
-### マージキューのグループ
-
-`test.yml`、`vibepro-producer-contract.yml`、`adr-index.yml`、`pr-brainbase-line.yml`は、`develop`あての`merge_group`（`checks_requested`）でも動く。マージキューはまだ有効にしていない。`merge_group`には`pull_request`のオブジェクトが無いので、headリポジトリの一致では止められない。そこで各workflowの`merge-group-guard` jobが、ほかのjobより先にグループを確かめる。
-
-```yaml
-runs-on: [self-hosted, Linux, X64, unson-ci-light]
-```
-
-ガードは組織のDefaultグループにある軽量ランナー（`unson-ci-light`）で動く。このグループはすでにこのリポジトリに開いている。ガードは`merge_group.base_sha`から`scripts/merge-group-guard.mjs`と`scripts/check-pr-brainbase-line.mjs`だけを取り出し、グループのheadを取り出さない。`scripts/merge-group-guard.mjs`は次のどれかを確かめられなければ失敗する。
-
-- baseが`develop`で、headのrefがキューのrefであること
-- GraphQLのマージキューに、グループのhead commitを持つエントリがあること
-- そのエントリと、その前のエントリがすべてこのリポジトリのheadであること
-- `pr-brainbase-line.yml`では、全エントリの本文にBrainbaseの行があること
-
-必須のjobは、グループでは最初のstepで`needs.merge-group-guard.result`が`success`であることを確かめ、そうでなければ失敗する。skipにすると必須のチェックが成功扱いになるので、skipにしない。グループのworkflow定義もグループの内容から使われるので、ガードは補助の防御である。キューへ載せられるのが書き込み権限を持つ人だけであることと、runner-mergeがfork headをマージしないことが、残りの境界になる。
 
 ## 必要なSecrets
 

@@ -1,4 +1,4 @@
-three 0.187.0
+three 0.186.1
 
 The MIT License
 
