@@ -532,7 +532,14 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
           headers: { 'Content-Type': 'application/json', ...(token ? { [tokenHeader]: token } : {}) },
           body: JSON.stringify(body),
         });
-      } catch {
+      } catch (error) {
+        // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 ends the
+        // session like a response answering 401/403 (INV-1), never read as a network failure.
+        const status = error?.status ?? error?.response?.status;
+        if (Number.isInteger(status) && status > 0) {
+          const failure = errorOf(status, undefined);
+          return { state: 'error', code: failure.code, message: failure.message, status };
+        }
         return { state: 'error', code: 'network_error', message: GRAPH_CORRECTION_ERROR_MESSAGES.network_error };
       }
       const payload = await readJson(response);
@@ -547,7 +554,7 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
       if (response.status === 409 && current) {
         return { state: 'conflict', code: failure.code, message: failure.message, current };
       }
-      return { state: 'error', code: failure.code, message: failure.message };
+      return { state: 'error', code: failure.code, message: failure.message, status: response.status };
     },
   });
 }

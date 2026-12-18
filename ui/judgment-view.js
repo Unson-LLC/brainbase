@@ -629,10 +629,14 @@ export function createJudgmentViewUI({
           ? error
           : new JudgmentViewReadError(httpStatusOf(error), error instanceof Error ? error.message : 'request_failed');
       }
+      // A 401/403 ends the session even after destroy() so a host-held surface is cleared (INV-1).
+      if (failure?.status === 401 || failure?.status === 403) {
+        cache.invalidate({ type: 'session-invalidated' });
+        return state.model;
+      }
       if (disposed) return state.model;
       // A newer read or leaving the screen has superseded this one: it is dropped (INV-4).
-      if (failure?.status === 401 || failure?.status === 403) cache.invalidate({ type: 'session-invalidated' });
-      else if (failure) cache.fail(requestGen, failure);
+      if (failure) cache.fail(requestGen, failure);
       else cache.accept(requestGen, { data: model, isComplete: true });
       return state.model;
     },

@@ -327,14 +327,15 @@ export function createGraphOntologyView({
       cleared = null;
       const requestGen = cache.begin();
       const result = normalizeOntology(await client.read('/ontology'));
+      // A 401/403 ends the session even after destroy() so a host-held surface is cleared (INV-1).
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        cache.invalidate({ type: 'session-invalidated' });
+        return state.ontology;
+      }
       if (disposed) return state.ontology;
       // A newer read or leaving the screen has superseded this one: it is dropped (INV-4).
-      if (isFailedRead(result)) {
-        if (result.status === 401 || result.status === 403) cache.invalidate({ type: 'session-invalidated' });
-        else cache.fail(requestGen, result);
-      } else {
-        cache.accept(requestGen, { data: result, isComplete: true });
-      }
+      if (isFailedRead(result)) cache.fail(requestGen, result);
+      else cache.accept(requestGen, { data: result, isComplete: true });
       return state.ontology;
     },
     /** Leaves the screen without forgetting it: a read in flight cannot redraw it (INV-4). */

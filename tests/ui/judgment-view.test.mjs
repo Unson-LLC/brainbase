@@ -254,6 +254,20 @@ describe('judgment view on the surface cache (INV-1〜8)', () => {
     });
   }
 
+  it('INV-1 a 403 read answering after destroy() still clears the host-held surface', async () => {
+    const surface = createJudgmentViewSurface();
+    const { controller, answer } = mount({ surface });
+    void controller.load();
+    await answer(200, choice('pilot'));
+    expect(surface.read().state).toBe('ready');
+    const pending = controller.load();
+    controller.destroy();
+    await answer(403, { error: 'forbidden' });
+    await pending;
+    expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    surface.dispose();
+  });
+
   it('INV-2 a failed re-read keeps the trace but says it is not the latest, until a re-read succeeds', async () => {
     const { root, controller, answer } = mount();
     void controller.load();

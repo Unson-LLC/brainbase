@@ -124,6 +124,20 @@ describe('情報の種類とつながり方 (graph-ontology-view)', () => {
     expect(visibleText(rejecting.root)).not.toContain('定義の版 v1');
   });
 
+  it('INV-1 a 401 read answering after destroy() still clears the host-held surface', async () => {
+    const surface = createGraphOntologySurface();
+    const { host, view } = mount({ surface });
+    void view.load();
+    await host.answer('/ontology', 200, ONTOLOGY('v1'));
+    expect(surface.read().state).toBe('ready');
+    const pending = view.load();
+    view.destroy();
+    await host.answer('/ontology', 401, { error: { code: 'unauthorized' } });
+    await pending;
+    expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    surface.dispose();
+  });
+
   it('INV-2 a failed re-read keeps the definitions but says they are not the latest, until a re-read succeeds', async () => {
     const { host, root, view } = mount();
     void view.load();
@@ -253,6 +267,137 @@ describe('持ち込んだ記録・目的 (graph-own-share)', () => {
     window.fromAnotherTab({ type: 'scope-invalidated', scopeKey: 'personal:owner:local' });
     expect(visibleText(root)).not.toContain('集中を守る');
     expect(visibleText(root)).toContain('表示の範囲が変わった');
+  });
+
+  it('INV-1 a 401 search answering after detach(), a newer search, or destroy() still clears the host-held surface', async () => {
+    // 1. After detach()
+    {
+      const surface = createOwnShareSurface();
+      const host = scripted();
+      const root = new FakeElement('div');
+      const view = createOwnShareView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+      void view.search('');
+      await host.answer('/search', 200, OWN_SEARCH('田中'));
+      const second = view.search('');
+      view.detach();
+      await host.answer('/search', 401, { error: { code: 'unauthorized' } });
+      await second;
+      expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      view.attach({ revalidate: false });
+      expect(visibleText(root)).not.toContain('田中');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 2. After a newer search started
+    {
+      const surface = createOwnShareSurface();
+      const host = scripted();
+      const root = new FakeElement('div');
+      const view = createOwnShareView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+      void view.search('');
+      await host.answer('/search', 200, OWN_SEARCH('田中'));
+      const first = view.search('A');
+      const second = view.search('B');
+      await host.answer('/search', 401, { error: { code: 'unauthorized' } });
+      await first;
+      await host.answer('/search', 200, OWN_SEARCH('佐藤'));
+      await second;
+      expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(visibleText(root)).not.toContain('田中');
+      expect(visibleText(root)).not.toContain('佐藤');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 3. After destroy() with host-held surface
+    {
+      const surface = createOwnShareSurface();
+      const host = scripted();
+      const root = new FakeElement('div');
+      const view = createOwnShareView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+      void view.search('');
+      await host.answer('/search', 200, OWN_SEARCH('田中'));
+      const pending = view.search('');
+      view.destroy();
+      await host.answer('/search', 403, { error: { code: 'forbidden' } });
+      await pending;
+      expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      surface.dispose();
+    }
+  });
+
+  it('INV-1 a 403 objectives read answering after detach(), a newer read, or destroy() still clears the host-held surface', async () => {
+    // 1. After detach()
+    {
+      const surface = createOwnShareSurface();
+      const host = scripted();
+      const root = new FakeElement('div');
+      const view = createOwnObjectivesView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+      void view.load();
+      await host.answer('/objectives', 200, OBJECTIVES('集中を守る'));
+      const second = view.load();
+      view.detach();
+      await host.answer('/objectives', 403, { error: { code: 'forbidden' } });
+      await second;
+      expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      view.attach({ revalidate: false });
+      expect(visibleText(root)).not.toContain('集中を守る');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 2. After a newer read started
+    {
+      const surface = createOwnShareSurface();
+      const host = scripted();
+      const root = new FakeElement('div');
+      const view = createOwnObjectivesView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+      void view.load();
+      await host.answer('/objectives', 200, OBJECTIVES('集中を守る'));
+      const first = view.load();
+      const second = view.load();
+      await host.answer('/objectives', 401, { error: { code: 'unauthorized' } });
+      await first;
+      await host.answer('/objectives', 200, OBJECTIVES('新しい目的'));
+      await second;
+      expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(visibleText(root)).not.toContain('集中を守る');
+      expect(visibleText(root)).not.toContain('新しい目的');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 3. After destroy() with host-held surface
+    {
+      const surface = createOwnShareSurface();
+      const host = scripted();
+      const root = new FakeElement('div');
+      const view = createOwnObjectivesView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+      void view.load();
+      await host.answer('/objectives', 200, OBJECTIVES('集中を守る'));
+      const pending = view.load();
+      view.destroy();
+      await host.answer('/objectives', 403, { error: { code: 'forbidden' } });
+      await pending;
+      expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+      surface.dispose();
+    }
+  });
+
+  it('INV-1 a 403 record read answering after destroy() still clears the host-held surface', async () => {
+    const surface = createOwnShareSurface();
+    const host = scripted();
+    const root = new FakeElement('div');
+    const view = createOwnShareView({ root, document: new FakeDocument(), fetcher: host.fetcher, autoLoad: false, surface });
+    void view.search('');
+    await host.answer('/search', 200, OWN_SEARCH('田中'));
+    const opening = view.openEntity('person-0');
+    view.destroy();
+    await host.answer('/entities/person-0', 403, { error: { code: 'forbidden' } });
+    await opening;
+    expect(surface.read()).toMatchObject({ state: 'empty', data: undefined });
+    surface.dispose();
   });
 
   it('INV-2 a failed re-read of the owner\'s snapshot shows the failure and never the old records as the latest', async () => {
@@ -390,6 +535,119 @@ describe('情報と関係 (graph-registry-view)', () => {
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(host.calls.length).toBe(reads);
     view.destroy();
+  });
+
+  it('INV-1 a 403 on a record read answering after detach(), closing, switching records, or destroy() still clears the held caches', async () => {
+    // 1. After detach()
+    {
+      const surface = createGraphRegistrySurface();
+      const { host, root, view } = mount({ surface });
+      void view.load();
+      await host.answer('/ontology', 200, ONTOLOGY('v1'));
+      await host.answer('/search', 200, SEARCH('PRIVATE-RECORD'));
+      const opening = view.openEntity('person-0');
+      view.detach();
+      await host.answer('/entities/person-0', 403, { error: { code: 'forbidden' } });
+      await opening;
+      expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+      view.attach({ revalidate: false });
+      expect(visibleText(root)).not.toContain('PRIVATE-RECORD');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 2. After closing or switching to another record
+    {
+      const surface = createGraphRegistrySurface();
+      const { host, root, view } = mount({ surface });
+      void view.load();
+      await host.answer('/ontology', 200, ONTOLOGY('v1'));
+      await host.answer('/search', 200, SEARCH('PRIVATE-RECORD', 'OTHER-RECORD'));
+      const first = view.openEntity('person-0');
+      const second = view.openEntity('person-1');
+      await host.answer('/entities/person-0', 401, { error: { code: 'unauthorized' } });
+      await first;
+      await host.answer('/entities/person-1', 200, { status: 'ok', entity: entity('person-1', 'OTHER-RECORD'), outgoing: [], incoming: [], history: [], issues: [] });
+      await second;
+      expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(visibleText(root)).not.toContain('PRIVATE-RECORD');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 3. After destroy() with host-held surface
+    {
+      const surface = createGraphRegistrySurface();
+      const { host, view } = mount({ surface });
+      void view.load();
+      await host.answer('/ontology', 200, ONTOLOGY('v1'));
+      await host.answer('/search', 200, SEARCH('PRIVATE-RECORD'));
+      const opening = view.openEntity('person-0');
+      view.destroy();
+      await host.answer('/entities/person-0', 403, { error: { code: 'forbidden' } });
+      await opening;
+      expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+      surface.dispose();
+    }
+  });
+
+  it('INV-1 an older search, refresh, or ontology read answering with 401/403 after a newer search or destroy() still clears the held caches', async () => {
+    // 1. Older search answering 401 after newer search started
+    {
+      const surface = createGraphRegistrySurface();
+      const { host, root, view } = mount({ surface });
+      void view.load();
+      await host.answer('/ontology', 200, ONTOLOGY('v1'));
+      await host.answer('/search', 200, SEARCH('PRIVATE-RECORD'));
+      view.state.query.q = 'A';
+      const first = view.search();
+      view.state.query.q = 'B';
+      const second = view.search();
+      await host.answer('q=A', 401, { error: { code: 'unauthorized' } });
+      await first;
+      await host.answer('q=B', 200, SEARCH('LATE-RECORD'));
+      await second;
+      expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(visibleText(root)).not.toContain('PRIVATE-RECORD');
+      expect(visibleText(root)).not.toContain('LATE-RECORD');
+      expect(visibleText(root)).toContain('ログインの状態が変わった');
+      view.destroy();
+      surface.dispose();
+    }
+    // 2. Refresh answering 403 after destroy()
+    {
+      const surface = createGraphRegistrySurface();
+      const { host, view } = mount({ surface });
+      void view.load();
+      await host.answer('/ontology', 200, ONTOLOGY('v1'));
+      await host.answer('/search', 200, SEARCH('PRIVATE-RECORD'));
+      const refreshing = view.refreshResults();
+      view.destroy();
+      await host.answer('/search', 403, { error: { code: 'forbidden' } });
+      await refreshing;
+      expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+      surface.dispose();
+    }
+    // 3. Ontology read answering 401 after destroy()
+    {
+      const surface = createGraphRegistrySurface();
+      const { host, view } = mount({ surface });
+      void view.load();
+      await host.answer('/ontology', 200, ONTOLOGY('v1'));
+      await host.answer('/search', 200, SEARCH('PRIVATE-RECORD'));
+      const loading = view.loadOntology({ keep: true });
+      view.destroy();
+      await host.answer('/ontology', 401, { error: { code: 'unauthorized' } });
+      await loading;
+      expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+      surface.dispose();
+    }
   });
 
   it('INV-2 a failed re-read of the same search keeps the results as not the latest; another search shows its failure', async () => {
@@ -576,6 +834,76 @@ describe('情報と関係: corrections through optimistic-action (graph-registry
     expect(visibleText(root)).not.toContain('田中');
     expect(revisited.state.search.state).toBe('loading');
     revisited.destroy();
+    surface.dispose();
+  });
+
+  it('INV-1 a correction POST whose fetcher rejects with HTTP 403 ends the session and clears the held caches', async () => {
+    const surface = createGraphRegistrySurface();
+    const root = new FakeElement('div');
+    const view = createGraphRegistryView({
+      root,
+      document: new FakeDocument(),
+      token: TOKEN,
+      autoLoad: false,
+      surface,
+      fetcher: async (path, init) => {
+        if (init?.method === 'POST') throw Object.assign(new Error('forbidden'), { status: 403 });
+        return api.fetcher(path, init);
+      },
+    });
+    await view.load();
+    await view.openEntity('person-tanaka');
+    buttonsNamed(root, 'この記録を編集')[0].dispatch('click');
+    type(root, 'aliases', 'Tanaka、タナカ');
+    type(root, 'reason', '読みを別名に加える。');
+    await submit(root);
+    await settle();
+    expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(visibleText(root)).not.toContain('田中');
+    expect(visibleText(root)).toContain('ログインの状態が変わった');
+    view.destroy();
+    root.replaceChildren();
+    const revisited = createGraphRegistryView({ root, document: new FakeDocument(), fetcher: () => new Promise(() => {}), token: TOKEN, autoLoad: false, surface });
+    await settle();
+    expect(visibleText(root)).not.toContain('田中');
+    expect(revisited.state.search.state).toBe('loading');
+    revisited.destroy();
+    surface.dispose();
+  });
+
+  it('INV-1 a correction POST answering with 403 after destroy() still clears the host-held caches', async () => {
+    const surface = createGraphRegistrySurface();
+    const root = new FakeElement('div');
+    let releasePost;
+    const postGate = new Promise((resolve) => { releasePost = resolve; });
+    const view = createGraphRegistryView({
+      root,
+      document: new FakeDocument(),
+      token: TOKEN,
+      autoLoad: false,
+      surface,
+      fetcher: async (path, init) => {
+        if (init?.method === 'POST') {
+          await postGate;
+          return jsonResponse(403, { error: { code: 'forbidden', message: 'forbidden' } });
+        }
+        return api.fetcher(path, init);
+      },
+    });
+    await view.load();
+    await view.openEntity('person-tanaka');
+    buttonsNamed(root, 'この記録を編集')[0].dispatch('click');
+    type(root, 'aliases', 'Tanaka、タナカ');
+    type(root, 'reason', '読みを別名に加える。');
+    const saving = submit(root);
+    await settle();
+    view.destroy();
+    releasePost();
+    await saving;
+    await settle();
+    expect(surface.search.read()).toMatchObject({ state: 'empty', data: undefined });
+    expect(surface.ontology.read()).toMatchObject({ state: 'empty', data: undefined });
     surface.dispose();
   });
 

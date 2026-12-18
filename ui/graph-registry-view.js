@@ -128,6 +128,7 @@ function correctionStatus(result, observed) {
   if (result?.state === 'saved') return 200;
   if (result?.state === 'conflict') return 409;
   if (Number.isInteger(observed) && observed > 0) return observed;
+  if (Number.isInteger(result?.status) && result.status > 0) return result.status;
   // Refused before anything was sent (read only, no fetcher): a definite no.
   if (result?.code === 'write_protection_missing' || result?.code === 'fetcher_missing') return 400;
   return 0;
@@ -391,9 +392,15 @@ export function createGraphRegistryView({
   const trackedFetcher = baseFetcher && (async (path, init) => {
     const pending = init?.method === 'POST' ? correctionRequest : null;
     if (pending) correctionRequest = null;
-    const response = await baseFetcher(path, pending ? { ...init, headers: { ...init.headers, ...pending.headers } } : init);
-    pending?.observe(response?.status);
-    return response;
+    try {
+      const response = await baseFetcher(path, pending ? { ...init, headers: { ...init.headers, ...pending.headers } } : init);
+      pending?.observe(response?.status);
+      return response;
+    } catch (error) {
+      const status = error?.status ?? error?.response?.status;
+      if (Number.isInteger(status) && status > 0) pending?.observe(status);
+      throw error;
+    }
   });
   const graphClient = createGraphClient({ fetcher: trackedFetcher ?? undefined, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
   const writable = canCorrect !== false;
@@ -535,10 +542,11 @@ export function createGraphRegistryView({
     });
     lastWrite = action;
     const settled = await action.run();
+    const status = settled.response?.status;
+    // A 401/403 ends the session even after destroy() so a host-held surface is cleared (INV-1).
+    if (settled.state !== 'canceled' && (status === 401 || status === 403)) endSession();
     // The session or the scope ended while the correction was out: nothing is read back (INV-1).
     if (settled.state === 'canceled' || disposed) return result;
-    const status = settled.response?.status;
-    if (status === 401 || status === 403) endSession();
     // A confirmed save and a conflict read back on their own (onSaved, onConflict).
     if (settled.state === 'rolled_back' && result?.state !== 'conflict' && status !== 401 && status !== 403 && !disposed) {
       if (droppedSearch) void controller.refreshResults();
@@ -1148,6 +1156,11 @@ export function createGraphRegistryView({
       controller.render();
       const applied = state.applied;
       const result = await readSearch(applied);
+      // A 401/403 ends the session even after another search started or destroy() ran (INV-1).
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.search;
+      }
       if (disposed || state.applied !== applied) return state.search;
       // A newer search, a correction or leaving the screen superseded this read: it is dropped (INV-4, INV-8).
       if (!settleRead(surface.search, requestGen, result, { applied, result })) {
@@ -1212,6 +1225,10 @@ export function createGraphRegistryView({
       const applied = state.applied;
       const requestGen = surface.search.begin();
       const result = await readSearch(applied);
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.search;
+      }
       if (disposed || state.applied !== applied) return state.search;
       if (!settleRead(surface.search, requestGen, result, { applied, result })) return state.search;
       state.searching = false;
@@ -1229,12 +1246,13 @@ export function createGraphRegistryView({
         controller.render();
       }
       const result = await client.read(`/entities/${encodeURIComponent(id)}`, { as_of: asOfParam() });
-      // A record closed, replaced or left (detach) is not reopened by a late answer (INV-4).
-      if (disposed || !attachedView || state.detail?.id !== id) return state.detail;
+      // A 401/403 ends the session even after detach(), closing, switching records or destroy() (INV-1).
       if (result.state === 'error' && (result.status === 401 || result.status === 403)) {
         endSession();
         return state.detail;
       }
+      // A record closed, replaced or left (detach) is not reopened by a late answer (INV-4).
+      if (disposed || !attachedView || state.detail?.id !== id) return state.detail;
       const base = { id, pending: state.detail.pending ?? null };
       state.detail = result.state === 'error' && result.status === 404
         ? { ...base, state: 'not_found', reason: 'この記録は見つかりません。検索結果から探し直してください。' }
@@ -1276,6 +1294,10 @@ export function createGraphRegistryView({
         controller.render();
       }
       const result = normalizeOntology(await client.read('/ontology'));
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.ontology;
+      }
       if (disposed) return state.ontology;
       if (!settleRead(surface.ontology, requestGen, result)) return state.ontology;
       const snapshot = surface.ontology.read();

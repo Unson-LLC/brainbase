@@ -526,9 +526,14 @@ export function createOwnShareView({
       }
       if (destroyed || requestGeneration !== generation) return state.search;
       const answer = await source.client.read('/search', { q: applied, limit: GRAPH_OWN_SHARE_SEARCH_LIMIT });
-      if (destroyed || requestGeneration !== generation) return state.search;
       // An empty answer is an answer here: the host confirms the whole snapshot was searched.
       const result = answer.state === 'ok' && !(Array.isArray(answer.payload?.results) && answer.payload.results.every(isOwnEntity)) ? INVALID : answer;
+      // A 401/403 ends the session even after detach(), a newer search or destroy() (INV-1).
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        settleOwnRead(cache, requestGen, result);
+        return state.search;
+      }
+      if (destroyed || requestGeneration !== generation) return state.search;
       // A newer search or leaving the screen superseded this read: it is dropped (INV-4).
       if (!settleOwnRead(cache, requestGen, isFailedRead(result) ? result : { applied, result })) return state.search;
       state.search = isFailedRead(result) ? result : ownReadFrom(cache.read())?.result ?? INVALID;
@@ -566,8 +571,9 @@ export function createOwnShareView({
       controller.render();
       if (detailsOnly) ensureDrawer().open();
       const result = await source.client.read(`/entities/${encodeURIComponent(target)}`);
-      // A 401/403 on a record ends the session just as one on the list does: the cached list goes too (INV-1).
-      if (!destroyed && result.state === 'error' && (result.status === 401 || result.status === 403)) {
+      // A 401/403 on a record ends the session just as one on the list does: the cached list goes too,
+      // even after detach(), switching records or destroy() with a host-held surface (INV-1).
+      if (result.state === 'error' && (result.status === 401 || result.status === 403)) {
         cache.invalidate({ type: 'session-invalidated' });
         return state.detail;
       }
@@ -802,6 +808,11 @@ export function createOwnObjectivesView({
         controller.render();
       }
       const result = normalizeOwnObjectives(await source.client.read('/objectives'));
+      // A 401/403 ends the session even after detach(), a newer read or destroy() (INV-1).
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        settleOwnRead(cache, requestGen, result);
+        return state.list;
+      }
       if (destroyed || requestGeneration !== generation) return state.list;
       // A newer read or leaving the screen superseded this one: it is dropped (INV-4).
       if (!settleOwnRead(cache, requestGen, result)) return state.list;
