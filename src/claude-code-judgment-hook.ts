@@ -71,12 +71,6 @@ export interface ClaudeCodeHookOptions {
   configPath?: string;
   /** The registration id the installer put in the command as `--registration`. */
   registrationId?: string;
-  /**
-   * When this run must have answered (Date.now() milliseconds; tests). By
-   * default, the event's registered timeout less HOOK_MARGIN_MS from the
-   * start of this run (see claudeCodeHookBudgetMs).
-   */
-  deadline?: number;
 }
 
 const HOOK_PATH = '/host/judgment/hook';
@@ -88,20 +82,6 @@ const TIMEOUT_MS: Record<string, number> = {
 // records it only against that reservation. No other tool waits on the Host.
 export const PRE_TOOL_USE_TOOLS = new Set(['mcp__brainbase__brainbase_knowledge_lookup']);
 const WARNING_PREFIX = '⚠️ Brainbase判断フック:';
-// Claude Code stops a hook at its registered timeout. A run answers this much
-// earlier, which covers starting node, reading the event and printing the answer.
-export const HOOK_MARGIN_MS = 5_000;
-// Kept for the send after the token is in hand: renewing the login (the lock
-// wait, the CSRF request, and the refresh with its write-back) takes no more
-// of the run's time than leaves this for sending the event. The refresh is
-// never cut short; it is only sent when it fits before then.
-export const HOOK_SEND_RESERVE_MS = 5_000;
-
-/** How long a run of the hook for `eventName` has before it must answer. */
-export function claudeCodeHookBudgetMs(eventName: string): number {
-  const registered = REGISTRATIONS.find((registration) => registration.event === eventName)?.timeout ?? 30;
-  return registered * 1000 - HOOK_MARGIN_MS;
-}
 const TURN_SCHEMA = 'brainbase-claude-judgment-turn-v1';
 
 interface TurnState {
@@ -121,6 +101,8 @@ interface TurnState {
   checkout?: string | null;
   /** Where the turn's events go; a config that changes mid-turn stops them. */
   destination?: string;
+  /** The hook registration that opened the turn. Older state cannot verify it. */
+  registration_id?: string;
   /**
    * The saved login (its login_id, kept across renewals) the turn's first
    * event was sent with. A login as someone else mid-turn stops the turn.
@@ -430,8 +412,8 @@ function destinationOf(context: Context): string {
   return JSON.stringify([context.configPath, context.config.origin, context.config.project_code ?? null]);
 }
 
-function sameDestination(state: TurnState, context: Context): boolean {
-  return state.destination === destinationOf(context);
+function sameDestinationAndRegistration(state: TurnState, context: Context): boolean {
+  return state.destination === destinationOf(context) && state.registration_id === context.config.registration.id;
 }
 
 // ---- Turn state ----
@@ -525,8 +507,6 @@ interface Context {
   scope: RepositoryScope;
   /** Absolute path of the hook config this run read. */
   configPath: string;
-  /** When this run must have answered (Date.now() milliseconds). */
-  deadline: number;
 }
 
 /** `id` as this registration sends it to the Host. */
@@ -555,13 +535,6 @@ export function hostCanMapRepository(repository: string | null, config: Pick<Cla
  * string or null must match the login that sends the event.
  */
 type LoginPin = { expected?: string | null; used?: string | null };
-
-/** The send's timeout: its own, cut to what is left of the run. */
-function sendTimeout(eventName: string, deadline: number): number {
-  const left = deadline - Date.now();
-  if (left <= 0) throw new Error('judgment_hook_timeout');
-  return Math.min(TIMEOUT_MS[eventName] ?? 15_000, left);
-}
 
 async function forward(
   payload: ClaudeCodeHookPayload,
@@ -601,7 +574,6 @@ async function forward(
     session_id: namespacedId(String(payload.session_id), context.config),
     turn_id: namespacedId(String(payload.turn_id), context.config),
   };
-  const timeoutMs = sendTimeout(eventName, context.deadline);
   let response: Response;
   try {
     response = await context.fetch(endpoint, {
@@ -615,7 +587,7 @@ async function forward(
       },
       body: JSON.stringify(sent),
       redirect: 'error',
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(TIMEOUT_MS[eventName] ?? 15_000),
     });
   } catch (error) {
     throw new Error((error as { name?: unknown })?.name === 'TimeoutError' ? 'judgment_hook_timeout' : 'judgment_hook_unreachable');
@@ -716,20 +688,9 @@ export function forwardedToolPayload(payload: ClaudeCodeHookPayload): ClaudeCode
   return summarized;
 }
 
-// What a person reads next to known failure codes.
-const RESTART_WITH_ORGANIZATION_CLIENT = '組織接続クライアントで起動し直してください';
-const REASON_NOTES: Record<string, string> = {
-  judgment_hook_login_missing: RESTART_WITH_ORGANIZATION_CLIENT,
-  judgment_hook_login_origin_mismatch: RESTART_WITH_ORGANIZATION_CLIENT,
-  judgment_hook_login_busy: 'ログインの更新のロック待ちで時間切れ',
-  judgment_hook_login_deadline: 'ログインの更新が時間内に終わらない',
-  judgment_hook_timeout: '判断ハーネスの応答が時間内に来ない',
-};
-
 function safeReason(error: unknown): string {
   const message = error instanceof Error ? error.message : '';
-  const code = /^judgment_[a-z0-9_]{1,120}$/u.test(message) ? message : 'judgment_hook_failed';
-  return REASON_NOTES[code] ? `${code}: ${REASON_NOTES[code]}` : code;
+  return /^judgment_[a-z0-9_]{1,120}$/u.test(message) ? message : 'judgment_hook_failed';
 }
 
 // ---- Event handlers ----
@@ -814,6 +775,7 @@ async function handleUserPromptSubmit(payload: ClaudeCodeHookPayload, context: C
     repository: context.scope.repository,
     checkout: context.scope.checkout,
     destination: destinationOf(context),
+    registration_id: context.config.registration.id,
   };
   if (!isAuditedRepository(context.scope, context.config)) {
     writeState(env, sessionId, { ...state, start_status: 'out_of_scope' });
@@ -849,7 +811,7 @@ function turnLogin(state: TurnState): LoginPin {
 async function handlePostToolUse(payload: ClaudeCodeHookPayload, context: Context, eventName: string): Promise<ClaudeCodeHookOutput> {
   const state = currentTurn(payload, context);
   if (!state) return unannouncedTurn(payload, context);
-  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestination(state, context)
+  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestinationAndRegistration(state, context)
     || !isAuditedRepository(context.scope, context.config)) return {};
   try {
     return documentedOutput(
@@ -883,7 +845,7 @@ async function handlePreToolUse(payload: ClaudeCodeHookPayload, context: Context
   if (typeof payload.tool_name !== 'string' || !PRE_TOOL_USE_TOOLS.has(payload.tool_name)) return {};
   const state = currentTurn(payload, context);
   if (!state) return unannouncedTurn(payload, context);
-  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestination(state, context)
+  if (state.start_status !== 'started' || !sameScope(state, context.scope) || !sameDestinationAndRegistration(state, context)
     || !isAuditedRepository(context.scope, context.config)) return {};
   try {
     return preToolUseOutput(await forward({ ...payload, turn_id: state.turn_id }, context, state.repository ?? null, turnLogin(state)));
@@ -902,8 +864,8 @@ async function handleStop(payload: ClaudeCodeHookPayload, context: Context): Pro
   if (!sameScope(state, context.scope)) {
     return warning('ターンの途中で別のリポジトリに移ったため、回答を送らずに監査未完了のまま終了します（judgment_turn_repository_changed）。');
   }
-  if (!sameDestination(state, context)) {
-    return warning('ターンの途中で判断フックの送り先が変わったため、回答を送らずに監査未完了のまま終了します（judgment_turn_destination_changed）。');
+  if (!sameDestinationAndRegistration(state, context)) {
+    return warning('ターンの途中で判断フックの登録または送り先が変わったため、回答を送らずに監査未完了のまま終了します（judgment_turn_destination_changed）。');
   }
   // The config is read again for every event: a repository taken off the list
   // mid-turn sends nothing more, though the destination stays the same.
@@ -940,7 +902,6 @@ export async function handleClaudeCodeJudgmentHook(
   options: ClaudeCodeHookOptions = {},
 ): Promise<ClaudeCodeHookOutput> {
   const env = options.env ?? process.env;
-  const deadline = options.deadline ?? Date.now() + claudeCodeHookBudgetMs(String(payload?.hook_event_name));
   try {
     if (env.BRAINBASE_CLAUDE_JUDGMENT_HOOK === 'disabled') return {};
     const configPath = resolve(options.configPath ?? defaultClaudeCodeHookConfigPath(env));
@@ -963,10 +924,7 @@ export async function handleClaudeCodeJudgmentHook(
       config,
       fetch: options.fetch ?? fetch,
       accessToken: options.accessToken ?? (async () => {
-        // Renewing the login ends within the run (see AccessTokenOptions.deadline).
-        const login = await getAccessTokenOfLogin({
-          fetch: options.fetch, deadline, waitDeadline: deadline - HOOK_SEND_RESERVE_MS, ...options.credentials,
-        });
+        const login = await getAccessTokenOfLogin({ fetch: options.fetch, ...options.credentials });
         // A login to another environment (production instead of staging, say)
         // must not reach this Host.
         if (login.serverUrl !== config.login_server) {
@@ -976,7 +934,6 @@ export async function handleClaudeCodeJudgmentHook(
       }),
       scope: eventRepository(payload, env),
       configPath,
-      deadline,
     };
     if (eventName === 'UserPromptSubmit') return await handleUserPromptSubmit(payload, context);
     if (eventName === 'PreToolUse') return await handlePreToolUse(payload, context);
@@ -1054,19 +1011,27 @@ export function installedHookConfigPath(hook: unknown): string | null {
   return installedHookRegistration(hook)?.configPath ?? null;
 }
 
+// The system's separators: on POSIX `\` is a plain name character.
+const LEADING_PATH_SEPARATORS = process.platform === 'win32' ? /^[/\\]+/u : /^\/+/u;
+
 /**
  * One name for a file however it is reached: the real path, with links in
  * every existing directory followed. For a file that does not exist yet, its
  * nearest existing directory is resolved and the rest appended.
  */
+// realpathSync.native: the JavaScript realpathSync resolves a link's target
+// as text, so a link to `link/../name` that points back at itself by text
+// never ends (UNS-5603).
 export function canonicalFilePath(path: string): string {
   const absolute = resolve(path);
   try {
-    return realpathSync(absolute);
+    return realpathSync.native(absolute);
   } catch {
     const parent = dirname(absolute);
     if (parent === absolute) return absolute;
-    return join(canonicalFilePath(parent), absolute.slice(parent.length).replace(/^[/\\]+/u, ''));
+    // Only the system's separators: on POSIX a leading `\` is part of the
+    // name, and dropping it would name another file (UNS-5603).
+    return join(canonicalFilePath(parent), absolute.slice(parent.length).replace(LEADING_PATH_SEPARATORS, ''));
   }
 }
 
