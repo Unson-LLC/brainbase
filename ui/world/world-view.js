@@ -24,10 +24,6 @@
  * A host may also give the tools a business uses (`businessExits`, story-world-business-exits-v1):
  * they are listed in the city details and stand as stations outside the district's gate.  The world
  * only links out to them; it never changes them.
- *
- * A host may also give how a business's resources stand (`businessResources`, world-resource-load.v1,
- * ADR-029): the people's cognitive resources and the AI's token resources, shown in the city details.
- * Without it the world is drawn exactly as before.
  */
 
 import { THREE, MapControls } from './world-vendor.js';
@@ -38,7 +34,6 @@ import { workCanvasNotes } from './world-canvas-notes.js';
 import { canvasTexture, drawFacade, FACADE_SIZES, FACADE_UNITS, gableRoof, hashUnit, muted, paintVertices, roundedPlate, valueNoise } from './world-scenery.js';
 import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks, normalizeWorldAgents, expireWorldAgent, placeWorldAgents, worldAgentAvatar, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
 import { exitHrefKind, exitLegend, exitsRailBlock, normalizeBusinessExits } from './world-exits.js';
-import { domainResourcesRailBlock, loadWorldResourceContract, readBusinessResources, readDomainResources, resourcesRailBlock } from './world-resources.js';
 import {
   makeWorkspaceElement as el,
   workspacePageHeader,
@@ -137,7 +132,7 @@ export function layoutWorld(businesses) {
     const index = kinds.indexOf(kind ?? null);
     return index === -1 ? kinds.length : index;
   };
-  const ordered = businesses.toSorted((a, b) => order(a.kind) - order(b.kind));
+  const ordered = [...businesses].sort((a, b) => order(a.kind) - order(b.kind));
   const kindCount = new Set(ordered.map((business) => business.kind)).size;
   const gap = 0.35;
   const slot = (Math.PI * 2 - gap * kindCount) / Math.max(ordered.length, 1);
@@ -1397,7 +1392,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
       const h = agentCluster.offsetHeight;
       const x = Math.round((width - w) / 2);
       let y = Math.max(6, height - h - 12);
-      for (const overlay of placed.toSorted((a, b) => b.y - a.y)) {
+      for (const overlay of [...placed].sort((a, b) => b.y - a.y)) {
         if (x < overlay.x + overlay.w && x + w > overlay.x && y < overlay.y + overlay.h && y + h > overlay.y) {
           y = Math.max(6, overlay.y - h - 8);
         }
@@ -1706,19 +1701,6 @@ function addressSelection() {
  *   'completed'|'partial'|'failed'|'missing', finished_at? } | null, candidates?: { count } | null, review_href? }`.
  *   A part that is null was not read and is shown as unknown, never as zero.  Without it the world says 未接続.
  * @typedef {{ status: string, night?: object | null, candidates?: object | null, review_href?: string }} MemoryStatusAnswer
- * @param {(business: object) => (WorldBusinessResources | null | Promise<WorldBusinessResources | null>)} [options.businessResources]
- *   How a business's resources stand (world-resource-load.v1, ADR-029): `{ contract?, status, human_cognitive: { state,
- *   decision_queue_depth?, override_ratio?, fragmentation_hours?, … } | null, ai_token: { state, token_consumed?,
- *   shadow_compute_usd?, waste_ratio?, … } | null }`.  Checked with `normalizeWorldBusinessResources` of
- *   brainbase.world-model-resources.v1.  A throw, a rejection or a malformed answer is shown as 未確認, never hidden
- *   and never as zero.  `shadow_compute_usd` is an API list-price attribution and is never added to any total.
- *   Without it the world is drawn exactly as before.
- * @typedef {import('../../src/world-model-resources.js').WorldBusinessResources} WorldBusinessResources
- * @param {() => ({ domains: { id: string, resources: WorldBusinessResources | null }[] } | Promise<object>)} [options.domainResources]
- *   The four management domains (`domain:customer_revenue`, `domain:product_build`, `domain:internal_ops`,
- *   `domain:rd_exploration`) at a glance, in the world overview.  Without it nothing is drawn.
- * @param {() => Promise<object>} [options.loadResourceContract] Reads brainbase.world-model-resources.v1 (default: the
- *   `world-model-resources.js` served next to workspace-kit.js).  When it fails, the resources are shown as 未確認.
  */
 async function readMemoryStatus(memoryStatus) {
   if (typeof memoryStatus !== 'function') return { status: 'not_connected' };
@@ -1757,7 +1739,7 @@ function memoryLines(answer) {
   if (Number.isInteger(count) && count >= 0) {
     const href = typeof answer.review_href === 'string' && exitHrefKind(answer.review_href) ? answer.review_href : null;
     const link = href && count > 0 ? { href, label: '候補の確認を開く', className: 'bb-world-memory-link' } : null;
-    if (count > 0) lines.push({ text: `あなたが決める記憶の候補 ${count}件。昇格したものだけが正本になります。`, tone: 'attention', summary: `あなたが決める記憶の候補 ${count}件`, link });
+    if (count > 0) lines.push({ text: `あなたが決める記憶の候補 ${count}件。取り込んだものだけが正式な記録になります。`, tone: 'attention', summary: `あなたが決める記憶の候補 ${count}件`, link });
     else lines.push({ text: 'あなたが決める記憶の候補はありません。', tone: 'info', summary: null });
   } else {
     lines.push({ text: '記憶の候補：読めない。件数は0件とは確認できません。', tone: 'warning', summary: '記憶の候補：読めない' });
@@ -1884,10 +1866,8 @@ function defaultJudgmentHref(decisionAttemptId) {
   return decisionAttemptId ? `#value-proofs?decision=${encodeURIComponent(decisionAttemptId)}` : '#value-proofs';
 }
 
-export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null, businessResources = null, domainResources = null, loadResourceContract = loadWorldResourceContract }) {
+export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null }) {
   const exitsEnabled = typeof businessExits === 'function';
-  const resourcesEnabled = typeof businessResources === 'function';
-  const domainResourcesEnabled = typeof domainResources === 'function';
   /** The agents' projection once read: null while the host gives none (then nothing about agents is drawn). */
   let agentsProjection = null;
   let agentExpiryTimer = null;
@@ -2172,11 +2152,9 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       if (note.signs) item.append(workspaceButton(doc, { text: '札の意味 ›', variant: 'quiet', onClick: () => showSignMeaning(business) }));
       list.append(item);
     }
-    const domainBlock = domainResourcesEnabled ? domainResourcesRailBlock(doc, { result: domainResourcesResult }) : null;
     showRail([
       workspaceRailHead(doc, { kicker: '区画の入口', title: 'どの区画に入りますか', lead: '下のボタン、または地図の都市（建物や名前）を押すと、その事業の区画に入ります。Escで一つ上に戻ります。' }),
       workspaceRailBlock(doc, { title: '事業', content: list }),
-      ...(domainBlock ? [domainBlock] : []),
     ]);
   };
   // The businesses are not known yet here (the list is drawn again once the world is built).
@@ -2259,7 +2237,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
 
   function judgmentList(entries, describe) {
     const ul = el(doc, 'ul', { className: 'bb-world-rail-list' });
-    const sorted = entries.toSorted((a, b) => String(b.item?.proof?.recorded_at ?? '').localeCompare(String(a.item?.proof?.recorded_at ?? '')));
+    const sorted = [...entries].sort((a, b) => String(b.item?.proof?.recorded_at ?? '').localeCompare(String(a.item?.proof?.recorded_at ?? '')));
     for (const entry of sorted.slice(0, 15)) {
       const li = el(doc, 'li');
       li.append(el(doc, 'span', { text: judgmentText(entry.item, entry.decision_attempt_id) }));
@@ -2350,43 +2328,6 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       if (current.code !== code) return;
       if (districtCode === code && district?.isOpen()) district.setExits(result.exits);
       if (canvasMode || current.level !== 'site') renderCityRail(business);
-    });
-  }
-
-  // --- the resources of a business (world-resource-load.v1, ADR-029) ---------------------------------
-  /** Checked answers by business code; a read in flight is kept so it is asked only once. */
-  const resourcesCache = new Map();
-  const resourcesRequests = new Map();
-  /** The four management domains: undefined without a host, null while read. */
-  let domainResourcesResult = domainResourcesEnabled ? null : undefined;
-  let contractRead = null;
-  /** The shared contract, read once per view and only when a host gives resources. */
-  const readContract = () => {
-    contractRead ??= Promise.resolve().then(() => loadResourceContract());
-    return contractRead;
-  };
-
-  function loadResources(business) {
-    if (!resourcesEnabled || disposed) return;
-    const { code } = business;
-    if (resourcesCache.has(code) || resourcesRequests.has(code)) return;
-    const request = readBusinessResources(businessResources, business, readContract);
-    resourcesRequests.set(code, request);
-    void request.then((result) => {
-      if (disposed || resourcesRequests.get(code) !== request) return;
-      resourcesRequests.delete(code);
-      resourcesCache.set(code, result);
-      if (current.code !== code) return;
-      if (canvasMode || current.level !== 'site') renderCityRail(business);
-    });
-  }
-
-  function loadDomainResources() {
-    if (!domainResourcesEnabled || disposed) return;
-    void readDomainResources(domainResources, readContract).then((result) => {
-      if (disposed) return;
-      domainResourcesResult = result;
-      if (current.level === 'world' && !current.code && !agentRailActive) showEmptyRail();
     });
   }
 
@@ -2497,7 +2438,6 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       blocks.push(directory);
     }
     blocks.push(...cityRegistrationBlocks(business));
-    if (resourcesEnabled) blocks.push(resourcesRailBlock(doc, { result: resourcesCache.get(business.code) ?? null }));
     let exitRow = null;
     if (exitsEnabled) {
       const tools = exitsRailBlock(doc, { result: exitsCache.get(business.code) ?? null, vocabulary: worldVocabulary, selectedId: current.exitId });
@@ -2777,7 +2717,6 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     }
     renderCityRail(business);
     loadExits(business);
-    loadResources(business);
     if (!work) void loadWork(business);
   }
 
@@ -3178,7 +3117,6 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const memoryRead = readMemoryStatus(memoryStatus);
     const queuesRead = readWaitingQueues(waitingQueues);
     const agentsRead = readWorldAgents(worldAgents);
-    loadDomainResources();
     const businessesResult = await readJson(fetcher, worldBusinessesPath());
     if (disposed) return;
     // A world drawn from an organization's Graph shows only that organization's judgments: the host keeps

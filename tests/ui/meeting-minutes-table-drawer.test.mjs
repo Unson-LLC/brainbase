@@ -1,0 +1,232 @@
+import { describe, expect, it } from 'vitest';
+import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
+import { createTableDocument } from './minutes-table-dom.mjs';
+
+// PR #1337 review: a canceled host write must clear the drawer, and closing the drawer while a direct create is
+// in flight must keep it closed. Both match the behavior before the drawer redesign (98cd767).
+const meeting = { meeting_id: 'new-1', title: '会議', participant_ids: [] };
+const detail = {
+  meeting,
+  minutes: [{ minutes_id: 'm', current_version_id: 'v', revision: 1 }],
+  versions: [{ version_id: 'v', minutes_id: 'm', body: '保存前の本文' }],
+};
+const response = body => ({ ok: true, status: 200, json: async () => body });
+const flush = async () => { for (let index = 0; index < 4; index += 1) await new Promise(resolve => setTimeout(resolve, 0)); };
+
+function mount(options) {
+  const doc = createTableDocument();
+  const root = doc.createElement('div');
+  doc.body.append(root);
+  const ui = createMeetingMinutesUI({ root, document: doc, pagePresentation: 'table', ...options });
+  const dialog = () => doc.querySelector('dialog');
+  const view = () => ({
+    selected: ui.state.meetingId,
+    form: Boolean(doc.querySelector('dialog form')),
+    pending: doc.querySelectorAll('dialog button').some(button => button.disabled && button.getAttribute('form') === 'bb-minutes-create-body'),
+    text: doc.querySelector('dialog .bb-minutes-detail-pane').textContent,
+  });
+  return { doc, ui, dialog, view };
+}
+
+function startCreate(doc) {
+  doc.querySelectorAll('button').find(button => button.textContent === '会議を作成').click();
+  const input = doc.querySelector('input[name=title]');
+  input.value = '会議';
+  input.dispatchEvent({ type: 'input', bubbles: true });
+  doc.querySelector('dialog form').requestSubmit();
+}
+
+const projectOptions = () => [{ value: 'p1', label: 'プロジェクト1' }];
+
+const canceledHost = {
+  fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [] } : detail),
+  runMinutesWrite: async () => ({ outcome: 'canceled' }),
+  createWriteScope: { pending: () => null, begin: () => true, finish: () => {} },
+};
+
+describe('meeting minutes table drawer', () => {
+  it('restores both drawer actions after a failed create with transcript controls', async () => {
+    const { doc, ui } = mount({
+      fetcher: async path => {
+        if (path.includes('?')) return response({ absence_confirmed: true, meetings: [] });
+        throw new Error('作成失敗');
+      },
+      summarizeTranscript: async () => '要約',
+      createBodyLabel: '会議本文',
+    });
+    await flush();
+    startCreate(doc);
+    const actions = doc.querySelectorAll('dialog button');
+    const save = actions.find(button => button.getAttribute('form') === 'bb-minutes-create-body');
+    const generate = actions.find(button => button.textContent === '要約を生成');
+    expect(doc.querySelector('dialog form').textContent).toContain('会議本文');
+    expect(save.textContent).toBe('作成しています…');
+    expect(generate.disabled).toBe(true);
+    await flush();
+    expect(save.textContent).toBe('会議を作成');
+    expect(save.disabled).toBe(false);
+    expect(generate.disabled).toBe(false);
+    ui.destroy();
+  });
+
+  it('clears the create form when the host cancels the write', async () => {
+    const { doc, ui, view } = mount(canceledHost);
+    await flush();
+    startCreate(doc);
+    await flush();
+    const after = view();
+    expect(after).toMatchObject({ selected: null, form: false, pending: false });
+    expect(after.text).not.toContain('保存しています。');
+    expect(after.text).toContain('議事録の表示範囲を確認できませんでした。');
+    ui.destroy();
+  });
+
+  it('clears the canceled edit body when the host cancels the write', async () => {
+    const { doc, ui, view } = mount(canceledHost);
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    doc.querySelector('[aria-label=本文を編集する]').click();
+    const field = doc.querySelector('dialog textarea');
+    field.value = '取り消された編集本文';
+    field.dispatchEvent({ type: 'input', bubbles: true });
+    doc.querySelector('dialog form').requestSubmit();
+    await flush();
+    const after = view();
+    expect(after).toMatchObject({ selected: null, form: false, pending: false });
+    expect(after.text).not.toContain('保存しています。');
+    expect(after.text).not.toContain('取り消された編集本文');
+    ui.destroy();
+  });
+
+  it('keeps the drawer closed when it was closed before a direct create answered', async () => {
+    let release;
+    const write = new Promise(resolve => { release = resolve; });
+    const calls = [];
+    const { doc, ui, dialog, view } = mount({
+      fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [] } : detail),
+      createProjectOptions: projectOptions,
+      createProjectValue: () => 'p1',
+      createMeeting: (payload, projectCode) => { calls.push(projectCode); return write; },
+    });
+    await flush();
+    startCreate(doc);
+    await flush();
+    // The pending direct create must have been called before the drawer closes.
+    expect(calls).toEqual(['p1']);
+    doc.querySelector('dialog button[aria-label="閉じる"]').click();
+    await flush();
+    release({ meeting });
+    await flush();
+    expect(view().selected).toBeNull();
+    expect(dialog().open).toBe(false);
+    ui.destroy();
+  });
+
+  it('opens the created meeting without flashing the empty drawer text while the list reloads', async () => {
+    let listCalls = 0;
+    let releaseList;
+    const { doc, ui, dialog, view } = mount({
+      fetcher: async path => {
+        if (!path.includes('?')) return response(detail);
+        listCalls += 1;
+        if (listCalls > 1) await new Promise(resolve => { releaseList = resolve; });
+        return response({ absence_confirmed: true, meetings: [{ meeting }] });
+      },
+      createMeeting: async () => ({ meeting }),
+    });
+    await flush();
+    startCreate(doc);
+    await flush();
+    expect(view().text).not.toContain('議事録を選ぶと');
+    releaseList();
+    await flush();
+    expect(view().text).not.toContain('議事録を選ぶと');
+    expect(view().selected).toBe('new-1');
+    expect(dialog().open).toBe(true);
+    ui.destroy();
+  });
+
+  // PR #1337 review P1: a previously selected meeting that is absent from the reloaded first page must not
+  // swallow the detail navigation of a directly created meeting.
+  for (const [name, closeFirst] of [['closed the drawer of', true], ['left open', false]]) {
+    it(`opens the created meeting when the previously selected meeting (${name}) is no longer listed`, async () => {
+      const older = { meeting_id: 'old-1', title: '以前の会議', participant_ids: [] };
+      let listCalls = 0;
+      const { doc, ui, dialog, view } = mount({
+        fetcher: async path => {
+          if (path.includes('old-1')) return response({ ...detail, meeting: older });
+          if (!path.includes('?')) return response(detail);
+          listCalls += 1;
+          return response({ absence_confirmed: true, meetings: listCalls === 1 ? [{ meeting: older }] : [{ meeting: { ...meeting, meeting_id: 'other-1' } }] });
+        },
+        createProjectOptions: projectOptions,
+        createProjectValue: () => 'p1',
+        createMeeting: async () => ({ meeting }),
+      });
+      await flush();
+      await ui.openMeeting('old-1');
+      await flush();
+      expect(view().selected).toBe('old-1');
+      if (closeFirst) { doc.querySelector('dialog button[aria-label="閉じる"]').click(); await flush(); }
+      startCreate(doc);
+      await flush();
+      expect(view().selected).toBe('new-1');
+      expect(dialog().open).toBe(true);
+      expect(view().pending).toBe(false);
+      expect(view().text).not.toContain('作成しています');
+      ui.destroy();
+    });
+  }
+
+  // PR #1337 review P1 (third round): a list refresh during a direct create that drops the previously opened
+  // meeting advances the detail generation while the drawer stays open. It must not be taken for a close.
+  it('opens the created meeting when a competing refresh dropped the previous meeting while the create was pending', async () => {
+    const older = { meeting_id: 'old-1', title: '以前の会議', participant_ids: [] };
+    let releaseCreate;
+    let listCalls = 0;
+    const createCalls = [];
+    const { doc, ui, dialog, view } = mount({
+      fetcher: async path => {
+        if (path.includes('old-1')) return response({ ...detail, meeting: older });
+        if (!path.includes('?')) return response(detail);
+        listCalls += 1;
+        return response({ absence_confirmed: true, meetings: listCalls === 1 ? [{ meeting: older }] : listCalls === 2 ? [] : [{ meeting }] });
+      },
+      createProjectOptions: projectOptions,
+      createProjectValue: () => 'p1',
+      createMeeting: () => { createCalls.push('called'); return new Promise(resolve => { releaseCreate = resolve; }); },
+    });
+    await flush();
+    await ui.openMeeting('old-1');
+    await flush();
+    startCreate(doc);
+    await flush();
+    expect(createCalls).toEqual(['called']);
+    await ui.refresh({ quiet: true });
+    await flush();
+    expect(dialog().open).toBe(true);
+    releaseCreate({ meeting });
+    await flush();
+    expect(view().selected).toBe('new-1');
+    expect(dialog().open).toBe(true);
+    expect(view().text).not.toContain('議事録を選ぶと');
+    ui.destroy();
+  });
+
+  // PR #1337 review P2: without a clipboard the copy button must report the failure, not success.
+  it('reports a failed copy when the clipboard is unavailable', async () => {
+    const withIds = { ...detail, meeting: { ...meeting, project_codes: ['p1'] } };
+    const { doc, ui } = mount({ fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [{ meeting: withIds.meeting }] } : withIds) });
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    await flush();
+    const more = doc.querySelectorAll('button').find(button => button.getAttribute('aria-label') === '管理番号を見る');
+    expect(more).toBeTruthy();
+    more.click();
+    const copy = doc.querySelectorAll('button').find(button => button.textContent === 'まとめてコピー');
+    copy.click();
+    await flush();
+    expect(copy.textContent).toBe('コピーできませんでした');
+    ui.destroy();
+  });
+});
