@@ -1,3 +1,4 @@
+import { workspaceTabStrip } from './workspace-kit.js';
 /*
  * 受信箱 (story-inbox-stage1-v1, docs/specs/inbox-stage1.md).
  *
@@ -20,9 +21,7 @@ import {
   workspaceErrorCard,
   workspaceNotice,
   workspacePageHeader,
-  workspaceSkeleton,
-  workspaceTabStrip,
-} from './workspace-kit.js?capability=workspace-skeleton-v1';
+} from './workspace-kit.js';
 
 export const INBOX_UI_CONTRACT_VERSION = 'brainbase.inbox-ui.v1';
 
@@ -98,7 +97,7 @@ export function inboxRouteTarget(route) {
 
 /** Blocking first, then the nearest due date (none last), then the newest arrival. */
 export function sortInboxItems(items) {
-  return (Array.isArray(items) ? items : []).toSorted((left, right) => {
+  return [...(Array.isArray(items) ? items : [])].sort((left, right) => {
     const blocking = Number(right.blocking === true) - Number(left.blocking === true);
     if (blocking !== 0) return blocking;
     const leftDue = timeOf(left.dueAt);
@@ -744,9 +743,7 @@ export function createInboxUI({
     const urgent = due && ['expired', 'soon'].includes(due.state);
     main.append(el(doc, 'span', { className: `bb-inbox-card-badge${urgent ? ' is-urgent' : ''}`, text: urgent ? `${category}・${due.state === 'expired' ? '期限切れ' : '期限迫る'}` : category }));
     if (item.blocking) main.append(el(doc, 'span', { className: 'bb-inbox-blocking', text: '対応が必要' }));
-    // aria-controls is a space-separated ID list. Escape literal % to avoid collisions.
-    const detailId = `${instanceId}-detail-${item.id.replace(/[%\s]/gu, encodeURIComponent)}`;
-    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item) });
+    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item) });
     if (state.focus?.itemId === item.id && state.focus.target === 'opener') focusTarget = opener;
     const cardHeading = el(doc, 'h3', { className: 'bb-inbox-card-heading' });
     cardHeading.append(opener); main.append(cardHeading);
@@ -766,7 +763,7 @@ export function createInboxUI({
     if (done) controls.append(el(doc, 'span', { className: 'bb-inbox-done', text: done }));
     else {
       const primaryButton = workspaceButton(doc, { text: '確認', variant: 'primary', disabled: running,
-        attrs: { 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item, null, 'row-primary') });
+        attrs: { 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item, null, 'row-primary') });
       if (state.focus?.itemId === item.id && state.focus.target === 'row-primary') focusTarget = primaryButton;
       controls.append(primaryButton);
       if (view === 'waiting') {
@@ -784,7 +781,7 @@ export function createInboxUI({
     }
     summary.append(controls); card.append(summary);
     if (state.laterOpen === item.id && !running) card.append(renderLaterMenu(item));
-    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: detailId, 'aria-label': '内容の確認', hidden: !expanded } });
+    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: `${instanceId}-detail-${item.id}`, 'aria-label': '内容の確認', hidden: !expanded } });
     if (expanded) {
       const closeDetail = () => { state.expanded = null; state.confirming = null; state.focus = { itemId: item.id, target: state.detailOpener }; render(); };
       detail.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeDetail(); } });
@@ -819,7 +816,6 @@ export function createInboxUI({
 
   function matchesCardFilter(item, filter = state.filter) {
     if (filter === 'all') return true;
-    if (!GROUPS.includes(item.group)) return false;
     if (filter === 'approve') return item.group === 'approve';
     if (filter === 'answer') return item.kind === 'meeting_triage';
     if (filter === 'triage') return item.kind === 'memory_candidates';
@@ -1100,8 +1096,8 @@ export function createInboxUI({
     view.append(workspaceButton(doc, { text: '対応待ちへ', variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
     view.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: which === 'later' ? 'あとで' : '片付けた' }));
     const rows = which === 'later'
-      ? shown.later.toSorted((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
-      : shown.cleared.toSorted((left, right) => (timeOf(state.dispositions.get(right.id)?.at) ?? 0) - (timeOf(state.dispositions.get(left.id)?.at) ?? 0));
+      ? [...shown.later].sort((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
+      : [...shown.cleared].sort((left, right) => (timeOf(state.dispositions.get(right.id)?.at) ?? 0) - (timeOf(state.dispositions.get(left.id)?.at) ?? 0));
     if (rows.length === 0) {
       view.append(el(doc, 'p', { className: 'bb-inbox-empty', text: which === 'later' ? 'あとでにしたものはありません。' : '片付けたものはありません。' }));
       return view;
@@ -1161,10 +1157,7 @@ export function createInboxUI({
         attrs: decideUnknown ? { role: 'status' } : {},
       }));
     }
-    if (state.phase === 'loading') {
-      view.append(el(doc, 'div', { className: 'bb-ws-visually-hidden', text: '読み込んでいます', attrs: { role: 'status' } }));
-      if (!shown) view.append(workspaceSkeleton(doc, { variant: 'rows', ariaLabel: '受信箱を読み込み中' }));
-    }
+    if (state.phase === 'loading') view.append(el(doc, 'div', { className: 'bb-inbox-loading', text: '読み込んでいます', attrs: { role: 'status' } }));
     const undoBand = renderUndoBand();
     if (undoBand) view.append(undoBand);
     if (state.notice) view.append(workspaceNotice(doc, { label: 'できませんでした', text: state.notice, tone: 'warning', role: 'alert' }));
@@ -1190,8 +1183,7 @@ export function createInboxUI({
     }
     if (state.focus) {
       focusTarget?.focus?.({ preventScroll: true });
-      // The tabs and filters sit in the sticky toolbar, so scrolling to them only moves the page.
-      if (cards && !['tab', 'filter'].includes(state.focus.target)) focusTarget?.scrollIntoView?.({ block: 'nearest' });
+      if (cards) focusTarget?.scrollIntoView?.({ block: 'nearest' });
       state.focus = null;
     }
   }
