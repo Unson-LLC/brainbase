@@ -2,6 +2,18 @@
 
 このページでは、公開マニュアルと公開packageに関係する履歴を記録します。実装済み・`develop`・計画中の境界は[現在の状態](/guide/status)を優先してください。
 
+## 0.52.41 candidate — npm公開前
+
+0.52.40 の上に積む版です。
+
+人と会社の共通 UI（`ui/people-and-companies-view.js`・`ui/people-and-companies-view.css`）で、人物の省略可 `title`（肩書）をディレクトリ行・ディレクトリ検索・台帳行・詳細ヘッダー・詳細項目に表示し、人物本体の省略可 `reason`（理由）と `provenance`（出典）を詳細項目に表示します（#1495 の main 移植）。`normalizePeopleAndCompanies` と `normalizeEntityDetail` で省略可フィールドの型を検証し、空・未設定・`sourceStatus: 'missing'` は `未登録` として扱い、旧ホストの未返却時は従来表示を保ちます。既存の export・DB・認証・権限ポリシーの変更はありません。
+
+## 0.52.40 candidate — npm公開前
+
+0.52.39 の上に積む版です。
+
+Claude Code 判断フック（`src/claude-code-judgment-hook.ts`）の `forwardedToolPayload` で、組織 MCP（`brainbase_organization`）の判断履歴参照ツール（`mcp__brainbase_organization__brainbase_get_judgment_history_record`・`mcp__brainbase_organization__brainbase_list_judgment_history`）を明示ホワイトリスト（`BRAINBASE_ORGANIZATION_FORWARDED_TOOLS`）で `mcp__brainbase__*` と同様にダイジェスト要約せず Host へ転送します。これにより、Claude Code が組織 MCP 経由で過去判断を読み出した際にも Host が `record_id` と応答メタデータを認識して `judgment_history_read` 事象を記録できます。未許可の `mcp__brainbase_organization__*` や外部 MCP ツール、一般ツールは従来どおり `{digest, bytes}` に要約します。既存の `mcp__brainbase__*` ツール動作・`PERSONAL_KG_ANSWER_RECORD_BLOCK`・DB・認証・権限ポリシーの変更はありません。
+
 ## 0.52.39 candidate — npm公開前
 
 0.52.38 の上に積む版です。
