@@ -21,7 +21,7 @@ const ceilings = {
   'judgment-history.css': { color: 13, weight: 1 },
   'judgment-view.css': { color: 21, family: 2 },
   'meeting-minutes-lineage.css': { color: 27 },
-  'meeting-minutes-page.css': { weight: 17 },
+  'meeting-minutes-page.css': { weight: 15 },
   'meeting-minutes-storage.css': { family: 2 },
   'objective-editor.css': { color: 22, family: 1, weight: 1 },
   'outcome-knowledge.css': { color: 33, family: 1, weight: 3 },
