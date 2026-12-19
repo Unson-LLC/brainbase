@@ -86,7 +86,21 @@ const text = (root) => collectText(root);
 const sections = (root) => findAll(root, (node) => node.tagName === 'SECTION' && node.attributes?.['data-group']);
 const todaySections = (root) => findAll(root, (node) => node.tagName === 'SECTION' && node.attributes?.['data-section']);
 const rowsOf = (node) => findAll(node, (child) => child.attributes?.['data-inbox-item']);
-const buttonIn = (node, label) => findAll(node, (child) => child.tagName === 'BUTTON' && (child.attributes?.['aria-label'] === label || child.textContent === label || collectText(child) === label))[0];
+const isHidden = (node) => node.hidden === true
+  || Object.hasOwn(node.attributes ?? {}, 'hidden')
+  || node.attributes?.['aria-hidden'] === 'true';
+function findVisible(node, predicate, result = []) {
+  if (!node || isHidden(node)) return result;
+  if (predicate(node)) result.push(node);
+  for (const child of node.children ?? []) findVisible(child, predicate, result);
+  return result;
+}
+const accessibleText = (node) => {
+  if (!node || isHidden(node)) return '';
+  return `${node.textContent ?? ''}${(node.children ?? []).map(accessibleText).join('')}`;
+};
+const buttonIn = (node, label) => findVisible(node, (child) => child.tagName === 'BUTTON'
+  && (child.attributes?.['aria-label'] === label || (child.textContent ?? '').trim() === label))[0];
 const linkIn = (node) => findAll(node, (child) => child.tagName === 'A')[0];
 
 function fakeTimers() {
@@ -1152,7 +1166,7 @@ describe('card filters follow kinds instead of work groups', () => {
     const port = fakePort({ readInbox: vi.fn(async () => okResult({ items: entries, sources: entries.map(row => ({ kind: row.kind, group: row.group, status: 'ok' })) })) });
     const { root } = await mount({ layout: 'cards', port });
     buttonIn(root, 'タスク').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['waiting']);
-    buttonIn(root, '会議振り分け').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['bulk']);
+    buttonIn(root, '会議の振り分け').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['bulk']);
     buttonIn(root, '記憶・取り込み').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['memory']);
   });
   it('does not qualify a known notice count because another inbox source failed', async () => {
@@ -1302,7 +1316,7 @@ describe('cards retain keyboard position and unknown counts', () => {
 it('cards preserve a wholly unreadable inbox count as unknown', async () => {
   const result = { status: 'unavailable', reason: 'forbidden' };
   const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => result) }) });
-  for (const label of ['承認', '会議振り分け', '記憶・取り込み', 'タスク']) {
+  for (const label of ['承認', '会議の振り分け', '記憶・取り込み', 'タスク']) {
     expect(collectText(buttonIn(root, label))).not.toMatch(/\(0\)/);
     expect(buttonIn(root, label).attributes['aria-label']).toBe(label);
   }
@@ -1324,8 +1338,8 @@ describe('adopted card presentation', () => {
   });
   it('qualifies a filter count when that kind cannot be read', async () => {
     const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [], sources: [{ kind: 'meeting_triage', group: 'answer', label: '会議', status: 'unavailable' }] })) }) });
-    expect(collectText(buttonIn(root, '会議振り分け'))).toContain('(0+)');
-    expect(buttonIn(root, '会議振り分け').attributes['aria-label']).toBe('会議振り分け、0件以上、一部取得できません');
+    expect(collectText(buttonIn(root, '会議の振り分け'))).toContain('(0+)');
+    expect(buttonIn(root, '会議の振り分け').attributes['aria-label']).toBe('会議の振り分け、0件以上、一部取得できません');
     expect(collectText(buttonIn(root, 'タスク'))).not.toContain('+');
   });
 });
@@ -1341,19 +1355,66 @@ it('cards retain the kind in the urgent badge as well as the deadline warning', 
   const entry = item('urgent-request', { kind: 'agent_connection_requests', group: 'approve', dueAt: new Date(NOW.getTime() - 1000).toISOString() });
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
-  expect(badge.textContent).toBe('利用申請・期限切れ');
+  expect(collectText(badge)).toBe('利用申請・期限切れ');
 });
 
 it('cards name bulk publication when a meeting triage item offers publish-suggested', async () => {
   const entry = item('publish', { kind: 'meeting_triage', group: 'triage', actions: [{ id: 'publish-suggested', label: '公開', tone: 'primary' }] });
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })), runAction: vi.fn(async () => ({ status: 'ok' })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge')[0];
-  expect(badge.textContent).toBe('会議の一括公開');
+  expect(collectText(badge)).toBe('会議の一括公開');
 });
 
 it('cards mark a deadline within a day as urgent with the kind kept in the badge', async () => {
   const entry = item('soon-request', { kind: 'agent_connection_requests', group: 'approve', dueAt: new Date(NOW.getTime() + 5 * 3_600_000).toISOString() });
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
-  expect(badge.textContent).toBe('利用申請・期限迫る');
+  expect(collectText(badge)).toBe('利用申請・期限迫る');
+});
+
+it('uses the same meeting label for the filter and the default card badge', async () => {
+  const { root } = await mount({ layout: 'cards' });
+  expect(buttonIn(root, '会議の振り分け')).toBeDefined();
+  const row = rowsOf(root).find(node => node.attributes['data-inbox-item'] === 'triage');
+  const badge = findAll(row, node => node.className === 'bb-inbox-card-badge')[0];
+  expect(collectText(badge)).toBe('会議の振り分け');
+});
+
+it('keeps the combined urgent badge visual but announces each deadline only once', async () => {
+  const cases = [
+    { dueAt: new Date(NOW.getTime() - 1000).toISOString(), badgeText: '利用申請・期限切れ', dueText: '期限切れ' },
+    { dueAt: new Date(NOW.getTime() + 5 * 3_600_000).toISOString(), badgeText: '利用申請・期限迫る', dueText: '期限まであと5時間' },
+  ];
+  for (const { dueAt, badgeText, dueText } of cases) {
+    const entry = item('urgent-card', { kind: 'agent_connection_requests', group: 'approve', dueAt });
+    const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
+    const row = rowsOf(root)[0];
+    const badge = findAll(row, node => node.className === 'bb-inbox-card-badge is-urgent')[0];
+    expect(collectText(badge)).toBe(badgeText);
+    const hiddenSuffix = findAll(badge, node => node.attributes?.['aria-hidden'] === 'true')[0];
+    expect(collectText(hiddenSuffix)).toBe(`・${badgeText.split('・')[1]}`);
+    const due = findAll(row, node => String(node.className).startsWith('bb-inbox-due'))[0];
+    expect(collectText(due)).toBe(dueText);
+    expect(findVisible(row, node => node === due)).toHaveLength(1);
+    const spoken = accessibleText(row);
+    expect(spoken.match(new RegExp(dueText, 'gu'))).toHaveLength(1);
+    if (badgeText.endsWith('期限迫る')) expect(spoken).not.toContain('期限迫る');
+  }
+});
+
+it('keeps card action and filter buttons growable with min-height', () => {
+  const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//gu, '');
+  const declarationsFor = (selector) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+    .filter(([, found]) => found.trim() === selector)
+    .map(([, , declarations]) => declarations);
+  for (const [selector, token] of [
+    ['.bb-inbox-card .bb-ws-button', '--bb-control-compact-height'],
+    ['.bb-inbox-card-filters .bb-ws-button', '--bb-control-small-height'],
+  ]) {
+    const rules = declarationsFor(selector);
+    expect(rules, selector).toHaveLength(1);
+    expect(rules[0]).toMatch(new RegExp(`min-height\\s*:\\s*var\\(${token}\\)`, 'u'));
+    expect(rules[0]).not.toMatch(/(?:^|;)\s*height\s*:/u);
+  }
 });
