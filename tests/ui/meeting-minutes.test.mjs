@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
+import { createTableDocument } from './minutes-table-dom.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -1258,8 +1259,7 @@ describe('meeting minutes page review', () => {
     [{}, '本文'],
     [{ createBodyLabel: '  ' }, '本文'],
   ])('uses the expected table create form body label for %j', async (options, expected) => {
-    const document = new CompactDocument();
-    document.body = document.createElement('body');
+    const document = createTableDocument();
     const { root } = mount([], { document, pagePresentation: 'table', canCreateMeeting: () => true, ...options });
     await flush();
     findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0].click();

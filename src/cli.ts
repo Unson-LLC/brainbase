@@ -50,6 +50,14 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
       return 0;
     }
     switch (parsed.command) {
+      case 'factory:stall': {
+        const source = first(parsed, 'url');
+        if (!source) throw new Error('factory:stall requires --url <data.json or stall.json URL>');
+        const { auditFactoryStall } = await import('./factory-stall-audit.js');
+        const result = await auditFactoryStall(source);
+        write(io, `${JSON.stringify(result, null, 2)}\n`);
+        return result.n1.status === 'OK' ? 0 : 2;
+      }
       case 'graph:upgrade': {
         const {
           createOrganizationGraphConfig,
@@ -2480,6 +2488,7 @@ function usage(): string {
 使い方:
   brainbase-mcp
   brainbase mcp
+  brainbase factory:stall --url <data.json or stall.json URL>
   brainbase onboard:init [--dir path]
   brainbase onboard:seed [--dir path] [--name value] [--value value] [--project value] [--decision-principle value] [--relationship "person|role|context"]
   brainbase onboard:install --target codex|claude|codecode [--dir path] [--dry-run] [--output path]
