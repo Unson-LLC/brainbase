@@ -901,7 +901,7 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "3.1188.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1189.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^5.5.0",
