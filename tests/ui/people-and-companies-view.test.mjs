@@ -145,6 +145,20 @@ describe('人と会社', () => {
     view.destroy();
   });
 
+  it('renders a deferred directory update after composition ends even when the query is unchanged', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const { root, view } = await mountView({ presentation: 'directory', document: doc });
+    const search = findAll(root, node => node.tagName === 'INPUT' && node.attributes.type === 'search')[0];
+    search.dispatch('compositionstart');
+    await view.load({ keepDetail: true });
+    const before = findAll(root, node => node.className.includes('bb-pc-directory-row')).length;
+    search.value = '存在しない'; search.dispatch('compositionend');
+    expect(findAll(root, node => node.className.includes('bb-pc-directory-row')).length).toBe(0);
+    expect(before).toBe(3);
+    view.destroy();
+  });
+
   it('collapses the opened directory row as soon as the drawer closes without a form', async () => {
     await writeGraphV2(dataDir);
     const doc = new DirectoryDocument();
