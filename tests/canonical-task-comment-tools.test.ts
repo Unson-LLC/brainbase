@@ -56,6 +56,25 @@ describe('list_task_comments contract', () => {
     expect(hidden).toMatchObject({ error: { code: 'task_comments_unavailable' } });
     expect(JSON.stringify(hidden)).not.toContain('10.0.0.1');
   });
+
+  it('reports only the rejected field name for invalid input', () => {
+    const fieldOf = (args: unknown) => {
+      try {
+        listTaskCommentsRequest(args);
+        throw new Error('expected TaskCommentArgumentError');
+      } catch (error) {
+        expect(error).toBeInstanceOf(TaskCommentArgumentError);
+        return error as TaskCommentArgumentError;
+      }
+    };
+    expect(fieldOf({ task_id: '' })).toMatchObject({ code: 'invalid_arguments', field: 'task_id' });
+    expect(fieldOf({ task_id: 'x', limit: 201 })).toMatchObject({ code: 'invalid_arguments', field: 'limit' });
+    const unsupported = fieldOf({ task_id: 'x', private_note: 'secret-value' });
+    expect(unsupported).toMatchObject({ code: 'invalid_arguments', field: null });
+    expect(JSON.stringify(unsupported)).not.toContain('private_note');
+    expect(JSON.stringify(unsupported)).not.toContain('secret-value');
+    expect(String(unsupported.message)).not.toContain('private_note');
+  });
 });
 
 describe('add_task_comment contract', () => {
@@ -94,5 +113,34 @@ describe('add_task_comment contract', () => {
     expect(readAddTaskCommentResponse(403, { error: { code: 'bot_mcp_route_denied', reason: 'internal' } })).toEqual({
       status: 'error', error: { code: 'bot_mcp_route_denied', message: 'Task comment could not be posted (bot_mcp_route_denied)', http_status: 403 },
     });
+    const hidden = readAddTaskCommentResponse(503, { message: 'connect ECONNREFUSED 10.0.0.1' });
+    expect(hidden).toEqual({
+      status: 'error', error: { code: 'task_comment_unavailable', message: 'Task comment could not be posted (task_comment_unavailable)', http_status: 503 },
+    });
+    expect(JSON.stringify(hidden)).not.toContain('10.0.0.1');
+    expect(readListTaskCommentsResponse('ct1.abc', 503, {})).toMatchObject({
+      status: 'error', error: { code: 'task_comments_unavailable' },
+    });
+  });
+
+  it('reports only the rejected field name for invalid input', () => {
+    const fieldOf = (overrides: unknown) => {
+      try {
+        addTaskCommentRequest(overrides);
+        throw new Error('expected TaskCommentArgumentError');
+      } catch (error) {
+        expect(error).toBeInstanceOf(TaskCommentArgumentError);
+        return error as TaskCommentArgumentError;
+      }
+    };
+    expect(fieldOf({ ...args, task_id: '..' })).toMatchObject({ code: 'invalid_arguments', field: 'task_id' });
+    expect(fieldOf({ ...args, body: '\u0000' })).toMatchObject({ code: 'invalid_arguments', field: 'body' });
+    expect(fieldOf({ ...args, idempotency_key: undefined })).toMatchObject({ code: 'invalid_arguments', field: 'idempotency_key' });
+    expect(fieldOf({ ...args, reply_to: '' })).toMatchObject({ code: 'invalid_arguments', field: 'reply_to' });
+    const unsupported = fieldOf({ ...args, private_note: 'secret-value' });
+    expect(unsupported).toMatchObject({ code: 'invalid_arguments', field: null });
+    expect(JSON.stringify(unsupported)).not.toContain('private_note');
+    expect(JSON.stringify(unsupported)).not.toContain('secret-value');
+    expect(String(unsupported.message)).not.toContain('private_note');
   });
 });
