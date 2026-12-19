@@ -4,6 +4,12 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.52.41（npm公開前）
+
+0.52.40 の上に積む版です。
+
+人と会社の共通 UI（`ui/people-and-companies-view.js`・`ui/people-and-companies-view.css`）で、人物の省略可 `title`（肩書）をディレクトリ行・ディレクトリ検索・台帳行・詳細ヘッダー・詳細項目に表示し、人物本体の省略可 `reason`（理由）と `provenance`（出典）を詳細項目に表示します（#1495 の main 移植）。`normalizePeopleAndCompanies` と `normalizeEntityDetail` で省略可フィールドの型を検証し、空・未設定・`sourceStatus: 'missing'` は `未登録` として扱い、旧ホストの未返却時は従来表示を保ちます。既存の export・DB・認証・権限ポリシーの変更はありません。
+
 ## Candidate — v0.52.40（npm公開前）
 
 0.52.39 の上に積む版です。
