@@ -123,4 +123,93 @@ export const notLegacyRemote: RemoteJudgmentHookDispatchResult = { output: {}, r
     }
   // A strict tsc run takes over 30s on the shared CI machine under load.
   }, 60_000);
+
+  it('keeps JudgmentStopBlock and legacy processJudgmentHook calls backwards compatible while typing organization-port outputs', async () => {
+    const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+    const isolatedRoot = await mkdtemp(path.join(os.tmpdir(), 'brainbase-judgment-host-hook-types-'));
+    try {
+      const packageRoot = path.join(isolatedRoot, 'node_modules', '@unson', 'brainbase-mcp');
+      await cp(path.join(root, 'dist'), path.join(packageRoot, 'dist'), { recursive: true });
+      await writeFile(path.join(packageRoot, 'package.json'), JSON.stringify(manifest));
+      await writeFile(path.join(isolatedRoot, 'package.json'), '{"type":"module"}');
+      await writeFile(path.join(isolatedRoot, 'check.mts'), `
+import type {
+  JudgmentExtendedHookOutput,
+  JudgmentExtendedStopBlock,
+  JudgmentFinalReceipt,
+  JudgmentHookOutput,
+  JudgmentHostOptions,
+  JudgmentLegacyHookOutput,
+  JudgmentStopBlock,
+  SupportedJudgmentHostOptions,
+} from '@unson/brainbase-mcp/judgment-host';
+import { processJudgmentHook } from '@unson/brainbase-mcp/judgment-host';
+
+// Verifier reproduction (issuecomment-7786989430):
+const result: Promise<JudgmentHookOutput | JudgmentFinalReceipt | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> = processJudgmentHook({});
+function classify(block: JudgmentStopBlock): 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | undefined {
+  return block.block_kind;
+}
+
+function assertNever(value: never): never { throw new Error(String(value)); }
+function exhaustive(block: JudgmentStopBlock): string {
+  switch (block.block_kind) {
+    case undefined: return 'none';
+    case 'autonomy_continue': return 'autonomy';
+    case 'audit_repair': return 'audit';
+    case 'semantic_replan': return 'replan';
+    case 'personal_kg_answer_record': return 'kg';
+    default: return assertNever(block.block_kind);
+  }
+}
+
+// Legacy calls (omitted options, undefined, empty options, or non-output-extending options) preserve the legacy union.
+const withUndefined: Promise<JudgmentLegacyHookOutput> = processJudgmentHook({}, undefined);
+const withEmpty: Promise<JudgmentLegacyHookOutput> = processJudgmentHook({}, {});
+const withLegacyOpts: Promise<JudgmentLegacyHookOutput> = processJudgmentHook({}, { env: {}, turnLockTimeoutMs: 5000 });
+
+// Extended organization ports return the extended union, and optional JudgmentHostOptions/SupportedJudgmentHostOptions remain callable.
+const withPreToolUse: Promise<JudgmentExtendedHookOutput> = processJudgmentHook({}, { preToolUse: { decide: () => null } });
+const withToolEvents: Promise<JudgmentExtendedHookOutput> = processJudgmentHook({}, { toolEvents: { classify: () => null } });
+const withTaskCompletion: Promise<JudgmentExtendedHookOutput> = processJudgmentHook({}, { taskCompletion: { evaluate: () => null } });
+const withStopPolicies: Promise<JudgmentExtendedHookOutput> = processJudgmentHook({}, { stopPolicies: [] });
+const withFinalizeObservers: Promise<JudgmentExtendedHookOutput> = processJudgmentHook({}, { finalizeObservers: [] });
+function callOptionalHostOptions(options?: JudgmentHostOptions): Promise<JudgmentExtendedHookOutput> {
+  return processJudgmentHook({}, options);
+}
+function callOptionalSupportedOptions(options?: SupportedJudgmentHostOptions): Promise<JudgmentExtendedHookOutput> {
+  return processJudgmentHook({}, options);
+}
+function classifyExtended(block: JudgmentExtendedStopBlock): string | undefined {
+  if (block.block_kind === 'stop_policy') return block.policy_id;
+  return block.block_kind;
+}
+
+void result; void classify; void exhaustive;
+void withUndefined; void withEmpty; void withLegacyOpts;
+void withPreToolUse; void withToolEvents; void withTaskCompletion;
+void withStopPolicies; void withFinalizeObservers;
+void callOptionalHostOptions; void callOptionalSupportedOptions; void classifyExtended;
+`);
+      await writeFile(path.join(isolatedRoot, 'negative.mts'), `
+import type { JudgmentLegacyHookOutput, JudgmentStopBlock } from '@unson/brainbase-mcp/judgment-host';
+import { processJudgmentHook } from '@unson/brainbase-mcp/judgment-host';
+
+// @ts-expect-error Default JudgmentStopBlock must not include organization-only task_completion.
+export const badTaskCompletion: JudgmentStopBlock = { decision: 'block', block_kind: 'task_completion', reason: 'x' };
+// @ts-expect-error Default JudgmentStopBlock must not include organization-only stop_policy.
+export const badStopPolicy: JudgmentStopBlock = { decision: 'block', block_kind: 'stop_policy', reason: 'x' };
+// @ts-expect-error Calls with preToolUse return extended outputs, not the narrowed legacy union.
+export const badPreToolUse: Promise<JudgmentLegacyHookOutput> = processJudgmentHook({}, { preToolUse: { decide: () => null } });
+// @ts-expect-error Calls with stopPolicies return extended outputs, not the narrowed legacy union.
+export const badStopPolicies: Promise<JudgmentLegacyHookOutput> = processJudgmentHook({}, { stopPolicies: [] });
+`);
+      execFileSync(process.execPath, [path.join(root, 'node_modules/typescript/bin/tsc'),
+        '--noEmit', '--strict', '--skipLibCheck', '--target', 'ES2022', '--module', 'NodeNext', '--moduleResolution', 'NodeNext',
+        'check.mts', 'negative.mts'
+      ], { cwd: isolatedRoot, encoding: 'utf8' });
+    } finally {
+      await rm(isolatedRoot, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

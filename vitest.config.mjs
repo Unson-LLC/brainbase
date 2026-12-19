@@ -21,6 +21,8 @@ const ISOLATED_TEST_PATTERNS = [
   // These vi.mock() node:fs/promises to step in while judgment:install writes.
   'tests/claude-code-judgment-hook-round13.test.ts',
   'tests/claude-code-judgment-hook-round14.test.ts',
+  // This vi.mock()s node:fs to simulate PID write failures inside withJournalLock.
+  'tests/judgment-journal-records.test.ts',
 ];
 
 // Tests that change the working directory need their own process: worker threads
