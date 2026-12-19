@@ -14,7 +14,7 @@ describe('BODY_EVIDENCE_FIELDS', () => {
   it('keeps the declared body field order', () => {
     expect([...BODY_EVIDENCE_FIELDS]).toEqual([
       'content', 'statement', 'decision', 'rationale', 'body',
-      'markdown', 'body_summary', 'summary', 'description', 'notes',
+      'markdown', 'body_summary', 'summary', 'description', 'notes', 'fact',
     ]);
   });
 });

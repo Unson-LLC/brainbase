@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { link, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -19,7 +19,7 @@ import {
 } from './judgment-dag-replay-evaluation.js';
 import {
   createFactoryStallJudgmentDAGRunners, factoryStallPreviousArtifactId, factoryStallCliResult,
-  isFactoryStallHistoryDAG,
+  isFactoryStallHistoryDAG, factorySourceErrorClassifier, FACTORY_STALL_RECOVERY_DAG,
 } from './factory-stall-judgment-dag.js';
 
 const require = createRequire(import.meta.url);
@@ -214,6 +214,50 @@ const runObservations = z.object({
   observations: z.array(z.object({ entity_id: z.string(), output_delta: z.number().nullable() })),
 });
 
+// A slot change prevents a capacity comparison, but cannot explain away a
+// measured transition from zero to active on the very same runner set.
+// Require a single factory target and healthy primary sensors on both runs.
+const recoveryInput = z.object({
+  observed_at_epoch: z.number(), previous_run_artifact_id: artifactId.nullish(),
+  entities: z.tuple([z.object({ entity_id: nonempty, entity_kind: z.literal('factory'),
+    blocker_code: z.literal('FACTORY_RUNNING_ZERO_STOP_FILL') })]),
+  factory_metrics: z.object({
+    running_now: z.number().int().nonnegative(), enabled_slots: z.number().int().nonnegative(),
+    stop_fill_active: z.boolean(), planned_maintenance: z.literal(false),
+  }),
+  factory_observation: z.object({
+    factory_id: nonempty, producer: nonempty, maintenance_valid_until_epoch: z.number(),
+    flow_map: z.object({ enabled_slots: z.number(), enabled_runner_digest: artifactId, source_url: nonempty }),
+  }),
+}).refine(input => {
+  const { factory_id, producer, flow_map, maintenance_valid_until_epoch } = input.factory_observation;
+  return factory_id === `factory:${producer}` && input.entities[0].entity_id === factory_id &&
+    maintenance_valid_until_epoch > input.observed_at_epoch &&
+    input.factory_metrics.enabled_slots === flow_map.enabled_slots &&
+    input.factory_metrics.running_now <= flow_map.enabled_slots;
+});
+
+export function factorySlotRecovery(
+  previous: JudgmentDAGRunArtifactReference, current: JudgmentDAGRunArtifactReference,
+): number | null {
+  const before = recoveryInput.safeParse(previous.record.input);
+  const after = recoveryInput.safeParse(current.record.input);
+  if (!before.success || !after.success) return null;
+  const a = before.data, b = after.data;
+  const from = a.factory_observation.flow_map, to = b.factory_observation.flow_map;
+  if (b.previous_run_artifact_id !== previous.artifact_id || b.observed_at_epoch <= a.observed_at_epoch ||
+      a.factory_observation.factory_id !== b.factory_observation.factory_id ||
+      from.source_url !== to.source_url || from.enabled_runner_digest !== to.enabled_runner_digest ||
+      from.enabled_slots === to.enabled_slots || a.factory_metrics.running_now !== 0 ||
+      !a.factory_metrics.stop_fill_active || b.factory_metrics.running_now <= 0 || b.factory_metrics.stop_fill_active) return null;
+  // Observation health includes Flow-map freshness and critical sensor errors.
+  const start = factoryStallCliResult(previous).observation_health;
+  const end = factoryStallCliResult(current).observation_health;
+  if ((start !== 'OK_WITH_ACTIVE_STALL' && start !== 'DEGRADED_WITH_ACTIVE_STALL') ||
+      (end !== 'OK' && end !== 'DEGRADED_AUXILIARY')) return null;
+  return to.enabled_slots - from.enabled_slots;
+}
+
 /**
  * Runs from the factory observation path carry Flow-map provenance. When the
  * stall node could not compare the two running counts (another runner set,
@@ -262,14 +306,15 @@ function deriveOutcome(previous: JudgmentDAGRunArtifactReference, current: Judgm
       !isFactoryStallHistoryDAG(previous.record.dag, current.record.dag)) {
     contract('current run must follow the previous artifact in the same DAG scope');
   }
-  if (incomparableFactoryObservation(previous, current)) return undefined;
+  const slotRecovery = factorySlotRecovery(previous, current) !== null;
+  if (!slotRecovery && incomparableFactoryObservation(previous, current)) return undefined;
   const planned = factoryStallCliResult(previous);
   const measured = factoryStallCliResult(current);
   // Elapsed time alone never settles an outcome. Only before/after primary
   // measurements of the original targets can resolve it or record a failure.
   const deltas = comparableTargetDeltas(previous, current, after.previous_run_artifact_id ?? null);
-  if (deltas.length === 0) return undefined;
-  const resolved = measured.evaluation.verdict === 'resolved' && deltas.some(value => value > 0);
+  if (!slotRecovery && deltas.length === 0) return undefined;
+  const resolved = slotRecovery || (measured.evaluation.verdict === 'resolved' && deltas.some(value => value > 0));
   if (!resolved && elapsed <= SLA) return undefined;
   const cut = previous.record.nodes.find(node => node.node_id === CUT)?.output;
   const candidates = z.object({ allowed_branches: z.array(z.string()) }).safeParse(cut);
@@ -660,7 +705,46 @@ export function factoryStallSince(since?: string): number | null {
   return Date.parse(validated(sinceSchema, since, '--since must be an ISO-8601 timestamp with timezone')) / 1000;
 }
 
-async function readBaselines(root: string, selection: string, since?: string): Promise<JudgmentDAGEvaluationRun[]> {
+// Closures exist only in factory-tick output. Never infer them from an absent binding.
+async function readClosures(path: string, unbound: Set<JudgmentDAGRunArtifactId>) {
+  const closed = new Map<JudgmentDAGRunArtifactId, string>();
+  const tickSchema = z.object({
+    status: nonempty, outcome: z.unknown().optional(),
+    source_artifact_id_before: artifactId.nullish(), artifact_id: artifactId.nullish(),
+  });
+  const closure = z.object({
+    schema_version: z.literal('factory-stall-dag.outcome-closure.v1'),
+    status: z.string().regex(/^(closed|expired)_.+$/),
+    comparable: z.literal(false), attachment_id: z.null(), run_artifact_id: artifactId, source_run_artifact_id: artifactId,
+  });
+  for (const line of (await readFile(path, 'utf8')).split('\n')) {
+    if (!line.trim()) continue;
+    const row = JSON.parse(line);
+    const tick = validated(tickSchema, row?.out ?? row, 'factory tick');
+    if (!/^(closed|expired)_/.test(tick.status)) continue;
+    const outcome = validated(closure, tick.outcome, 'factory tick closure');
+    const id = outcome.run_artifact_id;
+    if (tick.source_artifact_id_before !== id || tick.artifact_id !== outcome.source_run_artifact_id ||
+        outcome.status !== tick.status || (closed.has(id) && closed.get(id) !== tick.status)) {
+      contract('conflicting factory tick closure');
+    }
+    if (unbound.has(id)) closed.set(id, tick.status);
+  }
+  const byStatus = new Map<string, number>();
+  for (const status of closed.values()) byStatus.set(status, (byStatus.get(status) ?? 0) + 1);
+  return { count: closed.size, by_status: Object.fromEntries(byStatus) };
+}
+
+async function artifactIds(directory: string): Promise<JudgmentDAGRunArtifactId[]> {
+  return (await readdir(directory)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).sort()
+    .map(name => `sha256:${name.slice(0, -5)}` as const);
+}
+
+// Reporting inventories unbound runs as well. Candidate evidence and sealed
+// windows still require each requested ID to have a verified binding.
+async function readBaselines(
+  root: string, selection: string, since?: string, inventory?: { dag: JudgmentDAG; tickLog?: string },
+) {
   const sinceEpoch = factoryStallSince(since);
   await requireFactoryStallArtifactRoot(root);
   const isIds = selection.startsWith('sha256:') || selection.includes(',');
@@ -669,20 +753,43 @@ async function readBaselines(root: string, selection: string, since?: string): P
     contract('--baseline-artifacts directory must be the artifact root or its outcomes-by-run directory');
   }
   const index = await outcomesDirectory(root, 'outcomes-by-run', false).catch((error: NodeJS.ErrnoException) => {
-    if (!isIds && error.code === 'ENOENT') return null;
+    if (inventory && error.code === 'ENOENT') return null;
     throw error;
   });
-  if (index === null) return [];
-  const ids = isIds
-    ? validated(z.array(artifactId).nonempty(), selection.split(','), 'baseline-artifacts')
-    : (await readdir(index)).filter(name => /^[a-f0-9]{64}\.json$/.test(name)).sort()
-      .map(name => `sha256:${name.slice(0, -5)}` as const);
-  if (new Set(ids).size !== ids.length) contract('baseline-artifacts contains duplicate IDs');
+  const bound = new Set(inventory && index ? await artifactIds(index) : []);
+  let ids: JudgmentDAGRunArtifactId[];
+  if (isIds) {
+    ids = validated(z.array(artifactId).nonempty(), selection.split(','), 'baseline-artifacts');
+  } else {
+    const directory = join(root, 'artifacts');
+    const details = await lstat(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (details && !details.isDirectory()) contract('artifacts must be a directory');
+    // Include orphaned bindings so a missing run still raises an integrity error.
+    ids = [...bound, ...(details ? await artifactIds(directory) : [])];
+  }
+  const classify = inventory && factorySourceErrorClassifier(inventory.dag);
+  const unbound = new Set<JudgmentDAGRunArtifactId>();
+  let irrelevant_error_count = 0;
+  let irrelevant_only_count = 0;
   const baselines: JudgmentDAGEvaluationRun[] = [];
-  for (const id of ids) {
+  for (const id of new Set(ids)) {
     const run = await loadRun(root, id);
+    if (!isIds && !bound.has(id) && run.record.dag.id !== 'factory-stall-recovery') continue;
     const observed = validated(runTime, run.record.input, 'baseline observed_at');
     if (sinceEpoch !== null && observed.observed_at_epoch < sinceEpoch) continue;
+    const classes = classify?.(run.record.input);
+    if (classes?.irrelevant) {
+      irrelevant_error_count += classes.irrelevant;
+      if (!classes.critical && !classes.unknown) irrelevant_only_count++;
+    }
+    if (inventory && !bound.has(id)) {
+      unbound.add(id);
+      continue;
+    }
+    if (!index) contract('missing outcome index');
     const saved = await readEnvelope(join(index, `${id.slice(7)}.json`));
     const outcome = checkedOutcome(run, saved.attachment);
     const content = await outcomesDirectory(root, 'outcomes', false);
@@ -690,7 +797,11 @@ async function readBaselines(root: string, selection: string, since?: string): P
     if (!sameBinding(saved, original)) contract('outcome index does not match content');
     baselines.push({ ...run, outcome });
   }
-  return baselines;
+  const observation_counts = {
+    irrelevant_error_count, irrelevant_only_count, unevaluated_count: unbound.size,
+    closed_unevaluated: inventory?.tickLog ? await readClosures(inventory.tickLog, unbound) : null,
+  };
+  return { baselines, observation_counts };
 }
 
 export function factoryStallCandidateReplayId(id: JudgmentDAGRunArtifactId): string {
@@ -712,13 +823,20 @@ export async function replayFactoryStallEvaluation(
   root: string, selection: string, candidate: unknown,
   options: { candidateEvidence?: unknown; since?: string; criterion?: unknown } = {},
 ) {
+  return (await replayFactoryStallWithCounts(root, selection, candidate, options)).eventSet;
+}
+
+export async function replayFactoryStallWithCounts(
+  root: string, selection: string, candidate: unknown,
+  options: { candidateEvidence?: unknown; since?: string; criterion?: unknown; tickLog?: string } = {},
+) {
   assertValidJudgmentDAG(candidate);
   const dag: JudgmentDAG = candidate;
   const supplied = options.candidateEvidence === undefined ? undefined :
     validated(candidateOutcomes, options.candidateEvidence, 'candidate-outcomes');
   const suite = options.criterion === undefined ? null : criteria(options.criterion).suite;
   const eventIds = new Map(Object.entries(suite?.golden_artifacts ?? {}).map(([eventId, id]) => [id, eventId]));
-  const baselines = await readBaselines(root, selection, options.since);
+  const { baselines, observation_counts } = await readBaselines(root, selection, options.since, { dag, tickLog: options.tickLog });
   if (supplied && baselines.some(baseline => !Object.hasOwn(supplied, baseline.artifact_id))) {
     contract('candidate-outcomes must cover the filtered baseline artifacts');
   }
@@ -738,7 +856,7 @@ export async function replayFactoryStallEvaluation(
     });
     const current = { artifact_id: computeJudgmentDAGRunArtifactId(replay.record), record: replay.record };
     const candidateOutcome = supplied ? checkedOutcome(current, supplied[id]) :
-      (await readBaselines(root, current.artifact_id))[0]?.outcome;
+      (await readBaselines(root, current.artifact_id)).baselines[0]?.outcome;
     if (!candidateOutcome) contract('candidate requires an observed outcome bound to its replay artifact');
     events.push({
       event_id: eventIds.get(id) ?? id,
@@ -746,7 +864,7 @@ export async function replayFactoryStallEvaluation(
       candidate: { ...current, outcome: candidateOutcome },
     });
   }
-  return events.length ? createJudgmentDAGEvaluationEventSet({ events }) : null;
+  return { eventSet: events.length ? createJudgmentDAGEvaluationEventSet({ events }) : null, observation_counts };
 }
 
 const criterionSchema = z.strictObject({
@@ -1066,15 +1184,17 @@ function reportNodeCalibration(since: string | undefined, comparison?: FactorySt
 
 export async function reportFactoryStallOutcomes(
   root: string, selection: string, inputCriterion: unknown, since?: string, comparison?: FactoryStallReportComparison,
+  tickLog?: string,
 ) {
   criteria(inputCriterion);
+  const { baselines, observation_counts } = await readBaselines(root, selection, since, { dag: FACTORY_STALL_RECOVERY_DAG, tickLog });
   return {
     schema_version: 'factory-stall-dag.eval-result.v1',
     passed: true, gate_verdict: 'REPORT_ONLY', since: since ?? null, overall_signed_delta: null,
     regressed_nodes: [], block_reasons: [], comparison: null, comparisons: [],
     authority_boundary_diff: promotionBoundary([]),
     node_calibration: reportNodeCalibration(since, comparison),
-    ...summarize(await readBaselines(root, selection, since)),
+    observation_counts, ...summarize(baselines),
   };
 }
 
@@ -1139,7 +1259,7 @@ export async function reportFactoryStallAttachedFailures(
   }
   timed.sort((a, b) => a.attached_at - b.attached_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const ordered = [...timed.map(row => row.id), ...legacy];
-  const runs = ordered.length ? await readBaselines(root, ordered.join(',')) : [];
+  const runs = ordered.length ? (await readBaselines(root, ordered.join(','))).baselines : [];
   const times = new Map(timed.map(row => [row.id, row.attached_at]));
   const failures = summarize(runs).failures.map(row => times.has(row.artifact_id)
     ? { ...row, attached_at: times.get(row.artifact_id)!, legacy_untimed: false }

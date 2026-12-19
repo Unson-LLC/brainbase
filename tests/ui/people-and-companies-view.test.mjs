@@ -7,9 +7,11 @@ import {
   COMPANY_LEDGER_COLUMNS,
   createPeopleAndCompaniesView,
   groupPeople,
+  normalizeEntityDetail,
   normalizePeopleAndCompanies,
   normalizeProjectRoles,
   normalizeViewerRelation,
+  PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION,
   PEOPLE_LEDGER_COLUMNS,
   PERSON_PROJECTS_TITLE,
   PROJECT_ROLES_MESSAGES,
@@ -116,6 +118,46 @@ describe('人と会社', () => {
     search.value = ''; search.dispatch('input');
     expect(findAll(root, node => node.className.includes('bb-pc-directory-row'))).toHaveLength(3);
     expect(doc.activeElement).toBe(search);
+    view.destroy();
+  });
+
+  it('keeps the fallback search input in place while another update re-renders during IME composition', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const { root, view } = await mountView({ presentation: 'directory', document: doc });
+    const search = findAll(root, node => node.tagName === 'INPUT' && node.attributes.type === 'search')[0];
+    const holder = search.parentNode;
+    let detached = 0;
+    const remove = search.remove;
+    search.remove = () => { detached += 1; remove(); };
+    search.focus(); search.selectionStart = 3; search.selectionEnd = 3;
+    search.dispatch('compositionstart'); search.value = 'Acm'; search.dispatch('input', { isComposing: true });
+    await view.load({ keepDetail: true });
+    expect(detached).toBe(0);
+    expect(search.parentNode).toBe(holder);
+    expect(findAll(root, node => node.tagName === 'INPUT' && node.attributes.type === 'search')).toEqual([search]);
+    expect(doc.activeElement).toBe(search);
+    expect(search.value).toBe('Acm');
+    expect(search.selectionStart).toBe(3);
+    search.value = 'Acme'; search.dispatch('compositionend');
+    expect(findAll(root, node => node.className.includes('bb-pc-directory-row'))).toHaveLength(1);
+    expect(doc.activeElement).toBe(search);
+    view.destroy();
+  });
+
+  it('collapses the opened directory row as soon as the drawer closes without a form', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const { root, view } = await mountView({ presentation: 'directory', rail: undefined, document: doc });
+    const row = () => findAll(root, node => node.attributes?.['data-key'] === 'person-tanaka')[0];
+    await view.openEntity('person-tanaka');
+    expect(row().attributes['aria-expanded']).toBe('true');
+    expect(view.correction.form).toBeNull();
+    const drawer = findAll(doc.body, node => node.tagName === 'DIALOG' && node.open)[0];
+    buttonsNamed(drawer, '閉じる')[0].dispatch('click');
+    expect(view.state.detail).toBeNull();
+    expect(row().attributes['aria-expanded']).toBe('false');
+    expect(findAll(root, node => node.attributes?.['aria-expanded'] === 'true')).toHaveLength(0);
     view.destroy();
   });
 
@@ -844,5 +886,238 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeProjectRoles({ projectRolesStatus: 'complete' })).toEqual({ state: 'invalid' });
+  });
+
+  it('shows person title in directory rows, directory search, ledger rows, detail header and detail facts', async () => {
+    await writeGraphV2(dataDir, {
+      entities: [...Object.values(ENTITIES), GLOBEX],
+      edges: [...Object.values(EDGES), link('self', 'member_of', 'org-globex'), link('person-sato', 'member_of', 'org-globex')],
+    });
+    api = await startGraphApi(dataDir);
+    const titles = { 'person-sato': 'Delivery Lead', 'person-tanaka': null };
+    const fetcher = async (path, init) => {
+      const response = await api.fetcher(path, init);
+      const body = await response.json();
+      if (String(path).includes('/people-and-companies')) {
+        return jsonResponse(response.status, {
+          ...body,
+          people: body.people.map((person) => (Object.hasOwn(titles, person.id) ? { ...person, title: titles[person.id] } : person)),
+        });
+      }
+      if (String(path).includes('/entities/person-sato')) {
+        return jsonResponse(response.status, {
+          ...body,
+          entity: { ...body.entity, title: 'Delivery Lead' },
+        });
+      }
+      if (String(path).includes('/entities/person-tanaka')) {
+        return jsonResponse(response.status, {
+          ...body,
+          entity: { ...body.entity, title: null },
+        });
+      }
+      return jsonResponse(response.status, body);
+    };
+
+    // Directory presentation: title below name, searchable by title, null omitted in list and 未登録 in drawer detail.
+    const doc = new DirectoryDocument();
+    let search;
+    const directoryMounted = await mountView({
+      presentation: 'directory',
+      rail: undefined,
+      document: doc,
+      fetcher,
+      onSearchControl: (input) => { search = input; },
+    });
+    const rows = () => findAll(directoryMounted.root, (node) => node.className.includes('bb-pc-directory-row'));
+    const satoRow = rows().find((node) => node.attributes['data-key'] === 'person-sato');
+    const tanakaRow = rows().find((node) => node.attributes['data-key'] === 'person-tanaka');
+    expect(findAll(satoRow, (node) => node.className === 'bb-pc-directory-title').map((node) => node.textContent)).toEqual(['Delivery Lead']);
+    expect(findAll(tanakaRow, (node) => node.className === 'bb-pc-directory-title')).toEqual([]);
+    expect(visibleText(tanakaRow)).not.toContain('未登録');
+
+    // Search filters by person title.
+    search.value = 'delivery';
+    search.dispatch('input');
+    expect(rows().map((node) => node.attributes['data-key'])).toEqual(['person-sato']);
+    search.value = '';
+    search.dispatch('input');
+    expect(rows()).toHaveLength(3);
+
+    // Drawer detail for person with title.
+    await directoryMounted.view.openEntity('person-sato');
+    const drawer = () => findAll(doc.body, (node) => node.tagName === 'DIALOG' && node.open)[0];
+    expect(visibleText(drawer())).toContain('人 · Delivery Lead · 社内');
+    expect(visibleText(section(drawer(), '詳細'))).toContain('肩書Delivery Lead');
+
+    // Drawer detail for person with title: null.
+    await directoryMounted.view.openEntity('person-tanaka');
+    expect(visibleText(drawer())).toContain('人 · 社外');
+    expect(visibleText(drawer())).not.toContain('人 · 未登録');
+    expect(visibleText(section(drawer(), '詳細'))).toContain('肩書未登録');
+    directoryMounted.view.destroy();
+
+    // Non-directory ledger presentation: keeps columns and contract version, shows title sub-line when present.
+    const ledgerMounted = await mountView({ fetcher });
+    expect(PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION).toBe('brainbase.people-and-companies-view.v1');
+    expect(PEOPLE_LEDGER_COLUMNS).toEqual(['名前', '会社', '関わるプロジェクト', '有効期間']);
+    const internalLedger = ledgerByLabel(ledgerMounted.root, '社内の人');
+    expect(ledgerNames(internalLedger)).toEqual(['Owner（あなた）', '佐藤 花子']);
+    expect(findAll(internalLedger, (node) => node.className === 'bb-pc-person-title').map((node) => node.textContent)).toEqual(['Delivery Lead']);
+    const acmeLedger = ledgerByLabel(ledgerMounted.root, 'Acmeの人');
+    expect(findAll(acmeLedger, (node) => node.className === 'bb-pc-person-title')).toEqual([]);
+    expect(visibleText(acmeLedger)).not.toContain('未登録');
+
+    await ledgerMounted.view.openEntity('person-sato');
+    await waitFor(() => ledgerMounted.view.state.detail?.state === 'ok');
+    expect(visibleText(ledgerMounted.root)).toContain('人 · Delivery Lead · 社内');
+    expect(visibleText(section(ledgerMounted.rail, '詳細'))).toContain('肩書Delivery Lead');
+  });
+
+  it('shows person entity reason and provenance with safe source text, missing status, and older-host compatibility', async () => {
+    // Present reason and provenance with hostile entries rejected and never rendered as links or images.
+    const hostile = ORG_SOURCE([
+      { label: '<img src=x onerror=alert(1)>', url: 'javascript:alert(1)', metadata: { secret: '内部メモ' } },
+      { title: '社員名簿', path: 'hr/roster.md', url: 'https://example.com/roster', recorded_at: '2026-04-01' },
+      { url: 'data:text/html,bad' },
+      { url: 'file:///etc/passwd' },
+    ]);
+    {
+      const { rail } = await bffView({}, {
+        entityId: 'person-tanaka',
+        addOutgoing: null,
+        edgeExtra: null,
+      });
+      // Older host without title / reason / provenance omits those detail rows completely.
+      const details = visibleText(section(rail, '詳細'));
+      expect(details).not.toContain('肩書');
+      expect(details).not.toContain('理由');
+      expect(details).not.toContain('出典');
+      await api.close(); api = null;
+    }
+
+    const openPersonEntity = async (entityExtra) => {
+      await writeGraphV2(dataDir);
+      api = await startGraphApi(dataDir);
+      const fetcher = async (path, init) => {
+        const response = await api.fetcher(path, init);
+        if (!String(path).includes('/entities/person-tanaka')) return response;
+        const body = await response.json();
+        return jsonResponse(response.status, { ...body, entity: { ...body.entity, ...entityExtra } });
+      };
+      const mounted = await mountView({ fetcher });
+      await mounted.view.openEntity('person-tanaka');
+      await waitFor(() => mounted.view.state.detail?.state && mounted.view.state.detail.state !== 'loading');
+      return mounted;
+    };
+
+    {
+      const { rail, view } = await openPersonEntity({
+        title: 'Engineering Manager',
+        reason: '導入プロジェクトの責任者として登録',
+        provenance: hostile,
+      });
+      expect(view.state.detail).toMatchObject({ state: 'ok' });
+      const detailsSection = section(rail, '詳細');
+      const details = visibleText(detailsSection);
+      expect(details).toContain('肩書Engineering Manager');
+      expect(details).toContain('理由導入プロジェクトの責任者として登録');
+      expect(details).toContain('出典組織のGraph（<img src=x onerror=alert(1)>、社員名簿（hr/roster.md、https://example.com/roster、2026-04-01））');
+      for (const forbidden of ['javascript:', 'data:text/html', 'file://', '内部メモ']) expect(details).not.toContain(forbidden);
+      expect(findAll(detailsSection, (node) => node.tagName === 'A' || node.tagName === 'IMG')).toEqual([]);
+      await api.close(); api = null;
+    }
+
+    {
+      // Null reason, null title, and sourceStatus: 'missing' render 未登録 consistently.
+      const { rail, view } = await openPersonEntity({
+        title: null,
+        reason: null,
+        provenance: MISSING_SOURCE,
+      });
+      expect(view.state.detail).toMatchObject({ state: 'ok' });
+      const details = visibleText(section(rail, '詳細'));
+      expect(details).toContain('肩書未登録');
+      expect(details).toContain('理由未登録');
+      expect(details).toContain('出典未登録（組織のGraph記録）');
+      await api.close(); api = null;
+    }
+
+    {
+      // Provenance carrying reference.sources without status/kind still renders sanitized sources.
+      const { rail, view } = await openPersonEntity({
+        provenance: { sourceKind: 'organization_graph', reference: { sources: [{ label: '名簿', url: 'https://example.com/a' }, { url: 'javascript:void(0)' }] } },
+      });
+      expect(view.state.detail).toMatchObject({ state: 'ok' });
+      const details = visibleText(section(rail, '詳細'));
+      expect(details).toContain('出典組織のGraph（名簿（https://example.com/a））');
+      expect(details).not.toContain('javascript:');
+      await api.close(); api = null;
+    }
+
+    {
+      // Non-string title in detail response is rejected as invalid instead of rendering corrupt values.
+      const { root, view } = await openPersonEntity({ title: 12345 });
+      expect(view.state.detail).toMatchObject({ state: 'invalid' });
+      expect(visibleText(root)).toContain('応答の形式が不正です');
+      await api.close(); api = null;
+    }
+  });
+
+  it('validates optional title, reason, and provenance in normalizePeopleAndCompanies and normalizeEntityDetail', () => {
+    const own = { id: null, reason: 'owner_not_found', candidateIds: [] };
+    const basePerson = {
+      id: 'person-a', type: 'person', name: 'A', aliases: [], summary: null, tags: [],
+      validFrom: null, validTo: null, active: true, digest: 'd',
+      companyIds: [], projectCount: 0, accountableProjectCount: 0,
+    };
+
+    // Older host without title, and host with string / null title all pass.
+    for (const extra of [{}, { title: 'Lead' }, { title: null }]) {
+      expect(normalizePeopleAndCompanies({
+        state: 'ok',
+        payload: { ownCompany: own, people: [{ ...basePerson, ...extra }], companies: [] },
+      })).toMatchObject({ state: 'ok' });
+    }
+    // Non-string, non-null title is rejected as invalid.
+    for (const badTitle of [42, {}, [], true]) {
+      expect(normalizePeopleAndCompanies({
+        state: 'ok',
+        payload: { ownCompany: own, people: [{ ...basePerson, title: badTitle }], companies: [] },
+      })).toMatchObject({ state: 'invalid' });
+    }
+
+    const baseEntity = { id: 'person-a', type: 'person', name: 'A', aliases: [], digest: 'd' };
+    // Older host without optional fields and modern host with valid optional fields pass.
+    for (const extra of [
+      {},
+      { title: 'Lead', reason: '着任', provenance: ORG_SOURCE([{ label: '名簿' }]) },
+      { title: null, reason: null, provenance: MISSING_SOURCE },
+      { title: null, reason: null, provenance: null },
+    ]) {
+      expect(normalizeEntityDetail({
+        state: 'ok',
+        payload: { entity: { ...baseEntity, ...extra }, outgoing: [], incoming: [] },
+      })).toMatchObject({ state: 'ok' });
+    }
+    // Non-string title/reason or malformed provenance is rejected as invalid.
+    for (const badExtra of [
+      { title: 123 },
+      { title: { text: 'Lead' } },
+      { title: ['Lead'] },
+      { title: false },
+      { reason: 99 },
+      { reason: {} },
+      { provenance: 'organization_graph' },
+      { provenance: { sourceStatus: 'maybe' } },
+      { provenance: { sourceKind: ['organization_graph'] } },
+      { provenance: { reference: 'bad' } },
+      { provenance: { reference: { sources: 'not-an-array' } } },
+    ]) {
+      expect(normalizeEntityDetail({
+        state: 'ok',
+        payload: { entity: { ...baseEntity, ...badExtra }, outgoing: [], incoming: [] },
+      })).toMatchObject({ state: 'invalid' });
+    }
   });
 });

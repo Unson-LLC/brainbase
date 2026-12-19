@@ -1999,7 +1999,7 @@ function judgmentDagOptions(parsed: ParsedArgs, allowed: readonly string[]): boo
 
 async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const {
-    attachFactoryStallOutcome, evaluateFactoryStallJudgmentDAG, replayFactoryStallEvaluation,
+    attachFactoryStallOutcome, evaluateFactoryStallJudgmentDAG, replayFactoryStallWithCounts,
     reportFactoryStallOutcomes, reportFactoryStallAttachedFailures, sealFactoryStallAttachedWindow, FactoryStallSealError,
     factoryStallSince, FactoryStallOutcomeConflictError,
     JudgmentDAGValidationError, JudgmentDAGExecutionError, JudgmentDAGReplayEvaluationError,
@@ -2083,26 +2083,27 @@ async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<numbe
       try { nodeAliases = JSON.parse(aliasJson); } catch { return invalid('invalid --node-id-aliases JSON'); }
     }
     let eventSet: unknown;
+    let observation_counts;
     if (eventPath && judgmentDagOptions(parsed, [...allowedCommon, 'event-set'])) {
       eventSet = await readJSON(eventPath);
     } else if (root && baselines && judgmentDagOptions(parsed,
-        [...allowedCommon, 'artifact-root', 'baseline-artifacts', 'candidate-dag', 'candidate-outcomes'])) {
+        [...allowedCommon, 'artifact-root', 'baseline-artifacts', 'candidate-dag', 'candidate-outcomes', 'tick-log'])) {
       if (!candidatePath) {
         if (outcomesPath || aliasJson) return invalid('candidate options are unavailable in report mode');
-        const report = await reportFactoryStallOutcomes(root, baselines, criterion, since);
+        const report = await reportFactoryStallOutcomes(root, baselines, criterion, since, undefined, first(parsed, 'tick-log'));
         write(io, `${JSON.stringify(report)}\n`);
         return 0;
       }
-      eventSet = await replayFactoryStallEvaluation(
+      ({ eventSet, observation_counts } = await replayFactoryStallWithCounts(
         root, baselines, await readJSON(candidatePath), {
-          candidateEvidence: outcomesPath ? await readJSON(outcomesPath) : undefined, since, criterion,
+          candidateEvidence: outcomesPath ? await readJSON(outcomesPath) : undefined, since, criterion, tickLog: first(parsed, 'tick-log'),
         },
-      );
+      ));
     } else {
       return invalid('expected --event-set or --artifact-root with --baseline-artifacts');
     }
     const result = evaluateFactoryStallJudgmentDAG(eventSet, criterion, { since, nodeAliases });
-    write(io, `${JSON.stringify(result)}\n`);
+    write(io, `${JSON.stringify({ ...result, observation_counts })}\n`);
     return result.passed ? 0 : 4;
   } catch (error) {
     if (error instanceof FactoryStallOutcomeConflictError) {
@@ -2803,7 +2804,7 @@ function usage(): string {
   brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--scope-id <id>] [--mode plan]
   brainbase judgment:dag:attach-outcome --artifact-id <sha256:...> --artifact-root <dir> (--from-run <sha256:...> | --outcome-json <path|stdin>)
   brainbase judgment:dag:factory-tick --observation <path|stdin> --artifact-root <dir> [--scope-id <id>]
-  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--candidate-dag <path> [--candidate-outcomes <path>]])
+  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--tick-log <jsonl>] [--candidate-dag <path> [--candidate-outcomes <path>]])
   brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) --artifact-root <dir> --baseline-artifacts <dir> --attached-since <epoch-seconds|initial> [--attached-until <epoch-seconds>] [--seal-handled-artifacts-json <path>]
   brainbase judgment:hook [--options-module /abs/path.mjs] [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
   brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]

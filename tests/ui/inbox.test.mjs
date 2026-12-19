@@ -804,6 +804,38 @@ describe('createLocalInboxDispositions', () => {
     return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), values };
   }
 
+  function readLegacy(raw) {
+    const storage = memoryStorage();
+    storage.setItem('brainbase.inbox.dispositions.v1', raw);
+    return createLocalInboxDispositions(storage, { now: () => NOW }).list();
+  }
+
+  it('applies an omitted revision only to an unversioned item', () => {
+    const dispositions = readLegacy(JSON.stringify([{ itemId: 'a', state: 'cleared', at: NOW }]));
+    for (const [revision, count] of [[null, 0], ['r1', 1]]) {
+      expect(countInboxWaiting(okResult({ items: [item('a', { revision })], dispositions }), NOW).count).toBe(count);
+    }
+  });
+
+  it('returns expired legacy holds to the waiting queue', () => {
+    const dispositions = readLegacy(JSON.stringify([{ itemId: 'a', state: 'later', until: '2026-10-17T03:00:00Z' }]));
+    expect(dispositions).toEqual([]);
+    expect(countInboxWaiting(okResult({ items: [item('a', { revision: null })], dispositions }), NOW).count).toBe(1);
+  });
+
+  it('keeps a 29-day-old clear and drops it at 30 days and beyond', () => {
+    const entries = [29, 30, 31].map(days => ({
+      itemId: String(days), state: 'cleared', at: new Date(NOW.getTime() - days * 86400000).toISOString(),
+    }));
+    expect(readLegacy(JSON.stringify(entries))).toEqual([entries[0]]);
+  });
+
+  it('ignores missing item ids and malformed JSON', () => {
+    const valid = { itemId: 'a', state: 'cleared', at: NOW.toISOString() };
+    expect(readLegacy(JSON.stringify([{ state: 'cleared', at: NOW }, valid]))).toEqual([valid]);
+    expect(readLegacy('{')).toEqual([]);
+  });
+
   it('人ごとの鍵に片付けた・あとでを残し、過ぎたあとでと30日を過ぎた片付けたを落とす', () => {
     const storage = memoryStorage();
     let clock = NOW;
@@ -1133,6 +1165,34 @@ describe('card filters follow kinds instead of work groups', () => {
 });
 
 describe('cards preserve exceptional source states and focus', () => {
+  it('links both openers to a unique detail without changing the item key', async () => {
+    const ids = ['a b', 'a%20b', 'a\tb'];
+    const port = fakePort({ readInbox: async () => okResult({ items: ids.map(id => item(id)) }) });
+    const { root } = await mount({ layout: 'cards', port });
+    const details = rowsOf(root).map(row => {
+      const id = row.attributes['data-inbox-item'];
+      const detail = findAll(row, n => n.tagName === 'SECTION')[0].attributes.id;
+      expect(detail).not.toMatch(/\s/u);
+      expect(buttonIn(row, '題名 ' + id).attributes['aria-controls']).toBe(detail);
+      expect(buttonIn(row, '確認').attributes['aria-controls']).toBe(detail);
+      return detail;
+    });
+    expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(ids);
+    expect(new Set(details).size).toBe(ids.length);
+  });
+
+  it('excludes future groups from category results and counts even for a known kind', async () => {
+    const items = [item('known'), item('future', { group: 'future_group', units: 2 })];
+    const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: async () => okResult({ items }) }) });
+    expect(text(root)).toContain('その他');
+    buttonIn(root, 'タスク、1件').dispatch('click');
+    expect(text(root)).not.toContain('その他');
+    expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['known']);
+    expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[0])).toBe('対応待ち3');
+    buttonIn(root, 'すべて').dispatch('click');
+    expect(rowsOf(root)).toHaveLength(2);
+  });
+
   it('renders a readable future group instead of silently dropping its card or count', async () => {
     const future = item('future', { kind: 'future_kind', group: 'future_group', units: 2 });
     const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [future], sources: [{ kind: 'future_kind', group: 'future_group', status: 'ok' }] })) }) });
@@ -1159,6 +1219,56 @@ describe('cards preserve exceptional source states and focus', () => {
     buttonIn(row(), '確認').dispatch('click');
     findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
     expect(document.activeElement.textContent).toBe('確認');
+  });
+  it('returns focus to the title when the detail opened from the title closes with Escape', async () => {
+    const document = new FakeDocument();
+    document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
+    const root = document.createElement('div');
+    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
+    await view.load();
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
+    const title = () => findAll(row(), n => `${n.className ?? ''} ${n.attributes?.class ?? ''}`.split(' ').includes('bb-inbox-card-title'))[0];
+    title().dispatch('click');
+    expect(findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].attributes).not.toHaveProperty('hidden');
+    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
+    expect(document.activeElement).toBe(title());
+  });
+  it('scrolls only to card controls, not to the sticky tabs and filters', async () => {
+    const document = new FakeDocument();
+    const scrolled = [];
+    document.createElement = tag => {
+      const node = new FakeElement(tag);
+      node.focus = () => { document.activeElement = node; };
+      node.scrollIntoView = () => { scrolled.push(node); };
+      return node;
+    };
+    const root = document.createElement('div');
+    let view;
+    view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW, onRouteChange: route => view.applyRoute(route) });
+    await view.load();
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
+    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
+    expect(document.activeElement).toBe(findAll(root, n => n.attributes?.role === 'tab')[2]);
+    expect(scrolled).toEqual([]);
+    findAll(root, n => n.attributes?.role === 'tab')[0].dispatch('click');
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
+    scrolled.length = 0;
+    buttonIn(row(), '確認').dispatch('click');
+    expect(scrolled).toEqual([document.activeElement]);
+    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
+    expect(scrolled.at(-1)).toBe(buttonIn(row(), '確認'));
+  });
+  it('keeps one scroll margin for card content and none inside the sticky toolbar', () => {
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+      .filter(([, selector, declarations]) => /\.bb-inbox\.is-cards\b/u.test(selector) && /scroll-margin-top\s*:/u.test(declarations));
+    expect(rules).toHaveLength(1);
+    const selectors = rules[0][1].split(/,(?![^()]*\))/u).map(part => part.trim());
+    expect(selectors).toHaveLength(1);
+    expect(selectors[0]).toMatch(/:is\([^)]*\.bb-inbox-group[^)]*\.bb-inbox-card[^)]*\)/u);
+    expect(selectors[0].endsWith(':not(.bb-inbox-card-toolbar *)')).toBe(true);
+    expect(rules[0][2]).toContain('var(--bb-inbox-toolbar-height');
   });
 });
 
