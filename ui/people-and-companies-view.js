@@ -1085,7 +1085,7 @@ export function createPeopleAndCompaniesView({
       if (!drawerClosing) drawer?.close({ restoreFocus: false, immediate: true });
       return;
     }
-    drawer ??= workspaceDetailDrawer(doc, { title: '人と会社の詳細', onClose: () => {
+    drawer ??= workspaceDetailDrawer(doc, { title: '人と会社の詳細', opener: takePendingRow, onClose: () => {
       drawerClosing = true;
       const id = state.detail?.id;
       state.detail = null; creating = false; pendingScroll = id ? { row: id } : null;
@@ -1577,11 +1577,19 @@ export function createPeopleAndCompaniesView({
       detailHead?.focus?.({ preventScroll: true });
       return;
     }
+    // A modal makes the list inert. Let the drawer resolve its opener after
+    // dialog.close(), against the rows rebuilt by correction.close().
+    if (!drawer?.dialog.open) takePendingRow()?.focus?.({ preventScroll: true });
+  }
+
+  function takePendingRow() {
+    const target = pendingScroll;
+    if (!target?.row) return;
     pendingScroll = null;
     const key = String(target.row).replace(/["\\]/gu, '\\$&');
     const row = root.querySelector?.(`[data-key="${key}"]`);
     row?.scrollIntoView?.({ block: 'center' });
-    row?.focus?.({ preventScroll: true });
+    return row;
   }
 
   // -------------------------------------------------------------------------
