@@ -1,3 +1,7 @@
+import {
+  judgmentTurnRef, JudgmentTurnStateError,
+  type JudgmentTurnStateStore, type JudgmentTurnStart, type JudgmentTurnFinal,
+} from './judgment-turn-state-store.js';
 import type { HostedJudgmentStopHost, JudgmentJournalTurnInput } from './judgment-journal-turn-publisher.js';
 import {
   isReasoningGateMode,
@@ -20,6 +24,9 @@ export const REMOTE_JUDGMENT_HOOK_MAX_BODY_BYTES = 1024 * 1024;
 
 export interface RemoteJudgmentHookDispatchResult {
   output: Record<string, unknown>;
+  /** Canonical artifacts from the host, never taken from the incoming hook payload. */
+  turnStart?: JudgmentTurnStart;
+  turnFinal?: JudgmentTurnFinal;
   receiptId?: string;
   routeResolutionSha256?: string;
   /** Optional non-digest reasoning gate telemetry surfaced by the Host dispatcher. */
@@ -62,6 +69,7 @@ export function remoteJudgmentHookHostFlags(
 }
 
 export interface RemoteJudgmentHookDispatchOptions {
+  turnStateStore?: JudgmentTurnStateStore;
   host: RemoteJudgmentHookHost;
   /** Principal verified by the Host authentication boundary, when available. */
   trustedPrincipal?: RemoteJudgmentHookPrincipal;
@@ -105,6 +113,7 @@ export interface SupportedRemoteJudgmentHookReasoningGateTelemetry
 }
 
 export interface RemoteJudgmentHookRequest {
+  turnStateStore?: JudgmentTurnStateStore;
   method?: string;
   url?: string;
   authorization?: string;
@@ -292,6 +301,13 @@ export async function handleRemoteJudgmentHookRequest(
     return { status: 400, body: { error: 'unsupported_hook_event' } };
   }
 
+  const store = request.turnStateStore;
+  if (store?.mode === 'api') {
+    try { store.assertCaller(request); } catch (error) {
+      if (error instanceof JudgmentTurnStateError) return { status: error.status, body: { error: error.code } };
+      return { status: 503, body: { error: 'judgment_turn_state_person_auth_required' } };
+    }
+  }
   const personHostedClaudeCode = request.personHostedClaudeCodeAllowed === true
     && request.trustedAuthKind === 'brainbase-jwt';
   let host: RemoteJudgmentHookHost;
@@ -367,6 +383,14 @@ export async function handleRemoteJudgmentHookRequest(
           ? { sessionWorldModelUpdater: request.sessionWorldModelUpdater }
           : {}),
       };
+    const ref = judgmentTurnRef(sessionId, turnId);
+    if (store) {
+      if (projectCode && store.projectCode !== projectCode) {
+        return { status: 403, body: { error: 'project_not_authorized' } };
+      }
+      dispatchOptions.turnStateStore = store;
+      if (eventName === 'UserPromptSubmit') await store.bindScope(ref, turnId);
+    }
     const dispatchResult = await request.dispatch(hookPayload, projectCode, dispatchOptions);
     const { output } = dispatchResult;
     if (!output || typeof output !== 'object' || Array.isArray(output)) {
@@ -404,7 +428,17 @@ export async function handleRemoteJudgmentHookRequest(
         || !/^[a-f0-9]{64}$/.test(dispatchResult.routeResolutionSha256))) {
       return { status: 503, body: { error: 'judgment_hook_route_receipt_missing' } };
     }
-    if (eventName === 'Stop' && host !== 'remote' && personHostedClaudeCode
+    if (store && eventName === 'UserPromptSubmit') {
+      if (!dispatchResult.turnStart || dispatchResult.turnStart.resolution_id !== dispatchResult.receiptId) {
+        return { status: 503, body: { error: 'judgment_turn_state_start_missing' } };
+      }
+      await store.start(ref, dispatchResult.turnStart);
+    }
+    if (store && eventName === 'Stop' && output.decision !== 'block') {
+      if (!dispatchResult.turnFinal) return { status: 503, body: { error: 'judgment_turn_state_final_missing' } };
+      await store.finalize(ref, dispatchResult.turnFinal);
+    }
+    if (store?.mode !== 'api' && eventName === 'Stop' && host !== 'remote' && personHostedClaudeCode
       && request.localClaudeCodeAllowed !== true) {
       const hostedStopHost = host;
       const report = (reason: string) => {
@@ -462,7 +496,8 @@ export async function handleRemoteJudgmentHookRequest(
       ...(errorCode ? { errorCode } : {}),
       ...(causeReasonCode && causeReasonCode !== reason ? { causeReasonCode } : {}),
     });
-    const status = FORBIDDEN_SCOPE_REASON_CODES.has(reason) ? 403 : 503;
+    const status = error instanceof JudgmentTurnStateError ? error.status
+      : FORBIDDEN_SCOPE_REASON_CODES.has(reason) ? 403 : 503;
     return { status, body: { error: reason } };
   }
 }
