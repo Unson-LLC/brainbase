@@ -83,6 +83,10 @@
       "types": "./dist/judgment-history.d.ts",
       "import": "./dist/judgment-history.js"
     },
+    "./judgment-turn-state-store": {
+      "types": "./dist/judgment-turn-state-store.d.ts",
+      "import": "./dist/judgment-turn-state-store.js"
+    },
     "./judgment-journal-turn-publisher": {
       "types": "./dist/judgment-journal-turn-publisher.d.ts",
       "import": "./dist/judgment-journal-turn-publisher.js"
