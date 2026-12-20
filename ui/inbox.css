@@ -271,6 +271,7 @@ a.bb-inbox-title:focus-visible {
   --inbox-card-group-gap: 28px;
   --inbox-card-compact-space: 6px;
   --inbox-card-padding-inline: 20px;
+  --inbox-card-border-width: 1px;
   --inbox-card-radius: 12px;
   --inbox-card-summary-gap: 20px;
   --inbox-card-action-inset: 2px;
@@ -302,7 +303,11 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox.is-cards .bb-inbox-group-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--bb-color-accent); }
 .bb-inbox-group-count { font-size: 12.5px; font-weight: 500; color: var(--bb-color-muted); }
 .bb-inbox.is-cards .bb-inbox-list { display: grid; gap: var(--bb-space-3); }
-.bb-inbox-card { position: relative; min-width: 0; padding: var(--bb-space-4) var(--inbox-card-padding-inline); background: var(--bb-color-panel); border: 1px solid var(--bb-color-border); border-radius: var(--inbox-card-radius); box-shadow: var(--bb-inbox-card-shadow); }
+/* Match the shared title inset when the host mounts cards directly below its topbar. */
+.bb-ws-has-topbar .bb-inbox.is-cards {
+  padding-inline: calc(var(--bb-space-6) - var(--inbox-card-padding-inline) - var(--inbox-card-border-width));
+}
+.bb-inbox-card { position: relative; min-width: 0; padding: var(--bb-space-4) var(--inbox-card-padding-inline); background: var(--bb-color-panel); border: var(--inbox-card-border-width) solid var(--bb-color-border); border-radius: var(--inbox-card-radius); box-shadow: var(--bb-inbox-card-shadow); }
 .bb-inbox-card-summary { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--inbox-card-summary-gap); }
 .bb-inbox-card .bb-inbox-row-main { flex: 1; min-width: 0; }
 .bb-inbox-card-heading { margin: 0 0 var(--inbox-card-compact-space); font-size: 14.5px; line-height: 1.45; letter-spacing: -0.2px; }

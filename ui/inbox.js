@@ -755,7 +755,9 @@ export function createInboxUI({
     if (urgent) badge.append(el(doc, 'span', { text: `・${due.state === 'expired' ? '期限切れ' : '期限迫る'}`, attrs: { 'aria-hidden': 'true' } }));
     main.append(badge);
     if (item.blocking) main.append(el(doc, 'span', { className: 'bb-inbox-blocking', text: '対応が必要' }));
-    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item) });
+    // aria-controls is a space-separated ID list. Escape literal % to avoid collisions.
+    const detailId = `${instanceId}-detail-${item.id.replace(/[%\s]/gu, encodeURIComponent)}`;
+    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item) });
     if (state.focus?.itemId === item.id && state.focus.target === 'opener') focusTarget = opener;
     const cardHeading = el(doc, 'h3', { className: 'bb-inbox-card-heading' });
     cardHeading.append(opener); main.append(cardHeading);
@@ -775,7 +777,7 @@ export function createInboxUI({
     if (done) controls.append(el(doc, 'span', { className: 'bb-inbox-done', text: done }));
     else {
       const primaryButton = workspaceButton(doc, { text: '確認', variant: 'primary', disabled: running,
-        attrs: { 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item, null, 'row-primary') });
+        attrs: { 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item, null, 'row-primary') });
       if (state.focus?.itemId === item.id && state.focus.target === 'row-primary') focusTarget = primaryButton;
       controls.append(primaryButton);
       if (view === 'waiting') {
@@ -793,7 +795,7 @@ export function createInboxUI({
     }
     summary.append(controls); card.append(summary);
     if (state.laterOpen === item.id && !running) card.append(renderLaterMenu(item));
-    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: `${instanceId}-detail-${item.id}`, 'aria-label': '内容の確認', hidden: !expanded } });
+    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: detailId, 'aria-label': '内容の確認', hidden: !expanded } });
     if (expanded) {
       const closeDetail = () => { state.expanded = null; state.confirming = null; state.focus = { itemId: item.id, target: state.detailOpener }; render(); };
       detail.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeDetail(); } });
@@ -828,6 +830,7 @@ export function createInboxUI({
 
   function matchesCardFilter(item, filter = state.filter) {
     if (filter === 'all') return true;
+    if (!GROUPS.includes(item.group)) return false;
     if (filter === 'approve') return item.group === 'approve';
     if (filter === 'answer') return item.kind === 'meeting_triage';
     if (filter === 'triage') return item.kind === 'memory_candidates';
