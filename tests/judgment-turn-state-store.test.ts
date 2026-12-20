@@ -6,7 +6,7 @@ import { handleJudgmentResolutionToolCall, handleJudgmentRepairToolCall } from '
 import { handleRemoteJudgmentHookRequest } from '../src/remote-judgment-hook-http.js';
 import { createJudgmentJournalTurnPublisher } from '../src/judgment-journal-turn-publisher.js';
 import {
-  FsJudgmentTurnStateStore, HttpJudgmentTurnStateStore, judgmentTurnRef,
+  FsJudgmentTurnStateStore, HttpJudgmentTurnStateStore, JudgmentTurnStateError, judgmentTurnRef,
   type JudgmentTurnEvent, type JudgmentTurnStateStore,
 } from '../src/judgment-turn-state-store.js';
 
@@ -217,5 +217,75 @@ describe('judgment turn state', () => {
       await expect(store.updateAux(ref, { repair: null })).rejects.toMatchObject({ status: 409 });
       await expect(store.read('../bad')).rejects.toMatchObject({ status: 400 });
     } finally { await rm(journalRoot, { recursive: true, force: true }); }
+  });
+
+  describe('remote hook writes after the Host journal', () => {
+    const timeout = () => new JudgmentTurnStateError(503, 'judgment_turn_state_timeout');
+    /** A local store whose start/finalize fail with the queued errors first. */
+    async function flakyStore() {
+      const journalRoot = await mkdtemp('/tmp/turn-state-retry-');
+      const store = new FsJudgmentTurnStateStore({ journalRoot, projectCode });
+      const failures: Record<'start' | 'finalize', Error[]> = { start: [], finalize: [] };
+      const calls = { start: 0, finalize: 0 };
+      for (const method of ['start', 'finalize'] as const) {
+        const real = store[method].bind(store) as (...input: unknown[]) => Promise<unknown>;
+        (store as unknown as Record<string, unknown>)[method] = async (...input: unknown[]) => {
+          calls[method] += 1;
+          const failure = failures[method].shift();
+          if (failure) throw failure;
+          return real(...input);
+        };
+      }
+      const hook = (eventName: string, result: Record<string, unknown>) => handleRemoteJudgmentHookRequest({
+        method: 'POST', url: '/host/judgment/hook', bearerToken: 'shared', isAuthorized: () => true,
+        ...caller, declaredHost: 'antigravity', personHostedClaudeCodeAllowed: true, projectCode,
+        body: Buffer.from(JSON.stringify({ ...identity, hook_event_name: eventName })),
+        turnStateStore: store, journalTurnPublisher: vi.fn(),
+        dispatch: async () => ({ output: {}, ...result }),
+      });
+      const promptResult = { receiptId: start.resolution_id, routeResolutionSha256: 'a'.repeat(64), turnStart: start };
+      return { journalRoot, store, failures, calls, hook, promptResult };
+    }
+
+    it('retries a transient start or finalize failure until the turn state matches the Host', async () => {
+      const t = await flakyStore();
+      try {
+        t.failures.start.push(timeout(), new JudgmentTurnStateError(502, 'judgment_turn_state_unavailable'));
+        expect((await t.hook('UserPromptSubmit', t.promptResult))?.status).toBe(200);
+        expect(t.calls.start).toBe(3);
+        expect((await t.store.read(ref)).episode).toEqual(start.episode);
+        t.failures.finalize.push(timeout(), Object.assign(new Error('judgment_episode_lock_timeout')));
+        expect((await t.hook('Stop', { turnFinal: final }))?.status).toBe(200);
+        expect(t.calls.finalize).toBe(3);
+        expect((await t.store.read(ref)).state).toBe('finalized');
+      } finally { await rm(t.journalRoot, { recursive: true, force: true }); }
+    });
+
+    it('does not retry a permanent failure and gives up after three attempts', async () => {
+      const t = await flakyStore();
+      try {
+        t.failures.start.push(new JudgmentTurnStateError(409, 'judgment_turn_state_start_conflict'));
+        expect(await t.hook('UserPromptSubmit', t.promptResult))
+          .toMatchObject({ status: 409, body: { error: 'judgment_turn_state_start_conflict' } });
+        expect(t.calls.start).toBe(1);
+        t.failures.start.push(timeout(), timeout(), timeout());
+        expect(await t.hook('UserPromptSubmit', t.promptResult))
+          .toMatchObject({ status: 503, body: { error: 'judgment_turn_state_timeout' } });
+        expect(t.calls.start).toBe(4);
+      } finally { await rm(t.journalRoot, { recursive: true, force: true }); }
+    });
+
+    it('starts a turn the store missed when Stop brings the start along, so it never stays unstarted', async () => {
+      const t = await flakyStore();
+      try {
+        t.failures.start.push(timeout(), timeout(), timeout());
+        expect((await t.hook('UserPromptSubmit', t.promptResult))?.status).toBe(503);
+        expect((await t.store.read(ref)).episode).toBeNull();
+        expect((await t.hook('Stop', { turnFinal: final, turnStart: start }))?.status).toBe(200);
+        expect(await t.store.read(ref)).toMatchObject({ state: 'finalized', episode: start.episode });
+        expect((await t.hook('Stop', { turnFinal: final, turnStart: start }))?.status).toBe(200);
+        expect(t.calls.start).toBe(4);
+      } finally { await rm(t.journalRoot, { recursive: true, force: true }); }
+    });
   });
 });

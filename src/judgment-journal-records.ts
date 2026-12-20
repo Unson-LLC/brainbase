@@ -24,6 +24,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants as fsConstants,
+  fstatSync,
   fsyncSync,
   linkSync,
   mkdirSync,
@@ -31,9 +32,11 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs';
+import { hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { canonicalJson } from './judgment-resolution-contract.js';
 
@@ -102,8 +105,146 @@ export function assertJournalLockTimeoutMs(value: unknown): number {
 }
 
 /**
+ * A lock whose owner cannot be checked (another host, unreadable or legacy
+ * content) is removed only after it has been held this long: the longest wait
+ * any caller may configure.
+ */
+export const JOURNAL_LOCK_STALE_MS = MAX_JOURNAL_LOCK_TIMEOUT_MS;
+
+interface JournalLockOwner {
+  readonly pid: number;
+  readonly hostname: string | null;
+  readonly acquiredAtMs: number;
+}
+
+function readJournalLockOwner(text: string, mtimeMs: number): JournalLockOwner | null {
+  const legacy = /^([1-9][0-9]*)\n?$/u.exec(text);
+  // Before owner metadata, the lock held only the pid of a local process.
+  if (legacy) return { pid: Number(legacy[1]), hostname: hostname(), acquiredAtMs: mtimeMs };
+  try {
+    const value: unknown = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const { pid, hostname: host, acquired_at: acquiredAt } = value as Record<string, unknown>;
+    const acquiredAtMs = typeof acquiredAt === 'string' ? Date.parse(acquiredAt) : Number.NaN;
+    if (!Number.isSafeInteger(pid) || (pid as number) < 1 || typeof host !== 'string' || !host
+      || !Number.isFinite(acquiredAtMs)) return null;
+    return { pid: pid as number, hostname: host, acquiredAtMs };
+  } catch {
+    return null;
+  }
+}
+
+function isProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return errorCode(error) !== 'ESRCH';
+  }
+}
+
+/**
+ * A takeover lock is held only for the few file calls that judge and remove a
+ * stale lock. One older than this was left by a process that stopped there.
+ */
+export const JOURNAL_LOCK_TAKEOVER_STALE_MS = 60_000;
+
+function staleJournalLock(lockPath: string): { ino: number; dev: number } | null {
+  const stat = statSync(lockPath);
+  const owner = readJournalLockOwner(readFileSync(lockPath, 'utf8'), stat.mtimeMs);
+  const ownerGone = owner !== null && owner.hostname === hostname() && !isProcessAlive(owner.pid);
+  const heldSince = owner?.acquiredAtMs ?? stat.mtimeMs;
+  const unverifiable = owner === null || owner.hostname !== hostname();
+  return ownerGone || (unverifiable && Date.now() - heldSince > JOURNAL_LOCK_STALE_MS)
+    ? { ino: stat.ino, dev: stat.dev }
+    : null;
+}
+
+/**
+ * Removes a takeover lock left by a process that stopped while holding it.
+ * Two waiters that both find it old can still race here, but only after a
+ * process stopped inside the few calls of a takeover.
+ */
+function removeStaleTakeoverLock(takeoverPath: string): void {
+  try {
+    if (Date.now() - statSync(takeoverPath).mtimeMs > JOURNAL_LOCK_TAKEOVER_STALE_MS) unlinkSync(takeoverPath);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
+}
+
+/**
+ * Removes the lock at `lockPath` when its owner is gone: a process on this
+ * host that no longer runs, or, when the owner cannot be checked, a lock held
+ * past `JOURNAL_LOCK_STALE_MS`. A live local owner is never removed.
+ *
+ * Judging and removing happen while holding `<lockPath>.takeover`, created
+ * with O_EXCL, so only one waiter at a time can remove a stale lock. Without
+ * it, two waiters could judge the same stale lock and the slower one would
+ * remove the lock the faster one had just taken. Only the lock's owner and a
+ * waiter holding the takeover lock ever remove the lock file, and an owner
+ * that is gone does not, so the file judged stale is still the file removed.
+ * Exported for tests.
+ */
+export function removeStaleJournalLock(lockPath: string): void {
+  const takeoverPath = `${lockPath}.takeover`;
+  let descriptor: number;
+  try {
+    descriptor = openSync(takeoverPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+  } catch (error) {
+    if (errorCode(error) !== 'EEXIST') throw error;
+    removeStaleTakeoverLock(takeoverPath);
+    return;
+  }
+  const held = fstatSync(descriptor);
+  try {
+    let stale: { ino: number; dev: number } | null;
+    try {
+      stale = staleJournalLock(lockPath);
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return;
+      throw error;
+    }
+    if (stale) {
+      try { unlinkSync(lockPath); } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error;
+      }
+    }
+  } finally {
+    closeSync(descriptor);
+    try {
+      const current = statSync(takeoverPath);
+      if (current.ino === held.ino && current.dev === held.dev) unlinkSync(takeoverPath);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
+    }
+  }
+}
+
+/** Creates the lock file with its owner, or returns null when it exists. Never leaves a half-made lock. */
+function createJournalLock(lockPath: string): number | null {
+  let descriptor: number;
+  try {
+    descriptor = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return null;
+    throw error;
+  }
+  try {
+    writeFileSync(descriptor, `${JSON.stringify({ pid: process.pid, hostname: hostname(), acquired_at: new Date().toISOString() })}\n`);
+    return descriptor;
+  } catch (error) {
+    try { closeSync(descriptor); } catch { /* Preserve the write error. */ }
+    try { unlinkSync(lockPath); } catch { /* Preserve the write error. */ }
+    throw error;
+  }
+}
+
+/**
  * Runs an operation while holding an exclusive-create lock file. Waits about
- * one second for the lock unless `timeoutMs` says otherwise.
+ * one second for the lock unless `timeoutMs` says otherwise. The lock records
+ * its owner's pid, host and time; a lock left by a process that no longer runs
+ * is removed (see `removeStaleJournalLock`).
  */
 export async function withJournalLock<T>(
   lockPath: string,
@@ -116,16 +257,15 @@ export async function withJournalLock<T>(
   mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
   let descriptor: number | null = null;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      descriptor = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
-      writeFileSync(descriptor, `${process.pid}\n`);
-      break;
-    } catch (error) {
-      if (errorCode(error) !== 'EEXIST') throw error;
-      await new Promise((resolveWait) => setTimeout(resolveWait, LOCK_WAIT_MS));
-    }
+    descriptor = createJournalLock(lockPath);
+    if (descriptor !== null) break;
+    removeStaleJournalLock(lockPath);
+    descriptor = createJournalLock(lockPath);
+    if (descriptor !== null) break;
+    await new Promise((resolveWait) => setTimeout(resolveWait, LOCK_WAIT_MS));
   }
   if (descriptor === null) throw new Error('judgment_episode_lock_timeout');
+  const held = fstatSync(descriptor);
   let operationError: unknown;
   try {
     return await operation();
@@ -135,7 +275,12 @@ export async function withJournalLock<T>(
   } finally {
     let releaseError: unknown;
     try { closeSync(descriptor); } catch (error) { releaseError = error; }
-    try { unlinkSync(lockPath); } catch (error) {
+    try {
+      const current = statSync(lockPath);
+      // Remove the lock only while it is still this owner's file.
+      if (current.ino === held.ino && current.dev === held.dev) unlinkSync(lockPath);
+      else releaseError ??= new Error('judgment_episode_lock_lost');
+    } catch (error) {
       releaseError ??= error;
     }
     if (releaseError && operationError === undefined) {
