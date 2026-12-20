@@ -54,10 +54,17 @@ export interface MeetingKnowledgeBridgePorts<Access, Result> {
     /** Atomically insert or replay by id and reject conflicting candidate content. */
     putCandidate(candidate: MeetingKnowledgeCandidate, access: Access): Promise<void>;
     now?: () => string;
+    /** Preserve the host's persisted IDs when moving an existing bridge to this implementation. */
+    makeId?: (prefix: string, ...parts: string[]) => string;
 }
 
 function stableId(prefix: string, ...parts: string[]): string {
     return `${prefix}_${knowledgeEventSha256(JSON.stringify(parts)).slice(0, 24)}`;
+}
+
+/** ID generation used by hosts whose existing rows were keyed by colon-joined inputs. */
+export function legacyMeetingKnowledgeId(prefix: string, ...parts: string[]): string {
+    return `${prefix}_${knowledgeEventSha256(parts.join(':')).slice(0, 24)}`;
 }
 
 function candidateIdSet(candidates: readonly IdentifiedCandidate[]): Set<string> | null {
@@ -101,11 +108,12 @@ export class MeetingKnowledgeEventBridge<Access, Result> {
         if (failure) return failure;
 
         const { packageId, runId, access, sourceEvent, permissionSnapshot, reviewPackage } = input;
-        const episodeId = stableId('episode', packageId, runId);
+        const makeId = this.ports.makeId ?? stableId;
+        const episodeId = makeId('episode', packageId, runId);
         const capturedAt = (this.ports.now ?? (() => new Date().toISOString()))();
         const events = reviewPackage.decision_candidates.map(decision => normalizeKnowledgeEvent({
             schema_version: KNOWLEDGE_EVENT_CONTRACT_VERSION,
-            event_id: stableId('kev', packageId, runId, decision.id),
+            event_id: makeId('kev', packageId, runId, decision.id),
             occurred_at: sourceEvent.occurred_at,
             captured_at: capturedAt,
             source: { type: 'meeting_review_package', id: packageId, run_id: runId },
@@ -131,9 +139,9 @@ export class MeetingKnowledgeEventBridge<Access, Result> {
             results.push(await this.ports.ingestEvent(event, access));
         }
         for (const candidate of candidates) {
-            const sourceId = stableId(`meeting_${candidate.type}`, packageId, runId, candidate.id);
+            const sourceId = makeId(`meeting_${candidate.type}`, packageId, runId, candidate.id);
             await this.ports.putCandidate({
-                id: stableId('cand', sourceId),
+                id: makeId('cand', sourceId),
                 source_event_ids: [sourceId],
                 evidence_ids: [sourceEvent.event_id],
                 project_code: input.projectCode,
