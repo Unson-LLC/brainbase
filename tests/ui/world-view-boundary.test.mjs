@@ -4,6 +4,8 @@ import { createWorldView } from '../../ui/world/world-view.js';
 import { FakeDocument, jsonResponse } from './world-canvas-harness.mjs';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 
 const now = new Date('2026-10-09T06:00:00Z');
 const graph = projectWorldFromGraph({
