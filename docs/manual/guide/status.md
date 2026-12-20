@@ -4,6 +4,10 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## 次期版（未公開）の破壊的変更
+
+次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
+
 ## Candidate — v0.52.41（npm公開前）
 
 0.52.40 の上に積む版です。
@@ -51,7 +55,9 @@ Claude Code 判断フック（`src/claude-code-judgment-hook.ts`）の `forwarde
 
 ## Released — v0.52.34（npm公開済み）
 
-Slack に投稿された文字起こしファイルを処理する公開モジュールを追加しました。開発版ではこのモジュールを撤去しました。公開済みのパッケージに変更はありません。
+Slack に投稿された文字起こしファイルを処理する公開モジュール `@unson/brainbase-mcp/slack-channel-transcript-intake` を追加します。`.txt`、`.vtt`、`.srt`、`.docx` に対応し、入力と DOCX の本文 XML はそれぞれ 2,000,000 バイトまでです。
+
+`prepareSlackChannelTranscript` にファイル名、データ、投稿日時、プロジェクトコードを渡すと、会議名、会議日（日本時間）、正規化した本文とその SHA-256 を取得できます。Slack からのダウンロード、会議の保存、返信の送信は呼び出し側で行います。
 
 ## Released — v0.52.33（npm公開済み）
 
