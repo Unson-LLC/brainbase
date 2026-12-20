@@ -3460,6 +3460,8 @@ async function recordOrganizationToolEvent(
     const episode = readEpisode(paths.episode);
     verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
     const failed = (payload.hook_event_name ?? payload.hookEventName) === 'PostToolUseFailure';
+    const rawToolInput = structuredClone(payload.tool_input ?? null);
+    const rawToolResponse = failed ? null : structuredClone(payload.tool_response ?? null);
     const organizationEvents = readOrganizationEvents(paths.organizationEvents);
     let raw: unknown;
     try {
@@ -3471,8 +3473,8 @@ async function recordOrganizationToolEvent(
         tool: Object.freeze({
           name: toolName,
           use_id: toolUseId,
-          input: payload.tool_input ?? null,
-          response: failed ? null : payload.tool_response ?? null,
+          input: structuredClone(rawToolInput),
+          response: failed ? null : structuredClone(rawToolResponse),
           failed
         }),
         episode: Object.freeze({
@@ -3481,7 +3483,7 @@ async function recordOrganizationToolEvent(
           receipt: episode.adoption.receipt
         }),
         events: readEvents(paths.events),
-        organization_events: organizationEvents
+        organization_events: structuredClone(organizationEvents)
       }));
     } catch {
       throw new Error('judgment_tool_event_classifier_unavailable');
@@ -3501,7 +3503,7 @@ async function recordOrganizationToolEvent(
     const replay = organizationEvents.find((event) => event.tool_use_id === toolUseId);
     if (replay) {
       if (replay.event_fingerprint !== eventFingerprint) throw new Error('judgment_organization_event_conflict');
-      return replay;
+      return structuredClone(replay);
     }
     const eventWithoutDigest = {
       schema_version: 'brainbase-organization-tool-event-v1' as const,
@@ -3512,8 +3514,8 @@ async function recordOrganizationToolEvent(
       ...content,
       // Outside the fingerprint, so a replay of an event recorded before the
       // digests existed is still the same event.
-      input_digest: sha256(canonicalJson(payload.tool_input ?? null)),
-      response_digest: failed ? null : sha256(canonicalJson(payload.tool_response ?? null)),
+      input_digest: sha256(canonicalJson(rawToolInput)),
+      response_digest: failed ? null : sha256(canonicalJson(rawToolResponse)),
       event_fingerprint: eventFingerprint
     };
     const event: JudgmentOrganizationToolEvent = {
@@ -3656,15 +3658,21 @@ async function appendTurnInstructions(
       turn_id: turnId,
       cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
       request: typeof payload.prompt === 'string' ? payload.prompt.trim() : '',
-      receipt: output.receipt
+      receipt: structuredClone(output.receipt)
     }));
   } catch {
     throw new Error('judgment_turn_context_unavailable');
   }
   const instructions = normalizeJudgmentTurnInstructions(raw);
-  if (!instructions) return output;
+  if (!instructions) {
+    return {
+      ...output,
+      receipt: structuredClone(output.receipt)
+    };
+  }
   return {
     ...output,
+    receipt: structuredClone(output.receipt),
     hookSpecificOutput: {
       ...output.hookSpecificOutput,
       additionalContext: `${output.hookSpecificOutput.additionalContext}\n${instructions}`

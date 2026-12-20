@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -223,6 +224,47 @@ describe('turnContext port', () => {
       .rejects.toThrow('judgment_turn_context_unavailable');
     await expect(processJudgmentHook({ hook_event_name: 'UserPromptSubmit', prompt: 'x', ...identity }, { env, turnContext: { instructions: () => 'x'.repeat(8001) } }))
       .rejects.toThrow('judgment_turn_context_invalid');
+  });
+
+  it('isolates the receipt passed to instructions so nested mutations do not diverge returned and persisted receipts', async () => {
+    const dir = await root();
+    const journal = join(dir, 'journal');
+    const env = { BRAINBASE_JUDGMENT_JOURNAL_DIR: journal };
+    const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+    const episodePath = join(journal, sha(identity.session_id), `${sha(identity.turn_id)}.episode.json`);
+    const payload = { hook_event_name: 'UserPromptSubmit', prompt: 'Alphaを検索して', ...identity, cwd: dir };
+    let returnBlock = false;
+    const mutateReceipt = ({ receipt }: { receipt: { selected_dag_ids: string[]; classification_evidence: { source_turn_ids: string[] }; active_nodes: string[]; status: 'resolved' | 'needs_clarification' } }) => {
+      receipt.selected_dag_ids.length = 0;
+      receipt.classification_evidence.source_turn_ids.push('tampered-turn');
+      receipt.active_nodes.length = 0;
+      receipt.status = 'needs_clarification';
+      return returnBlock ? '組織指示: 根拠確認' : null;
+    };
+
+    const initial = await processJudgmentHook(payload, { env, turnContext: { instructions: mutateReceipt } }) as {
+      receipt: Record<string, unknown>;
+      hookSpecificOutput: { additionalContext: string };
+    };
+    const persisted = JSON.parse(await readFile(episodePath, 'utf8')) as {
+      adoption: { receipt: Record<string, unknown> };
+    };
+    expect(initial.receipt).toEqual(persisted.adoption.receipt);
+    expect(initial.receipt.selected_dag_ids).toContain('knowledge.v1');
+    expect((initial.receipt.classification_evidence as { source_turn_ids: string[] }).source_turn_ids).not.toContain('tampered-turn');
+    expect(initial.receipt.status).toBe('resolved');
+
+    returnBlock = true;
+    const replayed = await processJudgmentHook(payload, { env, turnContext: { instructions: mutateReceipt } }) as {
+      receipt: Record<string, unknown>;
+      hookSpecificOutput: { additionalContext: string };
+    };
+    const persistedAfterReplay = JSON.parse(await readFile(episodePath, 'utf8')) as {
+      adoption: { receipt: Record<string, unknown> };
+    };
+    expect(replayed.receipt).toEqual(persistedAfterReplay.adoption.receipt);
+    expect(replayed.receipt.selected_dag_ids).toContain('knowledge.v1');
+    expect(replayed.hookSpecificOutput.additionalContext).toContain('組織指示: 根拠確認');
   });
 });
 
