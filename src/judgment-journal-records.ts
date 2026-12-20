@@ -144,41 +144,81 @@ function isProcessAlive(pid: number): boolean {
 }
 
 /**
+ * A takeover lock is held only for the few file calls that judge and remove a
+ * stale lock. One older than this was left by a process that stopped there.
+ */
+export const JOURNAL_LOCK_TAKEOVER_STALE_MS = 60_000;
+
+function staleJournalLock(lockPath: string): { ino: number; dev: number } | null {
+  const stat = statSync(lockPath);
+  const owner = readJournalLockOwner(readFileSync(lockPath, 'utf8'), stat.mtimeMs);
+  const ownerGone = owner !== null && owner.hostname === hostname() && !isProcessAlive(owner.pid);
+  const heldSince = owner?.acquiredAtMs ?? stat.mtimeMs;
+  const unverifiable = owner === null || owner.hostname !== hostname();
+  return ownerGone || (unverifiable && Date.now() - heldSince > JOURNAL_LOCK_STALE_MS)
+    ? { ino: stat.ino, dev: stat.dev }
+    : null;
+}
+
+/**
+ * Removes a takeover lock left by a process that stopped while holding it.
+ * Two waiters that both find it old can still race here, but only after a
+ * process stopped inside the few calls of a takeover.
+ */
+function removeStaleTakeoverLock(takeoverPath: string): void {
+  try {
+    if (Date.now() - statSync(takeoverPath).mtimeMs > JOURNAL_LOCK_TAKEOVER_STALE_MS) unlinkSync(takeoverPath);
+  } catch (error) {
+    if (errorCode(error) !== 'ENOENT') throw error;
+  }
+}
+
+/**
  * Removes the lock at `lockPath` when its owner is gone: a process on this
  * host that no longer runs, or, when the owner cannot be checked, a lock held
- * past `JOURNAL_LOCK_STALE_MS`. A live local owner is never removed. The lock
- * is first moved aside and checked to be the same file that was judged stale,
- * so a lock taken in between is put back rather than removed.
+ * past `JOURNAL_LOCK_STALE_MS`. A live local owner is never removed.
+ *
+ * Judging and removing happen while holding `<lockPath>.takeover`, created
+ * with O_EXCL, so only one waiter at a time can remove a stale lock. Without
+ * it, two waiters could judge the same stale lock and the slower one would
+ * remove the lock the faster one had just taken. Only the lock's owner and a
+ * waiter holding the takeover lock ever remove the lock file, and an owner
+ * that is gone does not, so the file judged stale is still the file removed.
+ * Exported for tests.
  */
-function removeStaleJournalLock(lockPath: string): void {
-  let judged: { ino: number; dev: number };
+export function removeStaleJournalLock(lockPath: string): void {
+  const takeoverPath = `${lockPath}.takeover`;
+  let descriptor: number;
   try {
-    const stat = statSync(lockPath);
-    const owner = readJournalLockOwner(readFileSync(lockPath, 'utf8'), stat.mtimeMs);
-    const ownerGone = owner !== null && owner.hostname === hostname() && !isProcessAlive(owner.pid);
-    const heldSince = owner?.acquiredAtMs ?? stat.mtimeMs;
-    const unverifiable = owner === null || owner.hostname !== hostname();
-    if (!ownerGone && !(unverifiable && Date.now() - heldSince > JOURNAL_LOCK_STALE_MS)) return;
-    judged = { ino: stat.ino, dev: stat.dev };
+    descriptor = openSync(takeoverPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return;
-    throw error;
+    if (errorCode(error) !== 'EEXIST') throw error;
+    removeStaleTakeoverLock(takeoverPath);
+    return;
   }
-  const quarantine = `${lockPath}.stale-${randomUUID()}`;
+  const held = fstatSync(descriptor);
   try {
-    renameSync(lockPath, quarantine);
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return;
-    throw error;
-  }
-  const moved = statSync(quarantine);
-  if (moved.ino !== judged.ino || moved.dev !== judged.dev) {
-    // Another waiter removed the stale lock and a new owner took it: put it back.
-    try { linkSync(quarantine, lockPath); } catch (error) {
-      if (errorCode(error) !== 'EEXIST') throw error;
+    let stale: { ino: number; dev: number } | null;
+    try {
+      stale = staleJournalLock(lockPath);
+    } catch (error) {
+      if (errorCode(error) === 'ENOENT') return;
+      throw error;
+    }
+    if (stale) {
+      try { unlinkSync(lockPath); } catch (error) {
+        if (errorCode(error) !== 'ENOENT') throw error;
+      }
+    }
+  } finally {
+    closeSync(descriptor);
+    try {
+      const current = statSync(takeoverPath);
+      if (current.ino === held.ino && current.dev === held.dev) unlinkSync(takeoverPath);
+    } catch (error) {
+      if (errorCode(error) !== 'ENOENT') throw error;
     }
   }
-  unlinkSync(quarantine);
 }
 
 /** Creates the lock file with its owner, or returns null when it exists. Never leaves a half-made lock. */

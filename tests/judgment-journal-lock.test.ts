@@ -7,15 +7,23 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
-  return { ...actual, writeFileSync: vi.fn(actual.writeFileSync), closeSync: vi.fn(actual.closeSync) };
+  return {
+    ...actual,
+    writeFileSync: vi.fn(actual.writeFileSync),
+    closeSync: vi.fn(actual.closeSync),
+    unlinkSync: vi.fn(actual.unlinkSync),
+  };
 });
 
-const { JOURNAL_LOCK_STALE_MS, withJournalLock } = await import('../src/judgment-journal-records.js');
+const { JOURNAL_LOCK_STALE_MS, JOURNAL_LOCK_TAKEOVER_STALE_MS, removeStaleJournalLock, withJournalLock } =
+  await import('../src/judgment-journal-records.js');
+const realFs = await vi.importActual<typeof import('node:fs')>('node:fs');
 
 const dirs: string[] = [];
 afterEach(() => {
   vi.mocked(fs.writeFileSync).mockClear();
   vi.mocked(fs.closeSync).mockClear();
+  vi.mocked(fs.unlinkSync).mockReset().mockImplementation(realFs.unlinkSync);
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -99,5 +107,38 @@ describe('withJournalLock owner records and stale locks', () => {
     await expect(run).rejects.toThrow('judgment_episode_lock_release_failed');
     await run.catch((error: Error) => expect((error.cause as Error).message).toBe('judgment_episode_lock_lost'));
     expect(readFileSync(path, 'utf8')).toBe(other);
+  });
+
+  it('lets only one waiter judge and remove a stale lock at a time', async () => {
+    const path = lockPath();
+    writeFileSync(path, owner(deadPid()));
+    const stale = fs.statSync(path).ino;
+    let nested = false;
+    // The first waiter has judged the lock stale and is about to remove it. A second waiter runs now:
+    // it must neither remove the lock nor take it, so no newer lock can be removed by the first waiter.
+    vi.mocked(fs.unlinkSync).mockImplementation((target) => {
+      if (target === path && !nested) {
+        nested = true;
+        removeStaleJournalLock(path);
+        expect(fs.statSync(path).ino).toBe(stale);
+        expect(existsSync(`${path}.takeover`)).toBe(true);
+      }
+      realFs.unlinkSync(target);
+    });
+    removeStaleJournalLock(path);
+    expect(nested).toBe(true);
+    expect(readdirSync(join(path, '..'))).toEqual([]);
+  });
+
+  it('waits behind a recent takeover and clears one left by a stopped process', async () => {
+    const path = lockPath();
+    writeFileSync(path, owner(deadPid()));
+    writeFileSync(`${path}.takeover`, '');
+    await expect(withJournalLock(path, () => 'ran', { timeoutMs: 50 })).rejects.toThrow('judgment_episode_lock_timeout');
+    expect(existsSync(path)).toBe(true);
+    const old = new Date(Date.now() - JOURNAL_LOCK_TAKEOVER_STALE_MS - 1_000);
+    utimesSync(`${path}.takeover`, old, old);
+    expect(await withJournalLock(path, () => 'ran', { timeoutMs: 50 })).toBe('ran');
+    expect(readdirSync(join(path, '..'))).toEqual([]);
   });
 });
