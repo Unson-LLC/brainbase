@@ -202,6 +202,26 @@ describe('evaluateAiWasteRatio', () => {
     expect(result).toMatchObject({ status: 'partial', reason: 'idle_or_dup_verify_not_connected' });
     expect(result.value).toBeCloseTo(0.128);
   });
+
+  it('returns unconfirmed with null for subjects the standard catalog does not allow', () => {
+    for (const subjectId of ['person:alice', 'agent:other:x', 'project:', 'org', 'unknown:alpha']) {
+      for (const idle of [200, null]) {
+        const result = evaluateAiWasteRatio(waste({ subjectId, tauIdleOrDupVerifyRun: idle }));
+        expect(result).toMatchObject({ status: 'unconfirmed', value: null, reason: 'subject_not_allowed', subjectId });
+      }
+    }
+  });
+
+  it('keeps evaluating every subject prefix the standard catalog allows', () => {
+    for (const subjectId of ['project:alpha', 'domain:internal_ops', 'agent:bot:a', 'agent:worker:b', 'org:example']) {
+      const complete = evaluateAiWasteRatio(waste({ subjectId }));
+      expect(complete.status).toBe('complete');
+      expect(complete.value).toBeCloseTo(0.328);
+      const partial = evaluateAiWasteRatio(waste({ subjectId, tauIdleOrDupVerifyRun: null }));
+      expect(partial.status).toBe('partial');
+      expect(partial.value).toBeCloseTo(0.128);
+    }
+  });
 });
 
 describe('negative: fail-closed (never 0 / healthy)', () => {
