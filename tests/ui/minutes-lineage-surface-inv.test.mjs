@@ -261,16 +261,20 @@ describe('the minutes lineage slot reads through the surface cache (W2-10)', () 
     expect(statuses(root)).toContain('confirmed');
   });
 
-  it('INV-8 candidate creation is the same single write and an unknown result reads the projection again', async () => {
+  it.each([
+    ['5xx', () => jsonResponse(504, { error: { message: 'gateway timeout' } })],
+    ['timeout', () => { throw Object.assign(new Error('The operation timed out.'), { name: 'TimeoutError' }); }],
+    ['409', () => jsonResponse(409, { error: { message: '別の操作と重なりました', code: 'conflict' } })],
+  ])('INV-8 candidate creation with an unknown result (%s) reads the projection again and the notice stays in the redrawn slot', async (_label, answer) => {
     const requests = [];
     const fetcher = async (path, init = {}) => {
       requests.push({ path, method: init.method });
       if (path.endsWith('/by-version')) return jsonResponse(200, PROJECTION());
-      if (path.endsWith('/candidates')) return jsonResponse(504, { error: { message: 'gateway timeout' } });
+      if (path.endsWith('/candidates')) return answer();
       throw new Error(`unexpected ${path}`);
     };
     const extension = createMeetingMinutesLineageExtension({ fetcher });
-    const { root } = mountExtension(extension, fetcher);
+    const { root, view } = mountExtension(extension, fetcher);
     await settle();
     const form = findAll(root, (node) => node.tagName === 'FORM')[0];
     const title = findAll(form, (node) => node.tagName === 'LABEL' && text(node).startsWith('Task名'))[0].children.find((node) => node.tagName === 'INPUT');
@@ -278,8 +282,17 @@ describe('the minutes lineage slot reads through the surface cache (W2-10)', () 
     await form.dispatch('submit');
     await settle();
     expect(requests.filter((request) => request.path.endsWith('/candidates'))).toHaveLength(1);
-    expect(text(form)).toContain('保存できたか確定していません');
     expect(requests.filter((request) => request.path.endsWith('/by-version'))).toHaveLength(2);
+    // The re-read redrew the slot: the submitted form is gone, and the notice is in what is shown now.
+    const currentForm = findAll(root, (node) => node.tagName === 'FORM')[0];
+    expect(currentForm).not.toBe(form);
+    const notice = () => findAll(root, (node) => node.attributes?.['data-lineage-action-status'] === 'error')[0];
+    expect(text(notice())).toContain('保存できたか確定していません');
+    // Another plain re-read does not settle it; closing it does.
+    await view.refresh();
+    expect(text(notice())).toContain('保存できたか確定していません');
+    await buttonNamed(notice(), '閉じる').click();
+    expect(notice()).toBeUndefined();
     extension.surface.dispose();
   });
 });

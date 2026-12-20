@@ -395,7 +395,7 @@ function renderUnavailable(root, normalized, doc) {
 }
 
 /** Render one lineage projection into a host-owned slot. */
-export function renderMeetingMinutesLineage(root, payload, { actions = {}, candidateDefaults = null, onCandidateCreated, actionError = null, surfaceState = null, cleared = null, documentRef = globalThis.document } = {}) {
+export function renderMeetingMinutesLineage(root, payload, { actions = {}, candidateDefaults = null, onCandidateCreated, actionError = null, onDismissActionError = null, surfaceState = null, cleared = null, documentRef = globalThis.document } = {}) {
   if (!root || !documentRef || typeof documentRef.createElement !== 'function') throw new TypeError('root and documentRef are required');
   const normalized = normalizeMeetingMinutesLineageView(payload);
   while (root.firstChild) root.removeChild(root.firstChild);
@@ -431,6 +431,12 @@ export function renderMeetingMinutesLineage(root, payload, { actions = {}, candi
   if (actionError) {
     const notice = makeElement(documentRef, 'p', 'bb-mml-notice', `操作に失敗しました。${actionErrorMessage(actionError)} 再試行できます。`);
     notice.setAttribute('data-lineage-action-status', 'error');
+    if (typeof onDismissActionError === 'function') {
+      const dismiss = makeElement(documentRef, 'button', 'bb-mml-action bb-mml-dismiss', '閉じる');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', () => onDismissActionError());
+      notice.appendChild(dismiss);
+    }
     root.appendChild(notice);
   }
 
@@ -580,6 +586,12 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
     ? (cached.state === 'stale_error' ? 'stale_error' : 'ready')
     : typeof load === 'function' ? 'loading' : null;
   let actionError = null;
+  /**
+   * The notice above is state, drawn again by every render.  An unknown result (the host may
+   * or may not have saved it) stays through re-reads until the next action starts, an action is
+   * confirmed, or the user closes it; other notices go with the next plain re-read.
+   */
+  let actionErrorSticky = false;
   let cleared = null;
   let attachedView = true;
   let destroyed = false;
@@ -594,6 +606,11 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
       candidateDefaults,
       onCandidateCreated: () => controller.refresh(),
       actionError,
+      onDismissActionError: () => {
+        actionError = null;
+        actionErrorSticky = false;
+        renderCurrent();
+      },
       surfaceState,
       cleared,
       documentRef,
@@ -607,6 +624,7 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
     state = { status: 'unavailable', reason: event?.type === 'session-invalidated' ? 'session_invalidated' : 'scope_invalidated' };
     surfaceState = null;
     actionError = null;
+    actionErrorSticky = false;
     renderCurrent();
   });
 
@@ -618,6 +636,9 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
     if (cleared) return { outcome: 'canceled', error: new Error(cleared) };
     if (writing) return { outcome: 'busy', error: new Error(BUSY_TEXT) };
     writing = true;
+    // Starting the next action settles the notice of the one before it.
+    actionError = null;
+    actionErrorSticky = false;
     // A read that left before this write may carry the state before it: drop it (INV-8).
     if (READING_STATES.includes(cache.read().state)) cache.supersede();
     let thrown = null;
@@ -666,6 +687,7 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
     } else if (settled.outcome === 'unknown') {
       // The host may or may not have saved it: read the projection again for its truth (INV-8).
       actionError = withMessage(settled.error, UNKNOWN_TEXT);
+      actionErrorSticky = true;
       renderCurrent();
       await controller.refresh({ keepActionError: true });
     } else if (settled.outcome !== 'canceled') {
@@ -686,8 +708,14 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
       const settled = await settleAction(actions.createCandidate, input);
       if (settled.outcome === 'confirmed') return settled.result;
       if (settled.outcome === 'unknown' || settled.outcome === 'conflict') {
-        void controller.refresh({ keepActionError: true });
-        throw withMessage(settled.error, settled.outcome === 'unknown' ? UNKNOWN_TEXT : '');
+        // A 409, 5xx or timeout may have saved the candidate.  The notice is held as state so the
+        // re-read and its render draw it again, not written into a form that render replaces (INV-8).
+        const error = withMessage(settled.error, UNKNOWN_TEXT);
+        actionError = error;
+        actionErrorSticky = true;
+        renderCurrent();
+        await controller.refresh({ keepActionError: true });
+        throw error;
       }
       throw settled.error ?? new Error('候補を作成できませんでした。');
     };
@@ -700,6 +728,7 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
     get cache() { return cache; },
     render(payload = state) {
       actionError = null;
+      actionErrorSticky = false;
       state = normalizeMeetingMinutesLineageView(payload);
       renderCurrent();
       return state;
@@ -743,7 +772,7 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
         state = normalized;
         surfaceState = 'ready';
       }
-      if (!keepActionError) actionError = null;
+      if (!keepActionError && !actionErrorSticky) actionError = null;
       renderCurrent();
       return state;
     },
