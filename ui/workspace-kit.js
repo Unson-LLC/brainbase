@@ -268,9 +268,13 @@ function ledgerColumnCount(columns) {
  * its id underneath and an optional leading element (for example a project icon).
  */
 export function workspaceLedger(doc, { columns = [], rows = [], className = '', ariaLabel, empty } = {}) {
+  const ledgerClass = withCallerClass('bb-ws-ledger', className);
   const ledger = el(doc, 'div', {
-    className: withCallerClass('bb-ws-ledger', className),
-    attrs: { role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns) },
+    className: ledgerClass,
+    attrs: {
+      role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns),
+      'data-kit-layout': ledgerClass === 'bb-ws-ledger',
+    },
   });
   const head = el(doc, 'div', { className: 'bb-ws-ledger-row bb-ws-ledger-head', attrs: { role: 'row' } });
   for (const column of columns) head.append(el(doc, 'span', { text: column, attrs: { role: 'columnheader' } }));
