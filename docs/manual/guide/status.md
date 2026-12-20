@@ -4,6 +4,12 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## Candidate — v0.52.42（npm公開前）
+
+0.52.41 の上に積む版です。
+
+判断の分類で、モデルの解釈に read domain（`judgment_history` または `personal_knowledge`）を1つでも含むクライアントには、もう一方の read domain も Host の語句で足せるようにしました（BB-130）。read domain を含まない旧クライアントの分類は変わりません。あわせて、ターンの状態をファイルまたは HTTP で共有する非同期ポートを main へ移植しています（#1384 の main 移植、#1530）。既存の export・DB・認証・権限ポリシーの変更はありません。
+
 ## Candidate — v0.52.41（npm公開前）
 
 0.52.40 の上に積む版です。
