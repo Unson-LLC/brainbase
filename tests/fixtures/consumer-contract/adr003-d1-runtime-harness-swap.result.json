@@ -1,0 +1,76 @@
+{
+  "schema_version": "brainbase-adr003-d1-runtime-harness-swap.v1",
+  "consumer_head": "b3540cbe0cd29832f74149b7c1827fcef7de0a18",
+  "tarball": {
+    "file": "unson-brainbase-mcp-0.52.41.tgz",
+    "sha256": "5b9811adb6ce30d31a72d022a976528d9021c2240056ea0940f8ef35fd3658c3",
+    "version": "0.52.41"
+  },
+  "swapped_files": [
+    "mcp/brainbase/src/host-auth/http-auth.ts",
+    "mcp/brainbase/src/server.ts",
+    "mcp/brainbase/src/tools/judgment-resolution-tools.ts",
+    "scripts/codex-hooks/judgment-resolver-host.mjs"
+  ],
+  "tests": [
+    "mcp/brainbase/tests/server-http-contract.test.ts",
+    "tests/integration/judgment-resolver-host-entrypoint.test.js"
+  ],
+  "baseline": {
+    "http": {
+      "exit_code": 0,
+      "total": 32,
+      "passed": 32,
+      "failed": 0,
+      "compared": 33
+    },
+    "entry": {
+      "exit_code": 0,
+      "total": 30,
+      "passed": 30,
+      "failed": 0,
+      "compared": 30
+    }
+  },
+  "swapped": {
+    "http": {
+      "exit_code": 0,
+      "total": 32,
+      "passed": 32,
+      "failed": 0,
+      "compared": 33
+    },
+    "entry": {
+      "exit_code": 0,
+      "total": 30,
+      "passed": 30,
+      "failed": 0,
+      "compared": 30
+    }
+  },
+  "differing_tests": {
+    "http": [],
+    "entry": []
+  },
+  "public_package_probes": {
+    "ok": true,
+    "http_protected_resource": {
+      "metadata_status": 200,
+      "challenge_matches_consumer": true
+    },
+    "host_recovery": {
+      "started": 1,
+      "outbox_dir": "/probe-home/.brainbase/personal-os/knowledge-event-outbox/codex-judgment"
+    },
+    "stdio_resolve_turn": {
+      "listed": true,
+      "call_status": "unavailable",
+      "call_code": "judgment_resolution_unavailable"
+    },
+    "cli_turn_input": {
+      "written": true,
+      "equals_episode_request": true
+    }
+  },
+  "passed": true
+}

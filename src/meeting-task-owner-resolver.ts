@@ -14,6 +14,14 @@ export interface MeetingTaskOwnerDirectory {
     ): Promise<readonly MeetingTaskOwnerPerson[]>;
 }
 
+export interface MeetingTaskOwnerResolverOptions {
+    /** Supply host-specific hint aliases and ranking within the authorized directory results. */
+    readHint?: (candidate: Readonly<Record<string, unknown>>) => string;
+    matchHint?: (person: MeetingTaskOwnerPerson, hint: string) => boolean;
+    selectOwner?: (people: readonly MeetingTaskOwnerPerson[], context: Readonly<Record<string, unknown>>) =>
+        string | undefined;
+}
+
 function string(value: unknown): string {
     return typeof value === 'string' ? value.trim() : '';
 }
@@ -25,6 +33,8 @@ function normalizedName(value: string): string {
 async function resolveCandidate(
     value: unknown,
     lookup: (request: { personId: string } | { hint: string }) => Promise<readonly MeetingTaskOwnerPerson[]>,
+    options: MeetingTaskOwnerResolverOptions,
+    context: Record<string, unknown>,
 ) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
     const {
@@ -33,7 +43,7 @@ async function resolveCandidate(
         ...candidate
     } = value as Record<string, unknown>;
     const selected = string(selected_owner_id ?? selectedOwnerId);
-    const hint = string(candidate.owner_hint ?? candidate.ownerHint);
+    const hint = string(options.readHint ? options.readHint(candidate) : candidate.owner_hint ?? candidate.ownerHint);
     if (!selected && !hint) return candidate;
     if (!selected && /^(?:speaker[\s_:-]*\d+|unknown|unassigned|未定|担当者|誰か)$/iu.test(hint)) {
         return {
@@ -44,16 +54,20 @@ async function resolveCandidate(
     }
 
     const people = await lookup(selected ? { personId: selected } : { hint });
+    const matchHint = options.matchHint ?? ((person: MeetingTaskOwnerPerson, value: string) =>
+        [person.display_name, ...(person.aliases ?? [])].some(name => normalizedName(name) === normalizedName(value)));
     const eligible = people.filter(person => selected
         ? person.person_id === selected
-        : [person.display_name, ...(person.aliases ?? [])].some(name => normalizedName(name) === normalizedName(hint)));
+        : matchHint(person, hint));
     const matches = [...new Map(eligible.map(person => [person.person_id, person])).values()];
     const owner_candidates = matches.map(({ person_id, display_name }) => ({ person_id, display_name }));
-    if (matches.length === 1) {
+    const preferredId = !selected && matches.length > 1 ? options.selectOwner?.(matches, context) : undefined;
+    const owner = matches.length === 1 ? matches[0] : matches.find(person => person.person_id === preferredId);
+    if (owner) {
         return {
             ...candidate,
-            selected_owner_id: matches[0].person_id,
-            selected_owner: matches[0].display_name,
+            selected_owner_id: owner.person_id,
+            selected_owner: owner.display_name,
             owner_candidates,
             owner_resolution: { status: selected ? 'already_selected' : 'resolved' },
         };
@@ -63,6 +77,7 @@ async function resolveCandidate(
 
 export function createMeetingTaskOwnerResolver(
     directory: MeetingTaskOwnerDirectory,
+    options: MeetingTaskOwnerResolverOptions = {},
 ): NonNullable<MeetingAutomationRuntimePorts['resolveTaskOwners']> {
     return async (input, context) => {
         const org_id = string(context.org_id);
@@ -78,7 +93,7 @@ export function createMeetingTaskOwnerResolver(
             matches.set(key, result);
             return result;
         };
-        const task_candidates = await Promise.all(input.task_candidates.map(candidate => resolveCandidate(candidate, lookup)));
+        const task_candidates = await Promise.all(input.task_candidates.map(candidate => resolveCandidate(candidate, lookup, options, context)));
         return { ...input, task_candidates };
     };
 }
