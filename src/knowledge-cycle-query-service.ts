@@ -82,3 +82,5 @@ export class KnowledgeCycleQueryService {
     };
   }
 }
+
+export { RepositoryKnowledgeCycleQueryService } from './repository-knowledge-cycle-query-service.js';

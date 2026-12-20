@@ -80,6 +80,7 @@ describe('npm tarball consumer smoke', () => {
       },
       mcp: {
         toolsList: 'passed',
+        authToolCases: 17,
         contextReadback: 'passed'
       },
       ontologyFoundation: {
