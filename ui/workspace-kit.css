@@ -280,6 +280,18 @@
   text-align: left;
 }
 
+/*
+ * Two to six columns from workspaceLedger's data-cols. :where() keeps these
+ * rules at the specificity of .bb-ws-ledger-row, so a screen's own template
+ * (.bb-fov-objective-ledger .bb-ws-ledger-row and the like) still wins on
+ * every width. One column keeps the single track above.
+ */
+:where(.bb-ws-ledger[data-cols="2"]) > .bb-ws-ledger-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="3"]) > .bb-ws-ledger-row { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="4"]) > .bb-ws-ledger-row { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="5"]) > .bb-ws-ledger-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+:where(.bb-ws-ledger[data-cols="6"]) > .bb-ws-ledger-row { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+
 .bb-ws-ledger-row > span {
   min-width: 0;
   overflow: hidden;
@@ -357,6 +369,21 @@
   border-bottom: 1px solid var(--bb-color-border);
   padding: 18px 8px;
   color: var(--bb-color-muted);
+}
+
+/*
+ * At 760px or less a kit-laid ledger scrolls sideways rather than squeezing
+ * its columns. Only a ledger without a screen class (class="bb-ws-ledger")
+ * gets this: screens that pass a class keep their own narrow layout and
+ * overflow, since they do not override min-width or overflow themselves.
+ */
+@media (max-width: 760px) {
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols]) { overflow-x: auto; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="2"]) > .bb-ws-ledger-row { min-width: 16rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="3"]) > .bb-ws-ledger-row { min-width: 24rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="4"]) > .bb-ws-ledger-row { min-width: 32rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="5"]) > .bb-ws-ledger-row { min-width: 40rem; }
+  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="6"]) > .bb-ws-ledger-row { min-width: 48rem; }
 }
 
 /* Right rail */
@@ -789,9 +816,16 @@
   --bb-color-focus: var(--bb-control-edge);
 }
 .bb-ws-neutral-controls
-:is(input:not([type='checkbox']):not([type='radio']), textarea, select, .bb-ws-combobox-trigger, .bb-ws-button, .bb-minutes-button):where(:hover, :focus, :focus-visible, [aria-expanded='true']):where(:not(:disabled)) {
+:is(input:not([type='checkbox']):not([type='radio']), textarea, select):where(:hover, :focus, [aria-expanded='true']):where(:not(:disabled)),
+.bb-ws-neutral-controls
+:is(.bb-ws-combobox-trigger, .bb-ws-button, .bb-minutes-button):where(:hover, :focus-visible, [aria-expanded='true']):where(:not(:disabled)) {
   border-color: var(--bb-control-edge);
   box-shadow: none;
+}
+/* A pressed button keeps its resting edge; only keyboard focus (above) darkens it. */
+:root[data-input-mode="pointer"] .bb-ws-neutral-controls
+:is(.bb-ws-combobox-trigger, .bb-ws-button, .bb-minutes-button):focus-visible:where(:not(:hover)):where(:not([aria-expanded='true'])) {
+  border-color: var(--bb-color-border-strong);
 }
 .bb-ws-neutral-controls
 :is(button, input, textarea, select, [tabindex]):focus-visible {
@@ -1208,7 +1242,7 @@
 .bb-ws-input-frame { width:600px; background:var(--bb-color-canvas); }
 .bb-ws-input-frame .bb-ws-detail-content { display:flex; flex-direction:column; min-height:calc(100% - 52px); padding:0; }
 .bb-ws-input-frame .bb-ws-detail-closebar { height:52px; min-height:52px; padding:12px 14px; background:var(--bb-color-canvas); border:0; }
-.bb-ws-input-tools { display:flex; align-items:center; gap:8px; margin-left:auto; }
+.bb-ws-input-tools { display:flex; align-items:center; gap:4px; margin-left:auto; }
 .bb-ws-input-top { padding:0 28px 20px; }
 .bb-ws-input-top > h2 { margin:0 0 14px; color:var(--bb-color-action); font-size:17px; font-weight:700; }
 .bb-ws-input-fields { flex:1; padding:6px 28px 24px; background:var(--bb-color-paper); box-shadow:inset 0 1px 0 var(--bb-color-border); }
@@ -1246,9 +1280,9 @@
 .bb-ws-input-frame.bb-ws-drawer::backdrop { background:var(--bb-color-input-frame-overlay); }
 @keyframes bb-ws-input-frame-in { from { transform:translateX(100%); } to { transform:none; } }
 @keyframes bb-ws-input-frame-out { from { transform:none; } to { transform:translateX(100%); } }
-.bb-ws-input-frame .bb-ws-detail-closebar > .bb-ws-button { width:30px; height:30px; min-height:0; padding:0; border:0; border-radius:6px; background:none; font-size:0; color:var(--bb-color-muted); }
-.bb-ws-input-frame .bb-ws-detail-closebar > .bb-ws-button::before { content:'×'; font-size:22px; }
-.bb-ws-input-frame .bb-ws-detail-closebar > .bb-ws-button:hover { background:var(--bb-color-canvas); }
+.bb-ws-input-tools > .bb-ws-button { display:inline-flex; align-items:center; justify-content:center; flex:none; box-sizing:border-box; width:32px; height:32px; min-height:32px; margin:0; padding:0; gap:0; border:0; border-radius:var(--bb-radius-sm); background:none; box-shadow:none; color:var(--bb-color-muted); }
+.bb-ws-input-tools > .bb-ws-button:not(:disabled):is(:hover,[aria-expanded="true"]) { background:var(--bb-color-paper); color:var(--bb-color-ink); box-shadow:inset 0 0 0 1px var(--bb-color-border); }
+.bb-ws-input-tools > .bb-ws-button .bb-ws-action-icon { width:16px; height:16px; stroke-width:1.8; }
 .bb-ws-topbar-tools > .bb-ws-filter-anchor > .bb-ws-button { width:32px; height:32px; min-height:0; padding:0; border:0; border-radius:7px; background:none; }
 .bb-ws-topbar-tools > .bb-ws-filter-anchor > .bb-ws-button::after { display:none; }
 .bb-ws-input-fields .bb-ws-combobox--compact .bb-ws-combobox-trigger { height:32px; border-radius:7px; }
@@ -1258,7 +1292,7 @@
 @media(max-width:600px) { .bb-ws-input-frame.bb-ws-drawer { width:100vw; } }
 
 .bb-ws-input-frame .bb-ws-detail-closebar { position:absolute; left:0; right:0; top:0; background:transparent; pointer-events:none; }
-.bb-ws-input-frame .bb-ws-detail-closebar button, .bb-ws-input-frame .bb-ws-input-tools { pointer-events:auto; }
+.bb-ws-input-frame .bb-ws-detail-closebar :is(button, .bb-ws-input-tools > *) { pointer-events:auto; }
 .bb-ws-input-frame .bb-ws-input-top { padding-top:22px; }
 .bb-ws-input-frame.has-tools .bb-ws-input-top { padding-top:52px; }
 .bb-ws-input-frame .bb-ws-input-top > h2 { padding-right:24px; }
@@ -1283,6 +1317,31 @@
 .bb-ws-combobox-option[aria-selected="true"] .bb-ws-combobox-mark .bb-ws-action-icon { visibility:visible; }
 
 .bb-ws-form-row.is-quiet:focus-within { box-shadow:inset 0 -1px 0 var(--bb-color-line-soft); }
+
+/* Boxed field (workspaceFormRow appearance:'boxed'): every text input and dropdown has the same
+   frame, height, left edge and width. The frame replaces the row divider. The open list matches. */
+.bb-ws-form-row.is-boxed, .bb-ws-form-row.is-boxed:focus-within { grid-template-columns:108px minmax(0,1fr); min-height:0; padding:6px 0; box-shadow:none; }
+.bb-ws-form-row.is-boxed.is-top > .bb-ws-form-label { margin-top:8px; }
+.bb-ws-form-row.is-boxed .bb-ws-combobox { position:relative; display:block; width:100%; min-width:0; }
+.bb-ws-form-row.is-boxed :is(input:not([type="checkbox"]):not([type="radio"]), textarea):not(.bb-ws-combobox-search),
+.bb-ws-form-row.is-boxed .bb-ws-combobox-trigger { box-sizing:border-box; width:100%; height:36px; min-height:36px; margin:0; padding:0 11px; border:0; border-radius:var(--bb-radius-sm); background:var(--bb-color-paper); box-shadow:inset 0 0 0 1px var(--bb-color-border); color:var(--bb-color-ink); font:400 14px/1.5 var(--bb-font-sans); }
+/* Text entry shows focus with its surface; the dropdown keeps the shared keyboard ring. */
+.bb-ws-form-row.is-boxed :is(input, textarea):not(.bb-ws-combobox-search) { outline:none; }
+/* Same selector as the frame above, narrowed to textareas, so it wins without a stronger override. */
+.bb-ws-form-row.is-boxed :is(input:not([type="checkbox"]):not([type="radio"]), textarea):not(.bb-ws-combobox-search):where(textarea) { height:auto; min-height:220px; padding:8px 11px; line-height:1.8; resize:vertical; }
+.bb-ws-form-row.is-boxed :is(input, textarea):not(.bb-ws-combobox-search):focus,
+.bb-ws-form-row.is-boxed .bb-ws-combobox-trigger[aria-expanded="true"] { background:var(--bb-color-accent-soft); box-shadow:inset 0 0 0 1px var(--bb-color-border); }
+.bb-ws-form-row.is-boxed .bb-ws-combobox-popup { left:0; right:auto; width:100%; min-width:100%; max-width:none; padding:4px; gap:4px; border:0; border-radius:var(--bb-filter-radius); background:var(--bb-color-paper); box-shadow:var(--bb-shadow-compact-dropdown); }
+.bb-ws-form-row.is-boxed .bb-ws-combobox-search { height:32px; min-height:32px; border:0; border-radius:var(--bb-radius-sm); outline:none; background:var(--bb-color-canvas); font-size:13px; }
+.bb-ws-form-row.is-boxed .bb-ws-combobox-list { margin:0; padding:0; scrollbar-gutter:auto; }
+.bb-ws-form-row.is-boxed .bb-ws-combobox-option { min-height:33px; margin:0; padding:0 10px; border-radius:var(--bb-list-control-radius); outline:0; box-shadow:none; font-size:13px; }
+.bb-ws-form-row.is-boxed .bb-ws-combobox-option.is-active { outline:0; box-shadow:none; background:var(--bb-color-canvas); }
+.bb-ws-form-row.is-boxed .bb-ws-combobox-option[aria-selected="true"] { background:var(--bb-color-accent-soft); }
+:root[data-input-mode="keyboard"] .bb-ws-form-row.is-boxed .bb-ws-combobox-option.is-active { box-shadow:inset 0 0 0 1px var(--bb-color-action); }
+
+/* workspaceInputMode(): a control pressed with a mouse or touch keeps no focus frame on every screen.
+   Keyboard navigation shows it again. Text entry keeps its own focus treatment. */
+:root[data-input-mode="pointer"] :is(button, summary, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"]):focus-visible { outline:none !important; }
 
 /* Header view controls use the same compact appearance as their standalone versions. */
 .bb-ws-topbar.has-tabs .bb-ws-topbar-tools > .bb-ws-button { border:0; }

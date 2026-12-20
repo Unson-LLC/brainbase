@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 // The world's modules import the kit by the path they are served at (two levels below it); here that
 // path is the repository root, so it is pointed at the kit itself.
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 import { projectWorldWork } from '../../src/world-extension.js';
 import { workCityBlocks, workGrowthBlock, workPickBlock, workSignText, workSiteBlocks } from '../../ui/world/world-work-rail.js';
 import { districtChanges, districtSnapshot, districtStage } from '../../ui/world/world-placement.js';

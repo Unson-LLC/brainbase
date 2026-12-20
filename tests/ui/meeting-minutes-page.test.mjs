@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createMinutesPage, minutesListState, minutesDay, minutesDateCell } from '../../ui/meeting-minutes-page.js';
 
@@ -252,6 +253,30 @@ describe('meeting page waiting tab across pages', () => {
     h.entries = [unstated('x')]; h.state.nextCursor = null; h.render();
     expect(tab('確認待ち').disabled).toBe(true);
     expect(tab('確認待ち').querySelector('b').textContent).toBe('0');
+  });
+});
+
+describe('meeting drawer presentation contract', () => {
+  const read = path => readFileSync(new URL(`../../ui/${path}`, import.meta.url), 'utf8');
+  it('names the drawer view instead of inferring it from content, and keeps no catalog overrides', () => {
+    const source = read('meeting-minutes.js');
+    for (const call of ["setDrawerView('detail')", "setDrawerView(editing ? 'edit' : 'detail')", "setDrawerView('create')"]) expect(source).toContain(call);
+    expect(source).toContain("setAttribute('data-minutes-drawer', view)");
+    expect(source).toContain("workspaceActionIcon(doc, 'more')");
+    for (const file of ['meeting-minutes.css', 'meeting-minutes-page.css']) {
+      const css = read(file);
+      expect(css).not.toContain(':has(');
+      expect(css).not.toContain('見た目の実験');
+      expect(css).not.toContain('mask:url');
+    }
+    expect(read('meeting-minutes-page.css')).not.toContain('.mp-detail-tools');
+  });
+  it('keeps the pointer focus rule and the boxed field in the shared stylesheet', () => {
+    const kit = read('workspace-kit.css');
+    expect(kit).toContain(':root[data-input-mode="pointer"] :is(button, summary, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"]):focus-visible { outline:none !important; }');
+    expect(kit).toContain('.bb-ws-form-row.is-boxed .bb-ws-combobox-trigger');
+    // The boxed dropdown keeps its keyboard ring; only text entry drops the outline.
+    expect(kit).toContain('.bb-ws-form-row.is-boxed :is(input, textarea):not(.bb-ws-combobox-search) { outline:none; }');
   });
 });
 
