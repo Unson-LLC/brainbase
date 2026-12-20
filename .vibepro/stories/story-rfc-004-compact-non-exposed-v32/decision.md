@@ -23,7 +23,7 @@ Exp-12（36回）と Exp-12B（28回）の計64回の実験で、見出しを出
 4. v3.2 の指示には、v3.1 の4ブロックの見出しを強いる文を入れない。
 5. 知らない値を指定したときは、今と同じく `judgment_reasoning_gate_mode_invalid` で止まる。
 6. 確認の質問だけを返す回では、v3.1 と同じく指示を差し込まない。
-7. 公開済みの型と関数を変えない。`ReasoningGateMode` は v3.x の3値のまま、`resolveReasoningGateMode()` の引数・戻り値・v32 を拒む挙動も今と同じにする。v3.2 は追加の `SupportedReasoningGateMode`・`resolveSupportedReasoningGateMode()`・`SupportedJudgmentHostOptions` から選ぶ。記録は `docs/releases/unreleased-reasoning-gate-v32-additive.md`。
+7. 公開済みの型と関数を変えない。`ReasoningGateMode` は v3.x の3値のまま、`resolveReasoningGateMode()` の引数・戻り値・v32 を拒む挙動も今と同じにする。v3.2 は追加の `SupportedReasoningGateMode`・`resolveSupportedReasoningGateMode()`・`SupportedJudgmentHostOptions` から選ぶ。記録は `docs/releases/0.51.16.md`。
 
 ## Spec
 

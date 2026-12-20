@@ -12,7 +12,9 @@ import type { RequestHandlerExtra } from '@modelcontextprotocol/sdk/shared/proto
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
   CallToolRequestSchema,
+  ErrorCode,
   ListToolsRequestSchema,
+  McpError,
   type CallToolResult,
   type ListToolsResult,
   type ServerNotification,
@@ -91,17 +93,19 @@ export {
 };
 
 export {
-  organizationMeetingMinutesRuntimeTools,
-  type OrganizationMeetingMinutesOptions,
-  type OrganizationMeetingMinutesFilters,
-  type VerifiedOrganizationMeetingSession,
-} from './organization-meeting-minutes-mcp.js';
-
-export {
   organizationJudgmentHistoryRuntimeTools,
   type OrganizationJudgmentHistoryOptions,
   type VerifiedOrganizationJudgmentHistorySession,
 } from './organization-judgment-history-mcp.js';
+
+/** Identity and project scope verified by the host for an organization request. */
+export interface VerifiedOrganizationSession {
+  authKind: string;
+  principalKind: string;
+  personId: string;
+  organizationId: string;
+  projectCodes: readonly string[];
+}
 
 export const MCP_RUNTIME_CONTRACT_VERSION = 'mcp_runtime.v1' as const;
 
@@ -147,6 +151,77 @@ export interface LocalMcpRuntimeTool {
   handler: LocalMcpToolHandler;
 }
 
+export type LocalMcpToolVisibility = (
+  name: string,
+  extra: RequestHandlerExtra<ServerRequest, ServerNotification>,
+) => boolean | Promise<boolean>;
+
+type McpRequestContext = RequestHandlerExtra<ServerRequest, ServerNotification>;
+
+export interface McpRuntimeToolProfileRegistration<Context extends object> {
+  id: string;
+  /** Return the tools and handlers authorized for this verified context. */
+  resolveTools(context: Context): readonly LocalMcpRuntimeTool[] | Promise<readonly LocalMcpRuntimeTool[]>;
+}
+
+export type McpRuntimeVerifiedContextResolver<Context extends object> = (
+  extra: McpRequestContext
+) => Context | null | undefined | Promise<Context | null | undefined>;
+
+const resolveProfileTools = Symbol('resolveProfileTools');
+
+/** A registered profile selected by the host for this server. */
+export interface McpRuntimeToolProfile {
+  readonly [resolveProfileTools]: (extra: McpRequestContext) => Promise<readonly LocalMcpRuntimeTool[]>;
+}
+
+export interface McpRuntimeToolProfileRegistry<Context extends object> {
+  has(id: string): boolean;
+  /** Supply context from the host's authentication and profile authorization boundary. */
+  select(id: string, getVerifiedContext: McpRuntimeVerifiedContextResolver<Context>): McpRuntimeToolProfile;
+}
+
+export class McpRuntimeToolProfileError extends Error {
+  readonly code = 'invalid_tool_profile';
+
+  constructor() {
+    super('Unknown MCP runtime tool profile');
+    this.name = 'McpRuntimeToolProfileError';
+  }
+}
+
+/** Create a fixed host-local registry of independent tool profiles. */
+export function createMcpRuntimeToolProfileRegistry<Context extends object>(
+  registrations: readonly McpRuntimeToolProfileRegistration<Context>[],
+): McpRuntimeToolProfileRegistry<Context> {
+  const profiles = new Map<string, McpRuntimeToolProfileRegistration<Context>['resolveTools']>();
+  for (const { id, resolveTools } of registrations) {
+    if (typeof id !== 'string' || !id || id.trim() !== id || profiles.has(id) || typeof resolveTools !== 'function') {
+      throw new McpRuntimeContractError('toolProfile', 'MCP tool profile registrations require unique IDs and tool resolvers');
+    }
+    profiles.set(id, resolveTools);
+  }
+
+  return {
+    has(id: string): boolean {
+      return profiles.has(id);
+    },
+    select(id: string, getVerifiedContext: McpRuntimeVerifiedContextResolver<Context>): McpRuntimeToolProfile {
+      const resolveTools = profiles.get(id);
+      if (!resolveTools) throw new McpRuntimeToolProfileError();
+      return {
+        async [resolveProfileTools](extra) {
+          const context = await getVerifiedContext(extra);
+          if (!context || typeof context !== 'object') {
+            throw new McpError(ErrorCode.InvalidRequest, 'Verified MCP tool profile context is required');
+          }
+          return resolveTools(context);
+        },
+      };
+    },
+  };
+}
+
 /**
  * Host-owned sink for the optional `intent` argument. When configured, every
  * advertised tool accepts `intent`, the runtime removes it before the handler
@@ -166,6 +241,10 @@ export interface LocalMcpRuntimeOptions {
   version: string;
   instructions?: string;
   tools: readonly LocalMcpRuntimeTool[];
+  /** Use only this profile's authorized bundle for discovery and dispatch. */
+  toolProfile?: McpRuntimeToolProfile;
+  /** Apply the host's verified request grant to both discovery and dispatch. */
+  isToolVisible?: LocalMcpToolVisibility;
   /** The host may observe the exact SDK tools/list surface for its audit trail. */
   onListTools?: (tools: readonly Tool[]) => void | Promise<void>;
   /** The host may preserve behavior for calls outside the advertised surface. */
@@ -223,53 +302,23 @@ function textResult(text: string, isError = false): CallToolResult {
   };
 }
 
-function normalizeRuntimeOptions(options: LocalMcpRuntimeOptions): {
-  name: string;
-  version: string;
-  instructions?: string;
-  tools: LocalMcpRuntimeTool[];
-  onListTools?: (tools: readonly Tool[]) => void | Promise<void>;
-  onUnknownTool?: LocalMcpUnknownToolHandler;
-  transport?: Transport;
-  schemaProfile: McpToolSchemaProfile;
-  toolIntent?: LocalMcpToolIntentOptions;
-} {
-  const name = text(options.name, 'name');
-  const version = text(options.version, 'version');
-  if (!Array.isArray(options.tools)) throw new McpRuntimeContractError('tools');
-  const schemaProfile: McpToolSchemaProfile = options.schemaProfile ?? 'gemini';
-  if (schemaProfile !== 'standard' && schemaProfile !== 'gemini') {
-    throw new McpRuntimeContractError('schemaProfile');
-  }
-  if (options.toolIntent !== undefined && typeof options.toolIntent?.record !== 'function') {
-    throw new McpRuntimeContractError('toolIntent.record');
-  }
-
-  const tools: LocalMcpRuntimeTool[] = [];
-  const names = new Set<string>();
-  for (const tool of options.tools) {
+function normalizeTools(
+  tools: readonly LocalMcpRuntimeTool[],
+  schemaProfile: McpToolSchemaProfile,
+): Map<string, LocalMcpRuntimeTool> {
+  if (!Array.isArray(tools)) throw new McpRuntimeContractError('tools');
+  const byName = new Map<string, LocalMcpRuntimeTool>();
+  for (const tool of tools) {
     if (!tool || typeof tool !== 'object' || typeof tool.handler !== 'function') {
       throw new McpRuntimeContractError('tool.handler');
     }
     const definition = cloneToolDefinition(tool.definition, schemaProfile);
-    if (names.has(definition.name)) {
+    if (byName.has(definition.name)) {
       throw new McpRuntimeContractError('tools', `duplicate MCP tool name: ${definition.name}`);
     }
-    names.add(definition.name);
-    tools.push({ definition, handler: tool.handler });
+    byName.set(definition.name, { definition, handler: tool.handler });
   }
-
-  return {
-    name,
-    version,
-    ...(options.instructions === undefined ? {} : { instructions: text(options.instructions, 'instructions') }),
-    tools,
-    ...(options.onListTools === undefined ? {} : { onListTools: options.onListTools }),
-    ...(options.onUnknownTool === undefined ? {} : { onUnknownTool: options.onUnknownTool }),
-    transport: options.transport,
-    schemaProfile,
-    ...(options.toolIntent === undefined ? {} : { toolIntent: options.toolIntent })
-  };
+  return byName;
 }
 
 const toolCallIntentPresence = new WeakMap<object, boolean>();
@@ -302,35 +351,51 @@ function recordToolIntent(
  * package importing auth, tenant, deployment, or provider code.
  */
 export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
-  const normalized = normalizeRuntimeOptions(options);
-  const toolsByName = new Map(normalized.tools.map((tool) => [tool.definition.name, tool]));
-  const toolIntent = normalized.toolIntent;
-  const ownIntentToolNames = new Set(normalized.tools
-    .filter((tool) => mcpToolDeclaresIntent(tool.definition))
-    .map((tool) => tool.definition.name));
-  const advertisedDefinitions = normalized.tools.map((tool) => toolIntent
-    ? withMcpToolIntentProperty(tool.definition)
-    : tool.definition);
+  const name = text(options.name, 'name');
+  const version = text(options.version, 'version');
+  const schemaProfile = options.schemaProfile ?? 'gemini';
+  if (schemaProfile !== 'standard' && schemaProfile !== 'gemini') {
+    throw new McpRuntimeContractError('schemaProfile');
+  }
+  if (options.toolIntent !== undefined && typeof options.toolIntent?.record !== 'function') {
+    throw new McpRuntimeContractError('toolIntent.record');
+  }
+  const toolIntent = options.toolIntent;
+  const { isToolVisible: checkVisibility, onListTools, onUnknownTool, toolProfile } = options;
+  const isToolVisible: LocalMcpToolVisibility | undefined = toolProfile && checkVisibility
+    ? async (toolName, extra) => (await checkVisibility(toolName, extra)) === true
+    : checkVisibility;
+  const staticTools = normalizeTools(options.tools, schemaProfile);
+  const instructions = options.instructions === undefined ? undefined : text(options.instructions, 'instructions');
+  const resolveTools = async (extra: McpRequestContext) => toolProfile
+    ? normalizeTools(await toolProfile[resolveProfileTools](extra), schemaProfile)
+    : staticTools;
   const server = new Server(
-    { name: normalized.name, version: normalized.version },
+    { name, version },
     {
       capabilities: { tools: {} },
-      ...(normalized.instructions ? { instructions: normalized.instructions } : {})
+      ...(instructions ? { instructions } : {})
     }
   );
 
-  server.setRequestHandler(ListToolsRequestSchema, async (): Promise<ListToolsResult> => {
-    const tools = advertisedDefinitions.map((definition) => structuredClone(definition));
-    await normalized.onListTools?.(tools);
+  server.setRequestHandler(ListToolsRequestSchema, async (_request, extra): Promise<ListToolsResult> => {
+    const registered = [...(await resolveTools(extra)).values()];
+    const visible = isToolVisible
+      ? await Promise.all(registered.map((tool) => isToolVisible(tool.definition.name, extra)))
+      : undefined;
+    const tools = registered
+      .filter((_tool, index) => visible?.[index] ?? true)
+      .map((tool) => structuredClone(toolIntent ? withMcpToolIntentProperty(tool.definition) : tool.definition));
+    await onListTools?.(tools);
     return { tools };
   });
   server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
-    const registered = toolsByName.get(request.params.name);
+    const registered = (await resolveTools(extra)).get(request.params.name);
     const arguments_ = request.params.arguments ?? {};
     if (!registered) {
-      if (normalized.onUnknownTool) {
+      if (!toolProfile && onUnknownTool) {
         try {
-          return await normalized.onUnknownTool(request.params.name, structuredClone(arguments_), extra);
+          return await onUnknownTool(request.params.name, structuredClone(arguments_), extra);
         } catch {
           return textResult(`Tool execution failed: ${request.params.name}`, true);
         }
@@ -338,8 +403,11 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
       return textResult(`Unknown tool: ${request.params.name}`, true);
     }
 
-    if (!toolIntent || ownIntentToolNames.has(registered.definition.name)) {
+    if (!toolIntent || mcpToolDeclaresIntent(registered.definition)) {
       try {
+        if (isToolVisible && !(await isToolVisible(request.params.name, extra))) {
+          return textResult(`Unknown tool: ${request.params.name}`, true);
+        }
         return await registered.handler(structuredClone(arguments_), extra);
       } catch {
         return textResult(`Tool execution failed: ${request.params.name}`, true);
@@ -347,9 +415,12 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
     }
 
     const taken = takeMcpToolIntent(structuredClone(arguments_));
-    toolCallIntentPresence.set(extra, taken.present);
     let result: CallToolResult;
     try {
+      if (isToolVisible && !(await isToolVisible(request.params.name, extra))) {
+        return textResult(`Unknown tool: ${request.params.name}`, true);
+      }
+      toolCallIntentPresence.set(extra, taken.present);
       result = await registered.handler(taken.arguments, extra);
     } catch {
       result = textResult(`Tool execution failed: ${request.params.name}`, true);
@@ -377,9 +448,8 @@ export function createLocalMcpServer(options: LocalMcpRuntimeOptions): Server {
  * their transport and retain the same engine and tool contract.
  */
 export async function runLocalMcpServer(options: LocalMcpRuntimeOptions): Promise<LocalMcpRuntimeHandle> {
-  const normalized = normalizeRuntimeOptions(options);
-  const server = createLocalMcpServer(normalized);
-  const transport = normalized.transport ?? new StdioServerTransport();
+  const server = createLocalMcpServer(options);
+  const transport = options.transport ?? new StdioServerTransport();
   try {
     await server.connect(transport);
   } catch (error) {

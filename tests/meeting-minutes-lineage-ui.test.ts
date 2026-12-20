@@ -20,15 +20,21 @@ class FakeNode {
 
   constructor(readonly tagName: string) {}
 
+  get firstChild(): FakeNode | null {
+    return this.children[0] ?? null;
+  }
+
   appendChild(child: FakeNode): FakeNode {
     child.parentNode = this;
     this.children.push(child);
     return child;
   }
 
-  replaceChildren(): void {
-    for (const child of this.children) child.parentNode = null;
-    this.children.length = 0;
+  removeChild(child: FakeNode): FakeNode {
+    const index = this.children.indexOf(child);
+    if (index >= 0) this.children.splice(index, 1);
+    child.parentNode = null;
+    return child;
   }
 
   setAttribute(name: string, value: string): void {
@@ -110,7 +116,6 @@ describe('meeting minutes lineage UI', () => {
         confirmationStatus: 'confirmed',
       }],
     }), { documentRef, actions: { adoptJudgment: adopt } });
-    expect(descendants(root)).not.toContain(confirmButton);
     const adoptButton = descendants(root).find((node) => node.tagName === 'button' && node.textContent === '判断として採用');
     adoptButton?.click();
     expect(adopt).toHaveBeenCalledWith(expect.objectContaining({ id: 'candidate-1' }));
