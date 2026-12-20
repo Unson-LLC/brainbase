@@ -78,8 +78,9 @@ export function raciAssignmentFields(payload: Record<string, unknown>): {
  * - Memberships: current `member_of` edges from the person to a current project
  *   in this snapshot. The role is the edge's own `payload.role_code`.
  * - RACI roles: current RACI rows in this snapshot whose `payload.person_id` is
- *   the person and that record a `role_code`, on a project that is current
- *   when the row names one in this snapshot.
+ *   the person and that record a `role_code`, on a project this snapshot holds
+ *   and reads as current. A row naming no project, or a project the snapshot
+ *   does not hold, is not a current role.
  * `edges === null` means the edge read was refused, so memberships are
  * `unavailable` and empty; RACI rows the caller can read are still listed.
  */
@@ -99,11 +100,13 @@ export function applyPersonProjectRoles(
     const source = text(entity.payload.source);
     const projectId = text(raw.project_id);
     const project = projectId ? byId.get(projectId) : undefined;
-    // An assignment on a project that has ended or not yet started is not a
-    // current role. Same time and validity rule as the project edge read and
-    // `project_memberships`. A project outside the caller's snapshot is left
-    // as before: the row itself is what the caller can read.
-    if (project?.entity_type === 'project' && !isCurrent(project, now)) continue;
+    // A current role needs a project this snapshot read as current. An ended
+    // or not-yet-started project drops the role (same rule as the project edge
+    // read and `project_memberships`). So does a project the snapshot does not
+    // hold: the caller cannot read it, or it lies past a full 500-row project
+    // page, so its validity is unknown and is never assumed. The RACI row
+    // itself is still returned by a direct read.
+    if (project?.entity_type !== 'project' || !isCurrent(project, now)) continue;
     const projectCode = text(entity.project_code) ?? projectCodeOf(project);
     const role: PersonRaciRole = {
       raci_id: entity.entity_id,
