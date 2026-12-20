@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.52.35",
+  "version": "0.52.41",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -82,6 +82,10 @@
     "./judgment-history": {
       "types": "./dist/judgment-history.d.ts",
       "import": "./dist/judgment-history.js"
+    },
+    "./judgment-turn-state-store": {
+      "types": "./dist/judgment-turn-state-store.d.ts",
+      "import": "./dist/judgment-turn-state-store.js"
     },
     "./judgment-journal-turn-publisher": {
       "types": "./dist/judgment-journal-turn-publisher.d.ts",
