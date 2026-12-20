@@ -51,9 +51,7 @@ Claude Code 判断フック（`src/claude-code-judgment-hook.ts`）の `forwarde
 
 ## Released — v0.52.34（npm公開済み）
 
-Slack に投稿された文字起こしファイルを処理する公開モジュール `@unson/brainbase-mcp/slack-channel-transcript-intake` を追加します。`.txt`、`.vtt`、`.srt`、`.docx` に対応し、入力と DOCX の本文 XML はそれぞれ 2,000,000 バイトまでです。
-
-`prepareSlackChannelTranscript` にファイル名、データ、投稿日時、プロジェクトコードを渡すと、会議名、会議日（日本時間）、正規化した本文とその SHA-256 を取得できます。Slack からのダウンロード、会議の保存、返信の送信は呼び出し側で行います。
+Slack に投稿された文字起こしファイルを処理する公開モジュールを追加しました。開発版ではこのモジュールを撤去しました。公開済みのパッケージに変更はありません。
 
 ## Released — v0.52.33（npm公開済み）
 

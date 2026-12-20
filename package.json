@@ -673,10 +673,6 @@
       "types": "./dist/meeting-source-sync.d.ts",
       "import": "./dist/meeting-source-sync.js"
     },
-    "./slack-channel-transcript-intake": {
-      "types": "./dist/slack-channel-transcript-intake.d.ts",
-      "import": "./dist/slack-channel-transcript-intake.js"
-    },
     "./meeting-source-sync-common-adapter": {
       "types": "./dist/meeting-source-sync-common-adapter.d.ts",
       "import": "./dist/meeting-source-sync-common-adapter.js"
@@ -992,7 +988,6 @@
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "entities": "^7.0.1",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
     "sigma": "3.0.3",
