@@ -218,7 +218,9 @@ describe('workspace kit (the organization edition screen pattern)', () => {
     const cols = (n) => Array.from({ length: n }, (_, index) => `列${index + 1}`);
     expect(workspaceLedger(doc, { columns: cols(1), rows: [] }).attributes['data-cols']).toBeUndefined();
     for (const n of [2, 3, 4, 5, 6]) {
-      expect(workspaceLedger(doc, { columns: cols(n), rows: [] }).attributes['data-cols']).toBe(String(n));
+      const ledger = workspaceLedger(doc, { columns: cols(n), rows: [] });
+      expect(ledger.attributes['data-cols']).toBe(String(n));
+      expect(ledger.attributes['data-kit-layout']).toBe('');
     }
     expect(workspaceLedger(doc, { columns: cols(7), rows: [] }).attributes['data-cols']).toBeUndefined();
     expect(workspaceLedger(doc, { rows: [] }).attributes['data-cols']).toBeUndefined();
@@ -232,7 +234,7 @@ describe('workspace kit (the organization edition screen pattern)', () => {
     const cols = ['名前', '状態', '更新'];
     for (const blank of [' ', '  ', '\t', ' \n ']) {
       const ledger = workspaceLedger(doc, { className: blank, columns: cols, rows: [{ cells: ['a', 'b', 'c'], className: blank }] });
-      // class="bb-ws-ledger" exactly, so the 760px sideways-scroll rule still applies.
+      expect(ledger.attributes['data-kit-layout']).toBe('');
       expect(ledger.className).toBe('bb-ws-ledger');
       expect(ledger.attributes['data-cols']).toBe('3');
       expect(ledger.children[1].className).toBe('bb-ws-ledger-row');
@@ -425,16 +427,16 @@ describe('ledger column layout', () => {
   });
 
   it('scrolls a kit-laid ledger sideways at 760px or less and leaves screen ledgers with their own narrow layout', () => {
-    const start = css.indexOf('@media (max-width: 760px) {\n  :where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols])');
+    const start = css.indexOf('@media (max-width: 760px) {\n  :where(.bb-ws-ledger[data-kit-layout][data-cols])');
     expect(start).toBeGreaterThan(css.indexOf(':where(.bb-ws-ledger[data-cols="6"]) > .bb-ws-ledger-row'));
     const block = css.slice(start, css.indexOf('\n}\n', start));
-    expect(block).toContain(':where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols]) { overflow-x: auto; }');
+    expect(block).toContain(':where(.bb-ws-ledger[data-kit-layout][data-cols]) { overflow-x: auto; }');
     for (const n of [2, 3, 4, 5, 6]) {
-      expect(block).toContain(`:where(.bb-ws-ledger[class="bb-ws-ledger"][data-cols="${n}"]) > .bb-ws-ledger-row { min-width: ${n * 8}rem; }`);
+      expect(block).toContain(`:where(.bb-ws-ledger[data-kit-layout][data-cols="${n}"]) > .bb-ws-ledger-row { min-width: ${n * 8}rem; }`);
     }
     // Overflow and min-width are never set for a ledger that carries a screen class.
     for (const { selector, body } of rulesFor(/data-cols/u)) {
-      if (/overflow|min-width/u.test(body)) expect(selector).toContain('[class="bb-ws-ledger"]');
+      if (/overflow|min-width/u.test(body)) expect(selector).toContain('[data-kit-layout]');
     }
   });
 });
@@ -533,12 +535,13 @@ describe('existing screen ledgers against the kit column rules (non-breaking)', 
     expect(screenLedgerClasses.length).toBeGreaterThan(5);
     const layoutRules = kitRules.filter(({ selectors, body }) => selectors.some((selector) => selector.includes('data-cols')) && /overflow|min-width/u.test(body));
     expect(layoutRules.length).toBeGreaterThan(0);
-    for (const { selectors } of layoutRules) for (const selector of selectors) expect(selector).toContain('[class="bb-ws-ledger"]');
+    for (const { selectors } of layoutRules) for (const selector of selectors) expect(selector).toContain('[data-kit-layout]');
     for (const name of screenLedgerClasses) {
       for (const padded of [name, ` ${name}`, `${name} `]) {
         const ledger = workspaceLedger(doc, { className: padded, columns: ['a', 'b', 'c'], rows: [] });
         expect(ledger.className).toBe(`bb-ws-ledger ${name}`);
         expect(ledger.className).not.toBe('bb-ws-ledger');
+        expect(ledger.attributes['data-kit-layout']).toBeUndefined();
       }
     }
   });
