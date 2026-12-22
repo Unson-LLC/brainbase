@@ -10,9 +10,11 @@ import {
   NO_DELETE_NOTE,
   PEOPLE_AND_COMPANIES_LOCAL_SCOPE,
   groupPeople,
+  normalizeEntityDetail,
   normalizePeopleAndCompanies,
   normalizeProjectRoles,
   normalizeViewerRelation,
+  PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION,
   PEOPLE_LEDGER_COLUMNS,
   PERSON_PROJECTS_TITLE,
   PROJECT_ROLES_MESSAGES,
@@ -89,7 +91,11 @@ class DirectoryDocument extends FakeDocument {
     };
     node.append = (...children) => { for (const child of children.filter(Boolean)) { child.remove?.(); child.parentNode = node; node.children.push(child); } };
     node.replaceChildren = (...children) => { for (const child of [...node.children]) child.remove(); node.append(...children); };
-    node.focus = () => { this.activeElement = node; };
+    Object.defineProperty(node, 'isConnected', { get: () => this.body.contains(node) });
+    node.focus = () => {
+      const modal = this.body.children.find(child => child.tagName === 'DIALOG' && child.open);
+      if (!modal || modal.contains(node)) this.activeElement = node;
+    };
     node.setSelectionRange = (start, end) => { node.selectionStart = start; node.selectionEnd = end; };
     node.showModal = () => { node.open = true; };
     node.close = () => { node.open = false; node.dispatch('close'); };
@@ -120,6 +126,24 @@ describe('人と会社', () => {
     search.value = ''; search.dispatch('input');
     expect(findAll(root, node => node.className.includes('bb-pc-directory-row'))).toHaveLength(3);
     expect(doc.activeElement).toBe(search);
+    view.destroy();
+  });
+
+  it('returns focus to the collapsed directory row after Escape without a correction form', async () => {
+    await writeGraphV2(dataDir);
+    const doc = new DirectoryDocument();
+    const root = doc.createElement('div');
+    doc.body.append(root);
+    const { view } = await mountView({ root, presentation: 'directory', document: doc });
+    root.querySelector = selector => findAll(root, node => selector === `[data-key="${node.getAttribute('data-key')}"]`)[0];
+    const row = () => root.querySelector('[data-key="person-tanaka"]');
+    await view.openEntity('person-tanaka');
+    const dialog = findAll(doc.body, node => node.tagName === 'DIALOG' && node.open)[0];
+    expect(row().getAttribute('aria-expanded')).toBe('true');
+    dialog.dispatch('cancel');
+    expect(dialog.open).toBe(false);
+    expect(row().getAttribute('aria-expanded')).toBe('false');
+    expect(doc.activeElement).toBe(row());
     view.destroy();
   });
 
@@ -851,24 +875,154 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(split.unresolved.map((item) => item.id)).toEqual(['c', 'd']);
   });
 
-  it('shows the RACI role, responsibility, reason and source, and says what is not recorded instead of guessing', async () => {
-    const { root } = await bffView({ projectRoles: [RACI, BARE, { ...RACI, projectId: 'project-old', projectName: '旧案件', active: false, validTo: '2026-03-01T00:00:00.000Z' }], projectRolesStatus: 'complete' });
-    const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+  it('shows the RACI role, responsibility, reason and source, omits role/authority on project_membership, and notes unassigned RACI only when none is active', async () => {
+    const BARE_RACI = {
+      projectId: 'project-missing-raci', projectCode: 'missing-raci', projectName: '未入力RACI案件', kind: 'raci_assignment',
+      role: null, roleCode: null, authorityScope: null, active: true, validFrom: null, validTo: null, reason: null, provenance: MISSING_SOURCE,
+    };
+    const { root } = await bffView({
+      projectRoles: [RACI, BARE_RACI, BARE, { ...RACI, projectId: 'project-old', projectName: '旧案件', active: false, validTo: '2026-03-01T00:00:00.000Z' }],
+      projectRolesStatus: 'complete',
+    });
+    const block = section(root, PERSON_PROJECTS_TITLE);
+    const text = visibleText(block);
     expect(text).toContain('Atlas導入（atlas）');
     expect(text).toContain('役割: 実行責任');
     expect(text).toContain('責任範囲: 導入計画の確定');
     expect(text).toContain('理由: 導入責任者として指名');
     expect(text).toContain('出典: 組織のGraph（9月定例の決定（meeting、2026-09-01））');
-    // Missing values read 未登録.
-    expect(text).toContain('zeta');
-    expect(text).toContain('役割: 未登録');
-    expect(text).toContain('責任範囲: 未登録');
-    expect(text).toContain('理由: 未登録');
-    expect(text).toContain('出典: 未登録（組織のGraph記録）');
+    // Missing values on raci_assignment read 未登録.
+    const rows = findAll(block, (node) => node.tagName === 'LI' && String(node.className).includes('bb-pc-relation'));
+    const bareRaciRow = rows.find((node) => visibleText(node).includes('未入力RACI案件'));
+    expect(visibleText(bareRaciRow)).toContain('役割: 未登録');
+    expect(visibleText(bareRaciRow)).toContain('責任範囲: 未登録');
+    expect(visibleText(bareRaciRow)).toContain('理由: 未登録');
+    expect(visibleText(bareRaciRow)).toContain('出典: 未登録（組織のGraph記録）');
+    // project_membership omits 役割/責任範囲 and notes RACI役割: 未割当 when the project has no active RACI.
+    const zetaRow = rows.find((node) => visibleText(node).includes('zeta'));
+    expect(visibleText(zetaRow)).toContain('プロジェクト所属');
+    expect(visibleText(zetaRow)).toContain('RACI役割: 未割当');
+    expect(visibleText(zetaRow)).not.toContain('役割: 未登録');
+    expect(visibleText(zetaRow)).not.toContain('責任範囲: 未登録');
+    expect(visibleText(zetaRow)).toContain('理由: 未登録');
+    expect(visibleText(zetaRow)).toContain('出典: 未登録（組織のGraph記録）');
     // An ended role stays apart as ended.
     expect(text).toContain('終了');
-    expect(findAll(section(root, PERSON_PROJECTS_TITLE), (node) => node.className?.includes?.('is-ended'))).toHaveLength(1);
+    expect(findAll(block, (node) => node.className?.includes?.('is-ended'))).toHaveLength(1);
     expect(section(root, '関わるプロジェクト')).toBeUndefined();
+  });
+
+  it('shows RACI役割: 未割当 only on active project_membership rows without active RACI on the same project (Option C)', async () => {
+    const projectRoles = [
+      // Project 1: active RACI (A) + active project_membership (even with stale roleCode/authorityScope ignored).
+      {
+        projectId: 'pj-alpha', projectCode: 'alpha', projectName: 'Alpha推進', kind: 'raci_assignment',
+        role: '説明責任', roleCode: 'A', authorityScope: '全体方針の決定', active: true,
+        validFrom: '2026-01-01T00:00:00.000Z', validTo: null, reason: '責任者として承認', provenance: ORG_SOURCE([{ label: '体制図' }]),
+      },
+      {
+        projectId: 'pj-alpha', projectCode: 'alpha', projectName: 'Alpha推進', kind: 'project_membership',
+        role: null, roleCode: 'I', authorityScope: null, active: true,
+        validFrom: '2026-01-01T00:00:00.000Z', validTo: null, reason: 'メンバー参加', provenance: MISSING_SOURCE,
+      },
+      // Project 2: two active RACI (A and R) + active project_membership.
+      {
+        projectId: 'pj-sandbox', projectCode: 'sandbox', projectName: '検証用プロジェクト', kind: 'raci_assignment',
+        role: '説明責任', roleCode: 'A', authorityScope: '検証結果の最終確認', active: true,
+        validFrom: '2026-02-01T00:00:00.000Z', validTo: null, reason: '検証オーナー', provenance: ORG_SOURCE([{ label: '起案書' }]),
+      },
+      {
+        projectId: 'pj-sandbox', projectCode: 'sandbox', projectName: '検証用プロジェクト', kind: 'raci_assignment',
+        role: '実行責任', roleCode: 'R', authorityScope: 'テスト実施', active: true,
+        validFrom: '2026-02-01T00:00:00.000Z', validTo: null, reason: '検証担当', provenance: ORG_SOURCE([{ label: '起案書' }]),
+      },
+      {
+        projectId: 'pj-sandbox', projectCode: 'sandbox', projectName: '検証用プロジェクト', kind: 'project_membership',
+        role: null, roleCode: null, authorityScope: null, active: true,
+        validFrom: '2026-02-01T00:00:00.000Z', validTo: null, reason: null, provenance: MISSING_SOURCE,
+      },
+      // Project 3: no active RACI (only an ended RACI) + active project_membership -> must show RACI役割: 未割当.
+      {
+        projectId: 'pj-rollout', projectCode: 'rollout', projectName: '全社展開プロジェクト', kind: 'raci_assignment',
+        role: '情報共有', roleCode: 'I', authorityScope: '旧共有対象', active: false,
+        validFrom: '2025-01-01T00:00:00.000Z', validTo: '2026-01-01T00:00:00.000Z', reason: '体制見直しで終了', provenance: MISSING_SOURCE,
+      },
+      {
+        projectId: 'pj-rollout', projectCode: 'rollout', projectName: '全社展開プロジェクト', kind: 'project_membership',
+        role: null, roleCode: null, authorityScope: null, active: true,
+        validFrom: '2026-03-01T00:00:00.000Z', validTo: null, reason: '全社メンバーとして参加', provenance: MISSING_SOURCE,
+      },
+      // Project 4: ended project_membership with no RACI -> shows 終了, never 役割: 未登録 / RACI役割: 未割当.
+      {
+        projectId: 'pj-archive', projectCode: 'archive', projectName: '終了済み案件', kind: 'project_membership',
+        role: null, roleCode: null, authorityScope: null, active: false,
+        validFrom: '2025-01-01T00:00:00.000Z', validTo: '2026-02-01T00:00:00.000Z', reason: '完了', provenance: MISSING_SOURCE,
+      },
+    ];
+    const { root } = await bffView({ projectRoles, projectRolesStatus: 'complete' });
+    const block = section(root, PERSON_PROJECTS_TITLE);
+    const rows = findAll(block, (node) => node.tagName === 'LI' && String(node.className).includes('bb-pc-relation'));
+    const membershipRows = rows.filter((node) => visibleText(node).includes('プロジェクト所属'));
+    expect(membershipRows).toHaveLength(4);
+
+    // Zero project_membership rows show 役割: 未登録 or 責任範囲: 未登録, nor any stale roleCode.
+    for (const row of membershipRows) {
+      const text = visibleText(row);
+      expect(text).not.toContain('役割: 未登録');
+      expect(text).not.toContain('責任範囲: 未登録');
+      expect(text).not.toContain('役割: I');
+    }
+
+    // Alpha and Sandbox have active RACI rows -> no duplicate RACI役割: 未割当 on their membership rows.
+    const alphaMembership = membershipRows.find((node) => visibleText(node).includes('Alpha推進'));
+    const sandboxMembership = membershipRows.find((node) => visibleText(node).includes('検証用プロジェクト'));
+    const rolloutMembership = membershipRows.find((node) => visibleText(node).includes('全社展開プロジェクト'));
+    const archiveMembership = membershipRows.find((node) => visibleText(node).includes('終了済み案件'));
+
+    expect(visibleText(alphaMembership)).not.toContain('RACI役割: 未割当');
+    expect(visibleText(alphaMembership)).toContain('理由: メンバー参加');
+    expect(visibleText(sandboxMembership)).not.toContain('RACI役割: 未割当');
+    expect(visibleText(sandboxMembership)).toContain('理由: 未登録');
+
+    // Rollout has zero active RACI (the ended RACI does not count) -> shows RACI役割: 未割当.
+    expect(visibleText(rolloutMembership)).toContain('RACI役割: 未割当');
+    expect(visibleText(rolloutMembership)).toContain('理由: 全社メンバーとして参加');
+
+    // Archive membership is ended -> shows 終了 without RACI役割: 未割当.
+    expect(visibleText(archiveMembership)).toContain('終了');
+    expect(visibleText(archiveMembership)).not.toContain('RACI役割: 未割当');
+
+    // Canonical RACI rows still display A and A/R with authorityScope.
+    const raciRows = rows.filter((node) => !visibleText(node).includes('プロジェクト所属'));
+    const alphaRaci = raciRows.filter((node) => visibleText(node).includes('Alpha推進'));
+    const sandboxRaci = raciRows.filter((node) => visibleText(node).includes('検証用プロジェクト'));
+    expect(alphaRaci).toHaveLength(1);
+    expect(visibleText(alphaRaci[0])).toContain('役割: 説明責任');
+    expect(visibleText(alphaRaci[0])).toContain('責任範囲: 全体方針の決定');
+    expect(sandboxRaci).toHaveLength(2);
+    expect(sandboxRaci.map((node) => visibleText(node))).toEqual(expect.arrayContaining([
+      expect.stringContaining('役割: 説明責任'),
+      expect.stringContaining('役割: 実行責任'),
+    ]));
+
+    // Company memberships block remains independent and intact.
+    expect(visibleText(section(root, '所属（会社）'))).toContain('Acme');
+  });
+
+  it('never says RACI役割: 未割当 when the project roles read is partial or unknown', async () => {
+    const membership = {
+      projectId: 'pj-rollout', projectCode: 'rollout', projectName: '全社展開プロジェクト', kind: 'project_membership',
+      role: null, roleCode: null, authorityScope: null, active: true,
+      validFrom: '2026-03-01T00:00:00.000Z', validTo: null, reason: '全社メンバーとして参加', provenance: MISSING_SOURCE,
+    };
+    for (const extra of [{ projectRolesStatus: 'partial' }, { projectRolesStatus: 'unknown' }, {}]) {
+      const { root } = await bffView({ projectRoles: [membership], ...extra });
+      const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+      expect(text).toContain('全社展開プロジェクト');
+      expect(text).not.toContain('RACI役割: 未割当');
+    }
+    const { root } = await bffView({ projectRoles: [membership], projectRolesStatus: 'complete' });
+    expect(visibleText(section(root, PERSON_PROJECTS_TITLE))).toContain('RACI役割: 未割当');
   });
 
   it('tells a complete read with no roles from a partial, unknown or malformed one', async () => {
@@ -1153,6 +1307,239 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(normalizeProjectRoles({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeViewerRelation({ entity: {} })).toEqual({ state: 'absent' });
     expect(normalizeProjectRoles({ projectRolesStatus: 'complete' })).toEqual({ state: 'invalid' });
+  });
+
+  it('shows person title in directory rows, directory search, ledger rows, detail header and detail facts', async () => {
+    await writeGraphV2(dataDir, {
+      entities: [...Object.values(ENTITIES), GLOBEX],
+      edges: [...Object.values(EDGES), link('self', 'member_of', 'org-globex'), link('person-sato', 'member_of', 'org-globex')],
+    });
+    api = await startGraphApi(dataDir);
+    const titles = { 'person-sato': 'Delivery Lead', 'person-tanaka': null };
+    const fetcher = async (path, init) => {
+      const response = await api.fetcher(path, init);
+      const body = await response.json();
+      if (String(path).includes('/people-and-companies')) {
+        return jsonResponse(response.status, {
+          ...body,
+          people: body.people.map((person) => (Object.hasOwn(titles, person.id) ? { ...person, title: titles[person.id] } : person)),
+        });
+      }
+      if (String(path).includes('/entities/person-sato')) {
+        return jsonResponse(response.status, {
+          ...body,
+          entity: { ...body.entity, title: 'Delivery Lead' },
+        });
+      }
+      if (String(path).includes('/entities/person-tanaka')) {
+        return jsonResponse(response.status, {
+          ...body,
+          entity: { ...body.entity, title: null },
+        });
+      }
+      return jsonResponse(response.status, body);
+    };
+
+    // Directory presentation: title below name, searchable by title, null omitted in list and 未登録 in drawer detail.
+    const doc = new DirectoryDocument();
+    let search;
+    const directoryMounted = await mountView({
+      presentation: 'directory',
+      rail: undefined,
+      document: doc,
+      fetcher,
+      onSearchControl: (input) => { search = input; },
+    });
+    const rows = () => findAll(directoryMounted.root, (node) => node.className.includes('bb-pc-directory-row'));
+    const satoRow = rows().find((node) => node.attributes['data-key'] === 'person-sato');
+    const tanakaRow = rows().find((node) => node.attributes['data-key'] === 'person-tanaka');
+    expect(findAll(satoRow, (node) => node.className === 'bb-pc-directory-title').map((node) => node.textContent)).toEqual(['Delivery Lead']);
+    expect(findAll(tanakaRow, (node) => node.className === 'bb-pc-directory-title')).toEqual([]);
+    expect(visibleText(tanakaRow)).not.toContain('未登録');
+
+    // Search filters by person title.
+    search.value = 'delivery';
+    search.dispatch('input');
+    expect(rows().map((node) => node.attributes['data-key'])).toEqual(['person-sato']);
+    search.value = '';
+    search.dispatch('input');
+    expect(rows()).toHaveLength(3);
+
+    // Drawer detail for person with title.
+    await directoryMounted.view.openEntity('person-sato');
+    const drawer = () => findAll(doc.body, (node) => node.tagName === 'DIALOG' && node.open)[0];
+    expect(visibleText(drawer())).toContain('人 · Delivery Lead · 社内');
+    expect(visibleText(section(drawer(), '詳細'))).toContain('肩書Delivery Lead');
+
+    // Drawer detail for person with title: null.
+    await directoryMounted.view.openEntity('person-tanaka');
+    expect(visibleText(drawer())).toContain('人 · 社外');
+    expect(visibleText(drawer())).not.toContain('人 · 未登録');
+    expect(visibleText(section(drawer(), '詳細'))).toContain('肩書未登録');
+    directoryMounted.view.destroy();
+
+    // Non-directory ledger presentation: keeps columns and contract version, shows title sub-line when present.
+    const ledgerMounted = await mountView({ fetcher });
+    expect(PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION).toBe('brainbase.people-and-companies-view.v1');
+    expect(PEOPLE_LEDGER_COLUMNS).toEqual(['名前', '会社', '関わるプロジェクト', '有効期間']);
+    const internalLedger = ledgerByLabel(ledgerMounted.root, '社内の人');
+    expect(ledgerNames(internalLedger)).toEqual(['Owner（あなた）', '佐藤 花子']);
+    expect(findAll(internalLedger, (node) => node.className === 'bb-pc-person-title').map((node) => node.textContent)).toEqual(['Delivery Lead']);
+    const acmeLedger = ledgerByLabel(ledgerMounted.root, 'Acmeの人');
+    expect(findAll(acmeLedger, (node) => node.className === 'bb-pc-person-title')).toEqual([]);
+    expect(visibleText(acmeLedger)).not.toContain('未登録');
+
+    await ledgerMounted.view.openEntity('person-sato');
+    await waitFor(() => ledgerMounted.view.state.detail?.state === 'ok');
+    expect(visibleText(ledgerMounted.root)).toContain('人 · Delivery Lead · 社内');
+    expect(visibleText(section(ledgerMounted.rail, '詳細'))).toContain('肩書Delivery Lead');
+  });
+
+  it('shows person entity reason and provenance with safe source text, missing status, and older-host compatibility', async () => {
+    // Present reason and provenance with hostile entries rejected and never rendered as links or images.
+    const hostile = ORG_SOURCE([
+      { label: '<img src=x onerror=alert(1)>', url: 'javascript:alert(1)', metadata: { secret: '内部メモ' } },
+      { title: '社員名簿', path: 'hr/roster.md', url: 'https://example.com/roster', recorded_at: '2026-04-01' },
+      { url: 'data:text/html,bad' },
+      { url: 'file:///etc/passwd' },
+    ]);
+    {
+      const { rail } = await bffView({}, {
+        entityId: 'person-tanaka',
+        addOutgoing: null,
+        edgeExtra: null,
+      });
+      // Older host without title / reason / provenance omits those detail rows completely.
+      const details = visibleText(section(rail, '詳細'));
+      expect(details).not.toContain('肩書');
+      expect(details).not.toContain('理由');
+      expect(details).not.toContain('出典');
+      await api.close(); api = null;
+    }
+
+    const openPersonEntity = async (entityExtra) => {
+      await writeGraphV2(dataDir);
+      api = await startGraphApi(dataDir);
+      const fetcher = async (path, init) => {
+        const response = await api.fetcher(path, init);
+        if (!String(path).includes('/entities/person-tanaka')) return response;
+        const body = await response.json();
+        return jsonResponse(response.status, { ...body, entity: { ...body.entity, ...entityExtra } });
+      };
+      const mounted = await mountView({ fetcher });
+      await mounted.view.openEntity('person-tanaka');
+      await waitFor(() => mounted.view.state.detail?.state && mounted.view.state.detail.state !== 'loading');
+      return mounted;
+    };
+
+    {
+      const { rail, view } = await openPersonEntity({
+        title: 'Engineering Manager',
+        reason: '導入プロジェクトの責任者として登録',
+        provenance: hostile,
+      });
+      expect(view.state.detail).toMatchObject({ state: 'ok' });
+      const detailsSection = section(rail, '詳細');
+      const details = visibleText(detailsSection);
+      expect(details).toContain('肩書Engineering Manager');
+      expect(details).toContain('理由導入プロジェクトの責任者として登録');
+      expect(details).toContain('出典組織のGraph（<img src=x onerror=alert(1)>、社員名簿（hr/roster.md、https://example.com/roster、2026-04-01））');
+      for (const forbidden of ['javascript:', 'data:text/html', 'file://', '内部メモ']) expect(details).not.toContain(forbidden);
+      expect(findAll(detailsSection, (node) => node.tagName === 'A' || node.tagName === 'IMG')).toEqual([]);
+      await api.close(); api = null;
+    }
+
+    {
+      // Null reason, null title, and sourceStatus: 'missing' render 未登録 consistently.
+      const { rail, view } = await openPersonEntity({
+        title: null,
+        reason: null,
+        provenance: MISSING_SOURCE,
+      });
+      expect(view.state.detail).toMatchObject({ state: 'ok' });
+      const details = visibleText(section(rail, '詳細'));
+      expect(details).toContain('肩書未登録');
+      expect(details).toContain('理由未登録');
+      expect(details).toContain('出典未登録（組織のGraph記録）');
+      await api.close(); api = null;
+    }
+
+    {
+      // Provenance carrying reference.sources without status/kind still renders sanitized sources.
+      const { rail, view } = await openPersonEntity({
+        provenance: { sourceKind: 'organization_graph', reference: { sources: [{ label: '名簿', url: 'https://example.com/a' }, { url: 'javascript:void(0)' }] } },
+      });
+      expect(view.state.detail).toMatchObject({ state: 'ok' });
+      const details = visibleText(section(rail, '詳細'));
+      expect(details).toContain('出典組織のGraph（名簿（https://example.com/a））');
+      expect(details).not.toContain('javascript:');
+      await api.close(); api = null;
+    }
+
+    {
+      // Non-string title in detail response is rejected as invalid instead of rendering corrupt values.
+      const { root, view } = await openPersonEntity({ title: 12345 });
+      expect(view.state.detail).toMatchObject({ state: 'invalid' });
+      expect(visibleText(root)).toContain('応答の形式が不正です');
+      await api.close(); api = null;
+    }
+  });
+
+  it('validates optional title, reason, and provenance in normalizePeopleAndCompanies and normalizeEntityDetail', () => {
+    const own = { id: null, reason: 'owner_not_found', candidateIds: [] };
+    const basePerson = {
+      id: 'person-a', type: 'person', name: 'A', aliases: [], summary: null, tags: [],
+      validFrom: null, validTo: null, active: true, digest: 'd',
+      companyIds: [], projectCount: 0, accountableProjectCount: 0,
+    };
+
+    // Older host without title, and host with string / null title all pass.
+    for (const extra of [{}, { title: 'Lead' }, { title: null }]) {
+      expect(normalizePeopleAndCompanies({
+        state: 'ok',
+        payload: { ownCompany: own, people: [{ ...basePerson, ...extra }], companies: [] },
+      })).toMatchObject({ state: 'ok' });
+    }
+    // Non-string, non-null title is rejected as invalid.
+    for (const badTitle of [42, {}, [], true]) {
+      expect(normalizePeopleAndCompanies({
+        state: 'ok',
+        payload: { ownCompany: own, people: [{ ...basePerson, title: badTitle }], companies: [] },
+      })).toMatchObject({ state: 'invalid' });
+    }
+
+    const baseEntity = { id: 'person-a', type: 'person', name: 'A', aliases: [], digest: 'd' };
+    // Older host without optional fields and modern host with valid optional fields pass.
+    for (const extra of [
+      {},
+      { title: 'Lead', reason: '着任', provenance: ORG_SOURCE([{ label: '名簿' }]) },
+      { title: null, reason: null, provenance: MISSING_SOURCE },
+      { title: null, reason: null, provenance: null },
+    ]) {
+      expect(normalizeEntityDetail({
+        state: 'ok',
+        payload: { entity: { ...baseEntity, ...extra }, outgoing: [], incoming: [] },
+      })).toMatchObject({ state: 'ok' });
+    }
+    // Non-string title/reason or malformed provenance is rejected as invalid.
+    for (const badExtra of [
+      { title: 123 },
+      { title: { text: 'Lead' } },
+      { title: ['Lead'] },
+      { title: false },
+      { reason: 99 },
+      { reason: {} },
+      { provenance: 'organization_graph' },
+      { provenance: { sourceStatus: 'maybe' } },
+      { provenance: { sourceKind: ['organization_graph'] } },
+      { provenance: { reference: 'bad' } },
+      { provenance: { reference: { sources: 'not-an-array' } } },
+    ]) {
+      expect(normalizeEntityDetail({
+        state: 'ok',
+        payload: { entity: { ...baseEntity, ...badExtra }, outgoing: [], incoming: [] },
+      })).toMatchObject({ state: 'invalid' });
+    }
   });
 });
 
