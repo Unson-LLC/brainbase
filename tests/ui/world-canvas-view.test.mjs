@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 import { createWorldView, WORLD_CANVAS_PRESENTATION_VERSION } from '../../ui/world/world-view.js';
 import { projectWorldWork } from '../../src/world-extension.js';
 import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';

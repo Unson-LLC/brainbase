@@ -3,11 +3,27 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
 const temporaryRoots: string[] = [];
+
+async function auditProductionDependencies(runAudit: () => string): Promise<string> {
+  try {
+    return runAudit();
+  } catch (error) {
+    // npm falls back to the retired quick endpoint when the bulk request fails.
+    // Retry the bulk request once. Vulnerability reports must fail immediately.
+    if (!(error instanceof Error && 'stderr' in error &&
+      String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
+      throw error;
+    }
+    await delay(1000);
+    return runAudit();
+  }
+}
 
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -41,7 +57,8 @@ describe('npm release validation evidence', () => {
       env: environment
     });
 
-    expect(execute('npm', ['audit', '--omit=dev'])).toMatch(/found 0 vulnerabilities/u);
+    const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev']));
+    expect(audit).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
     const artifact = await createReleaseArtifact(root, evidenceRoot, currentVersion, sha, execute);
