@@ -729,6 +729,7 @@ export function createInboxUI({
   }
 
   function renderCard(item, view) {
+    const detailId = `${instanceId}-detail-${encodeURIComponent(item.id)}`;
     const running = state.running.has(item.id);
     const done = state.done.get(item.id);
     const expanded = state.expanded === item.id;
@@ -743,7 +744,7 @@ export function createInboxUI({
     const urgent = due && ['expired', 'soon'].includes(due.state);
     main.append(el(doc, 'span', { className: `bb-inbox-card-badge${urgent ? ' is-urgent' : ''}`, text: urgent ? `${category}・${due.state === 'expired' ? '期限切れ' : '期限迫る'}` : category }));
     if (item.blocking) main.append(el(doc, 'span', { className: 'bb-inbox-blocking', text: '対応が必要' }));
-    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item) });
+    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item) });
     if (state.focus?.itemId === item.id && state.focus.target === 'opener') focusTarget = opener;
     const cardHeading = el(doc, 'h3', { className: 'bb-inbox-card-heading' });
     cardHeading.append(opener); main.append(cardHeading);
@@ -763,7 +764,7 @@ export function createInboxUI({
     if (done) controls.append(el(doc, 'span', { className: 'bb-inbox-done', text: done }));
     else {
       const primaryButton = workspaceButton(doc, { text: '確認', variant: 'primary', disabled: running,
-        attrs: { 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item, null, 'row-primary') });
+        attrs: { 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item, null, 'row-primary') });
       if (state.focus?.itemId === item.id && state.focus.target === 'row-primary') focusTarget = primaryButton;
       controls.append(primaryButton);
       if (view === 'waiting') {
@@ -781,7 +782,7 @@ export function createInboxUI({
     }
     summary.append(controls); card.append(summary);
     if (state.laterOpen === item.id && !running) card.append(renderLaterMenu(item));
-    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: `${instanceId}-detail-${item.id}`, 'aria-label': '内容の確認', hidden: !expanded } });
+    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: detailId, 'aria-label': '内容の確認', hidden: !expanded } });
     if (expanded) {
       const closeDetail = () => { state.expanded = null; state.confirming = null; state.focus = { itemId: item.id, target: state.detailOpener }; render(); };
       detail.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeDetail(); } });
@@ -841,17 +842,15 @@ export function createInboxUI({
       rows.forEach(item => list.append(renderCard(item, which))); section.append(list);
       problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
     }
-    if (state.filter === 'all') {
-      const unknown = shown[which].filter(item => !GROUPS.includes(item.group));
-      const problems = (state.result.sources ?? []).filter(source => !GROUPS.includes(source.group) && cardSourceProblem(source));
-      if (unknown.length || problems.length) {
-        any = true;
-        const section = el(doc, 'section', { className: 'bb-inbox-group', attrs: { 'aria-label': 'その他' } });
-        section.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: 'その他' }));
-        const list = el(doc, 'div', { className: 'bb-inbox-list', attrs: { role: 'list' } });
-        unknown.forEach(item => list.append(renderCard(item, which))); section.append(list);
-        problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
-      }
+    const unknown = shown[which].filter(item => !GROUPS.includes(item.group) && matchesCardFilter(item));
+    const problems = (state.result.sources ?? []).filter(source => !GROUPS.includes(source.group) && matchesCardFilter(source) && cardSourceProblem(source));
+    if (unknown.length || problems.length) {
+      any = true;
+      const section = el(doc, 'section', { className: 'bb-inbox-group', attrs: { 'aria-label': 'その他' } });
+      section.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: 'その他' }));
+      const list = el(doc, 'div', { className: 'bb-inbox-list', attrs: { role: 'list' } });
+      unknown.forEach(item => list.append(renderCard(item, which))); section.append(list);
+      problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
     }
     if (!any) panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: state.filter !== 'all' ? '該当する項目はありません。' : which === 'later' ? '保留した項目はありません。' : which === 'cleared' ? '対応済の項目はありません。' : '待っているものはありません。' }));
     if (which === 'waiting') {

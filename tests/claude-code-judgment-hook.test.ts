@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BRAINBASE_ORGANIZATION_FORWARDED_TOOLS,
   CLAUDE_CODE_HOOK_CONFIG_SCHEMA,
   forwardedToolPayload,
   handleClaudeCodeJudgmentHook,
@@ -432,11 +433,111 @@ describe('readHookStdin', () => {
 });
 
 describe('forwardedToolPayload', () => {
+  const RECORD_ID = '90e9847e47f796b82cbcab91f7deb19d250ff3ba3c362e8f548bc600ec041b2f';
+
   it('keeps a Brainbase tool as it is and marks a failed command as unsuccessful', () => {
     const brainbase = { tool_name: 'mcp__brainbase__search', tool_input: { q: 'x' } };
     expect(forwardedToolPayload(brainbase)).toBe(brainbase);
     expect(forwardedToolPayload({ tool_name: 'Bash', tool_response: { exit_code: 1 } }).tool_response)
       .toMatchObject({ success: false });
+  });
+
+  it('forwards organization judgment-history record payloads intact across MCP content and object shapes', () => {
+    const responseBody = {
+      contract_version: 'brainbase.judgment-history.v1',
+      status: 'partial',
+      record: { record_id: RECORD_ID },
+    };
+    const mcpContentArray = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+      tool_input: { record_id: RECORD_ID },
+      tool_response: [{ type: 'text', text: JSON.stringify(responseBody) }],
+    };
+    const mcpContentObject = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+      tool_input: { record_id: RECORD_ID },
+      tool_response: { content: [{ type: 'text', text: JSON.stringify(responseBody) }] },
+    };
+    const plainObject = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+      tool_input: { record_id: RECORD_ID },
+      tool_response: responseBody,
+    };
+
+    expect(BRAINBASE_ORGANIZATION_FORWARDED_TOOLS.has(mcpContentArray.tool_name)).toBe(true);
+    for (const payload of [mcpContentArray, mcpContentObject, plainObject]) {
+      const forwarded = forwardedToolPayload(payload);
+      expect(forwarded).toBe(payload);
+      expect(forwarded.tool_input).toEqual({ record_id: RECORD_ID });
+      expect(forwarded.tool_response).toEqual(payload.tool_response);
+    }
+
+    const listPayload = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_list_judgment_history',
+      tool_input: { query: 'README', project_code: 'example-project' },
+      tool_response: [{ type: 'text', text: JSON.stringify({ contract_version: 'brainbase.judgment-history.v1', status: 'partial', records: [] }) }],
+    };
+    expect(forwardedToolPayload(listPayload)).toBe(listPayload);
+  });
+
+  it('keeps forwarding mcp__brainbase_organization__brainbase_get_judgment_history_record to Host in handleClaudeCodeJudgmentHook', async () => {
+    const { repo, env } = await setup();
+    const { fetchImpl, sent } = host();
+    const options = { env, fetch: fetchImpl, accessToken: token, registrationId: REG };
+    await handleClaudeCodeJudgmentHook(
+      { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
+      options,
+    );
+    const responseText = JSON.stringify({
+      contract_version: 'brainbase.judgment-history.v1',
+      status: 'partial',
+      record: { record_id: RECORD_ID },
+    });
+    await handleClaudeCodeJudgmentHook(
+      {
+        hook_event_name: 'PostToolUse',
+        session_id: 's1',
+        prompt_id: 'p1',
+        cwd: repo,
+        tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+        tool_input: { record_id: RECORD_ID },
+        tool_response: [{ type: 'text', text: responseText }],
+      },
+      options,
+    );
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body.tool_input).toEqual({ record_id: RECORD_ID });
+    expect(sent[1].body.tool_response).toEqual([{ type: 'text', text: responseText }]);
+    expect(sent[1].body.tool_input).not.toHaveProperty('digest');
+  });
+
+  it('continues summarizing unallowed MCP tools and general tools as digest summaries', () => {
+    for (const toolName of [
+      'mcp__other__tool',
+      'mcp__other__brainbase_get_judgment_history_record',
+      'mcp__brainbase_organization__unknown_tool',
+      'mcp__brainbase_organization__brainbase_get_judgment_history_record_extra',
+      'Bash',
+      'Read',
+    ]) {
+      const forwarded = forwardedToolPayload({
+        hook_event_name: 'PostToolUse',
+        tool_name: toolName,
+        tool_input: { secret: 'do-not-forward-input' },
+        tool_response: { secret: 'do-not-forward-output' },
+        error: 'do-not-forward-error',
+      });
+      expect(forwarded.tool_input).toMatchObject({ digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u), bytes: expect.any(Number) });
+      expect(forwarded.tool_response).toMatchObject({ digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u), bytes: expect.any(Number), success: true });
+      expect(forwarded.error).toMatchObject({ digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u), bytes: expect.any(Number) });
+      expect(JSON.stringify(forwarded)).not.toContain('do-not-forward-input');
+      expect(JSON.stringify(forwarded)).not.toContain('do-not-forward-output');
+      expect(JSON.stringify(forwarded)).not.toContain('do-not-forward-error');
+    }
   });
 });
 
