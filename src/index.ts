@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { runMcpServer } from './server.js';
+import { runServer } from './server.js';
 
-runMcpServer().catch((error) => {
+runServer().catch((error) => {
   console.error(error instanceof Error ? error.message : String(error));
   process.exit(1);
 });
