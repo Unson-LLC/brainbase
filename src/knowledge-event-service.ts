@@ -6,10 +6,12 @@ import {
 
 export class KnowledgeEventConflictError extends Error {
   readonly code = 'knowledge_event_conflict';
+  readonly event_id: string;
 
   constructor(eventId: string) {
     super(`knowledge event ID conflicts with an existing event: ${eventId}`);
     this.name = 'KnowledgeEventConflictError';
+    this.event_id = eventId;
   }
 }
 
@@ -33,3 +35,5 @@ export class KnowledgeEventService {
     return { event: stored.event, idempotent: !stored.inserted };
   }
 }
+
+export { KnowledgeEventIngestionService, InMemoryKnowledgeEventRepository, KnowledgeEventValidationError, KnowledgeEventCandidateIdRequiredError, isRawEpisodeEvent, isValidKnowledgeEventCandidateIdPair } from './knowledge-event-ingestion-service.js';
