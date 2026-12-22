@@ -1452,7 +1452,20 @@ export function createPeopleAndCompaniesView({
     return { ...provenance, sourceKind: provenance.sourceKind ?? 'organization_graph' };
   }
 
+  function sameProjectRoleTarget(left, right) {
+    const leftId = textOrNull(left?.projectId);
+    const rightId = textOrNull(right?.projectId);
+    if (leftId && rightId) return leftId === rightId;
+    const leftCode = textOrNull(left?.projectCode);
+    const rightCode = textOrNull(right?.projectCode);
+    if (leftCode && rightCode) return leftCode === rightCode;
+    const leftName = textOrNull(left?.projectName);
+    const rightName = textOrNull(right?.projectName);
+    return Boolean(leftName && rightName && leftName === rightName);
+  }
+
   function projectRoleList(items) {
+    const activeRaciItems = items.filter((item) => item.kind === 'raci_assignment' && item.active !== false);
     const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
     for (const item of items) {
       const ended = item.active === false;
@@ -1460,15 +1473,24 @@ export function createPeopleAndCompaniesView({
       const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
       head.append(makeElement(doc, 'strong', { text: projectTitle(item) }), badge(doc, ownKey(PROJECT_ROLE_KIND_LABELS, item.kind), 'muted'));
       if (ended) head.append(badge(doc, '終了', 'muted'));
-      row.append(
-        head,
-        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
-          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: item.active !== false }, asOf()),
+      const meta = item.kind === 'project_membership'
+        ? [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: !ended }, asOf()),
+          // Canonical roles live on raci_assignment; note unassigned RACI only on active memberships without one.
+          !ended && !activeRaciItems.some((raci) => sameProjectRoleTarget(item, raci)) ? 'RACI役割: 未割当' : null,
+          `理由: ${textOrNull(item.reason) ?? '未登録'}`,
+          sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
+        ]
+        : [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: !ended }, asOf()),
           `役割: ${projectRoleText(item) ?? '未登録'}`,
           `責任範囲: ${textOrNull(item.authorityScope) ?? '未登録'}`,
           `理由: ${textOrNull(item.reason) ?? '未登録'}`,
           sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
-        ].join('　') }),
+        ];
+      row.append(
+        head,
+        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: meta.filter(Boolean).join('　') }),
       );
       list.append(row);
     }
