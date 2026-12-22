@@ -318,6 +318,15 @@ describe('runScopedMeetingReview authorization and scope boundary', () => {
         expect(ledger.readback).not.toHaveBeenCalled();
     });
 
+    it('reports a conflict even when the meeting identity names one of the candidates', async () => {
+        const { ports } = stubPorts<string>();
+        await expectContractError(runAndCatch(input(reviewPackage({
+            orgId: 'org-package',
+            project_id: 'project-package',
+            meeting_identity: { candidate_org_id: 'org-package' },
+        }), { org_id: 'org-other' }), 'actor', ports), 'org_id', 'conflicting_project_scope');
+    });
+
     it('reports a missing project_id before authorization', async () => {
         const { ports, authorize } = stubPorts<string>();
         await expectContractError(runAndCatch(input(reviewPackage({
