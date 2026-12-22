@@ -16,8 +16,12 @@ describe('production audit retries', () => {
 
   it('recovers after two failed bulk requests', async () => {
     const wait = vi.fn(async () => {});
-    const fail = () => { throw unavailable; };
-    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(fail).mockImplementationOnce(fail);
+    const disconnected = Object.assign(new Error('audit failed'), {
+      stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
+    });
+    const audit = vi.fn(() => 'found 0 vulnerabilities')
+      .mockImplementationOnce(() => { throw unavailable; })
+      .mockImplementationOnce(() => { throw disconnected; });
     await expect(auditProductionDependencies(audit, wait)).resolves.toBe('found 0 vulnerabilities');
     expect(wait.mock.calls).toEqual([[1000], [4000]]);
   });
