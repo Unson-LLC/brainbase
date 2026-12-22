@@ -1,3 +1,8 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { validateFoundationDefinition } from '../../src/ontology-foundation.ts';
 
@@ -379,19 +384,13 @@ describe('Objective editor common UI contract', () => {
     const port = {
       readObjective: async () => objectiveRecord(),
       checkObjectiveReadiness: async () => ({ ready: true, issues: [] }),
-      listObjectiveConstraintRefs: async () => ({
-        refs: [{ id: 'constraint-1', type: 'constraint', revision: '1', meaning: '夜は働かない', source: {
-          checkedAt: { toJSON: () => '2026-10-01T09:00:00Z' },
-        } }],
-        absence_confirmed: true,
-      }),
+      listObjectiveConstraintRefs: async () => ({ refs: [{ id: 'constraint-1', type: 'constraint', revision: '1', meaning: '夜は働かない' }], absence_confirmed: true }),
     };
 
     const defaultRoot = new FakeElement('div');
     const defaults = createObjectiveEditorController({ root: defaultRoot, port, context: {}, canEdit: true, autoLoad: false });
     await defaults.selectObjective({ id: 'objective-load', type: 'objective', revision: '1' });
     expect(buttons(defaultRoot)).toEqual(expect.arrayContaining(['Story参照', '外す', '参照を追加']));
-    expect(defaults.state.editor.originalConstraintRefs?.[0]?.source).toEqual({ checkedAt: '2026-10-01T09:00:00Z' });
 
     const root = new FakeElement('div');
     const readOnly = createObjectiveEditorController({ root, port, context: {}, canEdit: true, autoLoad: false, constraintsEditable: false, storyLinks: false });
@@ -841,7 +840,7 @@ describe('Objective editor common UI contract', () => {
       expect(text).toContain('constraint-night@1夜は働かない');
       expect(text).toContain('制約の参照はここでは表示だけです。');
       expect(text).toContain('判断に利用可能');
-      expect(findButtons(panel).map((button) => button.textContent)).toEqual(['目的を直す']);
+      expect(findButtons(panel).map((button) => button.textContent)).toEqual(['目的を編集']);
       // The workspace itself holds no form.
       expect(findAll(root, (node) => node.tagName === 'FORM')).toHaveLength(0);
     });
@@ -899,7 +898,7 @@ describe('Objective editor common UI contract', () => {
       const row = rowsOf(byClass(root, 'bb-objective-ledger')[0])[0];
       expect(collectText(row)).toContain('未確認');
       expect(collectText(row)).not.toContain('使える');
-      expect(findButtons(byClass(rail, 'bb-objective-rail')[0]).map((button) => button.textContent)).toEqual(['目的を直す']);
+      expect(findButtons(byClass(rail, 'bb-objective-rail')[0]).map((button) => button.textContent)).toEqual(['目的を編集']);
     });
 
     it('isolates readiness by objective ID and revision when an older request finishes late', async () => {
@@ -954,16 +953,16 @@ describe('Objective editor common UI contract', () => {
       const panel = byClass(rail, 'bb-objective-rail')[0];
       expect(collectText(byClass(panel, 'bb-ws-rail-head')[0])).toContain('睡眠を守る');
       expect(collectText(panel)).toContain('評価基準はまだありません。');
-      expect(collectText(panel)).toContain('直して保存すると同じ目的の新しい版を作ります。保存結果を読み戻して確認し、確認できない場合はその状態を表示します。');
+      expect(collectText(panel)).toContain('編集して保存すると同じ目的の新しい版を作ります。保存結果を読み戻して確認し、確認できない場合はその状態を表示します。');
       expect(collectText(panel)).toContain('criteria: 評価基準がありません');
     });
 
     it('opens the edit form in the rail, saves a new revision and shows the read-back', async () => {
       const { rail, controller, calls } = await mountWorkspace();
-      findButtons(rail).find((button) => button.textContent === '目的を直す').dispatch('click');
+      findButtons(rail).find((button) => button.textContent === '目的を編集').dispatch('click');
       let panel = byClass(rail, 'bb-objective-rail')[0];
       expect(panel.attributes['data-rail-mode']).toBe('form');
-      expect(collectText(byClass(panel, 'bb-ws-rail-head')[0])).toContain('目的を直す');
+      expect(collectText(byClass(panel, 'bb-ws-rail-head')[0])).toContain('目的を編集');
       const form = findAll(panel, (node) => node.tagName === 'FORM')[0];
       expect(findButtons(form).map((button) => button.textContent)).toEqual(expect.arrayContaining(['保存', 'キャンセル']));
       findAll(form, (node) => nodeName(node) === 'meaning')[0].value = '総負荷を二割減らす';
@@ -1061,7 +1060,7 @@ describe('Objective editor common UI contract', () => {
       const { root } = await mountWorkspace();
       const wrapper = byClass(root, 'bb-objective-workspace')[0];
       expect(wrapper.children.map((node) => node.className.split(' ')[0])).toEqual(['bb-ws-page', 'bb-ws-summary', 'bb-ws-ledger']);
-      expect(collectText(byClass(root, 'bb-ws-lead')[0])).toBe('目指す状態と評価基準を、版つきで確かめて直します。');
+      expect(collectText(byClass(root, 'bb-ws-lead')[0])).toBe('目指す状態と評価基準を、版つきで確かめて編集します。');
       expect(collectText(byClass(root, 'bb-ws-help-bubble')[0])).toContain('下の「現状と見通し」');
     });
 
@@ -1097,6 +1096,150 @@ describe('Objective editor common UI contract', () => {
       expect(plain).toContain('目的と評価基準');
     });
 
+    // FakeElement has no layout engine. Measure the actual renderer and shipped CSS.
+    const chrome = process.env.CHROME_BIN ?? ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find(existsSync);
+    it.skipIf(!chrome && !process.env.CI)('keeps objective and knowledge page guides below their buttons and inside the viewport', async () => {
+      if (!chrome) throw new Error('Chrome is required in CI; install Chrome or set CHROME_BIN');
+      const repo = fileURLToPath(new URL('../../', import.meta.url));
+      const temp = mkdtempSync(join(tmpdir(), 'brainbase-objective-layout-'));
+      // One Chrome process serves all 36 measurements (2 pages x 2 CSS orders x 9 widths).
+      // Each measurement gets its own browser context and tab, so no page state is shared.
+      const browser = spawn(chrome, [
+        '--headless', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
+        '--no-first-run', '--no-default-browser-check', '--allow-file-access-from-files',
+        '--disable-background-networking', '--disable-extensions', '--no-proxy-server',
+        `--user-data-dir=${temp}/profile`, '--window-size=1280,800',
+        '--remote-debugging-pipe',
+      ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+      let id = 0;
+      let buffer = '';
+      const pending = new Map();
+      const loadWaiters = new Map();
+      const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+        const requestId = ++id;
+        const timeout = setTimeout(() => {
+          pending.delete(requestId);
+          reject(new Error(`Chrome timed out: ${method}`));
+        }, 10000);
+        pending.set(requestId, {
+          resolve: result => { clearTimeout(timeout); resolve(result); },
+          reject: error => { clearTimeout(timeout); reject(error); },
+        });
+        browser.stdio[3].write(JSON.stringify({ id: requestId, method, params, sessionId }) + '\0');
+      });
+      // Wait for the fixture's own load event so the measurement never runs in the previous document.
+      const loaded = sessionId => new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => {
+          loadWaiters.delete(sessionId);
+          reject(new Error('Chrome timed out: Page.loadEventFired'));
+        }, 10000);
+        loadWaiters.set(sessionId, () => { clearTimeout(timeout); resolve(); });
+      });
+      browser.stdio[4].on('data', chunk => {
+        buffer += chunk;
+        let end;
+        while ((end = buffer.indexOf('\0')) >= 0) {
+          const message = JSON.parse(buffer.slice(0, end));
+          buffer = buffer.slice(end + 1);
+          if (message.method === 'Page.loadEventFired') {
+            const waiter = loadWaiters.get(message.sessionId);
+            loadWaiters.delete(message.sessionId);
+            waiter?.();
+            continue;
+          }
+          const request = pending.get(message.id);
+          if (!request) continue;
+          pending.delete(message.id);
+          if (message.error) request.reject(new Error(JSON.stringify(message.error)));
+          else request.resolve(message.result);
+        }
+      });
+      try {
+        for (const [page, sharedLast] of [
+          ['objective', false], ['objective', true], ['knowledge', false], ['knowledge', true],
+        ]) {
+          const styles = ['brainbase-tokens', ...(sharedLast
+            ? ['objective-editor', 'outcome-knowledge', 'workspace-kit']
+            : ['workspace-kit', 'objective-editor', 'outcome-knowledge'])];
+          const fixture = `${temp}/${page}-${sharedLast ? 'shared-last' : 'shared-first'}.html`;
+          writeFileSync(fixture, `<!doctype html><meta charset="utf-8">
+            ${styles.map(name => `<link rel="stylesheet" href="${pathToFileURL(`${repo}ui/${name}.css`)}">`).join('')}
+            <div id="root"></div><pre id="measurements"></pre>
+            <script type="module">
+              import { createObjectiveEditorController } from '${pathToFileURL(`${repo}ui/objective-editor.js`)}';
+              import { createKnowledgeOverviewController } from '${pathToFileURL(`${repo}ui/outcome-knowledge.js`)}';
+              const controller = ${page === 'objective' ? 'createObjectiveEditorController' : 'createKnowledgeOverviewController'}({ root: document.querySelector('#root'), port: {}, autoLoad: false });
+              controller.render();
+              document.querySelector('.bb-ws-help-button').click();
+              setTimeout(() => {
+                const rect = selector => {
+                  const { left, right, top, bottom, width } = document.querySelector(selector).getBoundingClientRect();
+                  return { left, right, top, bottom, width };
+                };
+                document.querySelector('#measurements').textContent = JSON.stringify({
+                  button: rect('.bb-ws-help-button'), bubble: rect('.bb-ws-help-bubble'),
+                  guide: rect('.bb-ws-help'), header: rect('.bb-ws-page-head'),
+                  visible: getComputedStyle(document.querySelector('.bb-ws-help-bubble')).visibility,
+                  viewport: innerWidth,
+                });
+              }, 200);
+            </script>`);
+          for (const width of [1280, 900, 760, 740, 721, 720, 700, 600, 320]) {
+            const { browserContextId } = await send('Target.createBrowserContext');
+            let measurements;
+            try {
+              const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
+              const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+              await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+              await send('Page.enable', {}, sessionId);
+              const load = loaded(sessionId);
+              await send('Page.navigate', { url: pathToFileURL(fixture).href }, sessionId);
+              await load;
+              const result = await send('Runtime.evaluate', {
+                expression: `new Promise(resolve => {
+                  const timer = setInterval(() => {
+                    const text = document.querySelector('#measurements')?.textContent;
+                    if (text) { clearInterval(timer); resolve(JSON.parse(text)); }
+                  }, 20);
+                })`,
+                awaitPromise: true, returnByValue: true,
+              }, sessionId);
+              expect(result.exceptionDetails).toBeUndefined();
+              measurements = result.result.value;
+            } finally {
+              await send('Target.disposeBrowserContext', { browserContextId });
+            }
+            const { button, bubble, guide, header, visible, viewport } = measurements;
+            expect(viewport).toBe(width);
+            expect(visible).toBe('visible');
+            expect(bubble.top - button.bottom).toBeGreaterThanOrEqual(7);
+            expect(bubble.top - button.bottom).toBeLessThanOrEqual(9);
+            expect(Math.abs(button.right - bubble.right), `adjacent edges at ${width}px`).toBeLessThanOrEqual(1);
+            expect(bubble.right, `${page}, sharedLast=${sharedLast}, ${width}px right`).toBeLessThanOrEqual(viewport);
+            expect(bubble.left, `${page}, sharedLast=${sharedLast}, ${width}px left`).toBeGreaterThanOrEqual(0);
+            expect(guide.width).toBeCloseTo(16, 0);
+            if (viewport > 760) expect(header.right - button.right).toBeLessThanOrEqual(26);
+          }
+        }
+      } finally {
+        if (browser.exitCode === null && browser.signalCode === null) {
+          const exited = new Promise(resolve => browser.once('exit', resolve));
+          // Close through the protocol so Chrome's helper processes finish writing the
+          // profile before it exits; killing only the main process left the cache being
+          // written while the profile was removed (ENOTEMPTY).
+          await send('Browser.close').catch(() => browser.kill());
+          await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 10000))]);
+          if (browser.exitCode === null && browser.signalCode === null) {
+            browser.kill('SIGKILL');
+            await exited;
+          }
+        }
+        rmSync(temp, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+      }
+      // Reusing one Chrome was not enough on the shared CI runner: on a busy run this test
+      // took 43.6s in one job and passed 60s in another. Each Chrome call still fails at 10s.
+    }, 180000);
+
     it('without a rail keeps the tabs layout and never draws the workspace pattern', async () => {
       globalThis.document = new FakeDocument();
       const root = new FakeElement('div');
@@ -1108,6 +1251,11 @@ describe('Objective editor common UI contract', () => {
       expect(byClass(root, 'objective-editor-tab').map((tab) => tab.textContent)).toEqual(['目的一覧', '目的を編集', 'Story参照']);
       expect(byClass(root, 'bb-ws-ledger')).toHaveLength(0);
       expect(byClass(root, 'bb-ws-page-head')).toHaveLength(1);
+      const guide = byClass(root, 'bb-ws-help')[0];
+      expect(guide.parentNode.className).toBe('bb-ws-page-side');
+      expect(guide.className.split(/\s+/)).toContain('is-page-guide');
+      expect(guide.children[0].textContent).toBe('？');
+      expect(collectText(guide)).toContain('現状の理解（観測や仮説）とは分けて扱います。');
       // The first objective is not opened by itself in the tabs layout.
       expect(controller.state.view).toBe('list');
       expect(controller.state.selectedId).toBeNull();

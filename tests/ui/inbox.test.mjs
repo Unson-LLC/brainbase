@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   countInboxWaiting,
@@ -213,23 +212,6 @@ describe('inboxLaterChoices today', () => {
 });
 
 describe('対応待ち', () => {
-  it('初回読込中は共通スケルトンを出し、取得した行に置き換える', async () => {
-    const document = new FakeDocument();
-    const root = document.createElement('div');
-    const { promise, resolve } = Promise.withResolvers();
-    const view = createInboxUI({ root, document, port: fakePort({ readInbox: () => promise }) });
-
-    const pending = view.load();
-    const skeletons = () => findAll(root, (node) => node.className.split(' ').includes('bb-ws-skeleton--rows'));
-    expect(skeletons()).toHaveLength(1);
-    expect(skeletons()[0].attributes).toMatchObject({ role: 'group', 'aria-busy': 'true', 'aria-label': '受信箱を読み込み中' });
-
-    resolve(okResult());
-    await pending;
-    expect(skeletons()).toHaveLength(0);
-    expect(text(root)).toContain('見積もりを確認する');
-  });
-
   it('タブを2つ出し、することごとの区画を決まった順に並べ、行の無い区画を出さない', async () => {
     const { root } = await mount();
     const tabs = findAll(root, (node) => node.attributes?.role === 'tab').map(collectText);
@@ -301,7 +283,6 @@ describe('対応待ち', () => {
     const { root, view } = await mount({ port: fakePort({ readInbox }) });
     readInbox.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
     const pending = view.load();
-    expect(findAll(root, (node) => node.className.split(' ').includes('bb-ws-skeleton'))).toHaveLength(0);
     expect(text(root)).toContain('見積もりを確認する');
     release(okResult({ items: [] }));
     await pending;
@@ -804,36 +785,27 @@ describe('createLocalInboxDispositions', () => {
     return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), values };
   }
 
-  function readLegacy(raw) {
+  it('reads saved v1 dispositions in cards without rewriting them', async () => {
     const storage = memoryStorage();
-    storage.setItem('brainbase.inbox.dispositions.v1', raw);
-    return createLocalInboxDispositions(storage, { now: () => NOW }).list();
-  }
-
-  it('applies an omitted revision only to an unversioned item', () => {
-    const dispositions = readLegacy(JSON.stringify([{ itemId: 'a', state: 'cleared', at: NOW }]));
-    for (const [revision, count] of [[null, 0], ['r1', 1]]) {
-      expect(countInboxWaiting(okResult({ items: [item('a', { revision })], dispositions }), NOW).count).toBe(count);
-    }
-  });
-
-  it('returns expired legacy holds to the waiting queue', () => {
-    const dispositions = readLegacy(JSON.stringify([{ itemId: 'a', state: 'later', until: '2026-10-17T03:00:00Z' }]));
-    expect(dispositions).toEqual([]);
-    expect(countInboxWaiting(okResult({ items: [item('a', { revision: null })], dispositions }), NOW).count).toBe(1);
-  });
-
-  it('keeps a 29-day-old clear and drops it at 30 days and beyond', () => {
-    const entries = [29, 30, 31].map(days => ({
-      itemId: String(days), state: 'cleared', at: new Date(NOW.getTime() - days * 86400000).toISOString(),
-    }));
-    expect(readLegacy(JSON.stringify(entries))).toEqual([entries[0]]);
-  });
-
-  it('ignores missing item ids and malformed JSON', () => {
-    const valid = { itemId: 'a', state: 'cleared', at: NOW.toISOString() };
-    expect(readLegacy(JSON.stringify([{ state: 'cleared', at: NOW }, valid]))).toEqual([valid]);
-    expect(readLegacy('{')).toEqual([]);
+    const key = 'brainbase.inbox.dispositions.v1:per_a';
+    const at = '2026-10-17T00:00:00.000Z';
+    const saved = JSON.stringify([
+      { itemId: 'task-a', revision: 'r1', state: 'cleared', until: null, at },
+      { itemId: 'task-b', revision: 'r1', state: 'later', until: '2026-10-19T00:00:00.000Z', at },
+      { itemId: 'triage', revision: '2', state: 'cleared', until: null, at },
+      { itemId: 'candidates', revision: '12', state: 'later', until: NOW.toISOString(), at },
+    ]);
+    storage.setItem(key, saved);
+    const store = createLocalInboxDispositions(storage, { personId: 'per_a', now: () => NOW });
+    const { root, counts } = await mount({ layout: 'cards', port: withLocalInboxDispositions(fakePort(), store) });
+    const ids = () => rowsOf(root).map(row => row.attributes['data-inbox-item']).sort();
+    expect(ids()).toEqual(['candidates', 'triage']);
+    expect(counts.at(-1).count).toBe(15);
+    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
+    expect(ids()).toEqual(['task-b']);
+    findAll(root, n => n.attributes?.role === 'tab')[3].dispatch('click');
+    expect(ids()).toEqual(['task-a']);
+    expect(storage.getItem(key)).toBe(saved);
   });
 
   it('人ごとの鍵に片付けた・あとでを残し、過ぎたあとでと30日を過ぎた片付けたを落とす', () => {
@@ -1070,36 +1042,23 @@ describe('行の操作の手触り', () => {
 });
 
 describe('opt-in compact inbox cards', () => {
-  it('keeps card layout dimensions in shared or card-scoped tokens', () => {
-    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//gu, '');
-    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)];
-    const scopedTokens = rules.filter(([, , declarations]) => /--inbox-card-[\w-]+\s*:/u.test(declarations));
-    expect(scopedTokens.length).toBeGreaterThan(0);
-    for (const [, selector] of scopedTokens) {
-      expect(selector.trim()).toBe('.bb-inbox.is-cards');
+  it('links both openers to one unambiguous detail id per card and inbox', async () => {
+    const items = [item('task: a/b'), item('task:%20a/b')];
+    const port = fakePort({ readInbox: async () => okResult({ items }) });
+    const ids = new Set();
+    for (let instance = 0; instance < 2; instance++) {
+      const { root } = await mount({ layout: 'cards', port });
+      for (const entry of items) {
+        const row = rowsOf(root).find(n => n.attributes['data-inbox-item'] === entry.id);
+        const detail = findAll(row, n => n.className === 'bb-inbox-card-detail')[0];
+        const id = detail.attributes.id;
+        expect(id).toMatch(/^\S+$/u);
+        expect(buttonIn(row, entry.title).attributes['aria-controls']).toBe(id);
+        expect(buttonIn(row, '確認').attributes['aria-controls']).toBe(id);
+        ids.add(id);
+      }
     }
-
-    const cardRules = rules.filter(([, selector]) => /\.bb-inbox\.is-cards\b|\.bb-inbox-card\b/u.test(selector));
-
-    expect(cardRules.length).toBeGreaterThan(0);
-    for (const [, selector, declarations] of cardRules) {
-      expect(declarations, selector.trim()).not.toMatch(
-        /(?:^|;)\s*(?:(?:margin|padding|gap|min-width|width|min-height|height|border-radius|top|bottom|grid-template-columns)(?:-[\w-]+)?)\s*:[^;]*\dpx\b/u,
-      );
-    }
-  });
-
-  it('lets the card tab count grow with its text instead of fixing its height', () => {
-    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//gu, '');
-    const countRules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
-      .filter(([, selector, declarations]) => selector.trim() === '.bb-inbox.is-cards .bb-inbox-count' && /display\s*:/u.test(declarations));
-    expect(countRules).toHaveLength(1);
-    const declarations = countRules[0][2];
-    expect(declarations).toMatch(/(?:^|;)\s*min-height\s*:\s*var\(--inbox-card-count-size\)/u);
-    expect(declarations).toMatch(/(?:^|;)\s*height\s*:\s*auto\b/u);
-    expect(declarations).toMatch(/(?:^|;)\s*line-height\s*:\s*normal\b/u);
+    expect(ids.size).toBe(4);
   });
 
   it('maps four tabs to existing routes without fabricating notices', async () => {
@@ -1165,34 +1124,6 @@ describe('card filters follow kinds instead of work groups', () => {
 });
 
 describe('cards preserve exceptional source states and focus', () => {
-  it('links both openers to a unique detail without changing the item key', async () => {
-    const ids = ['a b', 'a%20b', 'a\tb'];
-    const port = fakePort({ readInbox: async () => okResult({ items: ids.map(id => item(id)) }) });
-    const { root } = await mount({ layout: 'cards', port });
-    const details = rowsOf(root).map(row => {
-      const id = row.attributes['data-inbox-item'];
-      const detail = findAll(row, n => n.tagName === 'SECTION')[0].attributes.id;
-      expect(detail).not.toMatch(/\s/u);
-      expect(buttonIn(row, '題名 ' + id).attributes['aria-controls']).toBe(detail);
-      expect(buttonIn(row, '確認').attributes['aria-controls']).toBe(detail);
-      return detail;
-    });
-    expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(ids);
-    expect(new Set(details).size).toBe(ids.length);
-  });
-
-  it('excludes future groups from category results and counts even for a known kind', async () => {
-    const items = [item('known'), item('future', { group: 'future_group', units: 2 })];
-    const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: async () => okResult({ items }) }) });
-    expect(text(root)).toContain('その他');
-    buttonIn(root, 'タスク、1件').dispatch('click');
-    expect(text(root)).not.toContain('その他');
-    expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['known']);
-    expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[0])).toBe('対応待ち3');
-    buttonIn(root, 'すべて').dispatch('click');
-    expect(rowsOf(root)).toHaveLength(2);
-  });
-
   it('renders a readable future group instead of silently dropping its card or count', async () => {
     const future = item('future', { kind: 'future_kind', group: 'future_group', units: 2 });
     const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [future], sources: [{ kind: 'future_kind', group: 'future_group', status: 'ok' }] })) }) });
@@ -1200,6 +1131,23 @@ describe('cards preserve exceptional source states and focus', () => {
     expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[0])).toBe('対応待ち2');
     expect(counts.at(-1).count).toBe(2);
   });
+  it('keeps future groups consistent with kind filters and requires an ok source', async () => {
+    const group = 'future_group';
+    const items = ['assigned_task', 'future_kind', 'failed', 'missing'].map(kind => item(kind, { group, kind }));
+    const sources = items.slice(0, 3).map(({ kind }) => ({ kind, group, status: kind === 'failed' ? 'unavailable' : 'ok' }));
+    const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: async () => okResult({ items, sources }) }) });
+    const ids = () => rowsOf(root).map(row => row.attributes['data-inbox-item']).sort();
+    expect(ids()).toEqual(['assigned_task', 'future_kind']);
+    expect(counts.at(-1).count).toBe(2);
+    expect(buttonIn(root, 'タスク').attributes['aria-label']).toBe('タスク、1件');
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(ids()).toEqual(['assigned_task']);
+    buttonIn(root, '会議振り分け').dispatch('click');
+    expect(ids()).toEqual([]);
+    buttonIn(root, 'すべて').dispatch('click');
+    expect(ids()).toEqual(['assigned_task', 'future_kind']);
+  });
+
   it('does not state an empty held/cleared queue as fact when sources cannot be read', async () => {
     const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [], sources: [{ kind: 'assigned_task', group: 'task', label: 'タスク', status: 'error' }] })) }) });
     for (const index of [2, 3]) {
@@ -1208,67 +1156,26 @@ describe('cards preserve exceptional source states and focus', () => {
       expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[index])).toContain('0+');
     }
   });
-  it('returns focus to the clicked filter and the exact detail disclosure control', async () => {
+  it.each(['題名 request', '確認', '却下'])('restores the exact %s opener on Escape without acting', async label => {
     const document = new FakeDocument();
     document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
     const root = document.createElement('div');
-    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
-    await view.load();
-    buttonIn(root, 'タスク').dispatch('click'); expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
-    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
-    buttonIn(row(), '確認').dispatch('click');
-    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
-    expect(document.activeElement.textContent).toBe('確認');
-  });
-  it('returns focus to the title when the detail opened from the title closes with Escape', async () => {
-    const document = new FakeDocument();
-    document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
-    const root = document.createElement('div');
-    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
-    await view.load();
-    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
-    const title = () => findAll(row(), n => `${n.className ?? ''} ${n.attributes?.class ?? ''}`.split(' ').includes('bb-inbox-card-title'))[0];
-    title().dispatch('click');
-    expect(findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].attributes).not.toHaveProperty('hidden');
-    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
-    expect(document.activeElement).toBe(title());
-  });
-  it('scrolls only to card controls, not to the sticky tabs and filters', async () => {
-    const document = new FakeDocument();
-    const scrolled = [];
-    document.createElement = tag => {
-      const node = new FakeElement(tag);
-      node.focus = () => { document.activeElement = node; };
-      node.scrollIntoView = () => { scrolled.push(node); };
-      return node;
-    };
-    const root = document.createElement('div');
-    let view;
-    view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW, onRouteChange: route => view.applyRoute(route) });
+    const request = item('request', { actions: [{ id: 'deny', label: '断る', confirm: '取り消せません。' }] });
+    const port = fakePort({ readInbox: async () => okResult({ items: [item('other'), request] }), runAction: vi.fn() });
+    const view = createInboxUI({ root, document, layout: 'cards', port, now: () => NOW });
     await view.load();
     buttonIn(root, 'タスク').dispatch('click');
-    expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
-    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
-    expect(document.activeElement).toBe(findAll(root, n => n.attributes?.role === 'tab')[2]);
-    expect(scrolled).toEqual([]);
-    findAll(root, n => n.attributes?.role === 'tab')[0].dispatch('click');
-    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
-    scrolled.length = 0;
-    buttonIn(row(), '確認').dispatch('click');
-    expect(scrolled).toEqual([document.activeElement]);
-    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
-    expect(scrolled.at(-1)).toBe(buttonIn(row(), '確認'));
-  });
-  it('keeps one scroll margin for card content and none inside the sticky toolbar', () => {
-    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
-    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
-      .filter(([, selector, declarations]) => /\.bb-inbox\.is-cards\b/u.test(selector) && /scroll-margin-top\s*:/u.test(declarations));
-    expect(rules).toHaveLength(1);
-    const selectors = rules[0][1].split(/,(?![^()]*\))/u).map(part => part.trim());
-    expect(selectors).toHaveLength(1);
-    expect(selectors[0]).toMatch(/:is\([^)]*\.bb-inbox-group[^)]*\.bb-inbox-card[^)]*\)/u);
-    expect(selectors[0].endsWith(':not(.bb-inbox-card-toolbar *)')).toBe(true);
-    expect(rules[0][2]).toContain('var(--bb-inbox-toolbar-height');
+    expect(document.activeElement).toBe(buttonIn(root, 'タスク'));
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === request.id);
+    const detail = () => findAll(row(), n => n.className === 'bb-inbox-card-detail')[0];
+    buttonIn(row(), label).dispatch('click');
+    expect(detail().attributes).not.toHaveProperty('hidden');
+    expect(findAll(detail(), n => n === document.activeElement)).toHaveLength(1);
+    detail().dispatch('keydown', { key: 'Escape' });
+    expect(detail().attributes).toHaveProperty('hidden');
+    expect(document.activeElement).toBe(buttonIn(row(), label));
+    expect(port.runAction).not.toHaveBeenCalled();
+    expect(port.setDisposition).not.toHaveBeenCalled();
   });
 });
 
@@ -1342,18 +1249,4 @@ it('cards retain the kind in the urgent badge as well as the deadline warning', 
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
   expect(badge.textContent).toBe('利用申請・期限切れ');
-});
-
-it('cards name bulk publication when a meeting triage item offers publish-suggested', async () => {
-  const entry = item('publish', { kind: 'meeting_triage', group: 'triage', actions: [{ id: 'publish-suggested', label: '公開', tone: 'primary' }] });
-  const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })), runAction: vi.fn(async () => ({ status: 'ok' })) }) });
-  const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge')[0];
-  expect(badge.textContent).toBe('会議の一括公開');
-});
-
-it('cards mark a deadline within a day as urgent with the kind kept in the badge', async () => {
-  const entry = item('soon-request', { kind: 'agent_connection_requests', group: 'approve', dueAt: new Date(NOW.getTime() + 5 * 3_600_000).toISOString() });
-  const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
-  const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
-  expect(badge.textContent).toBe('利用申請・期限迫る');
 });

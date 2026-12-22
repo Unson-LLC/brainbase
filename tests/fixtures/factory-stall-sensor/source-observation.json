@@ -1,0 +1,35 @@
+{
+  "observed_at": "2026-12-13T07:52:55Z",
+  "box": {
+    "observed_at": "2026-12-13T07:52:55Z",
+    "runner_usage": {},
+    "provider_health": {
+      "providers": {
+        "codex": {
+          "enabled": true,
+          "queued": 3,
+          "oldest_queued_min": 120,
+          "success_1h": 5
+        }
+      }
+    },
+    "review_issues": [],
+    "review_done_1h": 0,
+    "merge_queue_ticks": [],
+    "pr_verdicts": {},
+    "runner_outcomes": []
+  },
+  "github": {
+    "observed_at": "2026-12-13T07:52:55Z",
+    "queued_runs": [],
+    "completed_1h": 2,
+    "ci_mismatch": []
+  },
+  "flow_map": {
+    "data": {
+      "collected_at": "2026-12-13T07:52:55Z",
+      "age_sec": 0,
+      "github_age_sec": 0
+    }
+  }
+}
