@@ -837,6 +837,8 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
     // Keep both retries inside the consumer test deadline during registry stalls.
     NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '1000',
     NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '5000',
+    // Limit registry connections per install when smoke suites run in parallel.
+    NPM_CONFIG_MAXSOCKETS: '4',
     NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
   };
 }
