@@ -3,34 +3,11 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createReleaseArtifact } from '../scripts/npm-release.mjs';
+import { auditProductionDependencies, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
 const temporaryRoots: string[] = [];
-
-async function auditProductionDependencies(
-  runAudit: () => string,
-  wait: (ms: number) => Promise<void> = delay
-): Promise<string> {
-  // npm falls back to the retired quick endpoint when the bulk request fails.
-  // Space out fresh bulk requests and keep the final failure visible.
-  for (const [attempt, backoff] of [1000, 4000].entries()) {
-    try {
-      return runAudit();
-    } catch (error) {
-      if (!(error instanceof Error && 'stderr' in error)) throw error;
-      const stderr = String(error.stderr);
-      const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
-      const quickFailure = stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) ||
-        stderr.includes(`request to ${quickEndpoint} failed`);
-      if (!quickFailure && (attempt > 0 || !stderr.includes('audit endpoint returned an error'))) throw error;
-      await wait(backoff);
-    }
-  }
-  return runAudit();
-}
 
 describe('production audit retries', () => {
   const unavailable = Object.assign(new Error('audit failed'), {
