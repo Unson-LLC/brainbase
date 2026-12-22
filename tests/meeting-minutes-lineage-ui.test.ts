@@ -30,6 +30,11 @@ class FakeNode {
     return child;
   }
 
+  // The common skeleton (workspace-kit) builds its parts with append().
+  append(...children: FakeNode[]): void {
+    for (const child of children) this.appendChild(child);
+  }
+
   removeChild(child: FakeNode): FakeNode {
     const index = this.children.indexOf(child);
     if (index >= 0) this.children.splice(index, 1);
@@ -278,10 +283,13 @@ describe('meeting minutes lineage UI', () => {
       .toContain('保存先が一時的に利用できません。'));
     expect(confirmationAttempts).toBe(1);
     expect(descendants(root).some((node) => node.tagName === 'button' && node.textContent === '確認する')).toBe(true);
+    // A 503 leaves it unknown whether the host saved it (optimistic-action: reconciling_unknown),
+    // so the projection is read again before anything else is shown (INV-8).
+    await vi.waitFor(() => expect(requests.filter(({ path }) => path.endsWith('/by-version')).length).toBe(2));
 
     descendants(root).find((node) => node.tagName === 'button' && node.textContent === '確認する')?.click();
     await vi.waitFor(() => expect(confirmationAttempts).toBe(2));
-    await vi.waitFor(() => expect(requests.filter(({ path }) => path.endsWith('/by-version')).length).toBe(2));
+    await vi.waitFor(() => expect(requests.filter(({ path }) => path.endsWith('/by-version')).length).toBe(3));
     expect(descendants(root).some((node) => node.attributes['data-lineage-action-status'] === 'error')).toBe(false);
     expect(descendants(root).some((node) => node.attributes['data-status'] === 'confirmed')).toBe(true);
     expect(descendants(root).some((node) => node.tagName === 'button' && node.textContent === '確認する')).toBe(false);
