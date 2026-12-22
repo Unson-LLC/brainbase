@@ -785,6 +785,29 @@ describe('createLocalInboxDispositions', () => {
     return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), values };
   }
 
+  it('reads saved v1 dispositions in cards without rewriting them', async () => {
+    const storage = memoryStorage();
+    const key = 'brainbase.inbox.dispositions.v1:per_a';
+    const at = '2026-10-17T00:00:00.000Z';
+    const saved = JSON.stringify([
+      { itemId: 'task-a', revision: 'r1', state: 'cleared', until: null, at },
+      { itemId: 'task-b', revision: 'r1', state: 'later', until: '2026-10-19T00:00:00.000Z', at },
+      { itemId: 'triage', revision: '2', state: 'cleared', until: null, at },
+      { itemId: 'candidates', revision: '12', state: 'later', until: NOW.toISOString(), at },
+    ]);
+    storage.setItem(key, saved);
+    const store = createLocalInboxDispositions(storage, { personId: 'per_a', now: () => NOW });
+    const { root, counts } = await mount({ layout: 'cards', port: withLocalInboxDispositions(fakePort(), store) });
+    const ids = () => rowsOf(root).map(row => row.attributes['data-inbox-item']).sort();
+    expect(ids()).toEqual(['candidates', 'triage']);
+    expect(counts.at(-1).count).toBe(15);
+    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
+    expect(ids()).toEqual(['task-b']);
+    findAll(root, n => n.attributes?.role === 'tab')[3].dispatch('click');
+    expect(ids()).toEqual(['task-a']);
+    expect(storage.getItem(key)).toBe(saved);
+  });
+
   it('人ごとの鍵に片付けた・あとでを残し、過ぎたあとでと30日を過ぎた片付けたを落とす', () => {
     const storage = memoryStorage();
     let clock = NOW;
@@ -1019,6 +1042,25 @@ describe('行の操作の手触り', () => {
 });
 
 describe('opt-in compact inbox cards', () => {
+  it('links both openers to one unambiguous detail id per card and inbox', async () => {
+    const items = [item('task: a/b'), item('task:%20a/b')];
+    const port = fakePort({ readInbox: async () => okResult({ items }) });
+    const ids = new Set();
+    for (let instance = 0; instance < 2; instance++) {
+      const { root } = await mount({ layout: 'cards', port });
+      for (const entry of items) {
+        const row = rowsOf(root).find(n => n.attributes['data-inbox-item'] === entry.id);
+        const detail = findAll(row, n => n.className === 'bb-inbox-card-detail')[0];
+        const id = detail.attributes.id;
+        expect(id).toMatch(/^\S+$/u);
+        expect(buttonIn(row, entry.title).attributes['aria-controls']).toBe(id);
+        expect(buttonIn(row, '確認').attributes['aria-controls']).toBe(id);
+        ids.add(id);
+      }
+    }
+    expect(ids.size).toBe(4);
+  });
+
   it('maps four tabs to existing routes without fabricating notices', async () => {
     const { root, routes } = await mount({ layout: 'cards' });
     const tabs = () => findAll(root, n => n.attributes?.role === 'tab');
@@ -1089,6 +1131,23 @@ describe('cards preserve exceptional source states and focus', () => {
     expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[0])).toBe('対応待ち2');
     expect(counts.at(-1).count).toBe(2);
   });
+  it('keeps future groups consistent with kind filters and requires an ok source', async () => {
+    const group = 'future_group';
+    const items = ['assigned_task', 'future_kind', 'failed', 'missing'].map(kind => item(kind, { group, kind }));
+    const sources = items.slice(0, 3).map(({ kind }) => ({ kind, group, status: kind === 'failed' ? 'unavailable' : 'ok' }));
+    const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: async () => okResult({ items, sources }) }) });
+    const ids = () => rowsOf(root).map(row => row.attributes['data-inbox-item']).sort();
+    expect(ids()).toEqual(['assigned_task', 'future_kind']);
+    expect(counts.at(-1).count).toBe(2);
+    expect(buttonIn(root, 'タスク').attributes['aria-label']).toBe('タスク、1件');
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(ids()).toEqual(['assigned_task']);
+    buttonIn(root, '会議振り分け').dispatch('click');
+    expect(ids()).toEqual([]);
+    buttonIn(root, 'すべて').dispatch('click');
+    expect(ids()).toEqual(['assigned_task', 'future_kind']);
+  });
+
   it('does not state an empty held/cleared queue as fact when sources cannot be read', async () => {
     const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [], sources: [{ kind: 'assigned_task', group: 'task', label: 'タスク', status: 'error' }] })) }) });
     for (const index of [2, 3]) {
@@ -1097,17 +1156,26 @@ describe('cards preserve exceptional source states and focus', () => {
       expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[index])).toContain('0+');
     }
   });
-  it('returns focus to the clicked filter and the exact detail disclosure control', async () => {
+  it.each(['題名 request', '確認', '却下'])('restores the exact %s opener on Escape without acting', async label => {
     const document = new FakeDocument();
     document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
     const root = document.createElement('div');
-    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
+    const request = item('request', { actions: [{ id: 'deny', label: '断る', confirm: '取り消せません。' }] });
+    const port = fakePort({ readInbox: async () => okResult({ items: [item('other'), request] }), runAction: vi.fn() });
+    const view = createInboxUI({ root, document, layout: 'cards', port, now: () => NOW });
     await view.load();
-    buttonIn(root, 'タスク').dispatch('click'); expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
-    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
-    buttonIn(row(), '確認').dispatch('click');
-    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
-    expect(document.activeElement.textContent).toBe('確認');
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(document.activeElement).toBe(buttonIn(root, 'タスク'));
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === request.id);
+    const detail = () => findAll(row(), n => n.className === 'bb-inbox-card-detail')[0];
+    buttonIn(row(), label).dispatch('click');
+    expect(detail().attributes).not.toHaveProperty('hidden');
+    expect(findAll(detail(), n => n === document.activeElement)).toHaveLength(1);
+    detail().dispatch('keydown', { key: 'Escape' });
+    expect(detail().attributes).toHaveProperty('hidden');
+    expect(document.activeElement).toBe(buttonIn(row(), label));
+    expect(port.runAction).not.toHaveBeenCalled();
+    expect(port.setDisposition).not.toHaveBeenCalled();
   });
 });
 
