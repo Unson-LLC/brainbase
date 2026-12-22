@@ -39,8 +39,9 @@
  * company goes under 所属（会社） and is the only membership ended from the
  * page; a project goes under the projects; an unresolved counterpart stays
  * under the companies, marked, and is never ended here.  An organization host
- * may add `projectRoles` / `projectRolesStatus`, `viewerRelation`, an edge's
- * `reason` and a source's `sourceStatus` (BB-225).  They are optional: an
+ * may add `title`, a person's `reason` and `provenance`, `projectRoles` /
+ * `projectRolesStatus`, `viewerRelation`, an edge's `reason` and a source's
+ * `sourceStatus` (BB-225).  They are optional: an
  * older host keeps the page as it was.  The part shows only what the host
  * already authorized for the viewer, says 未登録 for what is not recorded, and
  * never shows a partial read as none.  See
@@ -48,6 +49,18 @@
  *
  * The host injects the fetcher, base path, right rail and page context; this
  * module keeps no global state.
+ *
+ * Reads go through `ui/surface-cache.js` (stale-while-revalidate, one cache
+ * for the ledgers and one per opened record, all under one scope
+ * `${orgId || 'personal'}:${personId}:${sessionEpoch}`).  The first read shows
+ * the common skeleton; a revisit shows the last complete read at once and
+ * reads again behind it.  A failed re-read keeps the shown records but says
+ * they are not the latest (`stale_error`), never that they are.  Writes go
+ * through `ui/optimistic-action.js` and are all `confirmed_only`: nothing is
+ * shown as saved until the host answers and the records are read back.  A
+ * host that switches screens calls `detach()` and `attach()`; `destroy()` is
+ * for good.  A host that keeps the records across `destroy()` passes its own
+ * `surface` from `createPeopleAndCompaniesSurface()`.
  */
 
 import {
@@ -89,6 +102,9 @@ import {
   workspaceRailBlock,
   workspaceSectionTitle,
 } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION = 'brainbase.people-and-companies-view.v1';
 export const PEOPLE_LEDGER_COLUMNS = Object.freeze(['名前', '会社', '関わるプロジェクト', '有効期間']);
@@ -109,6 +125,75 @@ const INVALID = Object.freeze({ state: 'invalid', reason: '応答の形式が不
 
 /** What the page says next to the actions: nothing is deleted, a membership is ended. */
 export const NO_DELETE_NOTE = '消す操作はありません。所属は終了日を入れて「終える」と一覧から外れ、記録は履歴に残ります。';
+/** The scope a local single-owner host reads under when it names none. */
+export const PEOPLE_AND_COMPANIES_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+/** How many opened records keep their last read for a revisit. */
+const DETAIL_CACHE_LIMIT = 20;
+const STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const INVALIDATED_NOTICES = Object.freeze({
+  'session-invalidated': Object.freeze({ state: 'error', code: 'session_invalidated', reason: 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+  'scope-invalidated': Object.freeze({ state: 'error', code: 'scope_invalidated', reason: '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+});
+
+/**
+ * The read caches of this screen for one scope: the ledgers and the opened records.
+ * A host that wants the records shown at once after `destroy()` keeps this and passes
+ * it as `surface`; then the host disposes it, for example when the organization or
+ * the session changes.  Every cache shares the scope, so one invalidation (here or in
+ * another tab, on `brainbase:surface-cache:invalidate`) clears them all.
+ */
+export function createPeopleAndCompaniesSurface(scope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE, { window: host } = {}) {
+  const options = host ? { window: host } : { window: undefined };
+  const list = createSurfaceCache(scope, options);
+  const details = new Map();
+  let disposed = false;
+  return Object.freeze({
+    scopeKey: surfaceScopeKey(scope),
+    list,
+    /** The cache of one record; the least recently opened one is let go past the limit. */
+    detail(id) {
+      if (disposed) throw new Error('Surface is disposed');
+      let cache = details.get(id);
+      if (cache) details.delete(id);
+      else cache = createSurfaceCache(scope, options);
+      details.set(id, cache);
+      while (details.size > DETAIL_CACHE_LIMIT) {
+        const [oldest, dropped] = details.entries().next().value;
+        details.delete(oldest);
+        dropped.dispose();
+      }
+      return cache;
+    },
+    /** Forgets the opened records only (the ledgers were cleared by the same message). */
+    dropDetails() {
+      for (const cache of details.values()) cache.dispose();
+      details.clear();
+    },
+    get disposed() { return disposed; },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const cache of details.values()) cache.dispose();
+      details.clear();
+      list.dispose();
+    },
+  });
+}
+
+/** Reads that are complete answers of the host, cached as they are; the others are failures. */
+const isFailedRead = (result) => result?.state === 'error' || result?.state === 'invalid';
+
+/** The HTTP status a correction's answer stands for, for the write's state machine. */
+function correctionStatus(result, observed) {
+  if (result?.state === 'saved') return 200;
+  if (result?.state === 'conflict') return 409;
+  if (Number.isInteger(observed) && observed > 0) return observed;
+  // Refused before anything was sent (read only, no fetcher): a definite no.
+  if (result?.code === 'write_protection_missing' || result?.code === 'fetcher_missing') return 400;
+  // The request may or may not have reached the host.
+  return 0;
+}
+
 const DEFAULT_READ_ONLY_NOTE = 'この画面では見るだけです。人・会社の追加と、所属を付ける・終える操作はできません。';
 
 const OWN_COMPANY_REASONS = Object.freeze({
@@ -296,6 +381,24 @@ function markTone(id) {
   return hash % 6;
 }
 
+/** Normalizes optional writable home-organization choices without failing older or non-array payloads. */
+function normalizeCompanyHomeOptions(options) {
+  if (!Array.isArray(options)) return [];
+  const seen = new Set();
+  return options.flatMap((option) => {
+    if (!isRecord(option)) return [];
+    const id = typeof option.id === 'string' ? option.id.trim() : '';
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const name = typeof option.name === 'string' && option.name.trim() ? option.name.trim() : id;
+    const projectCode = typeof option.projectCode === 'string' && option.projectCode.trim() ? option.projectCode.trim() : undefined;
+    const normalized = { id, name };
+    if (projectCode) normalized.projectCode = projectCode;
+    if (typeof option.isTenantGraphOrg === 'boolean') normalized.isTenantGraphOrg = option.isTenantGraphOrg;
+    return [normalized];
+  });
+}
+
 /** The read is `ok` only when every person and company is well formed. */
 export function normalizePeopleAndCompanies(result) {
   if (result?.state !== 'ok') return result ?? INVALID;
@@ -304,12 +407,14 @@ export function normalizePeopleAndCompanies(result) {
   if (!isRecord(own) || !(own.id === null || typeof own.id === 'string') || typeof own.reason !== 'string' || !isIdList(own.candidateIds)) return INVALID;
   if (!Array.isArray(payload.people) || !payload.people.every((person) => isEntityView(person)
     && isIdList(person.companyIds) && Number.isInteger(person.projectCount) && Number.isInteger(person.accountableProjectCount)
-    && (person.orgNote === undefined || isTextOrNull(person.orgNote)))) return INVALID;
+    && (person.orgNote === undefined || isTextOrNull(person.orgNote))
+    && (person.title === undefined || isTextOrNull(person.title)))) return INVALID;
   if (!Array.isArray(payload.companies) || !payload.companies.every(isCompanySummary)) return INVALID;
   if (payload.personProjects !== undefined && !(Array.isArray(payload.personProjects) && payload.personProjects.every((project) => isRecord(project)
     && typeof project.code === 'string' && project.code.trim() && isTextOrNull(project.name)))) return INVALID;
   if (payload.people.length === 0 && payload.companies.length === 0 && payload.absenceConfirmed !== true) return { state: 'unknown' };
-  return { state: 'ok', payload };
+  const companyHomeOptions = normalizeCompanyHomeOptions(payload.companyHomeOptions);
+  return { state: 'ok', payload: { ...payload, companyHomeOptions } };
 }
 
 /**
@@ -373,6 +478,9 @@ export function personOrgNote(person, ownCompanyId) {
  *   A host that places people in projects lists the projects a new person may join as
  *   `personProjects` (`[{ code, name }]`) in its read; 人を加える then requires one and sends it as
  *   `entity.projectCode`.  Without that list (the local host) no project is asked or sent.
+ *   When `ownCompany.id` is unset and a host lists writable home organizations as
+ *   `companyHomeOptions` (`[{ id, name, projectCode?, isTenantGraphOrg? }]`), 会社を加える asks the
+ *   viewer to choose one explicitly (never auto-selected) and sends it as `entity.homeCompanyId`.
  * @param {string | ((subject: { id: string, type: string, name: string } | null) => string | null)} [options.readOnlyNote]
  *   Without writes, why the actions are disabled (for example who can write).  Without it a
  *   general sentence is shown; the part names no role itself.
@@ -381,6 +489,12 @@ export function personOrgNote(person, ownCompanyId) {
  *   「情報と関係」.
  * @param {string} [options.token] Launch token sent with a correction.
  * @param {string} [options.tokenHeader] Header name for the token.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of
+ *   the reads (the local host defaults to `PEOPLE_AND_COMPANIES_LOCAL_SCOPE`).  Use a new view, or a new
+ *   `surface`, when it changes.
+ * @param {ReturnType<typeof createPeopleAndCompaniesSurface>} [options.surface] Read caches the host keeps
+ *   across `destroy()`; without it the view makes its own and disposes them with itself.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard (default: the document's window).
  */
 export function createPeopleAndCompaniesView({
   root,
@@ -404,10 +518,28 @@ export function createPeopleAndCompaniesView({
   readOnlyNote,
   recordFixNote,
   correctionHref = (id) => `#graph?entity_id=${encodeURIComponent(id)}`,
+  scope: readScope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
-  const graphClient = createGraphClient({ fetcher, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const surface = hostSurface ?? createPeopleAndCompaniesSurface(readScope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  // The write in progress puts its Idempotency-Key on the one POST it sends and learns its status.
+  let correctionRequest = null;
+  const baseFetcher = typeof fetcher === 'function'
+    ? fetcher
+    : typeof globalThis.fetch === 'function' ? (path, init) => globalThis.fetch(path, init) : null;
+  const trackedFetcher = baseFetcher && (async (path, init) => {
+    const pending = init?.method === 'POST' ? correctionRequest : null;
+    if (pending) correctionRequest = null;
+    const response = await baseFetcher(path, pending ? { ...init, headers: { ...init.headers, ...pending.headers } } : init);
+    pending?.observe(response?.status);
+    return response;
+  });
+  const graphClient = createGraphClient({ fetcher: trackedFetcher ?? undefined, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
   const writable = canCorrect === true;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -426,6 +558,11 @@ export function createPeopleAndCompaniesView({
     contractVersion: PEOPLE_AND_COMPANIES_VIEW_CONTRACT_VERSION,
   });
   const state = { list: { state: 'loading' }, detail: null };
+  // What the ledgers' cache last said beyond the records: a failed re-read, or why they were cleared.
+  let listStale = null;
+  let listCleared = null;
+  let lastWrite = null;
+  let attachedView = true;
   const directory = presentation === 'directory';
   let view = 'people';
   let query = '';
@@ -437,8 +574,6 @@ export function createPeopleAndCompaniesView({
   let disposed = false;
   const search = directory ? makeElement(doc, 'input', { attrs: { type: 'search', 'aria-label': '名前や会社名で探す', placeholder: '名前や会社名で探す' } }) : null;
   let searchComposing = false;
-  // A fallback render during IME composition would detach the input and drop the composition.
-  let renderDeferred = false;
   const updateSearch = event => {
     if (searchComposing || event?.isComposing || disposed) return;
     const next = search.value.trim().toLocaleLowerCase();
@@ -446,10 +581,7 @@ export function createPeopleAndCompaniesView({
     query = next; controller.render();
   };
   search?.addEventListener('compositionstart', () => { searchComposing = true; });
-  search?.addEventListener('compositionend', () => {
-    searchComposing = false; updateSearch();
-    if (renderDeferred) controller.render();
-  });
+  search?.addEventListener('compositionend', () => { searchComposing = false; updateSearch(); });
   search?.addEventListener('input', updateSearch);
   const cleanupControls = () => { for (const control of directoryControls) control.destroy(); directoryControls = []; };
 
@@ -458,7 +590,7 @@ export function createPeopleAndCompaniesView({
   let detailTop = null;
   let detailHead = null;
   const correction = createGraphCorrection({
-    client,
+    client: Object.freeze({ ...client, correct: correctThroughAction }),
     now,
     scope: correctionScope,
     rerender: () => controller.render(),
@@ -473,6 +605,118 @@ export function createPeopleAndCompaniesView({
     },
   });
 
+  // -------------------------------------------------------------------------
+  // Reads (surface-cache) and writes (optimistic-action, confirmed_only)
+
+  /** The ledgers as the page draws them, from the cache's snapshot. Only complete reads are drawn. */
+  function listFromSnapshot(snapshot) {
+    // The warning stays through a re-read and goes only with a complete success (INV-2).
+    if (snapshot.state === 'stale_error') listStale = snapshot.error ?? {};
+    else if (!['revalidating', 'partial_streaming'].includes(snapshot.state)) listStale = null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) return snapshot.data;
+    if (snapshot.state === 'error') return snapshot.error;
+    if (snapshot.state === 'empty' && listCleared) return listCleared;
+    // loading_initial, partial_streaming and a fresh empty cache: nothing complete yet.
+    return { state: 'loading' };
+  }
+
+  function onListSnapshot(snapshot) {
+    state.list = listFromSnapshot(snapshot);
+    root.setAttribute?.('aria-busy', String(snapshot.state === 'loading_initial' || snapshot.state === 'revalidating'));
+    controller.render();
+  }
+
+  // One invalidation (sign-out, 401/403, organization switch, here or in another tab) clears
+  // the ledgers, every opened record, the open form and anything shown from them.
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = surface.list.onInvalidate((event) => {
+      if (disposed) return;
+      listCleared = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      surface.dropDetails();
+      state.detail = null;
+      creating = false;
+      correction.close();
+      state.list = listCleared;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+  watchInvalidation();
+
+  /** Settles one read in its cache: a complete answer is accepted, a failure kept apart. */
+  function settleRead(cache, requestGen, result) {
+    if (isFailedRead(result)) {
+      if (result?.status === 401 || result?.status === 403) {
+        // The session ended: clear every cache of the scope, in this tab and the others.
+        surface.list.invalidate({ type: 'session-invalidated' });
+        return false;
+      }
+      return cache.fail(requestGen, result);
+    }
+    return cache.accept(requestGen, { data: result, isComplete: true });
+  }
+
+  function detailFromSnapshot(id, snapshot) {
+    const stale = snapshot.state === 'stale_error' ? snapshot.error ?? {}
+      : snapshot.state === 'revalidating' && state.detail?.id === id ? state.detail.stale ?? null : null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) return { id, ...snapshot.data, stale };
+    if (snapshot.state === 'error') return { id, ...snapshot.error };
+    return { id, state: 'loading' };
+  }
+
+  /**
+   * Every write is confirmed_only (INV-5): the people and companies a correction creates
+   * and the memberships it ends have no restore, so nothing is shown as saved before the
+   * host answers, and what is shown afterwards is read back from the host.
+   */
+  async function correctThroughAction(body) {
+    let result;
+    let observed;
+    // INV-8: a read that left before this write may carry the state before it; drop it,
+    // and read again once the write has settled.
+    const inFlight = (cache) => ['loading_initial', 'revalidating', 'partial_streaming'].includes(cache.read().state);
+    const droppedList = inFlight(surface.list);
+    if (droppedList) surface.list.supersede();
+    const openId = state.detail?.id;
+    const droppedDetail = Boolean(openId) && inFlight(surface.detail(openId));
+    if (droppedDetail) surface.detail(openId).supersede();
+    const action = createOptimisticAction({
+      mode: 'confirmed_only',
+      irreversible: true,
+      async submit(request) {
+        correctionRequest = { headers: request.headers, observe: (status) => { observed = status; } };
+        try {
+          result = await client.correct(body);
+        } finally {
+          correctionRequest = null;
+        }
+        return { status: correctionStatus(result, observed) };
+      },
+      // An answer that may or may not have been saved: read the ledgers and the record again
+      // for the host's truth.  The read itself cannot prove which way it went.
+      async lookup() {
+        await controller.load({ keepDetail: true });
+        if (state.detail?.id) await controller.openEntity(state.detail.id, { keepCorrection: true });
+        return { outcome: 'unknown' };
+      },
+    });
+    lastWrite = action;
+    const settled = await action.run();
+    const status = settled.response?.status;
+    if (status === 401 || status === 403) surface.list.invalidate({ type: 'session-invalidated' });
+    // A confirmed save and a conflict read back on their own (onSaved, onConflict).
+    if (settled.state === 'rolled_back' && result?.state !== 'conflict' && status !== 401 && status !== 403 && !disposed) {
+      if (droppedList) void controller.load();
+      if (droppedDetail && state.detail?.id === openId) void controller.openEntity(openId, { keepCorrection: true });
+    }
+    if (settled.state === 'reconciling_unknown' && !disposed) {
+      void action.reconcile();
+      return { ...result, message: `${result?.message ?? '保存できたか分かりません。'}保存されたかはまだ確定していません。最新の内容を読み直しています。` };
+    }
+    return result;
+  }
+
   const nameOf = (id) => {
     if (state.list.state !== 'ok') return id;
     const { people, companies } = state.list.payload;
@@ -483,6 +727,20 @@ export function createPeopleAndCompaniesView({
   // -------------------------------------------------------------------------
   // Workspace
 
+  function personCell(person) {
+    const name = person.isOwner ? `${person.name}（あなた）` : person.name;
+    const title = textOrNull(person.title);
+    if (!title) return { primary: name, leading: personMark(person) };
+    const cell = makeElement(doc, 'span', { className: 'bb-pc-person-cell' });
+    const copy = makeElement(doc, 'span', { className: 'bb-pc-person-copy' });
+    copy.append(
+      makeElement(doc, 'strong', { text: name }),
+      makeElement(doc, 'span', { className: 'bb-pc-person-title', text: title }),
+    );
+    cell.append(personMark(person), copy);
+    return cell;
+  }
+
   function personRows(people) {
     const ownId = state.list.payload.ownCompany.id;
     return people.map((person) => ({
@@ -490,7 +748,7 @@ export function createPeopleAndCompaniesView({
       selected: person.id === state.detail?.id,
       onSelect: (id) => void controller.openEntity(id),
       cells: [
-        { primary: person.isOwner ? `${person.name}（あなた）` : person.name, leading: personMark(person) },
+        personCell(person),
         person.companyIds.length > 0 ? companyChips(person.companyIds) : companyCell(person, ownId),
         person.accountableProjectCount > 0
           ? `${person.projectCount}件（うち責任 ${person.accountableProjectCount}件）`
@@ -612,12 +870,22 @@ export function createPeopleAndCompaniesView({
     if (directory) creating = true;
     // A host that places people in projects lists the ones a new person may join (`personProjects`).
     const projects = type === 'person' && state.list.state === 'ok' ? state.list.payload.personProjects ?? [] : [];
+    // When `ownCompany.id` is unsettled and the host offers writable home organizations (`companyHomeOptions`),
+    // pass them so the viewer explicitly picks the save target instead of guessing.
+    const companyHomeOptions = type === 'org'
+      && state.list.state === 'ok'
+      && !textOrNull(state.list.payload.ownCompany?.id)
+      && Array.isArray(state.list.payload.companyHomeOptions)
+      && state.list.payload.companyHomeOptions.length > 0
+      ? state.list.payload.companyHomeOptions
+      : [];
     correction.openCreateEntity({
       types: [type],
       typeNames: { person: '人', org: '会社' },
       title: type === 'org' ? '会社を加える' : '人を加える',
       subject: type === 'org' ? 'Graphに会社の記録を作ります。' : 'Graphに人の記録を作ります。',
       projects,
+      companyHomeOptions,
     });
   }
 
@@ -704,6 +972,8 @@ export function createPeopleAndCompaniesView({
     const who = makeElement(doc, 'span', { className: 'bb-pc-directory-who' });
     const copy = makeElement(doc, 'span', { className: 'bb-pc-directory-copy' });
     copy.append(makeElement(doc, 'strong', { text: item.isOwner ? `${item.name}（あなた）` : item.id === payload.ownCompany.id ? `${item.name}（自社）` : item.name }));
+    const title = person ? textOrNull(item.title) : null;
+    if (title) copy.append(makeElement(doc, 'span', { className: 'bb-pc-directory-title', text: title }));
     const note = person ? personOrgNote(item, payload.ownCompany.id) : null;
     if (note) copy.append(makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: orgNoteText(note) }));
     who.append(person ? personMark(item) : companyMark(item.id, item.name), copy);
@@ -722,14 +992,34 @@ export function createPeopleAndCompaniesView({
     return row;
   }
 
+  /** Before the first complete read: the common skeleton.  Otherwise the read's own notice, if any. */
+  function listNotice() {
+    if (state.list.state === 'loading') {
+      return workspaceSkeleton(doc, { variant: directory ? 'table' : 'rows', count: 6, ariaLabel: '人と会社を読み込み中' });
+    }
+    return graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+  }
+
+  /** A failed re-read: the records stay, said to be not the latest (INV-2). */
+  function staleNotice(stale, onRetry) {
+    if (!stale) return null;
+    const reason = textOrNull(stale.reason) ?? textOrNull(stale.message);
+    const notice = workspaceNotice(doc, { label: '最新ではありません', tone: 'warning', text: `${STALE_TEXT}${reason ? `（${reason}）` : ''}` });
+    notice.setAttribute?.('data-surface-state', 'stale_error');
+    notice.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: onRetry }));
+    return notice;
+  }
+
   function directoryWorkspace() {
     cleanupControls();
     const children = [];
     if (!onSearchControl) children.push(workspaceSearchControl(doc, { input: search }));
     onSearchControl?.(search);
-    const notice = graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+    const notice = listNotice();
     const hostNotice = sourceNotice ? workspaceHostNotice(doc, sourceNotice) : null;
     if (notice) return [...children, hostNotice, notice].filter(Boolean);
+    const stale = staleNotice(listStale, () => void controller.load({ keepDetail: true }));
+    if (stale) children.push(stale);
     const payload = state.list.payload;
     const people = payload.people.filter(item => item.active);
     const companies = payload.companies.filter(item => item.active);
@@ -769,7 +1059,7 @@ export function createPeopleAndCompaniesView({
     if (!writable && add) children.push(makeElement(doc, 'p', { className: 'bb-pc-action-reason', text: readOnlyText(), attrs: { id: 'bb-pc-add-reason' } }));
     if (payload.absenceConfirmed) children.push(graphHostEmptyNotice(doc, emptyNotice) ?? workspaceNotice(doc, { label: '未登録', text: 'Graphに人と会社の記録はまだありません。' }));
     if (view === 'people' && !ownId) children.push(workspaceNotice(doc, { label: '自社が未設定', tone: 'warning', text: `${OWN_COMPANY_REASONS[payload.ownCompany.reason] ?? '自社を決められません。'}推測で社内・社外を分けず、全員を所属未確認に置いています。` }));
-    const searched = item => !query || [item.name, item.orgNote, ...(item.aliases ?? []), ...(item.companyIds ?? []).map(nameOf)].some(value => String(value ?? '').toLocaleLowerCase().includes(query));
+    const searched = item => !query || [item.name, item.title, item.orgNote, ...(item.aliases ?? []), ...(item.companyIds ?? []).map(nameOf)].some(value => String(value ?? '').toLocaleLowerCase().includes(query));
     const shown = all.filter(item => matches(item, condition) && searched(item));
     const listOf = records => { const list = makeElement(doc, 'div', { className: `bb-pc-directory-list is-${view}` }); list.append(...records.map(item => directoryRow(item, payload))); return list; };
     if (!shown.length && !payload.absenceConfirmed) children.push(makeElement(doc, 'p', { className: 'bb-pc-empty', text: view === 'people' ? '条件に合う人はいません。' : '条件に合う会社はありません。' }));
@@ -795,13 +1085,11 @@ export function createPeopleAndCompaniesView({
       if (!drawerClosing) drawer?.close({ restoreFocus: false, immediate: true });
       return;
     }
-    drawer ??= workspaceDetailDrawer(doc, { title: '人と会社の詳細', onClose: () => {
+    drawer ??= workspaceDetailDrawer(doc, { title: '人と会社の詳細', opener: takePendingRow, onClose: () => {
       drawerClosing = true;
       const id = state.detail?.id;
       state.detail = null; creating = false; pendingScroll = id ? { row: id } : null;
-      // Closing an open form redraws; without one, redraw here so the row collapses now.
-      if (correction.form) correction.close();
-      else controller.render();
+      correction.close();
       drawerClosing = false;
     } });
     const content = makeElement(doc, 'div', { className: 'bb-graph bb-pc bb-pc-directory-detail' });
@@ -835,8 +1123,10 @@ export function createPeopleAndCompaniesView({
     })];
     const hostNotice = sourceNotice ? workspaceHostNotice(doc, sourceNotice) : null;
     if (hostNotice) children.push(hostNotice);
-    const notice = graphStateNotice(doc, state.list, { onRetry: () => void controller.load() });
+    const notice = listNotice();
     if (notice) return [...children, notice];
+    const stale = staleNotice(listStale, () => void controller.load({ keepDetail: true }));
+    if (stale) children.push(stale);
     const payload = state.list.payload;
     if (payload.absenceConfirmed) {
       // Nothing is listed yet, so creating the first record is the next step.
@@ -871,6 +1161,8 @@ export function createPeopleAndCompaniesView({
 
   function backToList() {
     const id = state.detail?.id;
+    // A closed record's read must not open it again (INV-4).
+    if (id) surface.detail(id).supersede();
     state.detail = null;
     creating = false;
     correction.close();
@@ -914,8 +1206,12 @@ export function createPeopleAndCompaniesView({
     // The heading takes the focus when the page opens, so a keyboard or screen reader lands here.
     const title = makeElement(doc, 'h2', { text: listed?.isOwner ? `${entity.name}（あなた）` : entity.name, attrs: { tabindex: '-1' } });
     detailHead = title;
-    const sub = [entity.type === 'org' ? '会社' : '人', standing, entity.type === 'org' && company ? `所属する人 ${company.memberIds.length}人` : null]
-      .filter(Boolean).join(' · ');
+    const sub = [
+      entity.type === 'org' ? '会社' : '人',
+      entity.type === 'person' ? textOrNull(entity.title) : null,
+      standing,
+      entity.type === 'org' && company ? `所属する人 ${company.memberIds.length}人` : null,
+    ].filter(Boolean).join(' · ');
     copy.append(title, makeElement(doc, 'p', { className: 'bb-pc-detail-sub', text: sub }));
     const summary = textOrNull(entity.summary);
     if (summary) copy.append(makeElement(doc, 'p', { className: 'bb-pc-detail-lead', text: summary }));
@@ -959,9 +1255,12 @@ export function createPeopleAndCompaniesView({
   function detailFacts(entity, listed, company, ownId) {
     return workspaceDefinition(doc, [
       ...(entity.type === 'person' && listed ? [['区分', personStanding(listed, ownId)]] : []),
+      ...(entity.type === 'person' && Object.hasOwn(entity, 'title') ? [['肩書', textOrNull(entity.title) ?? '未登録']] : []),
       ...(entity.type === 'person' && listed && personOrgNote(listed, ownId)
         ? [['記録上のメモ', `${personOrgNote(listed, ownId)}（人物の記録に文字で残っている会社名です。所属の記録ではありません）`]]
         : []),
+      ...(entity.type === 'person' && Object.hasOwn(entity, 'reason') ? [['理由', textOrNull(entity.reason) ?? '未登録']] : []),
+      ...(entity.type === 'person' && hasEntityProvenance(entity) ? [['出典', entityProvenanceText(entity.provenance)]] : []),
       ...(entity.type === 'org' && entity.id === ownId ? [['区分', '自社']] : []),
       ...(company && company.kinds.length > 0 ? [['種類', company.kinds.map((item) => {
         const sources = item.sources.map((source) => ownKey(COMPANY_KIND_SOURCE_LABELS, source) ?? source).join('・');
@@ -984,7 +1283,9 @@ export function createPeopleAndCompaniesView({
     const detail = state.detail;
     detailTop = null;
     detailHead = null;
-    const notice = graphStateNotice(doc, detail, { onRetry: () => void controller.openEntity(detail.id) });
+    const notice = detail.state === 'loading'
+      ? workspaceSkeleton(doc, { variant: 'drawer', count: 1, ariaLabel: '記録を読み込み中' })
+      : graphStateNotice(doc, detail, { onRetry: () => void controller.openEntity(detail.id) });
     if (notice) {
       const nav = detailNav(null);
       detailTop = nav;
@@ -1006,6 +1307,8 @@ export function createPeopleAndCompaniesView({
     const page = makeElement(doc, 'article', { className: 'bb-pc-detail', attrs: { 'aria-label': `${entity.type === 'org' ? '会社' : '人'}「${entity.name}」` } });
     detailTop = page;
     page.append(detailNav(entity), detailHeadOf(entity, standing, company));
+    const stale = staleNotice(detail.stale, () => void controller.openEntity(entity.id, { keepCorrection: true }));
+    if (stale) page.append(stale);
     const actions = detailActions(entity, memberships);
     if (actions) page.append(actions);
     // A membership form opens right under the actions that open it.
@@ -1084,8 +1387,25 @@ export function createPeopleAndCompaniesView({
     return `理由: ${reason ?? '未登録'}`;
   }
 
+  function sourceValue(source) {
+    return `${source.kind}${source.reference ? `（${source.reference}）` : ''}`;
+  }
+
   function sourceLine(source) {
-    return `出典: ${source.kind}${source.reference ? `（${source.reference}）` : ''}`;
+    return `出典: ${sourceValue(source)}`;
+  }
+
+  function hasEntityProvenance(entity) {
+    const provenance = entity?.provenance;
+    return isRecord(provenance) && (provenance.sourceStatus !== undefined || Array.isArray(provenance.reference?.sources));
+  }
+
+  function entityProvenanceText(provenance) {
+    const normalized = provenance?.sourceStatus !== 'missing' && Array.isArray(provenance?.reference?.sources)
+      && (provenance.reference.status === undefined || provenance.reference.kind === undefined)
+      ? { ...provenance, reference: { status: 'resolved', kind: 'organization_graph_record', ...provenance.reference } }
+      : provenance;
+    return sourceValue(provenanceSummary(normalized));
   }
 
   /**
@@ -1108,7 +1428,7 @@ export function createPeopleAndCompaniesView({
     }
     const content = [];
     if (roles.state !== 'complete') content.push(workspaceNotice(doc, { label: '一部を読み取れません', tone: 'warning', text: PROJECT_ROLES_MESSAGES[roles.state] }));
-    if (roles.items.length > 0) content.push(projectRoleList(roles.items));
+    if (roles.items.length > 0) content.push(projectRoleList(roles.items, roles.state));
     else if (roles.state === 'complete') content.push(makeElement(doc, 'p', { className: 'bb-pc-empty', text: PROJECT_ROLES_MESSAGES.empty }));
     return detailBlock(PERSON_PROJECTS_TITLE, content);
   }
@@ -1122,7 +1442,32 @@ export function createPeopleAndCompaniesView({
     }
   }
 
-  function projectRoleList(items) {
+  /**
+   * A project role's source as the organization Graph record it comes from: a
+   * role without a source reads 出典: 未登録（組織のGraph記録）, and a source
+   * without a kind is taken as that record's.
+   */
+  function projectRoleSource(provenance) {
+    if (!isRecord(provenance)) return { sourceKind: 'organization_graph', sourceStatus: 'missing' };
+    return { ...provenance, sourceKind: provenance.sourceKind ?? 'organization_graph' };
+  }
+
+  function sameProjectRoleTarget(left, right) {
+    const leftId = textOrNull(left?.projectId);
+    const rightId = textOrNull(right?.projectId);
+    if (leftId && rightId) return leftId === rightId;
+    const leftCode = textOrNull(left?.projectCode);
+    const rightCode = textOrNull(right?.projectCode);
+    if (leftCode && rightCode) return leftCode === rightCode;
+    const leftName = textOrNull(left?.projectName);
+    const rightName = textOrNull(right?.projectName);
+    return Boolean(leftName && rightName && leftName === rightName);
+  }
+
+  function projectRoleList(items, rolesStatus) {
+    // 「RACI役割: 未割当」は読み取りが complete のときだけ言える。partial/unknown では未読の割当があり得る。
+    const rolesComplete = rolesStatus === 'complete';
+    const activeRaciItems = items.filter((item) => item.kind === 'raci_assignment' && item.active !== false);
     const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
     for (const item of items) {
       const ended = item.active === false;
@@ -1130,15 +1475,24 @@ export function createPeopleAndCompaniesView({
       const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
       head.append(makeElement(doc, 'strong', { text: projectTitle(item) }), badge(doc, ownKey(PROJECT_ROLE_KIND_LABELS, item.kind), 'muted'));
       if (ended) head.append(badge(doc, '終了', 'muted'));
-      row.append(
-        head,
-        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
-          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: item.active !== false }, asOf()),
+      const meta = item.kind === 'project_membership'
+        ? [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: !ended }, asOf()),
+          // Canonical roles live on raci_assignment; note unassigned RACI only on active memberships without one.
+          rolesComplete && !ended && !activeRaciItems.some((raci) => sameProjectRoleTarget(item, raci)) ? 'RACI役割: 未割当' : null,
+          `理由: ${textOrNull(item.reason) ?? '未登録'}`,
+          sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
+        ]
+        : [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: !ended }, asOf()),
           `役割: ${projectRoleText(item) ?? '未登録'}`,
           `責任範囲: ${textOrNull(item.authorityScope) ?? '未登録'}`,
           `理由: ${textOrNull(item.reason) ?? '未登録'}`,
-          sourceLine(provenanceSummary(item.provenance ?? { sourceStatus: 'missing' })),
-        ].join('　') }),
+          sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
+        ];
+      row.append(
+        head,
+        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: meta.filter(Boolean).join('　') }),
       );
       list.append(row);
     }
@@ -1247,11 +1601,19 @@ export function createPeopleAndCompaniesView({
       detailHead?.focus?.({ preventScroll: true });
       return;
     }
+    // A modal makes the list inert. Let the drawer resolve its opener after
+    // dialog.close(), against the rows rebuilt by correction.close().
+    if (!drawer?.dialog.open) takePendingRow()?.focus?.({ preventScroll: true });
+  }
+
+  function takePendingRow() {
+    const target = pendingScroll;
+    if (!target?.row) return;
     pendingScroll = null;
     const key = String(target.row).replace(/["\\]/gu, '\\$&');
     const row = root.querySelector?.(`[data-key="${key}"]`);
     row?.scrollIntoView?.({ block: 'center' });
-    row?.focus?.({ preventScroll: true });
+    return row;
   }
 
   // -------------------------------------------------------------------------
@@ -1265,10 +1627,18 @@ export function createPeopleAndCompaniesView({
     get correction() {
       return correction;
     },
+    /** The last write's state (`confirmed_only` always), or null before any. */
+    get lastWrite() {
+      return lastWrite?.read() ?? null;
+    },
+    get surface() {
+      return surface;
+    },
+    get attached() {
+      return attachedView;
+    },
     render() {
-      if (disposed) return;
-      if (directory && !onSearchControl && searchComposing) { renderDeferred = true; return; }
-      renderDeferred = false;
+      if (disposed || !attachedView) return;
       // Reparenting a focused fallback input removes native focus. The header
       // slot keeps its input in place; standalone hosts restore only that input.
       const restoreSearch = directory && !onSearchControl && doc.activeElement === search;
@@ -1281,22 +1651,61 @@ export function createPeopleAndCompaniesView({
         if (Number.isInteger(selection[0]) && Number.isInteger(selection[1])) search.setSelectionRange?.(...selection);
       }
     },
+    /**
+     * Leaves the screen without forgetting it: the DOM, listeners and controls go, reads in
+     * flight are superseded so they cannot reopen it (INV-4), and the last complete reads stay
+     * in the caches for `attach()`.
+     */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      surface.list.detach();
+      surface.list.supersede();
+      if (state.detail?.id) surface.detail(state.detail.id).supersede();
+      cleanupControls(); drawer?.dispose(); drawer = undefined; onSearchControl?.(null);
+      searchComposing = false;
+      root.replaceChildren?.();
+      rail?.replaceChildren?.();
+    },
+    /** Comes back to the screen: the cached reads show at once, then are read again behind them. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      surface.list.attach(onListSnapshot);
+      const id = state.detail?.id;
+      if (id) state.detail = detailFromSnapshot(id, surface.detail(id).read());
+      controller.render();
+      if (!revalidate) return;
+      void controller.load({ keepDetail: true });
+      if (id) void controller.openEntity(id, { keepCorrection: true });
+    },
     destroy() {
+      if (disposed) return;
       disposed = true; cleanupControls(); drawer?.dispose(); onSearchControl?.(null);
+      stopInvalidation();
+      surface.list.detach();
+      if (ownsSurface) surface.dispose();
     },
     /** Back from a record's page to the ledgers, at the row it was opened from. */
     showList() {
       backToList();
     },
-    /** Reads the ledgers.  `keepDetail` keeps the open record (and the shown ledgers) while reading. */
-    async load({ keepDetail = false } = {}) {
-      if (!keepDetail || state.list.state !== 'ok') {
-        state.list = { state: 'loading' };
-        controller.render();
+    /** Reads the ledgers.  Shown ledgers and the open record stay on screen while they are read again. */
+    async load() {
+      if (disposed) return;
+      listCleared = null;
+      const cache = surface.list;
+      // With a complete read already shown this is a re-read behind it (revalidating), else the skeleton.
+      const requestGen = cache.begin();
+      const result = normalizePeopleAndCompanies(await client.read('/people-and-companies'));
+      if (disposed) return;
+      // A newer read, a write or leaving the screen has superseded this one: drop it (INV-4, INV-8).
+      if (!settleRead(cache, requestGen, result)) return;
+      if (initialEntityId && !state.detail && attachedView) {
+        const id = initialEntityId;
+        initialEntityId = undefined;
+        await controller.openEntity(id);
       }
-      state.list = normalizePeopleAndCompanies(await client.read('/people-and-companies'));
-      controller.render();
-      if (initialEntityId && !state.detail) await controller.openEntity(initialEntityId);
     },
     /**
      * Opens a record's page and moves to its head.  Choosing another record closes an open form
@@ -1306,26 +1715,50 @@ export function createPeopleAndCompaniesView({
       if (disposed) return;
       creating = false;
       if (!keepCorrection && correction.form && state.detail?.id !== id) correction.close();
-      if (state.detail?.id !== id) pendingScroll = { head: true };
-      state.detail = { id, state: 'loading' };
+      const previous = state.detail?.id;
+      if (previous !== id) {
+        pendingScroll = { head: true };
+        // The record left behind must not come back with a late answer (INV-4).
+        if (previous) surface.detail(previous).supersede();
+      }
+      const cache = surface.detail(id);
+      const requestGen = cache.begin();
+      // A record read before shows at once (revalidating); a new one shows the skeleton.
+      state.detail = detailFromSnapshot(id, cache.read());
       controller.render();
       onDetailOpen?.({ id });
-      const result = await client.read(`/entities/${encodeURIComponent(id)}`);
-      if (disposed || state.detail?.id !== id) return;
-      state.detail = { id, ...normalizeEntityDetail(result) };
+      const result = normalizeEntityDetail(await client.read(`/entities/${encodeURIComponent(id)}`));
+      if (disposed) return;
+      const settled = settleRead(cache, requestGen, result);
+      if (!settled || state.detail?.id !== id) return;
+      state.detail = detailFromSnapshot(id, cache.read());
       controller.render();
     },
   });
 
+  surface.list.attach(onListSnapshot);
   if (autoLoad) void controller.load();
-  else controller.render();
   return controller;
 }
 
-function normalizeEntityDetail(result) {
+function isEntityProvenance(provenance) {
+  if (provenance === undefined || provenance === null) return true;
+  if (!isRecord(provenance)) return false;
+  if (!isOptionalText(provenance.sourceKind) || !isOptionalText(provenance.sourceId)) return false;
+  if (!(provenance.sourceStatus === undefined || SOURCE_STATUSES.includes(provenance.sourceStatus))) return false;
+  if (!(provenance.reference === undefined || provenance.reference === null || isRecord(provenance.reference))) return false;
+  if (isRecord(provenance.reference)) {
+    if (!isOptionalText(provenance.reference.status) || !isOptionalText(provenance.reference.kind)) return false;
+    if (provenance.reference.sources !== undefined && !Array.isArray(provenance.reference.sources)) return false;
+  }
+  return true;
+}
+
+export function normalizeEntityDetail(result) {
   if (result?.state !== 'ok') return result ?? INVALID;
   const payload = result.payload;
-  if (!isEntityView(payload.entity)) return INVALID;
+  if (!isRecord(payload) || !isEntityView(payload.entity)) return INVALID;
+  if (!isOptionalText(payload.entity.title) || !isOptionalText(payload.entity.reason) || !isEntityProvenance(payload.entity.provenance)) return INVALID;
   for (const key of ['outgoing', 'incoming']) {
     if (!Array.isArray(payload[key]) || !payload[key].every(isEdgeView)) return INVALID;
   }

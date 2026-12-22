@@ -17,9 +17,20 @@
  * (HTTP 200).  It is shown as unavailable, never as zero items; a host with no
  * World Model source at all can pass `unavailableNotice` to show one notice
  * with its own copy instead of four.
+ *
+ * Reads go through `ui/surface-cache.js`: one cache per section, all under one
+ * scope (`createWorldModelSurface`).  Before a section's first complete read the
+ * common `workspaceSkeleton` stands in its place; a revisit (`attach()`, or a new
+ * view on a host-kept `surface`) shows the last complete read at once and reads it
+ * again behind it.  A failed re-read keeps the last read marked as not the latest
+ * (stale_error), never as ready.  The registration writes go through
+ * `ui/optimistic-action.js` as confirmed_only: nothing is shown before the host
+ * has saved it and it has been read back.
  */
 
-import { workspaceActions, workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const WORLD_MODEL_VIEW_CONTRACT_VERSION = 'brainbase.world-model-view.v1';
 
@@ -50,6 +61,15 @@ const UNAVAILABLE_SECTION_LABELS = Object.freeze({
   observations: '観測',
   adoptions: 'モデルの採用',
 });
+
+/** The scope a local single-owner host reads under when it names none. */
+export const WORLD_MODEL_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const WORLD_MODEL_STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const WORLD_MODEL_INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。',
+});
+const READING_STATES = Object.freeze(['loading_initial', 'revalidating', 'partial_streaming']);
 
 function getDocument(explicit) {
   const value = explicit ?? (typeof document === 'undefined' ? null : document);
@@ -178,12 +198,22 @@ function noticeBody(doc, message, action) {
  * Returns `{ notice, rows }`: rows is false when the section has none to show.
  */
 function sectionStatus(doc, label, section, sectionState, callbacks, emptyText) {
+  const status = sectionBaseStatus(doc, label, section, sectionState, callbacks, emptyText);
+  if (!sectionState.stale) return status;
+  // A failed re-read keeps the last complete read on screen, said to be not the latest (INV-2).
+  const retry = workspaceButton(doc, { text: '再試行', variant: 'quiet', onClick: () => void callbacks.onRetry?.(section) });
+  const stale = workspaceNotice(doc, {
+    label, tone: 'warning',
+    text: noticeBody(doc, `${WORLD_MODEL_STALE_TEXT}（${sectionState.stale.reason ?? '理由不明'}）`, retry),
+  });
+  stale.setAttribute?.('data-surface-state', 'stale_error');
+  return { ...status, stale };
+}
+
+function sectionBaseStatus(doc, label, section, sectionState, callbacks, emptyText) {
   const { state } = sectionState;
   if (state === 'loading' || state === 'idle') {
-    const notice = sectionState.reloading
-      ? workspaceNotice(doc, { label, text: '読み込んでいます。' })
-      : workspaceSkeleton(doc, { variant: 'rows', count: 2, ariaLabel: `${label}を読み込み中` });
-    return { notice, rows: false };
+    return { notice: workspaceSkeleton(doc, { variant: 'rows', count: 2, ariaLabel: `${label}を読み込み中` }), rows: false };
   }
   if (state === 'approval_unverifiable') {
     return {
@@ -556,362 +586,6 @@ function emptyRegistrationEntry(doc, state, callbacks, registration = {}) {
   return guidance;
 }
 
-// --- Resource domains (brainbase.world-model-resources.v1, ADR-029) -------------------------------
-
-/** The resource-domain choices, `all` first.  Anything outside the three domains is 資源外 and is only shown under `all`. */
-export const RESOURCE_DOMAIN_FILTERS = Object.freeze(['all', 'human_cognitive', 'ai_token', 'resource_allocation']);
-const RESOURCE_DOMAINS = RESOURCE_DOMAIN_FILTERS.slice(1);
-export const RESOURCE_DOMAIN_LABELS = Object.freeze({
-  all: '全て',
-  human_cognitive: '人の認知資源',
-  ai_token: 'AI のトークン資源',
-  resource_allocation: '資源配分',
-});
-export const COGNITIVE_LOAD_STATE_LABELS = Object.freeze({
-  healthy: '正常',
-  strained: '注意',
-  overloaded: '逼迫',
-  unconfirmed: '未確認',
-});
-/** Existing token-backed badge tones (graph-view-shared.css); unconfirmed stays the muted default. */
-const LOAD_STATE_TONES = Object.freeze({ healthy: 'success', strained: 'warning', overloaded: 'danger', unconfirmed: null });
-const RESOURCE_PREFIXES = Object.freeze([
-  ['var.resource.human.', 'human_cognitive'],
-  ['var.resource.ai.', 'ai_token'],
-  ['var.allocation.', 'resource_allocation'],
-  // Compatibility with the brief's earlier spelling; the catalog itself uses var.allocation.*.
-  ['var.resource.allocation.', 'resource_allocation'],
-]);
-const COGNITIVE_LOAD_VARIABLE = 'var.resource.human.cognitive_load_state';
-const AI_WASTE_VARIABLE = 'var.resource.ai.waste_ratio';
-const READABLE_SECTION_STATES = new Set(['ready', 'partial', 'empty']);
-
-/**
- * The shared resource contract (brainbase.world-model-resources.v1), read on demand so the view's
- * own module graph is unchanged for hosts and cached tabs that do not serve it.
- */
-export function loadWorldModelResourceContract() {
-  return import('./world-model-resources.js');
-}
-
-function freshnessMaxMs(contract) {
-  return contract.COGNITIVE_LOAD_THRESHOLDS.freshnessMaxHours * 60 * 60 * 1000;
-}
-
-/**
- * The resource domain of a Variable ID: the standard catalog's `resourceDomain` (from `contract`,
- * the brainbase.world-model-resources.v1 module) first, then the ID prefix (`var.resource.human.*`,
- * `var.resource.ai.*`, `var.allocation.*`).  Null is 資源外.
- */
-export function resourceDomainOfVariable(variableId, contract = null) {
-  if (typeof variableId !== 'string') return null;
-  const spec = contract?.getStandardResourceVariableSpec(variableId);
-  if (spec) return spec.resourceDomain;
-  for (const [prefix, domain] of RESOURCE_PREFIXES) {
-    if (variableId.startsWith(prefix) && variableId.length > prefix.length) return domain;
-  }
-  return null;
-}
-
-function refDomains(refs, contract) {
-  return Array.isArray(refs) ? refs.filter(isRevisionRef).map((ref) => resourceDomainOfVariable(ref.id, contract)).filter(Boolean) : [];
-}
-
-/** A model's domains are those of the variables it reads and writes (the standard spec when the record carries none). */
-function modelDomains(definition, contract) {
-  const standard = contract?.STANDARD_RESOURCE_MODELS.find((model) => model.id === definition?.id);
-  const domains = [
-    ...refDomains(definition?.inputVariableRefs, contract), ...refDomains(definition?.outputVariableRefs, contract),
-    ...(standard ? [...refDomains(standard.inputVariableRefs, contract), ...refDomains(standard.outputVariableRefs, contract)] : []),
-  ];
-  return new Set(domains);
-}
-
-function normalizeResourceDomain(value) {
-  return RESOURCE_DOMAIN_FILTERS.includes(value) ? value : 'all';
-}
-
-/** Whether a loaded section holds any record in a resource domain (the resource block is drawn only then). */
-function hasResourceRecords(state, contract) {
-  const items = (section) => (Array.isArray(state[section]?.items) ? state[section].items : []);
-  return items('variables').some((record) => resourceDomainOfVariable(record.definition.id, contract))
-    || items('observations').some((observation) => resourceDomainOfVariable(observation.variableRef.id, contract))
-    || items('models').some((record) => modelDomains(record.definition, contract).size > 0);
-}
-
-function nowMillis(now) {
-  const value = typeof now === 'function' ? now() : now;
-  const time = value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value : Date.now();
-  return Number.isFinite(time) ? time : Date.now();
-}
-
-/** The newest observation per variable, skipping the ones a later observation corrected. */
-function latestObservations(observations) {
-  const corrected = new Set(observations.filter((item) => typeof item.supersedes === 'string').map((item) => item.supersedes));
-  const latest = new Map();
-  for (const observation of observations) {
-    if (corrected.has(observation.id)) continue;
-    const time = Date.parse(observation.occurredAt);
-    const id = observation.variableRef.id;
-    const previous = latest.get(id);
-    if (!previous || (Number.isFinite(time) && !(Date.parse(previous.occurredAt) >= time))) latest.set(id, observation);
-  }
-  return latest;
-}
-
-function isFresh(observation, now, contract) {
-  const time = Date.parse(observation.occurredAt);
-  return Number.isFinite(time) && time <= now && now - time <= freshnessMaxMs(contract);
-}
-
-function hasUsableValue(observation) {
-  const { value } = observation;
-  if (value === null || value === undefined) return false;
-  if (typeof value === 'number') return Number.isFinite(value);
-  return typeof value === 'string' || typeof value === 'boolean' || isRecord(value);
-}
-
-/**
- * Whether a fresh, usable observation is a confirmed current value.  An evaluator variable counts
- * only when its evaluator does not answer 未確認; a record that says `status: 'unconfirmed'` never counts.
- */
-function isConfirmedObservation(id, observation, now, contract) {
-  if (!isFresh(observation, now, contract) || !hasUsableValue(observation)) return false;
-  if (id === COGNITIVE_LOAD_VARIABLE) return cognitiveLoadEvaluation(observation, now, contract).state !== 'unconfirmed';
-  if (id === AI_WASTE_VARIABLE) return aiWasteEvaluation(observation, now, contract).state !== 'unconfirmed';
-  return !(isRecord(observation.value) && observation.value.status === 'unconfirmed');
-}
-
-const PARTIAL_OBSERVATIONS_NOTE = '一部未接続：読めない観測があるため、件数と最新状態を確定できません';
-
-/**
- * Where one domain stands: how many of its variables have a fresh observation, how many are
- * unconfirmed (registered but missing, stale over 24h, unreadable) and how many are not connected.
- * A count is null (未確認) when the section it depends on could not be read; it is never rounded to 0.
- * When the observations are only partly readable (`partial`), an unreadable record may be a newer
- * value or a correction, so every count and the evaluator state are 未確認 (一部未接続).
- */
-export function summarizeResourceDomain(state, domain, now, contract) {
-  if (!contract) throw new TypeError('contract is required');
-  const at = nowMillis(now);
-  const variablesReadable = READABLE_SECTION_STATES.has(state.variables?.state);
-  const observationsReadable = READABLE_SECTION_STATES.has(state.observations?.state);
-  const observationsComplete = ['ready', 'empty'].includes(state.observations?.state);
-  const variables = variablesReadable ? state.variables.items ?? [] : [];
-  const observations = observationsReadable ? state.observations.items ?? [] : [];
-  const domainOf = (id) => resourceDomainOfVariable(id, contract);
-  const unconnectedUntilReady = (id) => contract.getStandardResourceVariableSpec(id)?.unconnectedUntilSourceReady === true;
-  const registered = new Set(variables.map((record) => record.definition.id).filter((id) => domainOf(id) === domain));
-  const ids = new Set([
-    ...contract.STANDARD_RESOURCE_VARIABLES.filter((spec) => spec.resourceDomain === domain).map((spec) => spec.id),
-    ...registered,
-    ...observations.map((item) => item.variableRef.id).filter((id) => domainOf(id) === domain),
-  ]);
-  const latest = latestObservations(observations.filter((item) => domainOf(item.variableRef.id) === domain));
-  const counts = { observed: 0, unconfirmed: 0, notConnected: 0 };
-  for (const id of ids) {
-    const observation = latest.get(id);
-    if (observation) {
-      if (isConfirmedObservation(id, observation, at, contract)) counts.observed += 1;
-      else counts.unconfirmed += 1;
-    } else if (!observationsComplete || (!variablesReadable && !unconnectedUntilReady(id))) {
-      counts.unconfirmed += 1;
-    } else if (registered.has(id) && !unconnectedUntilReady(id)) {
-      counts.unconfirmed += 1;
-    } else {
-      counts.notConnected += 1;
-    }
-  }
-  if (state.observations?.state === 'partial') {
-    return {
-      domain,
-      total: ids.size,
-      partial: true,
-      observed: null,
-      unconfirmed: null,
-      notConnected: null,
-      evaluation: domain === 'resource_allocation'
-        ? domainEvaluation(domain, latest, at, observationsReadable, contract)
-        : { label: '未確認（一部未接続）', state: 'unconfirmed', note: PARTIAL_OBSERVATIONS_NOTE },
-    };
-  }
-  return {
-    domain,
-    total: ids.size,
-    partial: false,
-    observed: observationsReadable ? counts.observed : null,
-    unconfirmed: counts.unconfirmed,
-    notConnected: observationsComplete ? counts.notConnected : null,
-    evaluation: domainEvaluation(domain, latest, at, observationsReadable, contract),
-  };
-}
-
-function iso(time) {
-  return new Date(time).toISOString();
-}
-
-/** A record that itself says 未確認 is 未確認; an evaluator never re-computes over the recorded status. */
-function recordedUnconfirmed(value) {
-  return isRecord(value) && (value.status === 'unconfirmed' || value.state === 'unconfirmed');
-}
-
-/** The cognitive-load evaluator's latest state: a recorded state, or the evaluator run on recorded inputs. */
-function cognitiveLoadEvaluation(observation, now, contract) {
-  if (!observation) return { label: '未確認', state: 'unconfirmed', note: '観測なし' };
-  if (!isFresh(observation, now, contract)) return { label: '未確認', state: 'unconfirmed', note: '鮮度24時間超' };
-  const { value } = observation;
-  if (recordedUnconfirmed(value)) return { label: '未確認', state: 'unconfirmed', note: `理由: ${value.reason ?? '記録が未確認'}` };
-  if (typeof value === 'string' && contract.COGNITIVE_LOAD_STATES.includes(value)) {
-    return { label: COGNITIVE_LOAD_STATE_LABELS[value], state: value, note: observation.subjectId };
-  }
-  if (isRecord(value) && typeof value.granularity === 'string') {
-    const evaluation = contract.evaluateCognitiveLoadState({ readStatus: 'ok', observedAt: observation.occurredAt, ...value, subjectId: value.subjectId ?? observation.subjectId, asOf: iso(now) });
-    return {
-      label: COGNITIVE_LOAD_STATE_LABELS[evaluation.state],
-      state: evaluation.state,
-      note: evaluation.state === 'unconfirmed' ? `理由: ${evaluation.reason}` : observation.subjectId,
-    };
-  }
-  return { label: '未確認', state: 'unconfirmed', note: '値の形式が不正' };
-}
-
-/** One decimal place; a positive value below that precision says so instead of reading as a measured 0. */
-function percent(value) {
-  const text = (value * 100).toFixed(1);
-  return value > 0 && Number(text) === 0 ? '0.1%未満' : `${text}%`;
-}
-
-/** The waste-ratio evaluator's latest state.  `partial` (numerator not fully connected) is said out loud. */
-function aiWasteEvaluation(observation, now, contract) {
-  if (!observation) return { label: '未確認', state: 'unconfirmed', note: '観測なし' };
-  if (!isFresh(observation, now, contract)) return { label: '未確認', state: 'unconfirmed', note: '鮮度24時間超' };
-  const { value } = observation;
-  let evaluation = null;
-  if (recordedUnconfirmed(value)) {
-    evaluation = { status: 'unconfirmed', value: null, reason: value.reason ?? null };
-  } else if (isRecord(value) && 'tauTotal' in value) {
-    evaluation = contract.evaluateAiWasteRatio({ ...value, subjectId: value.subjectId ?? observation.subjectId });
-  } else if (isRecord(value) && ['complete', 'partial', 'unconfirmed'].includes(value.status)) {
-    const ratio = typeof value.value === 'number' && Number.isFinite(value.value) && value.value >= 0 && value.value <= 1 ? value.value : null;
-    evaluation = value.status !== 'unconfirmed' && ratio === null
-      ? { status: 'unconfirmed', value: null, reason: 'invalid_value' }
-      : { status: value.status, value: value.status === 'unconfirmed' ? null : ratio, reason: value.reason ?? null };
-  } else if (typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1) {
-    return { label: `空振り率 ${percent(value)}（下界）`, state: 'recorded', note: '分子の接続範囲は記録なし' };
-  } else {
-    return { label: '未確認', state: 'unconfirmed', note: '値の形式が不正' };
-  }
-  if (evaluation.status === 'unconfirmed') return { label: '未確認', state: 'unconfirmed', note: `理由: ${evaluation.reason ?? '不明'}` };
-  if (evaluation.status === 'partial') return { label: `空振り率 ${percent(evaluation.value)}（下界・一部未接続）`, state: 'partial', note: '一部未接続：重複検証・空回りの分子が未接続' };
-  return { label: `空振り率 ${percent(evaluation.value)}（下界）`, state: 'complete', note: observation.subjectId };
-}
-
-function domainEvaluation(domain, latest, now, readable, contract) {
-  if (domain === 'resource_allocation') return { label: '評価器なし', state: 'none', note: null };
-  if (!readable) return { label: '未確認', state: 'unconfirmed', note: '観測を読めない' };
-  return domain === 'human_cognitive'
-    ? cognitiveLoadEvaluation(latest.get(COGNITIVE_LOAD_VARIABLE), now, contract)
-    : aiWasteEvaluation(latest.get(AI_WASTE_VARIABLE), now, contract);
-}
-
-const EVALUATION_TONES = Object.freeze({ ...LOAD_STATE_TONES, complete: 'accent', recorded: 'accent', partial: 'warning', none: null });
-
-function badge(doc, label, tone) {
-  return makeElement(doc, 'span', { className: `bb-graph-badge${tone ? ` is-${tone}` : ''}`, text: label });
-}
-
-function countText(value) {
-  return value === null || value === undefined ? '未確認' : `${value}件`;
-}
-
-/** The resource block: the domain choice and one ledger saying where each domain stands now. */
-function resourceBlock(doc, state, callbacks, { resourceDomain = 'all', now, contract } = {}) {
-  const section = block(doc, '資源ドメイン', '資源：人の認知とAIのトークン', '変数を資源ドメインで絞り込み、ドメインごとの現在地を示します。欠測・未接続・24時間より古い観測は 0 ではなく未確認です。');
-  section.setAttribute('data-resource-domain', resourceDomain);
-  const choices = workspaceActions(doc, RESOURCE_DOMAIN_FILTERS.map((domain) => workspaceButton(doc, {
-    text: domain === 'all' ? RESOURCE_DOMAIN_LABELS.all : `${RESOURCE_DOMAIN_LABELS[domain]}（${domain}）`,
-    variant: domain === resourceDomain ? 'primary' : 'quiet',
-    attrs: { 'aria-pressed': String(domain === resourceDomain), 'data-resource-domain': domain },
-    onClick: () => void callbacks.onResourceDomain?.(domain),
-  })));
-  choices.setAttribute('role', 'group');
-  choices.setAttribute('aria-label', '資源ドメインで絞り込む');
-  section.append(choices);
-  const rows = RESOURCE_DOMAINS.map((domain) => {
-    const summary = summarizeResourceDomain(state, domain, now, contract);
-    const evaluation = summary.evaluation;
-    const evaluationCell = makeElement(doc, 'span', { className: 'bb-wm-cell' });
-    evaluationCell.append(badge(doc, evaluation.label, EVALUATION_TONES[evaluation.state]));
-    if (evaluation.note) evaluationCell.append(makeElement(doc, 'small', { text: evaluation.note }));
-    return {
-      key: `resource:${domain}`,
-      cells: [
-        stack(doc, RESOURCE_DOMAIN_LABELS[domain], [domain]),
-        { text: countText(summary.observed) },
-        { text: countText(summary.unconfirmed) },
-        { text: countText(summary.notConnected) },
-        evaluationCell,
-      ],
-    };
-  });
-  if (state.observations?.state === 'partial') {
-    section.append(workspaceNotice(doc, { label: '一部未接続', tone: 'warning', text: `${PARTIAL_OBSERVATIONS_NOTE}。下の件数と評価器の状態は未確認です。` }));
-  }
-  section.append(workspaceLedger(doc, {
-    ariaLabel: '資源の現在地',
-    columns: ['資源ドメイン', '最新観測あり', '未確認', '未接続', '評価器の最新状態'],
-    rows,
-  }));
-  return section;
-}
-
-/**
- * The sections with only the chosen domain's records; `hidden` counts what was left out so the
- * view can say so (a filtered-out record is never presented as absent).  `all` changes nothing.
- */
-function filterResourceState(state, domain, contract) {
-  const hidden = { variables: 0, models: 0, observations: 0, adoptions: 0, adoptionsUnclassified: 0 };
-  if (domain === 'all') return { state, hidden };
-  // An adoption names one model revision.  The model list holds only the latest revision of each id,
-  // so an adoption is classified by the exact revision it names; when that revision is not loaded its
-  // domain is unconfirmed and it is hidden under every domain (counted apart, never shown elsewhere).
-  const modelByRef = new Map((Array.isArray(state.models?.items) ? state.models.items : [])
-    .map((record) => [`${record.definition.id}@${record.definition.revision}`, record.definition]));
-  const tests = {
-    variables: (record) => resourceDomainOfVariable(record.definition.id, contract) === domain,
-    models: (record) => modelDomains(record.definition, contract).has(domain),
-    observations: (observation) => resourceDomainOfVariable(observation.variableRef.id, contract) === domain,
-    adoptions: (adoption) => {
-      const definition = modelByRef.get(`${adoption.modelRef.id}@${adoption.modelRef.revision}`);
-      if (!definition) {
-        hidden.adoptionsUnclassified += 1;
-        return false;
-      }
-      return modelDomains(definition, contract).has(domain);
-    },
-  };
-  const filtered = { ...state };
-  for (const section of WORLD_MODEL_SECTIONS) {
-    const items = state[section]?.items;
-    if (!Array.isArray(items)) continue;
-    const kept = items.filter(tests[section]);
-    hidden[section] = items.length - kept.length;
-    filtered[section] = { ...state[section], items: kept };
-  }
-  return { state: filtered, hidden };
-}
-
-function filterNotice(doc, label, domain, hidden, shown, unclassified = 0) {
-  if (domain === 'all' || hidden === 0) return null;
-  const base = shown === 0
-    ? `${RESOURCE_DOMAIN_LABELS[domain]}で絞り込み中です。読めた範囲に該当する${label}はありません（ほかの${hidden}件を隠しています）。`
-    : `${RESOURCE_DOMAIN_LABELS[domain]}で絞り込み中です。ほかの${hidden}件を隠しています。`;
-  const message = unclassified > 0
-    ? `${base}うち${unclassified}件は参照するモデルの版を読めないため、資源ドメインは未確認です（全てで表示します）。`
-    : base;
-  return workspaceNotice(doc, { label: '絞り込み', text: message });
-}
-
 /**
  * Render the whole view into a host-owned root: a section title, optional first-registration form,
  * and ledgers.
@@ -940,24 +614,9 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
       text: options.registration.message,
     }));
   }
+
   const variables = namesOf(state.variables);
   const models = namesOf(state.models);
-
-  // Resource domains (ADR-029): drawn only when a loaded record is in one, so a World Model without
-  // resource records looks exactly as before.  Records outside the three domains are 資源外 and stay
-  // in the ledgers under 全て.
-  // The block needs the shared contract (`options.resourceContract`); a host that could not read it is told so.
-  const contract = isRecord(options.resourceContract) && typeof options.resourceContract.getStandardResourceVariableSpec === 'function'
-    ? options.resourceContract
-    : null;
-  const showResources = hasResourceRecords(state, contract);
-  const resourceDomain = showResources && contract ? normalizeResourceDomain(options.resourceDomain) : 'all';
-  const shown = filterResourceState(state, resourceDomain, contract);
-  if (showResources && contract) {
-    surface.append(resourceBlock(doc, state, callbacks, { resourceDomain, now: options.now, contract }));
-  } else if (showResources && options.resourceContractState === 'failed') {
-    surface.append(workspaceNotice(doc, { label: '資源', tone: 'warning', text: '資源ドメインの判定に必要な契約を読めません。資源の現在地は未確認です（0 とは確認できません）。' }));
-  }
 
   const view = block(doc, '変数とモデル', '見方：変数とモデル', '何を測り、どう関係すると考えているか。認識の状態は、確かめた度合いです。観測ではありません。');
   const registrationGuidance = emptyRegistrationEntry(doc, state, callbacks, options.registration);
@@ -966,10 +625,11 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
     variables: sectionStatus(doc, '変数', 'variables', state.variables, callbacks, '変数はまだ登録がありません。'),
     models: sectionStatus(doc, 'モデル', 'models', state.models, callbacks, 'モデルはまだ登録がありません。'),
   };
-  for (const status of Object.values(statuses)) if (status.notice) view.append(status.notice);
-  const rows = viewRows(doc, shown.state, statuses, variables.names, callbacks);
-  const viewFilter = filterNotice(doc, '変数とモデル', resourceDomain, shown.hidden.variables + shown.hidden.models, rows.length);
-  if (viewFilter) view.append(viewFilter);
+  for (const status of Object.values(statuses)) {
+    if (status.stale) view.append(status.stale);
+    if (status.notice) view.append(status.notice);
+  }
+  const rows = viewRows(doc, state, statuses, variables.names, callbacks);
   if (rows.length > 0) {
     view.append(workspaceLedger(doc, { className: 'bb-wm-view-ledger', ariaLabel: '変数とモデル', columns: ['名前', '種類', '認識の状態', '版'], rows }));
   }
@@ -977,37 +637,29 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
 
   const observed = block(doc, '観測', '観測：記録された値', '実際に記録された値です。推定や予測は含みません。訂正は新しい観測として残り、元の観測との関係を示します。');
   const observedStatus = sectionStatus(doc, '観測', 'observations', state.observations, callbacks, '観測はまだ記録がありません。');
+  if (observedStatus.stale) observed.append(observedStatus.stale);
   if (observedStatus.notice) observed.append(observedStatus.notice);
   if (observedStatus.rows) {
-    const observedRows = observationRows(doc, shown.state, variables.names, variables.units);
-    const observedFilter = filterNotice(doc, '観測', resourceDomain, shown.hidden.observations, observedRows.length);
-    if (observedFilter) observed.append(observedFilter);
-    if (resourceDomain === 'all' || observedRows.length > 0) {
-      observed.append(workspaceLedger(doc, {
-        className: 'bb-wm-observation-ledger',
-        ariaLabel: '観測',
-        columns: ['対象', '値', '期間', '記録', '出典'],
-        rows: observedRows,
-      }));
-    }
+    observed.append(workspaceLedger(doc, {
+      className: 'bb-wm-observation-ledger',
+      ariaLabel: '観測',
+      columns: ['対象', '値', '期間', '記録', '出典'],
+      rows: observationRows(doc, state, variables.names, variables.units),
+    }));
   }
   surface.append(observed);
 
   const adopted = block(doc, 'モデルの採用', 'モデルの採用', 'どのモデルを、どの根拠で判断などに使うことにしたか。');
   const adoptedStatus = sectionStatus(doc, '採用', 'adoptions', state.adoptions, callbacks, 'モデルの採用はまだありません。');
+  if (adoptedStatus.stale) adopted.append(adoptedStatus.stale);
   if (adoptedStatus.notice) adopted.append(adoptedStatus.notice);
   if (adoptedStatus.rows) {
-    const adoptedRows = adoptionRows(doc, shown.state, models.names);
-    const adoptedFilter = filterNotice(doc, 'モデルの採用', resourceDomain, shown.hidden.adoptions, adoptedRows.length, shown.hidden.adoptionsUnclassified);
-    if (adoptedFilter) adopted.append(adoptedFilter);
-    if (resourceDomain === 'all' || adoptedRows.length > 0) {
-      adopted.append(workspaceLedger(doc, {
-        className: 'bb-wm-adoption-ledger',
-        ariaLabel: 'モデルの採用',
-        columns: ['モデル', '状態', '根拠', '用途', '承認', '日時'],
-        rows: adoptedRows,
-      }));
-    }
+    adopted.append(workspaceLedger(doc, {
+      className: 'bb-wm-adoption-ledger',
+      ariaLabel: 'モデルの採用',
+      columns: ['モデル', '状態', '根拠', '用途', '承認', '日時'],
+      rows: adoptionRows(doc, state, models.names),
+    }));
   }
   surface.append(adopted);
 
@@ -1022,6 +674,103 @@ async function readError(response) {
   } catch {
     return { code: null, message: null };
   }
+}
+
+/**
+ * The read caches of this screen for one scope: one per section.  A host that wants the
+ * sections shown at once on a revisit keeps this and passes it as `surface`; then the host
+ * disposes it, for example when the organization or the session changes.  One invalidation
+ * (here, or in another tab on `brainbase:surface-cache:invalidate`) clears every section.
+ */
+export function createWorldModelSurface(scope = WORLD_MODEL_LOCAL_SCOPE, { window: host } = {}) {
+  const scopeKey = surfaceScopeKey(scope);
+  const caches = new Map();
+  const listeners = new Set();
+  let disposed = false;
+  let dropping = false;
+
+  /** Clears every section here only: the invalidation that called this has already crossed tabs. */
+  function drop() {
+    dropping = true;
+    try {
+      const all = [...caches.values()];
+      caches.clear();
+      for (const cache of all) cache.dispose();
+    } finally {
+      dropping = false;
+    }
+  }
+
+  function section(name) {
+    if (disposed) throw new Error('Surface is disposed');
+    if (!WORLD_MODEL_SECTIONS.includes(name)) throw new TypeError(`Unknown World Model section: ${name}`);
+    let cache = caches.get(name);
+    if (!cache) {
+      cache = createSurfaceCache(scope, { window: host });
+      caches.set(name, cache);
+      cache.onInvalidate((event) => {
+        if (dropping || disposed) return;
+        drop();
+        for (const listener of [...listeners]) {
+          try {
+            listener(event);
+          } catch (error) {
+            if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+            else console.error(error);
+          }
+        }
+      });
+    }
+    return cache;
+  }
+
+  return Object.freeze({
+    scopeKey,
+    section,
+    get disposed() { return disposed; },
+    /** Called once per invalidation with `{ type }`, after every section was cleared. */
+    onInvalidate(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** Clears every section of the scope, in this tab and the others. */
+    invalidate({ type = 'scope-invalidated' } = {}) {
+      if (disposed) return;
+      section(WORLD_MODEL_SECTIONS[0]).invalidate({ type });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      drop();
+    },
+  });
+}
+
+/** A section as the page draws it, from its cache's snapshot.  Only complete reads are drawn (INV-3). */
+function sectionFromSnapshot(snapshot, stale) {
+  if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) {
+    return stale ? { ...snapshot.data, stale } : snapshot.data;
+  }
+  if (snapshot.state === 'error' && isRecord(snapshot.error)) return snapshot.error;
+  // empty, loading_initial and partial_streaming: nothing complete yet.
+  return { state: 'loading', items: null };
+}
+
+function renderCleared(root, doc, reason, onReload) {
+  root.replaceChildren();
+  const surface = makeElement(doc, 'section', { className: 'bb-wm', attrs: { 'data-contract-version': WORLD_MODEL_VIEW_CONTRACT_VERSION, 'aria-label': '現状と見通し' } });
+  const reload = workspaceButton(doc, { text: '読み込み直す', variant: 'quiet', onClick: () => void onReload() });
+  surface.append(
+    workspaceSectionTitle(doc, { title: '現状と見通し' }),
+    workspaceNotice(doc, { label: '表示を消しました', tone: 'warning', role: 'status', text: noticeBody(doc, reason, reload) }),
+  );
+  root.append(surface);
+  return surface;
+}
+
+function statusOf(value) {
+  return Number.isInteger(value?.status) ? value.status : null;
 }
 
 /**
@@ -1040,14 +789,13 @@ async function readError(response) {
  *   with this title (the notice's short label) and guidance, plus the reasons, replaces the blocks.
  *   `reasonLabels` says a reason code in the host's words.  Without it each block reports its own
  *   state, as by default.
- * @param {'all'|'human_cognitive'|'ai_token'|'resource_allocation'} [options.resourceDomain='all'] The resource domain
- *   the ledgers start filtered to (ADR-029).  The choice is shown only when a loaded record is in a resource domain;
- *   without resource records the view is drawn exactly as before.
- * @param {() => (Date|string|number)} [options.now] The clock the resource summary judges freshness (24h) against.
- * @param {() => Promise<object>} [options.loadResourceContract] Reads brainbase.world-model-resources.v1 (default:
- *   `./world-model-resources.js`).  When it fails, resource records are kept in the ledgers and the summary says 未確認.
- * @returns The controller: `state`, `resourceDomain`, `render()`, `load()`, `loadSection(section)`,
- *   `setResourceDomain(domain)`.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope the
+ *   view reads under when it makes its own caches (default: the local single owner).
+ * @param {ReturnType<typeof createWorldModelSurface>} [options.surface] Read caches the host keeps across
+ *   mounts.  When given, the view uses them and makes none; the host disposes them.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard (default: the document's window).
+ * @returns The controller: `state`, `surface`, `render()`, `load()`, `loadSection(section)`, `register(payload)`,
+ *   `detach()`, `attach()`, `destroy()`.
  */
 export function createWorldModelView({
   root,
@@ -1061,9 +809,9 @@ export function createWorldModelView({
   unavailableNotice,
   canRetire,
   onRetire,
-  resourceDomain: initialResourceDomain = 'all',
-  now = () => new Date(),
-  loadResourceContract = loadWorldModelResourceContract,
+  scope = WORLD_MODEL_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
@@ -1071,58 +819,162 @@ export function createWorldModelView({
     ? fetcher
     : typeof globalThis.fetch === 'function' ? (path, init) => globalThis.fetch(path, init) : null;
   const base = String(basePath).replace(/\/+$/u, '');
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const surface = hostSurface ?? createWorldModelSurface(scope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
   const state = Object.fromEntries(WORLD_MODEL_SECTIONS.map((section) => [section, { state: 'loading', items: null }]));
+  const staleBySection = new Map();
+  let attachedView = true;
+  let disposed = false;
+  /** Why the sections were cleared (sign-out, 401/403, organization switch), until the next read. */
+  let cleared = null;
+  /** Counts invalidations: a write or a read begun under an earlier one is not applied (INV-1). */
+  let scopeEpoch = 0;
 
   const registration = { state: 'idle', message: null };
-  let resourceDomain = normalizeResourceDomain(initialResourceDomain);
-  const resources = { state: 'loading', contract: null };
   const callbacks = {
     canRetire,
-    onRetire,
+    onRetire: typeof onRetire === 'function' ? retireThroughHost : undefined,
     load: () => controller.loadSection('models'),
     onRetry: (section) => controller.loadSection(section),
     onRegister: (payload) => controller.register(payload),
-    onResourceDomain: (domain) => controller.setResourceDomain(domain),
   };
+
+  const usable = () => !disposed && !surface.disposed;
+
+  function onSnapshot(section) {
+    return (snapshot) => {
+      // The warning stays through a re-read and goes only with a complete success (INV-2).
+      if (snapshot.state === 'stale_error') staleBySection.set(section, { reason: snapshot.error?.reason ?? null });
+      else if (!READING_STATES.includes(snapshot.state)) staleBySection.delete(section);
+      state[section] = sectionFromSnapshot(snapshot, staleBySection.get(section));
+      if (attachedView) controller.render();
+    };
+  }
+
+  function attachAll() {
+    if (!usable()) return;
+    for (const section of WORLD_MODEL_SECTIONS) surface.section(section).attach(onSnapshot(section));
+  }
+
+  /** Ends the session for the scope: every section is cleared here and in other tabs (INV-1). */
+  function endSession() {
+    if (usable()) surface.invalidate({ type: 'session-invalidated' });
+  }
+
+  /** Drops reads of these sections that left before a write: they may carry the state before it (INV-8). */
+  function supersedeReads(sections) {
+    for (const section of sections) {
+      const cache = surface.section(section);
+      if (READING_STATES.includes(cache.read().state)) cache.supersede();
+    }
+  }
+
+  /** Retirement is the host's (a confirmed_only change of the record); a model read in flight is dropped first. */
+  async function retireThroughHost(retireRequest, context) {
+    if (usable()) supersedeReads(['models']);
+    try {
+      return await onRetire(retireRequest, context);
+    } catch (error) {
+      if (statusOf(error) === 401 || statusOf(error) === 403) endSession();
+      throw error;
+    }
+  }
+
+  const stopInvalidation = surface.onInvalidate((event) => {
+    if (disposed) return;
+    scopeEpoch += 1;
+    cleared = WORLD_MODEL_INVALIDATED_TEXT[event?.type] ?? WORLD_MODEL_INVALIDATED_TEXT['scope-invalidated'];
+    staleBySection.clear();
+    registration.state = 'idle';
+    registration.message = null;
+    for (const section of WORLD_MODEL_SECTIONS) state[section] = { state: 'loading', items: null };
+    if (attachedView) attachAll();
+    controller.render();
+  });
+
+  /** One write, confirmed_only: nothing is shown as saved before the host answers (INV-5). */
+  function writeRecord(path, body) {
+    return createOptimisticAction({
+      mode: 'confirmed_only',
+      irreversible: true,
+      async submit({ headers, signal }) {
+        const response = await request(`${base}${path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+            ...(token ? { 'X-Brainbase-Review-Token': token } : {}),
+          },
+          body: JSON.stringify(body),
+          signal,
+        });
+        if (!response.ok) return { status: response.status, error: await readError(response) };
+        return { status: response.status, body: await response.json() };
+      },
+    }).run();
+  }
+
+  function writeFailure(settled) {
+    const status = settled.response?.status;
+    const error = settled.response?.error;
+    const detail = error?.message ?? error?.code ?? (status ? `HTTP ${status}` : '通信が途中で切れました');
+    if (settled.state === 'reconciling_unknown') {
+      return `${detail}。保存されたかは確定していません。最新の記録を読み直しました。`;
+    }
+    return detail;
+  }
 
   const controller = {
     get state() { return state; },
-    get resourceDomain() { return resourceDomain; },
+    get surface() { return surface; },
+    get attached() { return attachedView; },
     render() {
-      renderWorldModelView(root, state, callbacks, {
-        document: doc, unavailableNotice, registration, resourceDomain, now,
-        resourceContract: resources.contract, resourceContractState: resources.state,
-      });
+      if (disposed) return controller;
+      if (cleared) {
+        renderCleared(root, doc, cleared, () => controller.load());
+        return controller;
+      }
+      renderWorldModelView(root, state, callbacks, { document: doc, unavailableNotice, registration });
       return controller;
     },
-    setResourceDomain(domain) {
-      resourceDomain = normalizeResourceDomain(domain);
-      return controller.render();
-    },
     async loadSection(section) {
-      const previous = state[section];
-      const reloading = previous?.reloading === true || Array.isArray(previous?.items);
-      state[section] = { state: 'loading', items: null, ...(reloading ? { reloading } : {}) };
-      controller.render();
+      if (!usable()) return state[section];
+      if (cleared) {
+        cleared = null;
+        if (attachedView) attachAll();
+      }
+      const cache = surface.section(section);
+      const requestGen = cache.begin();
       if (!request) {
-        state[section] = { state: 'error', items: null, reason: '取得先が設定されていません' };
-        controller.render();
+        cache.fail(requestGen, { state: 'error', items: null, reason: '取得先が設定されていません' });
         return state[section];
       }
+      let settled;
       try {
         const response = await request(`${base}/${section}`);
+        const status = statusOf(response);
+        if (status === 401 || status === 403) {
+          // Only a read of the current scope ends its session; one begun under an earlier scope is dropped.
+          if (usable() && surface.section(section) === cache && cache.read().requestGen === requestGen) endSession();
+          return state[section];
+        }
         if (!response.ok) {
           const error = await readError(response);
-          state[section] = error.code === 'approval_reference_unresolved'
-            ? { state: 'approval_unverifiable', items: null }
-            : { state: 'error', items: null, reason: error.message ?? error.code ?? `HTTP ${response.status}` };
+          settled = error.code === 'approval_reference_unresolved'
+            ? { data: { state: 'approval_unverifiable', items: null } }
+            : { error: { state: 'error', items: null, reason: error.message ?? error.code ?? `HTTP ${response.status}` } };
         } else {
-          state[section] = normalizeWorldModelSection(section, await response.json());
+          const normalized = normalizeWorldModelSection(section, await response.json());
+          // A malformed answer is a failed read: the last complete one stays, said to be not the latest.
+          settled = normalized.state === 'invalid' ? { error: normalized } : { data: normalized };
         }
       } catch (error) {
-        state[section] = { state: 'error', items: null, reason: error instanceof Error ? error.message : 'request_failed' };
+        settled = { error: { state: 'error', items: null, reason: error instanceof Error ? error.message : 'request_failed' } };
       }
-      controller.render();
+      // A read superseded by a newer one, by leaving the screen or by a write is dropped here (INV-4, INV-8).
+      if (settled.data) cache.accept(requestGen, { data: settled.data, isComplete: true });
+      else cache.fail(requestGen, settled.error);
       return state[section];
     },
     async load() {
@@ -1130,72 +982,98 @@ export function createWorldModelView({
       return state;
     },
     async register(payload) {
+      // One registration at a time: a second submit while saving is not sent (INV-8).
+      if (registration.state === 'saving' || !usable()) return registration;
       if (!request) {
         registration.state = 'error';
         registration.message = '登録先が設定されていません。';
         controller.render();
-        return;
+        return registration;
       }
+      const epoch = scopeEpoch;
+      const sameScope = () => usable() && epoch === scopeEpoch;
       registration.state = 'saving';
       registration.message = '登録しています…';
       controller.render();
-      const write = async (path, body) => {
-        const response = await request(`${base}${path}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { 'X-Brainbase-Review-Token': token } : {}),
-          },
-          body: JSON.stringify(body),
-        });
-        if (!response.ok) {
-          const error = await readError(response);
-          throw new Error(error.message ?? error.code ?? `HTTP ${response.status}`);
-        }
-        return response.json();
-      };
+      // Reads that left before the write would draw the state before it: drop them, read again after.
+      supersedeReads(['variables', 'observations']);
       let variableReference = null;
-      try {
-        const created = await write('/variables', {
-          meaning: payload.meaning,
-          subject: payload.subject,
-          valueKind: payload.valueKind,
-          ...(payload.unit ? { unit: payload.unit } : {}),
-          aggregation: payload.aggregation,
-          granularity: payload.granularity,
-          measurementMethod: payload.measurementMethod,
-        });
-        const reference = created?.reference;
+      let failure = null;
+      const variable = await writeRecord('/variables', {
+        meaning: payload.meaning,
+        subject: payload.subject,
+        valueKind: payload.valueKind,
+        ...(payload.unit ? { unit: payload.unit } : {}),
+        aggregation: payload.aggregation,
+        granularity: payload.granularity,
+        measurementMethod: payload.measurementMethod,
+      });
+      // The scope changed while saving: the answer belongs to the earlier scope and is not applied (INV-1).
+      if (!sameScope()) return registration;
+      if (variable.state === 'confirmed') {
+        const reference = variable.response?.body?.reference;
         if (!reference || typeof reference.id !== 'string' || typeof reference.revision !== 'string') {
-          throw new Error('変数の登録結果を読み取れませんでした');
+          failure = '変数の登録結果を読み取れませんでした';
+        } else {
+          variableReference = reference;
+          const observation = await writeRecord('/observations', { variableRef: reference, value: payload.value });
+          if (!sameScope()) return registration;
+          if (observation.state !== 'confirmed') failure = observation;
         }
-        variableReference = reference;
-        await write('/observations', { variableRef: reference, value: payload.value });
-        registration.state = 'idle';
-        registration.message = null;
-        await controller.load();
-      } catch (error) {
+      } else {
+        failure = variable;
+      }
+      const status = failure?.response?.status;
+      if (status === 401 || status === 403) {
+        endSession();
+        return registration;
+      }
+      if (failure) {
         registration.state = 'error';
-        const detail = error instanceof Error ? error.message : '登録できませんでした';
+        const detail = typeof failure === 'string' ? failure : writeFailure(failure);
         registration.message = variableReference
           ? `変数は登録されましたが、最初の観測値を保存できませんでした。${detail}`
           : detail;
-        await controller.load();
-        controller.render();
+      } else {
+        registration.state = 'idle';
+        registration.message = null;
       }
+      // What is shown afterwards is read back from the host: a saved record, a conflict (409) or an
+      // unknown result all read the sections again (INV-7, INV-8).
+      await controller.load();
+      if (sameScope()) controller.render();
       return registration;
     },
+    /** Leaves the screen without forgetting the sections: a read in flight is dropped (INV-4). */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      if (!usable()) return;
+      for (const section of WORLD_MODEL_SECTIONS) {
+        const cache = surface.section(section);
+        cache.detach();
+        cache.supersede();
+      }
+    },
+    /** Comes back: the last complete read is shown at once and read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      attachAll();
+      controller.render();
+      if (revalidate && !cleared) void controller.load();
+    },
+    destroy() {
+      if (disposed) return;
+      controller.detach();
+      disposed = true;
+      stopInvalidation();
+      if (ownsSurface) surface.dispose();
+    },
   };
+  controller.dispose = controller.destroy;
+  attachAll();
   controller.render();
-  // The resource contract arrives on its own; the view is redrawn only when it changes what is shown.
-  void loadResourceContract().then((contract) => {
-    resources.state = 'ready';
-    resources.contract = contract;
-  }, () => {
-    resources.state = 'failed';
-  }).then(() => {
-    if (hasResourceRecords(state, resources.contract)) controller.render();
-  });
   if (autoLoad) void controller.load();
   return controller;
 }
