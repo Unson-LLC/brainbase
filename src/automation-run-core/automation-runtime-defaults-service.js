@@ -1,10 +1,10 @@
 const DEFAULT_WORKSPACE_ID = 'default';
 const DEFAULT_OWNER_ID = 'local-user';
 
-export function createBrainbaseAliveWorkflow({ projectId = 'general', ownerId = DEFAULT_OWNER_ID } = {}) {
+export function createBrainbaseAliveWorkflow({ workspaceId = DEFAULT_WORKSPACE_ID, projectId = 'general', ownerId = DEFAULT_OWNER_ID } = {}) {
     return {
         id: 'brainbase-alive',
-        workspace_id: DEFAULT_WORKSPACE_ID,
+        workspace_id: workspaceId,
         project_id: projectId,
         name: 'Brainbase Alive',
         description: 'Brainbase workflow runner and ledger smoke check',
@@ -30,7 +30,7 @@ export function createBrainbaseAliveWorkflow({ projectId = 'general', ownerId = 
     };
 }
 
-export function createDefaultWorkflowHandlers({ clock = () => new Date() } = {}) {
+export function createDefaultWorkflowHandlers({ clock = () => new Date(), handlers = {} } = {}) {
     return {
         'brainbase-alive': async (ctx) => ({
             status: 'success',
@@ -60,7 +60,8 @@ export function createDefaultWorkflowHandlers({ clock = () => new Date() } = {})
                 humanStepResolution: ctx.humanStepResolution || null,
                 recordedAt: clock().toISOString()
             }
-        })
+        }),
+        ...handlers
     };
 }
 
