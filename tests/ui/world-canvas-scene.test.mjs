@@ -6,6 +6,8 @@ import { FakeDocument, buttonsNamed, jsonResponse, waitFor } from './world-canva
 import { createWorldExtension, projectWorldFromGraph, projectWorldWork } from '../../src/world-extension.js';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 const runtime = vi.hoisted(() => ({ doc: null, renderers: [], controls: [], frames: [], observers: [] }));
 vi.mock('../../ui/world/world-vendor.js', async () => {
   const three = await import('three');
@@ -445,5 +447,20 @@ describe('RQ-151 help across real district transitions', () => {
     expect(districtRenderer().domElement.hidden).toBe(true);
     expect(panel.hidden).toBe(!open);
     expect(toggle.getAttribute('aria-expanded')).toBe(String(open));
+  });
+});
+
+describe('W2-8 INV-1 an invalidation clears what this screen drew, in either presentation', () => {
+  it.each(['canvas', 'standard'])('the %s presentation keeps no business name in root or in the rail it owns', async (presentation) => {
+    const app = await mount({ presentation });
+    const owned = presentation === 'canvas' ? app.root : app.rail;
+    await waitFor(() => String(owned.textContent).includes('Alphaの区画に入る'));
+    app.view.surface.invalidate({ type: 'session-invalidated' });
+    expect(String(app.root.textContent)).toContain('描いていた世界を消しました');
+    for (const place of [app.root, app.rail]) {
+      expect(String(place.textContent)).not.toContain('Alpha');
+      expect(String(place.textContent)).not.toContain('Beta');
+    }
+    expect(app.view.surface.read()).toMatchObject({ state: 'empty', data: undefined });
   });
 });

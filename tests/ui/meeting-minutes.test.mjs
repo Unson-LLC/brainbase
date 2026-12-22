@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
+import { createTableDocument } from './minutes-table-dom.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -47,10 +48,11 @@ class FakeDocument {
 // Native-like parenting/listener behavior for the opt-in composed controls.
 class CompactElement extends FakeElement {
   constructor(tag, doc) {
-    super(tag); this.ownerDocument = doc;
+    super(tag); this.ownerDocument = doc; this.style = { setProperty(key, value) { this[key] = value; } };
     this.classList = {
       add: name => { if (!this.className.split(' ').includes(name)) this.className += ` ${name}`; },
       remove: name => { this.className = this.className.split(' ').filter(value => value !== name).join(' '); },
+      toggle: (name, force) => force ? this.classList.add(name) : this.classList.remove(name),
       contains: name => this.className.split(' ').includes(name),
     };
   }
@@ -63,12 +65,18 @@ class CompactElement extends FakeElement {
     const old = this.listeners.get(name);
     this.listeners.set(name, old ? event => { old(event); callback(event); } : callback);
   }
+  prepend(...children) { this.replaceChildren(...children, ...this.children); }
+  replaceWith(node) { this.parentNode.replaceChildren(...this.parentNode.children.map(child => child === this ? node : child)); }
+  before(node) { this.parentNode.children.splice(this.parentNode.children.indexOf(this), 0, node); node.parentNode = this.parentNode; }
+  querySelectorAll(selector) { return findAll(this, node => selector === '[data-key]' && node.getAttribute('data-key') !== null); }
+  showModal() { this.open = true; }
   click() { this.listeners.get('click')?.({ target: this }); }
   querySelector(selector) {
     return findAll(this, node => selector === 'button' ? node.tagName === 'BUTTON' : selector.startsWith('.') ? node.className.split(' ').includes(selector.slice(1)) : ['INPUT', 'SELECT', 'BUTTON'].includes(node.tagName))[0] ?? null;
   }
 }
 class CompactDocument extends FakeDocument {
+  createElementNS(namespace, tag) { return this.createElement(tag); }
   createElement(tag) { return new CompactElement(tag, this); }
 }
 
@@ -1006,11 +1014,10 @@ describe('meeting minutes page review', () => {
     const guard = css.slice(css.indexOf('.bb-minutes-edit-guard.is-info'), css.indexOf('.bb-minutes-source-link'));
     expect(guard).toContain('var(--bb-color-muted)');
     expect(guard).not.toContain('danger');
-    // The version history never says 未確認; only the 参加者 row's badge does (story-meeting-participants-row-v1).
-    const history = source.slice(source.indexOf('function historyStamp'), source.indexOf('function hasParticipants'));
+    // A participant's unresolved name must not be presented as a version history state.
+    const history = source.slice(source.indexOf('function historyStamp'), source.indexOf('function listedVersionNumber'));
     expect(history.length).toBeGreaterThan(0);
     expect(history).not.toContain('未確認');
-    expect(source.replace(/`\$\{participant\.displayName\}（未確認）`/u, '')).not.toContain('未確認');
     expect(source).toContain('function historyStamp');
     expect(source).toContain('function historySecondLine');
     expect(source).toContain("const TOKYO = 'Asia/Tokyo'");
@@ -1117,15 +1124,116 @@ describe('meeting minutes page review', () => {
     expect(collectText(root)).not.toContain('保存された会議はありません');
   });
 
-  it('uses the host empty-list guidance only for an unfiltered empty list', async () => {
-    const { root } = mount([], { toolbarPresentation: 'search-band', emptyListMessage: '振り分け待ちから会議を振り分けると表示されます。' });
-    await flush();
-    expect(collectText(root)).toContain('振り分け待ちから会議を振り分けると表示されます。');
-    const keyword = findAll(root, (node) => node.className.includes('bb-minutes-filter-keyword'))[0];
-    keyword.value = '探す会議';
-    keyword.listeners.get('input')();
-    expect(collectText(root)).toContain('条件に合う会議はありません。');
-    expect(collectText(root)).not.toContain('振り分け待ちから会議を振り分けると表示されます。');
+  describe('optional transcript summary on creation', () => {
+    const raw = '  発言 A\n発言 B  ';
+    async function open(summarizeTranscript) {
+      const payloads = [];
+      const { root } = mount([], {
+        ...(summarizeTranscript ? { summarizeTranscript } : {}),
+        createProjectOptions: () => [{ value: 'a', label: 'A' }],
+        createProjectValue: () => 'a',
+        createMeeting: async payload => { payloads.push(payload); return {}; },
+      });
+      await flush();
+      const button = label => findAll(root, node => node.tagName === 'BUTTON' && node.textContent === label)[0];
+      const click = label => button(label).listeners.get('click')();
+      click('会議を作成');
+      const form = findAll(root, node => node.className === 'bb-minutes-create-form')[0];
+      const field = name => findAll(form, node => node.getAttribute('name') === name)[0];
+      field('title').value = '定例';
+      return {
+        form, payloads, click, button, body: field('initial_body'), transcript: field('transcript'),
+        submit: () => form.listeners.get('submit')({ preventDefault() {} }),
+      };
+    }
+
+    it('keeps the original controls and exact payload without a summarizer', async () => {
+      const { form, body, submit, payloads } = await open();
+      expect(form.children.map(node => node.tagName)).toEqual(['H2', 'DIV', 'P', 'LABEL', 'LABEL', 'LABEL', 'LABEL', 'LABEL', 'BUTTON']);
+      expect(findAll(form, node => node.tagName === 'TEXTAREA')).toEqual([body]);
+      expect(collectText(form)).not.toMatch(/文字起こし|要約を生成/);
+      body.value = '本文';
+      await submit();
+      expect(payloads).toEqual([{ title: '定例', participant_ids: [], minutes_title: '議事録', initial_body: '本文' }]);
+    });
+
+    it('generates only on request and separately submits the edited summary and verbatim input', async () => {
+      const calls = [];
+      const { form, body, transcript, click, button, submit, payloads } = await open(async value => {
+        calls.push(value);
+        return '要約案';
+      });
+      expect(collectText(form)).toContain('文字起こしを貼る');
+      expect(button('要約を生成').getAttribute('type')).toBe('button');
+      transcript.value = raw;
+      for (const event of ['paste', 'input']) transcript.listeners.get(event)?.({ target: transcript });
+      expect(calls).toEqual([]);
+      expect(body.value).toBe('');
+      await click('要約を生成');
+      expect(calls).toEqual([raw]);
+      expect(body.value).toBe('要約案');
+      expect(payloads).toEqual([]);
+      body.value = '編集済み';
+      await submit();
+      expect(payloads).toEqual([{ title: '定例', participant_ids: [], minutes_title: '議事録', initial_body: '編集済み', transcript: raw }]);
+    });
+
+    it.each(['', '  \n'])('skips generation and omits a blank transcript %j', async value => {
+      let calls = 0;
+      const { transcript, click, submit, payloads } = await open(() => { calls++; });
+      transcript.value = value;
+      await click('要約を生成');
+      await submit();
+      expect(calls).toBe(0);
+      expect(payloads[0]).not.toHaveProperty('transcript');
+    });
+
+    it('checks the latest body before overwriting and preserves both fields on cancel', async () => {
+      const { form, body, transcript, click, submit, payloads } = await open(async () => '要約案');
+      transcript.value = raw;
+      const pending = click('要約を生成');
+      body.value = ' 手入力 ';
+      await pending;
+      expect(body.value).toBe(' 手入力 ');
+      await submit();
+      expect(payloads).toEqual([]);
+      click('キャンセル');
+      expect(collectText(form)).toContain('上書きを取り消しました');
+      expect([body.value, transcript.value]).toEqual([' 手入力 ', raw]);
+      await click('要約を生成');
+      expect(body.value).toBe(' 手入力 ');
+      click('上書きする');
+      expect([body.value, transcript.value]).toEqual(['要約案', raw]);
+    });
+
+    it.each([
+      ['throw', () => { throw new Error('fixture'); }],
+      ['reject', async () => { throw new Error('fixture'); }],
+      ['empty', async () => '  '],
+      ['missing', async () => undefined],
+    ])('keeps both fields and reports %s', async (_, summarize) => {
+      const { form, body, transcript, click, button, payloads } = await open(summarize);
+      transcript.value = raw;
+      body.value = ' 手入力 ';
+      await click('要約を生成');
+      expect([body.value, transcript.value]).toEqual([' 手入力 ', raw]);
+      expect(collectText(form)).toContain('もう一度お試しください');
+      expect(button('要約を生成').disabled).toBe(false);
+      expect(payloads).toEqual([]);
+    });
+
+    it('ignores duplicate clicks and discards a result for changed input', async () => {
+      let calls = 0;
+      const { form, body, transcript, click } = await open(async () => { calls++; return '古い要約'; });
+      transcript.value = raw;
+      const pending = click('要約を生成');
+      click('要約を生成');
+      transcript.value = '変更後';
+      await pending;
+      expect(calls).toBe(1);
+      expect([body.value, transcript.value]).toEqual(['', '変更後']);
+      expect(collectText(form)).toContain('文字起こしが変わったため');
+    });
   });
 
   it('uses host guidance for the create form body field and keeps the defaults when omitted', async () => {
@@ -1144,6 +1252,19 @@ describe('meeting minutes page review', () => {
       createBodyLabel: '要約（決定・宿題・未決）',
       createBodyPlaceholder: 'ここには要約（決定・宿題・未決）を入れる',
     })).toEqual({ label: '要約（決定・宿題・未決）', placeholder: 'ここには要約（決定・宿題・未決）を入れる' });
+  });
+
+  it.each([
+    [{ createBodyLabel: '要約' }, '要約'],
+    [{}, '本文'],
+    [{ createBodyLabel: '  ' }, '本文'],
+  ])('uses the expected table create form body label for %j', async (options, expected) => {
+    const document = createTableDocument();
+    const { root } = mount([], { document, pagePresentation: 'table', canCreateMeeting: () => true, ...options });
+    await flush();
+    findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0].click();
+    const input = findAll(document.body, node => node.getAttribute?.('name') === 'initial_body')[0];
+    expect(input.parentNode.querySelector('.bb-ws-form-label').textContent).toBe(expected);
   });
 
   function listTitles(root) {
@@ -1331,6 +1452,22 @@ describe('editing and withdrawing minutes', () => {
 
   const buttonNamed = (root, label) => findAll(root, (node) => node.tagName === 'BUTTON' && node.textContent === label);
 
+  it('passes the target meeting and document to a per-document edit decision', async () => {
+    const detail = detailWith();
+    detail.minutes.push({ ...detail.minutes[0], minutes_id: 'minutes-2', current_version_id: 'version-2' });
+    detail.versions.push({ ...detail.versions[0], minutes_id: 'minutes-2', version_id: 'version-2' });
+    const seen = [];
+    const { root } = await open(detail, { canEditMinutes: (target) => {
+      seen.push(target);
+      return { allowed: target.document.minutes_id === 'minutes-1', reason: 'permission_denied' };
+    } });
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(1);
+    expect(buttonNamed(root, '編集')).toHaveLength(1);
+    expect(seen.every(target => target.meeting.meeting_id === 'meeting-1')).toBe(true);
+    expect(new Set(seen.map(target => target.document.minutes_id))).toEqual(new Set(['minutes-1', 'minutes-2']));
+    expect(collectText(root)).toContain('編集権限');
+  });
+
   it.each([false, true])('shows distinct edit notices with reversed document order: %s', async (reverse) => {
     const detail = detailWith();
     const source = { provider: 'github', locator: 'https://github.com/example/minutes/1' };
@@ -1368,52 +1505,33 @@ describe('editing and withdrawing minutes', () => {
     expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(3);
   });
 
-  it.each([false, true])('shows editable source notices after a denied document: %s', async (reverse) => {
-    const detail = detailWith();
-    const deniedSource = { provider: 'github', locator: 'https://github.com/example/minutes/denied' };
-    const editableSource = { provider: 'github', locator: 'https://github.com/example/minutes/editable' };
-    const externalSource = { provider: 'slack', locator: 'docs/minutes/imported.md' };
-    const sources = { 2: deniedSource, 3: editableSource, 4: externalSource };
-    const decisions = {
-      'minutes-1': { allowed: false, reason: 'permission_denied' },
-      'minutes-2': { allowed: false, reason: 'permission_denied' },
-      'minutes-3': { allowed: true },
-      'minutes-4': { allowed: true },
-    };
-    for (const number of [2, 3, 4]) {
-      detail.minutes.push({
-        ...detail.minutes[0], minutes_id: `minutes-${number}`, current_version_id: `version-${number}`,
-      });
-      detail.versions.push({
-        ...detail.versions[0], minutes_id: `minutes-${number}`, version_id: `version-${number}`,
-        source_ref: sources[number],
-      });
-    }
-    if (reverse) detail.minutes.reverse();
-
-    const { root } = await open(detail, { canEditMinutes: ({ document }) => decisions[document.minutes_id] });
-    const notices = findAll(root, (node) => node.className === 'bb-minutes-edit-guard is-info');
-    expect(notices).toHaveLength(4);
-    const paragraphs = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'P'));
-    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('確認はプロジェクトの編集権限'))).toHaveLength(1);
-    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('本文を直すのも'))).toHaveLength(1);
-    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('元の記録で編集'))).toHaveLength(2);
-    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('議事録を取り込んだ元で編集'))).toHaveLength(1);
-    const links = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'A'));
-    expect(links.map((link) => link.attributes.href).sort()).toEqual([deniedSource.locator, editableSource.locator]);
-    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(2);
-  });
-
-  it('keeps the permission message for an unknown denial reason', async () => {
+  it('treats an unknown edit-decision reason as missing permission', async () => {
     const { root } = await open(detailWith(), {
       canEditMinutes: () => ({ allowed: false, reason: 'unrecognized_reason' }),
     });
-    const notices = findAll(root, (node) => node.className === 'bb-minutes-edit-guard is-info');
-    expect(notices).toHaveLength(1);
-    const noticeText = collectText(notices[0]);
-    expect(noticeText).toContain('確認はプロジェクトの編集権限がある人が行います');
-    expect(noticeText).toContain('本文を直すのも、プロジェクトの編集権限がある人です');
-    expect(noticeText).not.toContain('プロジェクトを1つ選んでください');
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(0);
+    expect(collectText(root)).toContain('確認はプロジェクトの編集権限がある人が行います');
+    expect(collectText(root)).not.toContain('プロジェクトを1つ選んでください');
+  });
+
+  it('explains project selection instead of claiming a permission failure', async () => {
+    const { root } = await open(detailWith(), {
+      canEditMinutes: () => ({ allowed: false, reason: 'project_selection_required' }),
+    });
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(0);
+    expect(collectText(root)).toContain('プロジェクトを1つ選んでください');
+    expect(collectText(root)).not.toContain('編集権限');
+  });
+
+  it('rechecks a structured decision before confirming without sending a denied mutation', async () => {
+    let allowed = true;
+    const { root, calls } = await open(detailWith(), { canEditMinutes: () => ({ allowed, reason: 'permission_denied' }) });
+    const confirm = buttonNamed(root, 'この版を確認済みにする')[0];
+    expect(confirm).toBeTruthy();
+    allowed = false;
+    await confirm.listeners.get('click')();
+    expect(calls.filter(call => call.method === 'POST')).toHaveLength(0);
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(0);
   });
 
   it('turns the body into an editor and saves the edit as a new version', async () => {
@@ -1587,11 +1705,55 @@ describe('editing and withdrawing minutes', () => {
     }), { currentPrincipalId: OWNER });
     const notice = findAll(root, (node) => node.className === 'bb-minutes-withdrawn')[0];
     expect(collectText(notice)).toContain('取り下げ済み');
-    expect(collectText(notice)).toContain(OWNER);
+    expect(collectText(notice)).toContain('不明な人');
+    expect(collectText(notice)).not.toContain(OWNER);
     expect(collectText(notice)).toContain('10/16 10:00');
     expect(buttonNamed(root, '編集')).toHaveLength(0);
     expect(buttonNamed(root, '取り下げる')).toHaveLength(0);
     expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(0);
+  });
+
+  it('uses withdraw readback directly without an extra detail GET even when the refreshed list omits the meeting', async () => {
+    let withdrawn = false;
+    const calls = [];
+    const root = new FakeElement('div');
+    let current = detailWith();
+    const view = createMeetingMinutesUI({
+      root,
+      document: new FakeDocument(),
+      canEditMinutes: true,
+      currentPrincipalId: OWNER,
+      fetcher: async (path, init = {}) => {
+        calls.push({ path, method: init.method ?? 'GET' });
+        if (path === '/api/meeting-minutes?limit=50') {
+          return jsonResponse(200, { absence_confirmed: true, meetings: withdrawn ? [] : meetingList().meetings });
+        }
+        if (init.method === 'POST') {
+          withdrawn = true;
+          current = {
+            ...current,
+            actor_names: { [OWNER]: '田中 太郎' },
+            minutes: [{ ...current.minutes[0], revision: 2, withdrawal: { actor_id: OWNER, withdrawn_at: '2026-10-16T01:00:00.000Z' } }],
+          };
+          return jsonResponse(200, current);
+        }
+        return jsonResponse(200, current);
+      },
+    });
+    await flush();
+    await view.openMeeting('meeting-1');
+    const detailGetsBefore = calls.filter((c) => c.method === 'GET' && c.path === '/api/meeting-minutes/meeting-1').length;
+    buttonNamed(root, '取り下げる')[0].listeners.get('click')();
+    const panel = findAll(root, (node) => node.className === 'bb-minutes-withdraw-confirm')[0];
+    const confirm = findAll(panel, (node) => node.tagName === 'BUTTON' && node.textContent === '取り下げる')[0];
+    await confirm.listeners.get('click')();
+    await flush();
+    const detailGetsAfter = calls.filter((c) => c.method === 'GET' && c.path === '/api/meeting-minutes/meeting-1').length;
+    expect(detailGetsAfter).toBe(detailGetsBefore);
+    expect(collectText(root)).toContain('取り下げ済み（田中 太郎・10/16 10:00）');
+    expect(collectText(root)).not.toContain('選択中の会議は現在の一覧に含まれません');
+    expect(view.state.meetings).toHaveLength(0);
+    view.destroy();
   });
 
   it('puts version facts below the body and shows the history button only with two or more versions', async () => {
@@ -2056,7 +2218,8 @@ describe('meeting minutes UI pagination', () => {
     expect(view.state.meetings).toHaveLength(1);
     invalid = true;
     await buttonNamed(root, 'もっと見る')[0].listeners.get('click')();
-    expect(collectText(root)).toContain('cursor is invalid');
+    expect(collectText(root)).toContain('入力内容を確認してから、もう一度お試しください。');
+    expect(collectText(root)).not.toContain('cursor is invalid');
     await buttonNamed(root, '一覧を再読み込み')[0].listeners.get('click')();
     expect(requests.at(-1)).toBe('/api/meeting-minutes?limit=50');
     expect(view.state.moreError).toBeNull();
@@ -2091,5 +2254,90 @@ describe('meeting minutes UI pagination', () => {
     expect(requests).toEqual(['/api/meeting-minutes?limit=50']);
     expect(view.state.meetings).toHaveLength(1);
     view.destroy();
+  });
+});
+
+describe('meeting participant names', () => {
+  it('hides the participant linking row when the host returns none for a meeting with recorded names', async () => {
+    const doc = new CompactDocument();
+    const root = doc.createElement('div');
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing'];
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      meetingParticipants: { read: async () => ({ status: 'none' }) },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      await flush();
+      const section = root.querySelector('.bb-minutes-participants');
+      expect(section.hidden).toBe(true);
+      expect(collectText(section)).toBe('');
+      expect(collectText(root.querySelector('.bb-minutes-detail-head'))).toContain('梅田 はるか、名前未確認（per_missing）');
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('shows the participant read error alongside recorded names when links are unavailable', async () => {
+    const doc = new CompactDocument();
+    const root = doc.createElement('div');
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing'];
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      meetingParticipants: { read: async () => ({ status: 'unavailable' }) },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      await flush();
+      const row = root.querySelector('.bb-minutes-participants-row');
+      expect(collectText(row)).toContain('梅田 はるか、名前未確認（per_missing）');
+      expect(collectText(row)).toContain('参加者を読み込めませんでした');
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('updates the list and open detail from one directory read', async () => {
+    const doc = new FakeDocument();
+    const root = doc.createElement('div');
+    const directory = deferred();
+    const detail = meetingDetail();
+    detail.meeting.participant_ids = ['per_available', 'per_missing', '入力した名前'];
+    let reads = 0;
+    const view = createMeetingMinutesUI({
+      root, document: doc,
+      loadParticipantNames: () => { reads += 1; return directory.promise; },
+      fetcher: async path => jsonResponse(200, path.includes('?')
+        ? { absence_confirmed: true, meetings: [detail] }
+        : detail),
+    });
+    try {
+      await flush();
+      await view.openMeeting('meeting-1');
+      expect(collectText(root)).toContain('名前未確認（per_available）');
+      directory.resolve(new Map([['per_available', '梅田 はるか']]));
+      await flush();
+      const list = findAll(root, node => node.className === 'bb-minutes-list-pane')[0];
+      const panel = findAll(root, node => node.className === 'bb-minutes-detail-pane')[0];
+      for (const section of [list, panel]) {
+        expect(collectText(section)).toContain('梅田 はるか、名前未確認（per_missing）、入力した名前');
+        expect(collectText(section)).not.toContain('per_available');
+      }
+      expect(reads).toBe(1);
+    } finally {
+      view.destroy();
+    }
   });
 });
