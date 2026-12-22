@@ -126,6 +126,11 @@ describe('normalizeJudgmentExecutionOutcome: invalid host rejection', () => {
     expect(() => normalizeJudgmentExecutionOutcome(withHost({ ...base, [field]: 'has space' })))
       .toThrow(`host.${field} is invalid`);
   });
+
+  it('rejects a host without a type', () => {
+    expect(() => normalizeJudgmentExecutionOutcome(withHost({ adapter_id: 'a', adapter_version: '1' })))
+      .toThrow('host.type is invalid');
+  });
 });
 
 describe('normalizeJudgmentExecutionOutcome: invalid scope rejection', () => {
@@ -171,7 +176,8 @@ describe('normalizeJudgmentExecutionOutcome: required field validation', () => {
     ['execution_id', 'line\nbreak'],
     ['execution_id', 'x'.repeat(513)],
     ['turn_id', ''],
-    ['turn_id', 'tab\tinside']
+    ['turn_id', 'tab\tinside'],
+    ['turn_id', 'x'.repeat(513)]
   ])('rejects a malformed %s (%j)', (field, value) => {
     expect(() => normalizeJudgmentExecutionOutcome(completedHostTurn({ [field]: value })))
       .toThrow(`${field} is invalid`);
@@ -180,6 +186,7 @@ describe('normalizeJudgmentExecutionOutcome: required field validation', () => {
   it.each([
     ['unknown status', { status: 'done' }, 'status is invalid'],
     ['unknown stage', { stage: 'deploy' }, 'stage is invalid'],
+    ['array evidence', { evidence: ['bb:x'] }, 'evidence must be an object'],
     ['unknown evidence state', { evidence: { state: 'maybe', refs: [] } }, 'evidence.state is invalid'],
     ['non-array evidence refs', { evidence: { state: 'confirmed', refs: 'bb:x' } }, 'evidence.refs is invalid'],
     ['unknown evidence key', { evidence: { state: 'confirmed', refs: ['bb:x'], raw: 'x' } }, 'evidence.raw is not allowed']
@@ -191,6 +198,10 @@ describe('normalizeJudgmentExecutionOutcome: required field validation', () => {
     ['absolute path', '/home/user/transcript.jsonl'],
     ['file URL', 'file:///tmp/transcript.jsonl'],
     ['upper-case file URL', 'FILE:///tmp/x'],
+    ['file URL without an authority', 'file:/tmp/x'],
+    ['relative file URL', 'File:relative'],
+    ['too long ref', 'r'.repeat(513)],
+    ['delete character', 'bb:\u007fx'],
     ['empty ref', ''],
     ['control character', 'bb:\u0007x'],
     ['non-string ref', 7]
@@ -209,6 +220,11 @@ describe('normalizeJudgmentExecutionOutcome: required field validation', () => {
       .toThrow('failure and resume_from are required for a non-completed outcome');
   });
 
+  it.each(['delivery timed out', 1, true, []])('rejects a failure that is not an object (%j)', (failure) => {
+    expect(() => normalizeJudgmentExecutionOutcome(failedExternalEffect({ failure })))
+      .toThrow('failure must be an object');
+  });
+
   it.each(['partial', 'failed', 'blocked', 'unknown'])('requires failure and resume_from for status %s', (status) => {
     expect(() => normalizeJudgmentExecutionOutcome(failedExternalEffect({ status, failure: null, resume_from: null })))
       .toThrow('failure and resume_from are required for a non-completed outcome');
@@ -220,11 +236,19 @@ describe('normalizeJudgmentExecutionOutcome: required field validation', () => {
     ['blank summary', { code: 'c', summary: '  ', upstream_code: null, retryable: true }, 'failure.summary is invalid'],
     ['too long summary', { code: 'c', summary: 's'.repeat(1001), upstream_code: null, retryable: true }, 'failure.summary is invalid'],
     ['control char summary', { code: 'c', summary: 'a\u0000b', upstream_code: null, retryable: true }, 'failure.summary is invalid'],
+    ['unit separator in summary', { code: 'c', summary: 'a\u001fb', upstream_code: null, retryable: true }, 'failure.summary is invalid'],
+    ['delete character in summary', { code: 'c', summary: 'a\u007fb', upstream_code: null, retryable: true }, 'failure.summary is invalid'],
     ['malformed upstream_code', { code: 'c', summary: 's', upstream_code: 'has space', retryable: true }, 'failure.upstream_code is invalid'],
     ['non-boolean retryable', { code: 'c', summary: 's', upstream_code: null, retryable: 'yes' }, 'failure.retryable is invalid'],
     ['missing retryable', { code: 'c', summary: 's', upstream_code: null }, 'failure.retryable is invalid']
   ])('rejects a failure with %s', (_label, failure, message) => {
     expect(() => normalizeJudgmentExecutionOutcome(failedExternalEffect({ failure }))).toThrow(message);
+  });
+
+  it.each(['_a', '.a', '-a', 'a/b'])('rejects the malformed identifier %s', (code) => {
+    expect(() => normalizeJudgmentExecutionOutcome(failedExternalEffect({
+      failure: { code, summary: 's', upstream_code: null, retryable: true }
+    }))).toThrow('failure.code is invalid');
   });
 
   it('rejects a malformed resume_from on a non-completed outcome', () => {
@@ -325,6 +349,27 @@ describe('normalizeJudgmentExecutionOutcome: successful normalization', () => {
     expect(result.status).toBe(status);
     expect(result.stage).toBe('execute');
     expect(result.failure).not.toBeNull();
+  });
+
+  it.each(['open', 'resolve', 'execute', 'finalize', 'deliver', 'readback'])(
+    'accepts a non-completed outcome without evidence at stage %s',
+    (stage) => {
+      const evidence = { state: 'no_data', refs: [] };
+      const result = normalizeJudgmentExecutionOutcome(failedExternalEffect({ stage, evidence }));
+      expect(result.stage).toBe(stage);
+      expect(result.evidence).toEqual(evidence);
+    }
+  );
+
+  it.each([
+    ['surrounding spaces', ' leading and trailing '],
+    ['an inner space', 'a b'],
+    ['the maximum length', 'r'.repeat(512)]
+  ])('keeps an evidence ref with %s unchanged', (_label, reference) => {
+    const result = normalizeJudgmentExecutionOutcome(
+      completedHostTurn({ evidence: { state: 'confirmed', refs: [reference] } })
+    );
+    expect(result.evidence.refs).toEqual([reference]);
   });
 
   it('returns a fresh object that does not share nested references with the input', () => {
