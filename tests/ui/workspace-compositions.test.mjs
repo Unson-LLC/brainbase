@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { workspaceHelp, workspaceConditionChips, workspacePills, workspaceFormRow, workspaceCardRow, workspaceCardRowSkeleton, workspaceCheckbox, workspaceCombobox, workspaceDialogAppearance, workspaceDisclosure, workspaceInlineNotice, workspaceSelectionBar, workspaceStatusPill, workspaceRowMotion, workspaceInputFrame, workspaceDetailDrawer, workspaceDotPill, workspaceSettingsSection } from '../../ui/workspace-kit.js';
+import { workspaceHelp, workspaceConditionChips, workspacePills, workspaceFormRow, workspaceCardRow, workspaceCardRowSkeleton, workspaceCheckbox, workspaceCombobox, workspaceDialogAppearance, workspaceDisclosure, workspaceInlineNotice, workspaceSelectionBar, workspaceStatusPill, workspaceRowMotion, workspaceInputFrame, workspaceDetailDrawer, workspaceDotPill, workspaceSettingsSection, workspaceInputMode, workspaceActionIcon } from '../../ui/workspace-kit.js';
 class ChildNodes extends Array { find=undefined; }
 class Node {
   constructor(doc, tag) { this.ownerDocument=doc; this.tagName=tag.toUpperCase(); this.children=new ChildNodes(); this.attributes={}; this.listeners={}; this.style={setProperty:vi.fn()}; this.top=0; this.className=''; this.classList={add:n=>{this.className+=' '+n},remove:n=>{this.className=this.className.split(' ').filter(x=>x!==n).join(' ')}}; }
@@ -13,7 +13,7 @@ class Node {
   replaceChildren(...nodes) { this.children=new ChildNodes(); this.append(...nodes); }
   removeEventListener(k,v) { if(this.listeners[k]===v) delete this.listeners[k]; }
 
-  append(...nodes) { for(const node of nodes) { this.children.push(node); if(node && typeof node==='object') node.parentNode=this; } }
+  append(...nodes) { for(const node of nodes) { if(node && typeof node==='object' && node.parentNode) node.parentNode.children=node.parentNode.children.filter(child=>child!==node); this.children.push(node); if(node && typeof node==='object') node.parentNode=this; } }
   insertBefore(node, reference) { const index=this.children.indexOf(reference); if(index<0) return this.append(node); if(node.parentNode) node.remove(); this.children.splice(index,0,node); node.parentNode=this; return node; }
   setAttribute(k,v) { this.attributes[k]=String(v); }
   getAttribute(k) { return this.attributes[k] ?? null; }
@@ -207,7 +207,7 @@ describe('host-controlled unsaved form dismissal', () => {
         const frame = create(doc, { title: 'Fixture', onClose, beforeClose });
         frame.open();
         frame.close();
-        frame.dialog.querySelector('.bb-ws-detail-closebar > button').click();
+        frame.closeButton.click();
         const preventDefault = vi.fn();
         frame.dialog.listeners.cancel({ preventDefault });
         expect(preventDefault).toHaveBeenCalledOnce();
@@ -246,4 +246,54 @@ it('resolves the current opener after background trigger replacement',()=>{
   const frame=workspaceInputFrame(doc,{title:'Settings',opener:()=>current});frame.open(current);
   current.remove();current=doc.createElement('button');doc.body.append(current);
   frame.close({immediate:true});expect(doc.activeElement).toBe(current);frame.dispose();
+});
+
+describe('drawer tools and pointer focus', () => {
+  it('keeps host tools and the close icon in one row, and never detaches the close icon', () => {
+    const doc = document(), first = doc.createElement('button'), second = doc.createElement('button');
+    const frame = workspaceInputFrame(doc, { title: 'Fixture', tools: [first] });
+    const close = frame.closeButton;
+    expect(frame.tools.className).toBe('bb-ws-input-tools');
+    expect(close.parentNode).toBe(frame.tools);
+    expect(frame.tools.children).toEqual([first, close]);
+    expect(close.getAttribute('aria-label')).toBe('閉じる');
+    expect(close.getAttribute('title')).toBe('閉じる');
+    expect(close.children.map(child => child.getAttribute('class'))).toEqual(['bb-ws-action-icon']);
+    close.removed = false; frame.setTools(second, null);
+    expect(frame.tools.children).toEqual([second, close]);
+    expect(close.removed).toBe(false);
+    frame.setTools();
+    expect(frame.tools.children).toEqual([close]);
+  });
+  it('draws the shared "more" icon with dots heavier than line icons', () => {
+    const doc = document();
+    const more = workspaceActionIcon(doc, 'more'), close = workspaceActionIcon(doc, 'close');
+    expect(more.children[0].getAttribute('d')).toBe('M5 12h.01M12 12h.01M19 12h.01');
+    expect(more.children[0].getAttribute('stroke-width')).toBe('3.2');
+    expect(close.children[0].getAttribute('stroke-width')).toBeNull();
+  });
+  it('marks boxed form rows without changing the default row', () => {
+    const doc = document();
+    expect(workspaceFormRow(doc, { label: 'Name', control: doc.createElement('input'), appearance: 'boxed' }).className).toBe('bb-ws-form-row is-boxed');
+    expect(workspaceFormRow(doc, { label: 'Name', control: doc.createElement('input') }).className).toBe('bb-ws-form-row');
+  });
+  it('switches the input mode between pointer and keyboard once per document', () => {
+    const doc = document(); const listeners = {};
+    doc.documentElement = doc.createElement('html');
+    doc.addEventListener = (name, fn, capture) => { listeners[name] = { fn, capture }; };
+    doc.removeEventListener = (name, fn) => { if (listeners[name]?.fn === fn) delete listeners[name]; };
+    const marker = workspaceInputMode(doc);
+    const root = doc.documentElement;
+    expect(root.getAttribute('data-input-mode')).toBe('pointer');
+    expect(listeners.pointerdown.capture).toBe(true);
+    listeners.keydown.fn({ key: 'a' }); expect(root.getAttribute('data-input-mode')).toBe('pointer');
+    listeners.keydown.fn({ key: 'Tab' }); expect(root.getAttribute('data-input-mode')).toBe('keyboard');
+    listeners.pointerdown.fn({}); expect(root.getAttribute('data-input-mode')).toBe('pointer');
+    listeners.keydown.fn({ key: 'ArrowDown' }); expect(root.getAttribute('data-input-mode')).toBe('keyboard');
+    expect(workspaceInputMode(doc)).toBe(marker);
+    marker.destroy();
+    expect(root.getAttribute('data-input-mode')).toBeNull();
+    expect(listeners).toEqual({});
+    expect(workspaceInputMode({}).destroy).toBeTypeOf('function');
+  });
 });

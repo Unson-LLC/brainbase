@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
+import { createTableDocument } from './minutes-table-dom.mjs';
 
 class FakeElement {
   constructor(tagName) {
@@ -1258,8 +1259,7 @@ describe('meeting minutes page review', () => {
     [{}, '本文'],
     [{ createBodyLabel: '  ' }, '本文'],
   ])('uses the expected table create form body label for %j', async (options, expected) => {
-    const document = new CompactDocument();
-    document.body = document.createElement('body');
+    const document = createTableDocument();
     const { root } = mount([], { document, pagePresentation: 'table', canCreateMeeting: () => true, ...options });
     await flush();
     findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '会議を作成')[0].click();
@@ -1468,6 +1468,52 @@ describe('editing and withdrawing minutes', () => {
     expect(collectText(root)).toContain('編集権限');
   });
 
+  it.each([false, true])('shows distinct edit notices with reversed document order: %s', async (reverse) => {
+    const detail = detailWith();
+    const source = { provider: 'github', locator: 'https://github.com/example/minutes/1' };
+    const otherSource = { ...source, locator: 'https://github.com/example/minutes/2' };
+    const sources = { 2: source, 5: { ...source, provider: 'GitHub' }, 6: otherSource };
+    const decisions = {
+      'minutes-1': { allowed: false, reason: 'permission_denied' },
+      'minutes-2': { allowed: true },
+      'minutes-3': { allowed: false, reason: 'project_selection_required' },
+      'minutes-4': { allowed: false, reason: 'unrecognized_reason' },
+      'minutes-5': { allowed: true },
+      'minutes-6': { allowed: true },
+    };
+    for (const number of [2, 3, 4, 5, 6]) {
+      detail.minutes.push({
+        ...detail.minutes[0], minutes_id: `minutes-${number}`, current_version_id: `version-${number}`,
+      });
+      detail.versions.push({
+        ...detail.versions[0], minutes_id: `minutes-${number}`, version_id: `version-${number}`,
+        source_ref: sources[number],
+      });
+    }
+    if (reverse) detail.minutes.reverse();
+
+    const { root } = await open(detail, { canEditMinutes: ({ document }) => decisions[document.minutes_id] });
+    const notices = findAll(root, (node) => node.className === 'bb-minutes-edit-guard is-info');
+    expect(notices).toHaveLength(4);
+    const paragraphs = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'P'));
+    for (const message of ['確認はプロジェクトの編集権限', '本文を直すのも', 'プロジェクトを1つ選んでください']) {
+      expect(paragraphs.filter((paragraph) => collectText(paragraph).includes(message))).toHaveLength(1);
+    }
+    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('元の記録で編集'))).toHaveLength(2);
+    const links = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'A'));
+    expect(links.map((link) => link.attributes.href).sort()).toEqual([source.locator, otherSource.locator]);
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(3);
+  });
+
+  it('treats an unknown edit-decision reason as missing permission', async () => {
+    const { root } = await open(detailWith(), {
+      canEditMinutes: () => ({ allowed: false, reason: 'unrecognized_reason' }),
+    });
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(0);
+    expect(collectText(root)).toContain('確認はプロジェクトの編集権限がある人が行います');
+    expect(collectText(root)).not.toContain('プロジェクトを1つ選んでください');
+  });
+
   it('explains project selection instead of claiming a permission failure', async () => {
     const { root } = await open(detailWith(), {
       canEditMinutes: () => ({ allowed: false, reason: 'project_selection_required' }),
@@ -1659,11 +1705,55 @@ describe('editing and withdrawing minutes', () => {
     }), { currentPrincipalId: OWNER });
     const notice = findAll(root, (node) => node.className === 'bb-minutes-withdrawn')[0];
     expect(collectText(notice)).toContain('取り下げ済み');
-    expect(collectText(notice)).toContain(OWNER);
+    expect(collectText(notice)).toContain('不明な人');
+    expect(collectText(notice)).not.toContain(OWNER);
     expect(collectText(notice)).toContain('10/16 10:00');
     expect(buttonNamed(root, '編集')).toHaveLength(0);
     expect(buttonNamed(root, '取り下げる')).toHaveLength(0);
     expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(0);
+  });
+
+  it('uses withdraw readback directly without an extra detail GET even when the refreshed list omits the meeting', async () => {
+    let withdrawn = false;
+    const calls = [];
+    const root = new FakeElement('div');
+    let current = detailWith();
+    const view = createMeetingMinutesUI({
+      root,
+      document: new FakeDocument(),
+      canEditMinutes: true,
+      currentPrincipalId: OWNER,
+      fetcher: async (path, init = {}) => {
+        calls.push({ path, method: init.method ?? 'GET' });
+        if (path === '/api/meeting-minutes?limit=50') {
+          return jsonResponse(200, { absence_confirmed: true, meetings: withdrawn ? [] : meetingList().meetings });
+        }
+        if (init.method === 'POST') {
+          withdrawn = true;
+          current = {
+            ...current,
+            actor_names: { [OWNER]: '田中 太郎' },
+            minutes: [{ ...current.minutes[0], revision: 2, withdrawal: { actor_id: OWNER, withdrawn_at: '2026-10-16T01:00:00.000Z' } }],
+          };
+          return jsonResponse(200, current);
+        }
+        return jsonResponse(200, current);
+      },
+    });
+    await flush();
+    await view.openMeeting('meeting-1');
+    const detailGetsBefore = calls.filter((c) => c.method === 'GET' && c.path === '/api/meeting-minutes/meeting-1').length;
+    buttonNamed(root, '取り下げる')[0].listeners.get('click')();
+    const panel = findAll(root, (node) => node.className === 'bb-minutes-withdraw-confirm')[0];
+    const confirm = findAll(panel, (node) => node.tagName === 'BUTTON' && node.textContent === '取り下げる')[0];
+    await confirm.listeners.get('click')();
+    await flush();
+    const detailGetsAfter = calls.filter((c) => c.method === 'GET' && c.path === '/api/meeting-minutes/meeting-1').length;
+    expect(detailGetsAfter).toBe(detailGetsBefore);
+    expect(collectText(root)).toContain('取り下げ済み（田中 太郎・10/16 10:00）');
+    expect(collectText(root)).not.toContain('選択中の会議は現在の一覧に含まれません');
+    expect(view.state.meetings).toHaveLength(0);
+    view.destroy();
   });
 
   it('puts version facts below the body and shows the history button only with two or more versions', async () => {
@@ -2128,7 +2218,8 @@ describe('meeting minutes UI pagination', () => {
     expect(view.state.meetings).toHaveLength(1);
     invalid = true;
     await buttonNamed(root, 'もっと見る')[0].listeners.get('click')();
-    expect(collectText(root)).toContain('cursor is invalid');
+    expect(collectText(root)).toContain('入力内容を確認してから、もう一度お試しください。');
+    expect(collectText(root)).not.toContain('cursor is invalid');
     await buttonNamed(root, '一覧を再読み込み')[0].listeners.get('click')();
     expect(requests.at(-1)).toBe('/api/meeting-minutes?limit=50');
     expect(view.state.moreError).toBeNull();
