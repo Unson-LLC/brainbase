@@ -411,6 +411,45 @@ describe('startMcpHttpServer host injection', () => {
     expect(created).toHaveLength(2);
   });
 
+  it('issues the host session ID only on initialize and keeps later echoed-ID POSTs stateless', async () => {
+    vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
+    const asked: string[] = [];
+    const baseUrl = await listen({
+      port: 0,
+      // A host that returns the same ID on every request (echoEveryRequest=true).
+      statelessSessionId: (_scope, body) => {
+        asked.push(String((body as { method?: string } | undefined)?.method));
+        return 'host-session-1';
+      }
+    });
+    const send = (payload: object, sessionId?: string) => fetch(`${baseUrl}/mcp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {})
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', ...payload })
+    });
+    const init = await send({
+      id: 1, method: 'initialize',
+      params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'host-injection-test', version: '1.0.0' } }
+    });
+    const sessionId = init.headers.get('mcp-session-id') ?? undefined;
+    await init.text();
+    expect(init.status).toBe(200);
+    expect(sessionId).toBe('host-session-1');
+    const ready = await send({ method: 'notifications/initialized' }, sessionId);
+    await ready.text();
+    expect(ready.status).toBe(202);
+    const listed = await send({ id: 2, method: 'tools/list', params: {} }, sessionId);
+    const result = await listed.json() as { error?: { message?: string }; result?: { tools?: unknown[] } };
+    expect(listed.status).toBe(200);
+    expect(result.error).toBeUndefined();
+    expect(result.result?.tools?.length).toBeGreaterThan(0);
+    expect(asked).toEqual(['initialize']);
+  });
+
   it('authenticates, authorizes, routes, and scopes requests through the injected hooks', async () => {
     vi.stubEnv('BRAINBASE_PERSONAL_KNOWLEDGE_MODE', 'local');
     const requestScopes: string[] = [];

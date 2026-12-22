@@ -128,6 +128,9 @@ const nullableCompletionContractSchema = {
   anyOf: [completionContractSchema, { type: 'null' }],
 } as const;
 
+/** Task reads permitted by the host's verified human meeting/Graph read grant. */
+export const HUMAN_OAUTH_GRAPH_TASK_READ_TOOL_NAMES: ReadonlySet<string> = new Set(['list_tasks', 'get_task']);
+
 export const taskTools: Tool[] = [
   {
     name: 'get_task',

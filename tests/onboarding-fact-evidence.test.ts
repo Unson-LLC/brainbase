@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'vitest';
+import { describe, it, vi } from 'vitest';
 
 import { buildKnowledgeOwnerAudit } from '../src/knowledge-owner-audit.js';
 import * as auditEvidence from '../src/knowledge-retrieval-evidence.js';
 import * as retrievalEvidence from '../src/retrieval/evidence.js';
 import { retrieveGraph } from '../src/retrieval/engine.js';
+import { GraphAPISource, type GraphEntity } from '../src/sources/graphapi-source.js';
+import { retrieveGraphEntityWithMembership } from '../src/tools/graph-retrieval.js';
 import { membershipEvidence, readSourceReference, sourceStatus } from '../src/retrieval/source-reference.js';
 
 // BB-241: onboarding promotion writes its body to `fact`. Reading `fact` as body
@@ -104,4 +106,54 @@ describe('BB-241 body × source state table', () => {
       assert.equal(candidate.source_pointer_resolved, false);
     });
   });
+});
+
+// main line only: the exact get_entity read (retrieveGraphEntityWithMembership) feeds
+// GraphAPISource.convertEntity and then the get_entity owner audit.
+describe('BB-241 exact get_entity read on the 0.52.x line', () => {
+  const personId = 'onb_onb_cand_0123';
+  const org = { id: 'org_fixture', entity_type: 'org', project_code: 'p', payload: { name: 'Fixture Org' } };
+
+  function deps(personPayload: Record<string, unknown>, edgePayload: Record<string, unknown>) {
+    const request = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/edges')) {
+        return Response.json({ records: [{ from_id: personId, to_id: org.id, rel_type: 'member_of', payload: edgePayload }] });
+      }
+      if (url.searchParams.get('ids')) {
+        return Response.json({ records: [{ id: personId, entity_type: 'person', project_code: 'p', payload: personPayload }] });
+      }
+      return Response.json({ records: [org] });
+    });
+    return {
+      apiUrl: 'https://fixture.invalid',
+      configuredProjectCodes: ['p'],
+      tokenManager: { getToken: async () => `x.${Buffer.from(JSON.stringify({ projectCodes: ['p'] })).toString('base64url')}.x` },
+      fetch: request,
+    };
+  }
+
+  for (const { body, source } of MATRIX) {
+    it(`body=${body.name} / source=${source.name}`, async () => {
+      const payload = { name: '山田', ...onboardingPayload(body.body, source.source) };
+      const fixture = deps(payload, onboardingPayload(body.body, source.source));
+      const result = await retrieveGraphEntityWithMembership({ type: 'person', id: personId, project: 'p' }, fixture);
+      assert.equal(result.status, 'ok');
+      const entity = (result.data as { entity: GraphEntity & { id: string } }).entity;
+      assert.equal(entity.id, personId);
+
+      const converted = new GraphAPISource(fixture.apiUrl, fixture.tokenManager)
+        .convertEntity({ ...entity, entity_id: entity.id }) as Record<string, unknown>;
+      const audit = buildKnowledgeOwnerAudit('get_entity', { type: 'person', id: personId }, '## person', {
+        id: personId, entity_type: 'person', retrieval_evidence: converted.retrieval_evidence,
+      });
+      assert.equal(audit?.retrieval?.references[0]?.evidence_status, body.status);
+      assert.deepEqual(audit?.retrieval?.references[0]?.evidence_fields, body.fields);
+
+      const [membership] = entity.membership?.evidence ?? [];
+      assert.ok(membership);
+      assert.equal(membership.evidence_status, body.status);
+      assert.equal(membership.source_status, source.status);
+    });
+  }
 });
