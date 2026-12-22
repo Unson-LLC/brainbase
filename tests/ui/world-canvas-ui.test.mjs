@@ -4,6 +4,8 @@ import { createWorldCanvasUI } from '../../ui/world/world-canvas-ui.js';
 import { FakeDocument, collectText } from './world-canvas-harness.mjs';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 
 const mounted = [];
 function mount({ width = 1200, height = 740, reducedMotion = false } = {}) {
