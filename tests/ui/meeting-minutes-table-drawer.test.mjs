@@ -466,3 +466,61 @@ describe('meeting minutes table drawer', () => {
     ui.destroy();
   });
 });
+
+describe('議事録詳細の文字起こし', () => {
+  async function openDetail(metadata, options = {}) {
+    const record = { ...detail.minutes[0], metadata };
+    const screen = mount({
+      ...canceledHost,
+      fetcher: async path => response(path.includes('?')
+        ? { absence_confirmed: true, meetings: [] }
+        : { ...detail, minutes: [record] }),
+      ...options,
+    });
+    await flush();
+    await screen.ui.openMeeting(meeting.meeting_id);
+    return screen;
+  }
+
+  const transcript = '  <em>発言</em> & **強調**\n' + '次の発言\n'.repeat(2000) + '終わり  ';
+  const metadata = { __brainbase_mcp_meeting_minutes_draft_v1: { transcript } };
+
+  it('最初は閉じ、開くと改行と前後の空白を含む全文をテキストとして表示する', async () => {
+    const { doc, ui } = await openDetail(metadata);
+    const disclosure = doc.querySelector('dialog details.bb-ws-disclosure');
+    expect(disclosure.querySelector('summary').textContent).toBe('文字起こし');
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.textContent).not.toContain('発言');
+    disclosure.open = true;
+    disclosure.dispatchEvent({ type: 'toggle' });
+    const content = disclosure.querySelector('.bb-minutes-body');
+    expect(content.textContent).toBe(transcript);
+    expect(content.children).toHaveLength(0);
+    expect(doc.querySelector('dialog .bb-minutes-version-content').textContent).toBe('保存前の本文');
+    ui.destroy();
+  });
+
+  it.each([undefined, '', ' \n ', null, 42])('文字起こしが %j のときは見出しも出さない', async value => {
+    const { ui, view } = await openDetail(value === undefined ? undefined
+      : { __brainbase_mcp_meeting_minutes_draft_v1: { transcript: value } });
+    expect(view().text).not.toContain('文字起こし');
+    ui.destroy();
+  });
+
+  it('編集欄にも保存する版の本文にも文字起こしを入れない', async () => {
+    let saved;
+    const { doc, ui } = await openDetail(metadata, {
+      runMinutesWrite: async intent => { saved = intent; return { outcome: 'canceled' }; },
+    });
+    doc.querySelector('[aria-label=本文を編集する]').click();
+    const field = doc.querySelector('dialog textarea');
+    expect(field.value).toBe('保存前の本文');
+    field.value = '更新後の要約';
+    field.dispatchEvent({ type: 'input', bubbles: true });
+    doc.querySelector('dialog form').requestSubmit();
+    await flush();
+    expect(saved.kind).toBe('saveVersion');
+    expect(saved.body).toEqual({ body: '更新後の要約', expected_revision: 1 });
+    ui.destroy();
+  });
+});
