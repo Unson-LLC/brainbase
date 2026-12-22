@@ -4,9 +4,29 @@
  * The host supplies the already-authorized controller result.  This module
  * never chooses a provider, fetches a source, or turns an unavailable source
  * into an empty/successful body.
+ *
+ * The version extension reads through `ui/surface-cache.js` (one cache per minutes
+ * version, kept by `createMeetingMinutesStorageSurface`): a version opened again shows
+ * its last placement and capabilities at once while they are checked again.  An
+ * external body is permission-bound, so it is drawn only from a read that has just
+ * answered, never from the cache.  A placement change runs through
+ * `ui/optimistic-action.js` as confirmed_only.
  */
 
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
+
 export const MEETING_MINUTES_STORAGE_UI_CONTRACT_VERSION = 'brainbase.meeting-minutes-storage-ui.v1';
+
+/** The scope a local single-owner host reads under when it names none. */
+export const MEETING_MINUTES_STORAGE_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+/** How many minutes versions keep their last storage read for a revisit. */
+const VERSION_CACHE_LIMIT = 20;
+const READING_STATES = Object.freeze(['loading_initial', 'revalidating', 'partial_streaming']);
+const STORAGE_INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、表示していた保存先の情報を消しました。もう一度開いてください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、表示していた保存先の情報を消しました。もう一度開いてください。',
+});
 
 const PLACEMENT_LABELS = Object.freeze({
   native: 'Brainbase内蔵',
@@ -293,22 +313,142 @@ function renderExternalBody(bodyRoot, doc, value) {
   }));
 }
 
+/** One cache key per minutes version. */
+export function meetingMinutesStorageVersionKey(detail, documentRecord, version) {
+  return JSON.stringify([text(detail?.meeting?.meeting_id), text(documentRecord?.minutes_id), text(version?.version_id)]);
+}
+
+/**
+ * The storage read caches of one scope, one per minutes version.  A host keeps this across
+ * mounts (or passes the one it keeps for the scope) and disposes it when the organization or
+ * the session changes.  One invalidation (here, or in another tab on
+ * `brainbase:surface-cache:invalidate`) clears every version.
+ */
+export function createMeetingMinutesStorageSurface(scope = MEETING_MINUTES_STORAGE_LOCAL_SCOPE, { window: host } = {}) {
+  const scopeKey = surfaceScopeKey(scope);
+  const caches = new Map();
+  const listeners = new Set();
+  let disposed = false;
+  let dropping = false;
+
+  function drop() {
+    dropping = true;
+    try {
+      const all = [...caches.values()];
+      caches.clear();
+      for (const cache of all) cache.dispose();
+    } finally {
+      dropping = false;
+    }
+  }
+
+  function version(key) {
+    if (disposed) throw new Error('Surface is disposed');
+    let cache = caches.get(key);
+    if (cache) {
+      caches.delete(key);
+    } else {
+      cache = createSurfaceCache(scope, { window: host });
+      cache.onInvalidate((event) => {
+        if (dropping || disposed) return;
+        drop();
+        for (const listener of [...listeners]) {
+          try {
+            listener(event);
+          } catch (error) {
+            if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+            else console.error(error);
+          }
+        }
+      });
+    }
+    caches.set(key, cache);
+    while (caches.size > VERSION_CACHE_LIMIT) {
+      const [oldest, dropped] = caches.entries().next().value;
+      caches.delete(oldest);
+      dropping = true;
+      try {
+        dropped.dispose();
+      } finally {
+        dropping = false;
+      }
+    }
+    return cache;
+  }
+
+  return Object.freeze({
+    scopeKey,
+    version,
+    get disposed() { return disposed; },
+    onInvalidate(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** Clears every version of the scope, in this tab and the others. */
+    invalidate({ type = 'scope-invalidated' } = {}) {
+      if (disposed) return;
+      (caches.values().next().value ?? version('__invalidate__')).invalidate({ type });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      drop();
+    },
+  });
+}
+
+/**
+ * A failure that ends the session for the scope (INV-1).  A 403 that names the external
+ * source (`source_denied`) is that source's own ACL answer, shown as such, not a sign-out.
+ */
+function endsSession(error) {
+  if (error?.status === 401) return true;
+  return error?.status === 403 && text(error?.code) !== 'source_denied';
+}
+
+/** The external source's own answer (denied, changed): a complete read, not a failed one. */
+function sourceAnswered(error) {
+  return ['source_denied', 'source_changed', 'historical_unavailable'].includes(text(error?.code));
+}
+
 /**
  * Adds the host-owned storage projection to a selected minutes version.
  * The browser supplies only a placement choice; root and authorization stay
  * in the LocalWebHost configuration.
+ *
+ * A host that keeps a storage surface for its scope passes it as `surface`, or `getSurface()`
+ * when it changes with the session; the extension then makes none.  Otherwise it keeps one
+ * for its own lifetime under `scope`.
  */
 export function createMeetingMinutesStorageExtension({
   basePath = '/api/meeting-minutes',
   defaultExternal = null,
+  scope = MEETING_MINUTES_STORAGE_LOCAL_SCOPE,
+  surface: hostSurface,
+  getSurface,
+  surfaceWindow,
 } = {}) {
   const normalizedBase = String(basePath).replace(/\/+$/u, '');
   const configuredExternal = isObject(defaultExternal)
     && text(defaultExternal.provider) && text(defaultExternal.locator)
     ? { provider: text(defaultExternal.provider), locator: text(defaultExternal.locator) }
     : null;
+  let ownSurface = null;
+  const surfaceFor = (doc) => {
+    const hosted = typeof getSurface === 'function' ? getSurface() : hostSurface;
+    if (hosted) return hosted;
+    if (!ownSurface || ownSurface.disposed) {
+      const view = doc?.defaultView;
+      const host = surfaceWindow ?? (typeof view?.addEventListener === 'function' ? view : undefined);
+      ownSurface = createMeetingMinutesStorageSurface(scope, { window: host });
+    }
+    return ownSurface;
+  };
   return Object.freeze({
     id: 'meeting-minutes-storage',
+    /** The surface this extension made for itself (null while a host supplies one). */
+    get surface() { return ownSurface; },
     mount({ root, bodyRoot, document: explicitDocument, detail, documentRecord, version, request, refresh, setStatus }) {
       const source = sourceFromVersion(version);
       const external = source ?? configuredExternal;
@@ -319,32 +459,77 @@ export function createMeetingMinutesStorageExtension({
         placement_options: external ? ['native', 'external'] : ['native'],
         version: { version_id: version?.version_id, source_ref: version?.source_ref },
       };
+      const cache = surfaceFor(explicitDocument).version(meetingMinutesStorageVersionKey(detail, documentRecord, version));
       let panel;
-      const panelUpdate = (value) => panel?.update(value);
+      let cleared = null;
+      /** The placement change being saved: one at a time for this version (INV-8). */
+      let writing = false;
+      const panelUpdate = (value) => {
+        if (!cleared) panel?.update(value);
+      };
+      /** The last complete read without its body: the body is drawn only from a read that just answered. */
+      const confirmedPanel = () => {
+        const snapshot = cache.read();
+        if (!snapshot.isComplete) return initial;
+        const { body: _body, ...rest } = isObject(snapshot.data) ? snapshot.data : {};
+        return rest;
+      };
       const call = typeof request === 'function' ? request : null;
       const path = storagePath(normalizedBase, detail, documentRecord, version);
-      let requestSerial = 0;
+
+      // Sign-out, 401/403 or an organization switch (here or in another tab) clears the panel and the body (INV-1).
+      cache.onInvalidate((event) => {
+        cleared = STORAGE_INVALIDATED_TEXT[event?.type] ?? STORAGE_INVALIDATED_TEXT['scope-invalidated'];
+        clearExternalBody(bodyRoot);
+        const doc = getDocument(explicitDocument);
+        root.replaceChildren(makeElement(doc, 'p', {
+          className: 'bb-mms-notice',
+          attrs: { role: 'status', 'data-source-notice': 'cleared' },
+          text: cleared,
+        }));
+        setStatus?.(cleared, 'error');
+      });
+
       const reload = async () => {
-        if (!call) return;
-        const serial = ++requestSerial;
+        if (!call || cleared) return;
+        // A newer read supersedes this one: its answer is dropped (INV-4).
+        const requestGen = cache.begin();
         clearExternalBody(bodyRoot);
         setStatus?.('保存先を確認しています。');
+        let value;
         try {
-          const value = await call(path, { headers: { Accept: 'application/json' } });
-          if (serial !== requestSerial) return;
-          panelUpdate(value);
-          renderExternalBody(bodyRoot, explicitDocument, value);
-          setStatus?.('保存先を確認しました。', 'success');
+          value = await call(path, { headers: { Accept: 'application/json' } });
         } catch (error) {
-          if (serial !== requestSerial) return;
+          if (cleared || cache.read().requestGen !== requestGen) return;
+          if (endsSession(error)) {
+            cache.invalidate({ type: 'session-invalidated' });
+            return;
+          }
+          const reason = error instanceof Error ? error.message : '保存先を確認できません。';
+          const failure = { ...initial, source_status: failureStatus(error), reason };
+          // The source's own refusal replaces what was kept; any other failure keeps the last read
+          // apart as stale_error.  Either way the panel says it could not be read, never ready (INV-2).
+          if (sourceAnswered(error)) cache.accept(requestGen, { data: failure, isComplete: true });
+          else cache.fail(requestGen, { reason, failure });
           clearExternalBody(bodyRoot);
-          panelUpdate({ ...initial, source_status: failureStatus(error), reason: error instanceof Error ? error.message : '保存先を確認できません。' });
-          setStatus?.(error instanceof Error ? error.message : '保存先を確認できません。', 'error');
+          panelUpdate(failure);
+          setStatus?.(reason, 'error');
+          return;
         }
+        if (cleared || !cache.accept(requestGen, { data: value, isComplete: true })) return;
+        panelUpdate(value);
+        renderExternalBody(bodyRoot, explicitDocument, value);
+        setStatus?.('保存先を確認しました。', 'success');
       };
+
       const changePlacement = async (kind) => {
-        if (!call || (kind !== 'native' && kind !== 'external')) return;
-        ++requestSerial;
+        if (!call || cleared || (kind !== 'native' && kind !== 'external')) return;
+        if (writing) {
+          setStatus?.('保存先の変更を保存しています。終わってからもう一度お試しください。', 'error');
+          return;
+        }
+        // A read that left before this write may carry the placement before it: drop it (INV-8).
+        if (READING_STATES.includes(cache.read().state)) cache.supersede();
         clearExternalBody(bodyRoot);
         const selectedExternal = source ?? configuredExternal;
         if (kind === 'external' && !selectedExternal) {
@@ -359,25 +544,66 @@ export function createMeetingMinutesStorageExtension({
         const body = { expected_revision: documentRecord.revision, placement };
         const idempotency = `meeting-minutes-storage-${version.version_id}-${kind}`;
         setStatus?.(kind === 'native' ? 'Brainbase内蔵へ切り替えています。' : '外部保存先へ切り替えています。');
+        writing = true;
+        let thrown = null;
+        let settled;
         try {
-          await call(rebindPath(detail, documentRecord), {
-            method: 'POST',
-            headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': idempotency },
-            body: JSON.stringify(body),
-          });
+          // The canonical placement decides which source is the record's authority: confirmed_only (INV-5).
+          settled = await createOptimisticAction({
+            mode: 'confirmed_only',
+            irreversible: true,
+            idempotencyKey: idempotency,
+            async submit({ signal }) {
+              try {
+                await call(rebindPath(detail, documentRecord), {
+                  method: 'POST',
+                  headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'Idempotency-Key': idempotency },
+                  body: JSON.stringify(body),
+                  signal,
+                });
+                return { status: 200 };
+              } catch (error) {
+                thrown = error;
+                if (Number.isInteger(error?.status)) return { status: error.status };
+                throw error;
+              }
+            },
+          }).run();
+        } finally {
+          writing = false;
+        }
+        if (cleared) return;
+        const status = settled.response?.status;
+        if (status === 401 || (status === 403 && endsSession(thrown))) {
+          cache.invalidate({ type: 'session-invalidated' });
+          return;
+        }
+        if (settled.state === 'confirmed') {
           setStatus?.('保存先を変更しました。', 'success');
           await refresh?.();
-        } catch (error) {
-          clearExternalBody(bodyRoot);
-          const message = error instanceof Error ? error.message : '保存先を変更できません。';
-          panelUpdate({ ...initial, source_status: failureStatus(error), reason: message });
-          setStatus?.(message, 'error');
+          return;
         }
+        const message = thrown instanceof Error ? thrown.message : '保存先を変更できません。';
+        if (settled.state === 'rolled_back' && status !== 409) {
+          // Refused: nothing was shown as changed, so the confirmed placement is drawn again (INV-7).
+          panelUpdate(confirmedPanel());
+          setStatus?.(message, 'error');
+          return;
+        }
+        // A conflict, or an answer that leaves it unknown whether it was saved: read the host's
+        // current placement again (INV-7, INV-8).
+        setStatus?.(settled.state === 'rolled_back'
+          ? `${message} 最新の保存先を読み直しています。`
+          : `${message} 保存先を変更できたか確定していません。最新の保存先を読み直しています。`, 'error');
+        panelUpdate(confirmedPanel());
+        await reload();
+        if (settled.state !== 'rolled_back') await refresh?.();
       };
       panel = createMeetingMinutesStorageUI({
         root,
         document: explicitDocument,
-        view: initial,
+        // A revisit shows the last placement and capabilities at once (not the body) while they are checked again.
+        view: confirmedPanel(),
         onRetry: () => void reload(),
         onPlacementChange: (kind) => void changePlacement(kind),
       });
