@@ -68,6 +68,20 @@ export interface CanonicalTaskPostgresRepositoryOptions {
   passthroughErrorCodes?: Iterable<string>;
 }
 
+export interface CanonicalTaskAssignmentScope {
+  /** Project codes whose ownership has already been verified by the host. */
+  projectCodes: readonly string[];
+  statuses: readonly string[];
+}
+
+const OPEN_ASSIGNMENT_SCOPE = `
+  record_kind = 'work'
+  AND to_jsonb(canonical_tasks)->>'archived_at' IS NULL
+  AND status = ANY($1::text[])
+  AND project_codes && $2::text[]
+  AND project_codes <@ $2::text[]
+`;
+
 export interface CanonicalTaskPurposeLabels {
   labels: Array<{ purpose_label: string; task_count: number }>;
   truncated: boolean;
@@ -497,6 +511,48 @@ export class CanonicalTaskPostgresRepository {
       [[projectCode], JSON.stringify([{ type: 'meeting_minutes', run_id: runId }]), limit],
     );
     return result.rows.map((row) => this.normalize(row));
+  }
+
+  async countOpenAssignments({
+    projectCodes, statuses, assigneePersonIds, client,
+  }: CanonicalTaskAssignmentScope & {
+    assigneePersonIds: readonly string[];
+    client?: CanonicalTaskPgClient;
+  }): Promise<Map<string, number>> {
+    const counts = new Map(assigneePersonIds.map((id) => [id, 0]));
+    if (counts.size === 0) return counts;
+    const sql = `SELECT assignee_person_id, COUNT(*)::int AS open_count
+      FROM canonical_tasks
+      WHERE ${OPEN_ASSIGNMENT_SCOPE} AND assignee_person_id = ANY($3::text[])
+      GROUP BY assignee_person_id`;
+    const parameters = [statuses, projectCodes, [...counts.keys()]];
+    const { rows } = await (client ? client.query(sql, parameters) : this.query(sql, parameters));
+    for (const { assignee_person_id, open_count } of rows) {
+      counts.set(assignee_person_id, open_count);
+    }
+    return counts;
+  }
+
+  async listUnassignedOpenWork({
+    projectCodes, statuses, limit,
+  }: CanonicalTaskAssignmentScope & { limit: number }) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
+      throw storeError('assignment_list_limit_invalid', 'Assignment list limit must be between 1 and 200', 400);
+    }
+    const { rows } = await this.query(
+      `SELECT * FROM canonical_tasks
+       WHERE ${OPEN_ASSIGNMENT_SCOPE}
+         AND (assignee_person_id IS NULL OR btrim(assignee_person_id) = '')
+       ORDER BY created_at ASC, id ASC
+       LIMIT $3`,
+      [statuses, projectCodes, limit + 1],
+    );
+    const truncated = rows.length > limit;
+    return {
+      items: rows.slice(0, limit).map((row) => this.normalize(row)),
+      truncated,
+      list_status: truncated ? 'truncated' as const : 'exact' as const,
+    };
   }
 
   async findByIdempotencyKey(key: string, storageScope?: string): Promise<JsonRecord | null> {

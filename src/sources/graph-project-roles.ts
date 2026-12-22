@@ -76,10 +76,13 @@ export function raciAssignmentFields(payload: Record<string, unknown>): {
 /**
  * Attach each current person's project memberships and RACI roles.
  * - Memberships: current `member_of` edges from the person to a current project
- *   in this snapshot. The role is the edge's own `payload.role_code`.
+ *   in this snapshot. `member_of` represents participation and visibility only;
+ *   `payload.role_code` is never read or projected here (canonical roles live on
+ *   `raci_assignment`).
  * - RACI roles: current RACI rows in this snapshot whose `payload.person_id` is
- *   the person and that record a `role_code`, on a project that is current
- *   when the row names one in this snapshot.
+ *   the person and that record a `role_code`, on a project this snapshot holds
+ *   and reads as current. A row naming no project, or a project the snapshot
+ *   does not hold, is not a current role.
  * `edges === null` means the edge read was refused, so memberships are
  * `unavailable` and empty; RACI rows the caller can read are still listed.
  */
@@ -99,11 +102,13 @@ export function applyPersonProjectRoles(
     const source = text(entity.payload.source);
     const projectId = text(raw.project_id);
     const project = projectId ? byId.get(projectId) : undefined;
-    // An assignment on a project that has ended or not yet started is not a
-    // current role. Same time and validity rule as the project edge read and
-    // `project_memberships`. A project outside the caller's snapshot is left
-    // as before: the row itself is what the caller can read.
-    if (project?.entity_type === 'project' && !isCurrent(project, now)) continue;
+    // A current role needs a project this snapshot read as current. An ended
+    // or not-yet-started project drops the role (same rule as the project edge
+    // read and `project_memberships`). So does a project the snapshot does not
+    // hold: the caller cannot read it, or it lies past a full 500-row project
+    // page, so its validity is unknown and is never assumed. The RACI row
+    // itself is still returned by a direct read.
+    if (project?.entity_type !== 'project' || !isCurrent(project, now)) continue;
     const projectCode = text(entity.project_code) ?? projectCodeOf(project);
     const role: PersonRaciRole = {
       raci_id: entity.entity_id,
@@ -140,14 +145,12 @@ export function applyPersonProjectRoles(
         const evidence = extractEvidence(payload);
         const projectCode = projectCodeOf(project) ?? text(edge.project_code);
         const projectName = text(project.payload.name);
-        const roleCode = text(payload.role_code);
         const source = text(payload.source);
         return {
           project_id: edge.to_id,
           ...(projectCode ? { project_code: projectCode } : {}),
           ...(projectName ? { project_name: projectName } : {}),
           ...(edge.id ? { edge_id: edge.id } : {}),
-          ...(roleCode ? { role_code: roleCode } : {}),
           ...(edge.updated_at ? { updated_at: edge.updated_at } : {}),
           ...(source ? { source } : {}),
           source_status: sourceStatusOf(payload),
@@ -156,7 +159,6 @@ export function applyPersonProjectRoles(
         };
       })
       .sort((left, right) => (left.project_code ?? left.project_id).localeCompare(right.project_code ?? right.project_id, 'en')
-        || (left.role_code ?? '').localeCompare(right.role_code ?? '', 'en')
         || (left.edge_id ?? '').localeCompare(right.edge_id ?? '', 'en'));
     const raciRoles = (raciByPerson.get(person.entity_id) ?? [])
       .sort((left, right) => (left.project_code ?? '').localeCompare(right.project_code ?? '', 'en')
