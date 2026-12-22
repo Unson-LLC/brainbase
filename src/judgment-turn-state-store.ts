@@ -1,7 +1,9 @@
-import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { replaceJsonFile, withJournalLock, writeImmutableJsonFile } from './judgment-journal-records.js';
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync,
+  renameSync, unlinkSync, writeFileSync,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { canonicalJson } from './judgment-resolution-contract.js';
 
 type Json = Record<string, unknown>;
@@ -217,6 +219,60 @@ export class HttpJudgmentTurnStateStore implements JudgmentTurnStateStore {
     verify(Array.isArray(result.approvals) && object(result.coverage) && result.coverage.complete === (result.status === 'available')
       && result.approvals.every(row => object(row) && row.project_code === this.projectCode && object(row.approval_entry)));
     return result as ApprovalList;
+  }
+}
+
+// Keep the same exclusive lock and atomic publication rules as judgment-host.
+function writeJournalJson(path: string, value: Json, publish: typeof linkSync): void {
+  const directory = dirname(path);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const temp = join(directory, `.${basename(path)}.${randomUUID()}.tmp`);
+  const descriptor = openSync(temp, 'wx', 0o600);
+  try {
+    try {
+      writeFileSync(descriptor, `${JSON.stringify(value)}\n`);
+      fsyncSync(descriptor);
+    } finally {
+      closeSync(descriptor);
+    }
+    publish(temp, path);
+  } finally {
+    try { unlinkSync(temp); } catch { /* A successful rename already removed the temporary path. */ }
+  }
+}
+
+const writeImmutableJsonFile = (path: string, value: Json) => writeJournalJson(path, value, linkSync);
+const replaceJsonFile = (path: string, value: Json) => writeJournalJson(path, value, renameSync);
+
+async function withJournalLock<T>(lockPath: string, operation: () => T | Promise<T>): Promise<T> {
+  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  let descriptor: number | null = null;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      descriptor = openSync(lockPath, 'wx', 0o600);
+      break;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
+      await new Promise((resolveWait) => setTimeout(resolveWait, 10));
+    }
+  }
+  if (descriptor === null) throw new Error('judgment_episode_lock_timeout');
+  let operationError: unknown;
+  try {
+    writeFileSync(descriptor, `${process.pid}\n`);
+    return await operation();
+  } catch (error) {
+    operationError = error;
+    throw error;
+  } finally {
+    let releaseError: unknown;
+    try { closeSync(descriptor); } catch (error) { releaseError = error; }
+    try { unlinkSync(lockPath); } catch (error) {
+      releaseError ??= error;
+    }
+    if (releaseError && operationError === undefined) {
+      throw new Error('judgment_episode_lock_release_failed', { cause: releaseError });
+    }
   }
 }
 
