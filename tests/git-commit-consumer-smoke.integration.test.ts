@@ -3,6 +3,7 @@ import { statfsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -54,7 +55,7 @@ describe('exact git commit consumer contract', () => {
         // Fall back to the default npm cache when statfs is unavailable.
       }
     }
-    execFileSync('npm', ['install', '--save-exact', '--prefer-offline', '--no-audit', '--no-fund', `@unson/brainbase-mcp@${dependency}`], {
+    const install = () => execFileSync('npm', ['install', '--save-exact', '--prefer-offline', '--no-audit', '--no-fund', `@unson/brainbase-mcp@${dependency}`], {
       cwd: consumerRoot,
       encoding: 'utf8',
       env: {
@@ -67,6 +68,17 @@ describe('exact git commit consumer contract', () => {
         NPM_CONFIG_UPDATE_NOTIFIER: 'false'
       }
     });
+
+    // Linux can briefly reject esbuild's postinstall version check while the
+    // binary is still open for writing. Let npm prepare a fresh git clone once.
+    try {
+      install();
+    } catch (error) {
+      const stderr = (error as { stderr?: string }).stderr ?? '';
+      if (!/spawnSync .*\/esbuild\/bin\/esbuild ETXTBSY/.test(stderr)) throw error;
+      await delay(250);
+      install();
+    }
 
     const installedPackage = JSON.parse(await readFile(
       path.join(consumerRoot, 'node_modules/@unson/brainbase-mcp/package.json'),
