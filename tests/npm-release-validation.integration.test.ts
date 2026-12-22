@@ -4,12 +4,22 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { auditProductionDependencies, createReleaseArtifact } from '../scripts/npm-release.mjs';
+import { auditProductionDependencies, createReleaseArtifact, releaseCommandEnvironment } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
 const temporaryRoots: string[] = [];
 
 describe('production audit retries', () => {
+  it('limits the registry connection timeout override to audit and respects existing options', () => {
+    const env = { NODE_OPTIONS: '--enable-source-maps' };
+    expect(releaseCommandEnvironment('npm', ['pack'], env)).toBe(env);
+    const auditEnv = releaseCommandEnvironment('npm', ['audit'], env);
+    if (process.allowedNodeEnvironmentFlags.has('--network-family-autoselection-attempt-timeout')) {
+      expect(auditEnv.NODE_OPTIONS).toBe('--enable-source-maps --network-family-autoselection-attempt-timeout=2000');
+    }
+    expect(releaseCommandEnvironment('npm', ['audit'], auditEnv)).toBe(auditEnv);
+  });
+
   const unavailable = Object.assign(new Error('audit failed'), {
     stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'
   });
@@ -76,7 +86,7 @@ describe('npm release validation evidence', () => {
     const execute = (command: string, args: string[], cwd = root): string => execFileSync(command, args, {
       cwd,
       encoding: 'utf8',
-      env: environment
+      env: releaseCommandEnvironment(command, args, environment)
     });
 
     const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000']));

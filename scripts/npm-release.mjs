@@ -90,9 +90,19 @@ export async function isVersionPublishedAtSha(
   return Boolean(published && published.gitHead === expectedSha);
 }
 
+export function releaseCommandEnvironment(command, args, env) {
+  if (command !== 'npm' || args[0] !== 'audit') return env;
+  // On slower networks Node can abandon each registry IP before TCP connects.
+  // Give each address time to respond without changing the overall fetch timeout.
+  const flag = '--network-family-autoselection-attempt-timeout';
+  if (!process.allowedNodeEnvironmentFlags.has(flag) || env.NODE_OPTIONS?.includes(flag)) return env;
+  return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, `${flag}=2000`].filter(Boolean).join(' ') };
+}
+
 function run(command, args, cwd = rootDefault) {
   const result = spawnSync(command, args, {
     cwd,
+    env: releaseCommandEnvironment(command, args, process.env),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   });
