@@ -388,7 +388,7 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-queue-meta > span { overflow-wrap: anywhere; }
 .bb-inbox-queue-meta > span:not(:last-child)::after { content: "・"; color: var(--bb-color-muted); font-weight: var(--bb-font-weight-body); }
 .bb-inbox-queue-meta > .is-urgent { color: var(--bb-inbox-urgent-ink); font-weight: var(--bb-inbox-queue-weight); }
-.bb-inbox-queue-bar { position: sticky; bottom: calc(var(--bb-space-4) + var(--bb-inbox-bar-inset, 0px)); z-index: 18; display: grid; gap: var(--bb-space-2); }
+.bb-inbox-queue-bar { position: sticky; bottom: var(--bb-space-4); z-index: 18; display: grid; gap: var(--bb-space-2); }
 .bb-inbox-queue-result { margin: 0; padding: var(--bb-space-3) var(--bb-space-4); border: 1px solid var(--bb-inbox-badge-border); border-radius: var(--bb-inbox-queue-radius); background: var(--bb-color-accent-soft); color: var(--bb-color-ink); font-size: 13px; overflow-wrap: anywhere; }
 .bb-inbox-queue-pending { display: flex; align-items: center; justify-content: space-between; gap: var(--bb-space-3); min-height: var(--bb-inbox-target); padding: var(--bb-space-2) var(--bb-space-2) var(--bb-space-2) var(--bb-space-4); border-radius: var(--bb-inbox-queue-radius); background: var(--bb-color-ink); color: var(--bb-color-panel); font-size: 13px; }
 .bb-inbox-queue-pending > span { min-width: 0; }
@@ -415,6 +415,8 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-sheet .bb-ws-button { min-height: var(--bb-inbox-target); }
 .bb-inbox-sheet .bb-inbox-confirm { display: block; margin-top: var(--bb-space-4); padding: var(--bb-space-3); }
 @media (max-width: 760px) {
+  /* Above the host's own fixed control. */
+  .bb-inbox.has-bottom-control .bb-inbox-queue-bar { bottom: calc(var(--bb-space-4) + var(--bb-inbox-target) + var(--bb-space-2)); }
   .bb-inbox-queue-open { display: block; }
   .bb-inbox-queue-title { display: block; }
   .bb-inbox-queue-open .bb-inbox-queue-meta { max-width: none; justify-content: flex-start; }

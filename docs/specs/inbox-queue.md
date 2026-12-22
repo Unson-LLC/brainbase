@@ -21,6 +21,7 @@ await view.load();
 |---|---|---|
 | `undoWindowMs` | 8000 | 押してから送るまでの、元に戻せる時間 |
 | `resultShownMs` | 6000 | 送れたことを出しておく時間 |
+| `hasBottomControl` | `false` | 狭い画面で、ホストが左下などに固定のボタンを置いているとき `true`。元に戻す帯をその上に出す |
 | `drafts` | 画面を開いている間だけ | 書きかけと、押したがまだ送っていない記録の置き場 |
 | `onUnsent(left)` | なし | `left` は `{ itemId, title, label, state: 'not_sent' \| 'unknown' }` の配列 |
 

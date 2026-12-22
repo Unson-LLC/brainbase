@@ -156,6 +156,7 @@ export function createInboxQueueUI({
   now = () => new Date(),
   undoWindowMs = 8000,
   resultShownMs = 6000,
+  hasBottomControl = false,
   timers = { set: (fn, ms) => globalThis.setTimeout(fn, ms), clear: (id) => globalThis.clearTimeout(id) },
 } = {}) {
   if (!root) throw new TypeError('root is required');
@@ -187,7 +188,7 @@ export function createInboxQueueUI({
   let checkedDrafts = false;
   let lastCount = null;
   const announcer = el(doc, 'p', { className: 'bb-ws-visually-hidden', attrs: { role: 'status', 'aria-live': 'polite' } });
-  const body = el(doc, 'div', { className: 'bb-inbox is-queue', attrs: { 'data-contract-version': INBOX_QUEUE_UI_CONTRACT_VERSION } });
+  const body = el(doc, 'div', { className: `bb-inbox is-queue${hasBottomControl ? ' has-bottom-control' : ''}`, attrs: { 'data-contract-version': INBOX_QUEUE_UI_CONTRACT_VERSION } });
   root.replaceChildren(body, announcer);
   let drawer = null;
 
