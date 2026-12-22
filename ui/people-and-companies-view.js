@@ -1085,7 +1085,7 @@ export function createPeopleAndCompaniesView({
       if (!drawerClosing) drawer?.close({ restoreFocus: false, immediate: true });
       return;
     }
-    drawer ??= workspaceDetailDrawer(doc, { title: '人と会社の詳細', onClose: () => {
+    drawer ??= workspaceDetailDrawer(doc, { title: '人と会社の詳細', opener: takePendingRow, onClose: () => {
       drawerClosing = true;
       const id = state.detail?.id;
       state.detail = null; creating = false; pendingScroll = id ? { row: id } : null;
@@ -1428,7 +1428,7 @@ export function createPeopleAndCompaniesView({
     }
     const content = [];
     if (roles.state !== 'complete') content.push(workspaceNotice(doc, { label: '一部を読み取れません', tone: 'warning', text: PROJECT_ROLES_MESSAGES[roles.state] }));
-    if (roles.items.length > 0) content.push(projectRoleList(roles.items));
+    if (roles.items.length > 0) content.push(projectRoleList(roles.items, roles.state));
     else if (roles.state === 'complete') content.push(makeElement(doc, 'p', { className: 'bb-pc-empty', text: PROJECT_ROLES_MESSAGES.empty }));
     return detailBlock(PERSON_PROJECTS_TITLE, content);
   }
@@ -1452,7 +1452,22 @@ export function createPeopleAndCompaniesView({
     return { ...provenance, sourceKind: provenance.sourceKind ?? 'organization_graph' };
   }
 
-  function projectRoleList(items) {
+  function sameProjectRoleTarget(left, right) {
+    const leftId = textOrNull(left?.projectId);
+    const rightId = textOrNull(right?.projectId);
+    if (leftId && rightId) return leftId === rightId;
+    const leftCode = textOrNull(left?.projectCode);
+    const rightCode = textOrNull(right?.projectCode);
+    if (leftCode && rightCode) return leftCode === rightCode;
+    const leftName = textOrNull(left?.projectName);
+    const rightName = textOrNull(right?.projectName);
+    return Boolean(leftName && rightName && leftName === rightName);
+  }
+
+  function projectRoleList(items, rolesStatus) {
+    // 「RACI役割: 未割当」は読み取りが complete のときだけ言える。partial/unknown では未読の割当があり得る。
+    const rolesComplete = rolesStatus === 'complete';
+    const activeRaciItems = items.filter((item) => item.kind === 'raci_assignment' && item.active !== false);
     const list = makeElement(doc, 'ul', { className: 'bb-pc-relation-list' });
     for (const item of items) {
       const ended = item.active === false;
@@ -1460,15 +1475,24 @@ export function createPeopleAndCompaniesView({
       const head = makeElement(doc, 'div', { className: 'bb-pc-relation-head' });
       head.append(makeElement(doc, 'strong', { text: projectTitle(item) }), badge(doc, ownKey(PROJECT_ROLE_KIND_LABELS, item.kind), 'muted'));
       if (ended) head.append(badge(doc, '終了', 'muted'));
-      row.append(
-        head,
-        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: [
-          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: item.active !== false }, asOf()),
+      const meta = item.kind === 'project_membership'
+        ? [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: !ended }, asOf()),
+          // Canonical roles live on raci_assignment; note unassigned RACI only on active memberships without one.
+          rolesComplete && !ended && !activeRaciItems.some((raci) => sameProjectRoleTarget(item, raci)) ? 'RACI役割: 未割当' : null,
+          `理由: ${textOrNull(item.reason) ?? '未登録'}`,
+          sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
+        ]
+        : [
+          validityLabel({ validFrom: item.validFrom ?? null, validTo: item.validTo ?? null, active: !ended }, asOf()),
           `役割: ${projectRoleText(item) ?? '未登録'}`,
           `責任範囲: ${textOrNull(item.authorityScope) ?? '未登録'}`,
           `理由: ${textOrNull(item.reason) ?? '未登録'}`,
           sourceLine(provenanceSummary(projectRoleSource(item.provenance))),
-        ].join('　') }),
+        ];
+      row.append(
+        head,
+        makeElement(doc, 'span', { className: 'bb-pc-relation-meta', text: meta.filter(Boolean).join('　') }),
       );
       list.append(row);
     }
@@ -1577,11 +1601,19 @@ export function createPeopleAndCompaniesView({
       detailHead?.focus?.({ preventScroll: true });
       return;
     }
+    // A modal makes the list inert. Let the drawer resolve its opener after
+    // dialog.close(), against the rows rebuilt by correction.close().
+    if (!drawer?.dialog.open) takePendingRow()?.focus?.({ preventScroll: true });
+  }
+
+  function takePendingRow() {
+    const target = pendingScroll;
+    if (!target?.row) return;
     pendingScroll = null;
     const key = String(target.row).replace(/["\\]/gu, '\\$&');
     const row = root.querySelector?.(`[data-key="${key}"]`);
     row?.scrollIntoView?.({ block: 'center' });
-    row?.focus?.({ preventScroll: true });
+    return row;
   }
 
   // -------------------------------------------------------------------------
