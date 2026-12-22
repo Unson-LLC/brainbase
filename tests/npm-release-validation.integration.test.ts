@@ -3,12 +3,38 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
 const temporaryRoots: string[] = [];
 
+describe('production audit retries', () => {
+  const unavailable = Object.assign(new Error('audit failed'), {
+    stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'
+  });
+
+  it('recovers after two failed bulk requests', async () => {
+    const wait = vi.fn(async () => {});
+    const fail = () => { throw unavailable; };
+    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(fail).mockImplementationOnce(fail);
+    await expect(auditProduction(audit, wait)).resolves.toBe('found 0 vulnerabilities');
+    expect(wait.mock.calls).toEqual([[1000], [2000]]);
+  });
+
+  it('fails if the endpoint stays unavailable', async () => {
+    const audit = vi.fn(() => { throw unavailable; });
+    await expect(auditProduction(audit, async () => {})).rejects.toBe(unavailable);
+    expect(audit).toHaveBeenCalledTimes(4);
+  });
+
+  it('propagates vulnerability findings immediately', async () => {
+    const finding = Object.assign(new Error('audit failed'), { stdout: '1 high severity vulnerability', stderr: '' });
+    const audit = vi.fn(() => { throw finding; });
+    await expect(auditProduction(audit, async () => {})).rejects.toBe(finding);
+    expect(audit).toHaveBeenCalledTimes(1);
+  });
+});
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
