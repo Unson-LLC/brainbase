@@ -11,6 +11,8 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 const runtime = vi.hoisted(() => ({ doc: null, renderers: [], controls: [], frames: [], observers: [], districtSky: [], sceneSky: [] }));
 vi.mock('../../ui/world/world-vendor.js', async () => {
   const three = await import('three');
