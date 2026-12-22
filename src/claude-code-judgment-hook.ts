@@ -633,8 +633,20 @@ function documentedOutput(output: Record<string, unknown>, eventName: string): C
   return result;
 }
 
+/**
+ * Organization MCP judgment-history tools whose payloads the Host reads
+ * directly (matching the same tools under `mcp__brainbase__`). Other tools
+ * under `mcp__brainbase_organization__*` stay summarized as digests.
+ */
+export const BRAINBASE_ORGANIZATION_FORWARDED_TOOLS: ReadonlySet<string> = new Set([
+  'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+  'mcp__brainbase_organization__brainbase_list_judgment_history',
+]);
+
 function isBrainbaseTool(payload: ClaudeCodeHookPayload): boolean {
-  return typeof payload.tool_name === 'string' && payload.tool_name.startsWith('mcp__brainbase__');
+  return typeof payload.tool_name === 'string'
+    && (payload.tool_name.startsWith('mcp__brainbase__')
+      || BRAINBASE_ORGANIZATION_FORWARDED_TOOLS.has(payload.tool_name));
 }
 
 export function digestSummary(value: unknown): { digest: string; bytes: number } {
