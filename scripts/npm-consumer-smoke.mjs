@@ -865,10 +865,16 @@ function resolveNpmEntrypoint(environment) {
 }
 
 function installTarball(tarballPath, consumerRoot, environment) {
+  // In the prebuilt Vitest suite, reuse npm ci's downloads only for installation.
+  // Standalone release checks and the installed runtime keep their isolated cache.
+  const cache = process.env.VITEST && process.env.BRAINBASE_TEST_SKIP_BUILD === '1'
+    ? process.env.npm_config_cache
+    : undefined;
+  const cacheArgs = cache ? ['--cache', cache, '--prefer-offline'] : [];
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
-    'install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
+    'install', '--ignore-scripts', '--no-audit', '--no-fund', ...cacheArgs, tarballPath
   ], consumerRoot, environment);
 }
 
