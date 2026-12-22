@@ -369,19 +369,34 @@ describe('createDurableMeetingRunOnce', () => {
     expect(await waiter('notify-5', () => 'never')).toBe('late');
   });
 
-  it('tells a waiter there is no result when the running effect fails', async () => {
+  it('lets a waiter take over and run its own effect once when the running effect fails', async () => {
     const host = memoryRepository();
     const owner = createDurableMeetingRunOnce({ repository: host });
     const waiter = createDurableMeetingRunOnce({ repository: host, waitMs: 2000 });
     const gate = deferred<string>();
+    let ownerCalls = 0;
+    let waiterCalls = 0;
 
-    const running = owner('notify-6', () => gate.promise);
+    const running = owner('notify-6', () => {
+      ownerCalls += 1;
+      return gate.promise;
+    });
     await new Promise(resolve => setTimeout(resolve, 10));
-    const waiting = waiter('notify-6', () => 'never');
+    const waiting = waiter('notify-6', () => {
+      waiterCalls += 1;
+      return 'recovered';
+    });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(waiterCalls).toBe(0);
     gate.reject(new Error('boom'));
 
     await expect(running).rejects.toThrow('boom');
-    await expect(waiting).rejects.toMatchObject({ code: 'outbox_effect_pending', effect_key: 'notify-6' });
+    await expect(waiting).resolves.toBe('recovered');
+    expect(ownerCalls).toBe(1);
+    expect(waiterCalls).toBe(1);
+    expect((host.ledger.meeting_common_outbox as Record<string, unknown>)['notify-6'])
+      .toMatchObject({ status: 'succeeded', attempt: 2, value: 'recovered' });
+    expect(await owner('notify-6', () => 'never')).toBe('recovered');
   });
 
   it('keeps different effect keys and namespaces independent', async () => {
@@ -392,6 +407,7 @@ describe('createDurableMeetingRunOnce', () => {
     expect(await left('k', () => 'left')).toBe('left');
     expect(await left('k2', () => 'left-2')).toBe('left-2');
     expect(await right('k', () => 'right')).toBe('right');
-    expect(host.persisted).toBe(6);
+    // Each effect is saved three times: claimed, started, succeeded.
+    expect(host.persisted).toBe(9);
   });
 });
