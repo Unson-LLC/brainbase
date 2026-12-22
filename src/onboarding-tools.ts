@@ -4,6 +4,12 @@ import type {
   FoundationAuthenticatedToolResult,
 } from './foundation-authenticated-tools.js';
 import {
+  authenticateProject,
+  fetchAuthenticatedJson,
+  toolError,
+  type AuthenticatedApiDependencies,
+} from './host-tools/authenticated-api-tool.js';
+import {
   FIRST_VALUE_PRESENTATION_CONTRACT,
   ONBOARDING_SOURCE_MODES,
   ONBOARDING_OBSERVATION_CLASSES,
@@ -122,6 +128,8 @@ function isSuccessfulResponseFor(name: string, payload: unknown): boolean {
   }
   return typeof payload.id === 'string' && typeof payload.status === 'string';
 }
+
+export type OnboardingApiDependencies = AuthenticatedApiDependencies;
 
 export const onboardingTools: Tool[] = [
   {
@@ -329,4 +337,14 @@ export async function handleOnboardingToolCall(name: string, args: Record<string
     return auth.toolError('error', 'brainbase_api_response_invalid', 'Brainbase API returned an invalid onboarding response', scope, response.status);
   }
   return { status: 'ok', scope: { project_codes: scope }, data: payload };
+}
+
+/** Wire a connected host's API and token provider to the shared onboarding tools. */
+export function createOnboardingToolHandler(dependencies: OnboardingApiDependencies) {
+  const auth: FoundationAuthenticatedToolPort = {
+    authenticateProject: (args, options) => authenticateProject(args, dependencies, options),
+    fetchAuthenticatedJson: (context, request) => fetchAuthenticatedJson(dependencies, context, request),
+    toolError,
+  };
+  return (name: string, args: Record<string, unknown>) => handleOnboardingToolCall(name, args, auth);
 }

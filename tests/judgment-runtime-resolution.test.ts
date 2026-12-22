@@ -1,5 +1,7 @@
 import { JUDGMENT_CLIENT_CAPABILITIES } from '../src/judgment-resolution-tools.js';
 import { describe, expect, it } from 'vitest';
+import { JudgmentResolutionService } from '../src/judgment-resolution-service.js';
+import type { JudgmentRuntimeManifest, JudgmentRuntimePolicy } from '../src/judgment-runtime-resolution.js';
 
 import {
   autonomyResolution,
@@ -353,6 +355,50 @@ describe('judgment runtime resolution core', () => {
     expect(plan.selected_dag_ids).toContain('personal-judgment.v1');
   });
 
+  describe('BB-130: owner-criteria request from a read-domain client', () => {
+    const historyManifest = {
+      ...readManifest,
+      runtime_version: 'judgment-runtime-test-3',
+      selectors: {
+        ...readManifest.selectors,
+        domain_dags: { ...readManifest.selectors.domain_dags, judgment_history: 'judgment-history.v1' },
+      },
+      semantic_matchers: {
+        ...readManifest.semantic_matchers,
+        domains: { ...readManifest.semantic_matchers.domains, judgment_history: ['my-criteria'] },
+      },
+      nodes: [...readManifest.nodes, node('judgment-history-read')],
+      dags: [...readManifest.dags, { id: 'judgment-history.v1', kind: 'domain', path: ['judgment-history-read'], policy_ids: [] }],
+    };
+    const plan = (request: string, domains: string[]) => resolveJudgmentRuntimeCore({
+      input: validateRuntimeInput(readInput(request, domains), historyManifest),
+      manifest: historyManifest,
+    });
+
+    it('adds judgment_history when the interpretation carried personal_knowledge but not judgment_history', () => {
+      const result = plan('Pick A or B by my-criteria', ['personal_judgment', 'personal_knowledge', 'engineering']);
+      expect(result.status).toBe('resolved');
+      expect(result.reconciliation.classification?.domains).toEqual(
+        ['personal_judgment', 'engineering', 'judgment_history', 'personal_knowledge'],
+      );
+      expect(result.reconciliation.evidence.matcher_ids).toContain('domain:judgment_history');
+      expect(result.selected_dag_ids).toContain('judgment-history.v1');
+      expect(result.selected_dag_ids).toContain('personal-judgment.v1');
+    });
+
+    it('does not add judgment_history for an unrelated request from the same client', () => {
+      const result = plan('Pick A or B by readability', ['personal_judgment', 'personal_knowledge']);
+      expect(result.reconciliation.classification?.domains).not.toContain('judgment_history');
+      expect(result.selected_dag_ids).not.toContain('judgment-history.v1');
+    });
+
+    it('keeps a legacy client without read domains on the original vocabulary', () => {
+      const result = plan('Pick A or B by my-criteria', ['personal_judgment']);
+      expect(result.reconciliation.classification?.domains).toEqual(['personal_judgment']);
+      expect(result.selected_dag_ids).not.toContain('judgment-history.v1');
+    });
+  });
+
   it('does not introduce a personal lookup from a prohibited mention', () => {
     const input = validateRuntimeInput(readInput('my-notesを検索しないでください。', ['general']), readManifest);
     const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
@@ -408,5 +454,51 @@ describe('judgment runtime resolution core', () => {
       ...current,
       entries: [{ runtime_version: 'tampered', manifest_digest: digest }, ...current.entries.slice(1)],
     }, previous, null)).toThrow('judgment manifest lock is append-only');
+  });
+});
+
+describe('judgment resolution service', () => {
+  it('issues a bound receipt using only policies authorized for this request', () => {
+    const policy: JudgmentRuntimePolicy = {
+      ...approvalPolicy,
+      version: '1',
+      visibility: 'organization',
+      owner_person_id: null,
+      evidence_requirement: 'verified',
+      instruction: 'Require approval before writing.',
+      scope: { type: 'project', id: 'demo' },
+    } as JudgmentRuntimePolicy;
+    const manifest = {
+      ...readManifest,
+      policies: [policy],
+      dags: readManifest.dags.map((dag) => ({ ...dag, policy_ids: dag.id === 'clarification.v1' ? [] : [policy.id] })),
+    } as JudgmentRuntimeManifest;
+    const digest = sha256Hex(canonicalJson(manifest));
+    const service = new JudgmentResolutionService<string>({
+      manifest,
+      manifestLock: {
+        schema_version: 'brainbase-judgment-manifest-lock-v1',
+        entries: [{ runtime_version: manifest.runtime_version, manifest_digest: digest }],
+      },
+      authorizePolicy: (candidate, { access }) => candidate.scope.id === access,
+      now: () => new Date('2026-12-04T00:00:00Z'),
+      id: () => 'receipt-1',
+    });
+    const hostBinding = manifest.host_bindings[0];
+    const input = readInput('read judgment_history', ['judgment_history']);
+    expect(() => service.resolve(input, { hostBinding: { ...hostBinding, adapter_id: 'unregistered' } }))
+      .toThrow(expect.objectContaining({ code: 'judgment_host_binding_untrusted' }));
+    expect(service.resolve(input, { hostBinding, access: 'other' }).applicable_policies).toEqual([]);
+
+    const receipt = service.resolve(input, { hostBinding, access: 'demo' });
+    expect(receipt).toMatchObject({
+      resolution_id: 'receipt-1',
+      manifest_digest: digest,
+      session_ref: input.conversation_context.session_ref,
+      request_digest: computeRequestDigest(input),
+      applicable_policies: [policy],
+    });
+    const { resolution_id, resolved_at, request_digest, plan_digest, ...plan } = receipt;
+    expect(plan_digest).toBe(sha256Hex(canonicalJson(plan)));
   });
 });
