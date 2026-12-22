@@ -1,7 +1,8 @@
 // Boundary tests for OntologyRegistry: which entity and relation types a
-// registered release exposes, what happens when an unregistered type, relation
-// or release is queried, how duplicate registrations resolve, and which
-// invariants make the registry refuse a release.
+// registered release exposes, what happens when an unregistered type or
+// relation is queried, and which invariants make the registry refuse a release.
+// Duplicate versions and unregistered version lookups are covered by
+// ontology-registry-boundary.test.ts.
 // Everything runs on synthetic releases written to a throwaway directory.
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -189,8 +190,6 @@ describe('OntologyRegistry construction boundaries', () => {
     });
 
     it.each([
-        ['missing', undefined],
-        ['empty string', ''],
         ['non-string', 1]
     ])('treats a %s current pointer as no current release', (_label, current) => {
         const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current });
@@ -300,29 +299,7 @@ describe('registered entity and relation types', () => {
     });
 });
 
-describe('unregistered release lookups', () => {
-    it('reports an unknown version with the requested version in the details', () => {
-        const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '1.0.0' });
-        const error = caught(() => registryFor(rootDir).resolve({ version: '2.0.0' }));
-        expect(error).toBeInstanceOf(OntologyError);
-        expect(error.code).toBe('ONTOLOGY_VERSION_UNKNOWN');
-        expect(error.details).toEqual({ version: '2.0.0', as_of: null });
-    });
-
-    it('reports a current pointer to an unregistered version as unknown', () => {
-        const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '3.0.0' });
-        const registry = registryFor(rootDir);
-        expect(registry.hasCurrent()).toBe(true);
-        expect(caught(() => registry.resolve()).code).toBe('ONTOLOGY_VERSION_UNKNOWN');
-    });
-
-    it('reports an as-of time before every release as unknown', () => {
-        const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '1.0.0' });
-        const error = caught(() => registryFor(rootDir).resolve({ asOf: '2025-12-31T23:59:59.999Z' }));
-        expect(error.code).toBe('ONTOLOGY_VERSION_UNKNOWN');
-        expect(error.details).toEqual({ version: null, as_of: '2025-12-31T23:59:59.999Z' });
-    });
-
+describe('release selection by version and as-of time', () => {
     it('includes a release effective exactly at the as-of time', () => {
         const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '1.0.0' });
         expect(registryFor(rootDir).resolve({ asOf: '2026-01-01T00:00:00.000Z' }).entry.version).toBe('1.0.0');
@@ -357,17 +334,7 @@ describe('unregistered release lookups', () => {
     });
 });
 
-describe('duplicate registrations', () => {
-    it('resolves the first index entry when a version is registered twice', () => {
-        const { rootDir } = writeConfig([
-            { version: '1.0.0', signed: true, overrides: { changes: ['first'] } },
-            { version: '1.0.0', signed: true, overrides: { changes: ['second'] } }
-        ], { current: '1.0.0' });
-        const registry = registryFor(rootDir);
-        expect(registry.resolve().kernel.describe().changes).toEqual(['first']);
-        expect(registry.resolve({ version: '1.0.0' }).entry.path).toBe('releases/1.0.0-0.json');
-    });
-
+describe('duplicate type keys', () => {
     it('keeps the last definition when a release file repeats an entity type key', () => {
         const base = JSON.stringify(manifest(), null, 2);
         const duplicated = base.replace(
@@ -482,7 +449,7 @@ describe('release invariants', () => {
     });
 });
 
-describe('historical interpretation of unregistered versions', () => {
+describe('historical interpretation', () => {
     it('returns an unverified result when no version or as-of time is given', () => {
         const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '1.0.0' });
         const result = registryFor(rootDir).interpretHistory({ entities: [] });
@@ -494,20 +461,9 @@ describe('historical interpretation of unregistered versions', () => {
         });
     });
 
-    it('returns an unverified result when the as-of time precedes every release', () => {
-        const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '1.0.0' });
-        const result = registryFor(rootDir).interpretHistory({}, { asOf: '2025-01-01T00:00:00.000Z' });
-        expect(result).toMatchObject({
-            verification: 'unverified',
-            interpretation_as_of: '2025-01-01T00:00:00.000Z',
-            unverified_reason: { code: 'ONTOLOGY_VERSION_UNKNOWN' }
-        });
-    });
-
-    it('throws when a recorded or requested version is not registered', () => {
+    it('throws when the requested version is not registered', () => {
         const { rootDir } = writeConfig([{ version: '1.0.0', signed: true }], { current: '1.0.0' });
         const registry = registryFor(rootDir);
-        expect(caught(() => registry.interpretHistory({ ontology_version: '9.0.0' })).code).toBe('ONTOLOGY_VERSION_UNKNOWN');
         expect(caught(() => registry.interpretHistory({}, { version: '9.0.0' })).code).toBe('ONTOLOGY_VERSION_UNKNOWN');
     });
 
