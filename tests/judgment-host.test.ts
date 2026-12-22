@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -1025,12 +1025,21 @@ describe('portable Judgment Resolver Host contract', () => {
       // Keep the timeout fixture alive until Git discovery kills it, even if the
       // runner delays the parent process past its timeout.
       const gitScript = `#!/bin/sh
+[ -n "$BRAINBASE_TEST_SHIM_PROBE" ] && exit 0
 printf 'call\\n' >> "$0.calls"
 ${scenario === 'timeout' ? 'exec sleep 60' : `export GIT_CONFIG_GLOBAL="$0.config" GIT_CONFIG_NOSYSTEM=1
 ${scenario === 'ownership' ? 'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1' : ''}
 exec "$0.real" "$@"`}
 `;
       await writeFile(join(bin, 'git'), gitScript, { mode: 0o755 });
+      // A worker forked while the shim was open for writing can briefly hold
+      // that fd, so exec fails with ETXTBSY and discovery silently finds no
+      // repository. Wait until the shim can be executed before the real call.
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        const probe = spawnSync(join(bin, 'git'), [], { env: { ...process.env, BRAINBASE_TEST_SHIM_PROBE: '1' } });
+        if ((probe.error as NodeJS.ErrnoException | undefined)?.code !== 'ETXTBSY') break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
       vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`);
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const request = buildJudgmentRequest({

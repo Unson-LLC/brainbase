@@ -3,6 +3,7 @@ import {
   HonchoApiError,
   HonchoClient,
   HonchoContractError,
+  HONCHO_MAX_RESOURCE_ID_LENGTH,
   createHonchoClient,
   type HonchoFetch,
   type HonchoFetchInit
@@ -90,19 +91,19 @@ describe('HonchoClient over an injected fetch', () => {
     expect(await client.getOrCreatePeer('owner')).toEqual({ id: 'owner', created: 1 });
     expect((await client.listPeers()).map((peer) => peer.id)).toEqual(['owner', 'assistant']);
 
-    expect(await client.getOrCreateSession('chat/1', { topic: 'plan' })).toEqual({ id: 'chat/1', metadata: { topic: 'plan' } });
-    expect((await client.listSessions()).map((session) => session.id)).toEqual(['chat/1']);
+    expect(await client.getOrCreateSession('chat-1', { topic: 'plan' })).toEqual({ id: 'chat-1', metadata: { topic: 'plan' } });
+    expect((await client.listSessions()).map((session) => session.id)).toEqual(['chat-1']);
 
-    await client.saveConversationTurn('chat/1', 'owner', 'assistant', 'ship the release', 'release notes drafted');
-    expect(await client.getMessages('chat/1', 10)).toEqual([
-      { peer_id: 'owner', content: 'ship the release', session_id: 'chat/1' },
-      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+    await client.saveConversationTurn('chat-1', 'owner', 'assistant', 'ship the release', 'release notes drafted');
+    expect(await client.getMessages('chat-1', 10)).toEqual([
+      { peer_id: 'owner', content: 'ship the release', session_id: 'chat-1' },
+      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat-1' }
     ]);
-    expect(await client.getMessages('chat/1', 1)).toEqual([
-      { peer_id: 'owner', content: 'ship the release', session_id: 'chat/1' }
+    expect(await client.getMessages('chat-1', 1)).toEqual([
+      { peer_id: 'owner', content: 'ship the release', session_id: 'chat-1' }
     ]);
     expect(await client.search('release notes')).toEqual([
-      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat/1' }
+      { peer_id: 'assistant', content: 'release notes drafted', session_id: 'chat-1' }
     ]);
 
     expect(calls.map((call) => `${call.init.method} ${new URL(call.url).pathname}`)).toEqual([
@@ -112,9 +113,9 @@ describe('HonchoClient over an injected fetch', () => {
       'POST /v3/workspaces/team-space/peers/list',
       'POST /v3/workspaces/team-space/sessions',
       'POST /v3/workspaces/team-space/sessions/list',
-      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages',
-      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages/list',
-      'POST /v3/workspaces/team-space/sessions/chat%2F1/messages/list',
+      'POST /v3/workspaces/team-space/sessions/chat-1/messages',
+      'POST /v3/workspaces/team-space/sessions/chat-1/messages/list',
+      'POST /v3/workspaces/team-space/sessions/chat-1/messages/list',
       'POST /v3/workspaces/team-space/search'
     ]);
     expect(calls[1].body).toEqual({ id: 'owner' });
@@ -124,7 +125,7 @@ describe('HonchoClient over an injected fetch', () => {
         { peer_id: 'assistant', content: 'release notes drafted' }
       ]
     });
-    expect(calls[7].url).toBe('http://honcho.test:8000/v3/workspaces/team-space/sessions/chat%2F1/messages/list?size=10');
+    expect(calls[7].url).toBe('http://honcho.test:8000/v3/workspaces/team-space/sessions/chat-1/messages/list?size=10');
     expect(calls[7].init.body).toBeUndefined();
     for (const call of calls) {
       expect(call.url.startsWith('http://honcho.test:8000/v3/')).toBe(true);
@@ -222,6 +223,111 @@ describe('HonchoClient over an injected fetch', () => {
       await expect(call(client), name).rejects.toThrow(HonchoContractError);
       expect(calls, name).toEqual([]);
     }
+  });
+
+  it('rejects ids outside the Honcho resource-id pattern and oversized batches with zero fetch calls', async () => {
+    expect(() => new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team/space', fetch: fakeHoncho().fetch })).toThrow(
+      HonchoContractError
+    );
+    const tooMany = Array.from({ length: 101 }, (_, index) => ({ peer: 'owner', content: `m${index}` }));
+    const invalidCalls: Array<[string, (client: HonchoClient) => Promise<unknown>]> = [
+      ['getOrCreatePeer', (client) => client.getOrCreatePeer('owner.v1')],
+      ['getOrCreateSession', (client) => client.getOrCreateSession('chat/1')],
+      ['addMessages session', (client) => client.addMessages('chat/1', [{ peer: 'owner', content: 'hi' }])],
+      ['addMessages batch', (client) => client.addMessages('chat-1', tooMany)],
+      ['getMessages', (client) => client.getMessages('chat/1')],
+      ['getSessionContext', (client) => client.getSessionContext('chat 1')],
+      ['scheduleDream session', (client) => client.scheduleDream('owner', 'chat/1')],
+      ['queueStatus session', (client) => client.queueStatus('owner', 'chat?1')]
+    ];
+    for (const [name, call] of invalidCalls) {
+      const { fetch, calls } = fakeHoncho();
+      const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+      const failure = await call(client).catch((error: unknown) => error);
+      expect(failure, name).toBeInstanceOf(HonchoContractError);
+      expect(failure, name).toMatchObject({ code: 'honcho_contract_invalid' });
+      expect(calls, name).toEqual([]);
+    }
+
+    const { fetch, calls } = fakeHoncho();
+    const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+    await client.addMessages('chat_1', tooMany.slice(0, 100));
+    expect(calls.at(-1)!.body).toMatchObject({ messages: expect.arrayContaining([{ peer_id: 'owner', content: 'm99' }]) });
+  });
+
+  it('rejects invalid peer-side ids in every entry point before any fetch, including the workspace create', async () => {
+    const invalidCalls: Array<[string, (client: HonchoClient) => Promise<unknown>]> = [
+      ['addMessages peer_id', (client) => client.addMessages('chat-1', [{ peer: 'owner/1', content: 'hi' }])],
+      [
+        'addMessages second peer_id',
+        (client) =>
+          client.addMessages('chat-1', [
+            { peer: 'owner', content: 'hi' },
+            { peer: 'assistant bot', content: 'yo' }
+          ])
+      ],
+      ['saveConversationTurn user peer_id', (client) => client.saveConversationTurn('chat-1', 'user.1', 'assistant', 'q', 'a')],
+      ['saveConversationTurn assistant peer_id', (client) => client.saveConversationTurn('chat-1', 'user', 'assistant/x', 'q', 'a')],
+      ['scheduleDream observer', (client) => client.scheduleDream('owner/1', 'chat-1')],
+      ['scheduleDream observed', (client) => client.scheduleDream('owner', 'chat-1', { observed: 'other peer' })],
+      ['queueStatus observer_id', (client) => client.queueStatus('owner?1', 'chat-1')]
+    ];
+    for (const [name, call] of invalidCalls) {
+      const { fetch, calls } = fakeHoncho();
+      const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch });
+      const failure = await call(client).catch((error: unknown) => error);
+      expect(failure, name).toBeInstanceOf(HonchoContractError);
+      expect(failure, name).toMatchObject({ code: 'honcho_contract_invalid' });
+      expect(calls, name).toEqual([]);
+    }
+  });
+
+  it('accepts 100-character ids and rejects 101-character ids before any fetch (Honcho v3.0.0 limit)', async () => {
+    expect(HONCHO_MAX_RESOURCE_ID_LENGTH).toBe(100);
+    const ok = 'a'.repeat(100);
+    const tooLong = 'a'.repeat(101);
+    const entryPoints: Array<[string, (client: HonchoClient, id: string) => Promise<unknown>]> = [
+      ['getOrCreatePeer', (client, id) => client.getOrCreatePeer(id)],
+      ['getOrCreateSession', (client, id) => client.getOrCreateSession(id)],
+      ['addMessages session', (client, id) => client.addMessages(id, [{ peer: 'owner', content: 'hi' }])],
+      ['addMessages peer_id', (client, id) => client.addMessages('chat-1', [{ peer: id, content: 'hi' }])],
+      ['saveConversationTurn user peer_id', (client, id) => client.saveConversationTurn('chat-1', id, 'assistant', 'q', 'a')],
+      ['saveConversationTurn assistant peer_id', (client, id) => client.saveConversationTurn('chat-1', 'user', id, 'q', 'a')],
+      ['getMessages', (client, id) => client.getMessages(id)],
+      ['getSessionContext', (client, id) => client.getSessionContext(id)],
+      ['scheduleDream observer', (client, id) => client.scheduleDream(id, 'chat-1')],
+      ['scheduleDream observed', (client, id) => client.scheduleDream('owner', 'chat-1', { observed: id })],
+      ['scheduleDream session', (client, id) => client.scheduleDream('owner', id)],
+      ['queueStatus observer_id', (client, id) => client.queueStatus(id, 'chat-1')],
+      ['queueStatus session', (client, id) => client.queueStatus('owner', id)]
+    ];
+    for (const [name, call] of entryPoints) {
+      const rejected = fakeHoncho();
+      const failure = await call(
+        new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch: rejected.fetch }),
+        tooLong
+      ).catch((error: unknown) => error);
+      expect(failure, `${name} 101`).toBeInstanceOf(HonchoContractError);
+      expect(String((failure as Error).message), `${name} 101`).toMatch(/at most 100 characters/);
+      expect(rejected.calls, `${name} 101`).toEqual([]);
+
+      const accepted = fakeHoncho();
+      await call(new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: 'team-space', fetch: accepted.fetch }), ok).catch(
+        (error: unknown) => {
+          expect(error, `${name} 100`).not.toBeInstanceOf(HonchoContractError);
+        }
+      );
+      expect(accepted.calls.length, `${name} 100`).toBeGreaterThan(0);
+      expect(JSON.stringify(accepted.calls.map((c) => [c.url, c.body])), `${name} 100`).toContain(ok);
+    }
+
+    expect(() => new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: tooLong, fetch: fakeHoncho().fetch })).toThrow(
+      /at most 100 characters/
+    );
+    const workspace = fakeHoncho();
+    const client = new HonchoClient({ apiUrl: 'http://honcho.test', workspaceId: ok, fetch: workspace.fetch });
+    expect(await client.init()).toBe(ok);
+    expect(workspace.calls).toHaveLength(1);
   });
 
   it('reports health from the injected fetch and treats transport failure as unhealthy', async () => {
