@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { existsSync, realpathSync } from 'node:fs';
+import { copyFileSync, existsSync, realpathSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -58,7 +58,11 @@ function installTarball(tarballPath, consumerRoot, environment) {
   const cache = process.env.VITEST && process.env.BRAINBASE_TEST_SKIP_BUILD === '1'
     ? process.env.npm_config_cache
     : undefined;
-  const cacheArgs = cache ? ['--cache', cache, '--prefer-offline'] : [];
+  // Seed resolution as well as tarballs so npm need not fetch registry metadata.
+  if (cache) {
+    copyFileSync(new URL('../package-lock.json', import.meta.url), path.join(consumerRoot, 'package-lock.json'));
+  }
+  const cacheArgs = cache ? ['--cache', cache, '--offline'] : [];
   const installEnvironment = {
     ...environment,
     PATH: [process.env.PATH, environment.PATH].filter(Boolean).join(path.delimiter)

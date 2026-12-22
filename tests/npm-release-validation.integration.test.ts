@@ -16,8 +16,11 @@ async function auditProductionDependencies(runAudit: () => string): Promise<stri
   } catch (error) {
     // npm falls back to the retired quick endpoint when the bulk request fails.
     // Retry the bulk request once. Vulnerability reports must fail immediately.
-    if (!(error instanceof Error && 'stderr' in error &&
-      String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
+    if (!(error instanceof Error && 'stderr' in error)) throw error;
+    const stderr = String(error.stderr);
+    const endpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+    if (!stderr.includes(`400 Bad Request - POST ${endpoint}`) &&
+        !stderr.includes(`request to ${endpoint} failed, reason:`)) {
       throw error;
     }
     await delay(1000);
