@@ -27,6 +27,41 @@ function requiredText(value: unknown, field: string): string {
   return value.trim();
 }
 
+/**
+ * Honcho v3 accepts workspace, peer, and session ids only when they match this pattern
+ * (`RESOURCE_NAME_PATTERN` in the server schema, unchanged from v3.0.0).
+ */
+const HONCHO_RESOURCE_ID_PATTERN = /^[A-Za-z0-9_-]+$/u;
+
+/**
+ * Longest id Honcho v3.0.0 accepts (`max_length=100` on workspace, peer, and session ids).
+ * Later servers (v3.7.0 and up) allow 512, so 100 is the limit every supported server accepts.
+ * Checking it here turns the v3.0.0 HTTP 422 (raised only after the workspace request) into a
+ * HonchoContractError before the first fetch.
+ */
+export const HONCHO_MAX_RESOURCE_ID_LENGTH = 100;
+
+/** Honcho v3 accepts at most this many messages in one batch create (v3.0.0 and later). */
+const HONCHO_MAX_MESSAGES_PER_BATCH = 100;
+
+/**
+ * Validates every id the client sends (workspace, peer, session, message peer_id, dream
+ * observer/observed, queue observer_id) before any fetch, including the workspace create.
+ */
+function resourceId(value: unknown, field: string): string {
+  const id = requiredText(value, field);
+  if (!HONCHO_RESOURCE_ID_PATTERN.test(id)) {
+    throw new HonchoContractError(field, `Honcho ${field} id must contain only letters, digits, '_' or '-'`);
+  }
+  if (id.length > HONCHO_MAX_RESOURCE_ID_LENGTH) {
+    throw new HonchoContractError(
+      field,
+      `Honcho ${field} id must be at most ${HONCHO_MAX_RESOURCE_ID_LENGTH} characters (Honcho v3.0.0 limit)`
+    );
+  }
+  return id;
+}
+
 export function normalizeHonchoConfig(value: unknown): HonchoConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new HonchoContractError('config');
   const candidate = value as Record<string, unknown>;
@@ -170,7 +205,8 @@ export class HonchoClient {
 
   constructor(options: HonchoClientOptions) {
     if (!options || typeof options.fetch !== 'function') throw new HonchoContractError('fetch');
-    this.config = normalizeHonchoConfig({ apiUrl: options.apiUrl, workspaceId: options.workspaceId });
+    const config = normalizeHonchoConfig({ apiUrl: options.apiUrl, workspaceId: options.workspaceId });
+    this.config = { ...config, workspaceId: resourceId(config.workspaceId, 'workspaceId') };
     this.fetchImpl = options.fetch;
   }
 
@@ -188,7 +224,7 @@ export class HonchoClient {
   }
 
   async getOrCreatePeer(name: string): Promise<HonchoRecord> {
-    const peerName = requiredText(name, 'peer');
+    const peerName = resourceId(name, 'peer');
     const cached = this.peerCache.get(peerName);
     if (cached) return cached;
     const peer = await this.request<HonchoRecord>('POST', `${await this.workspacePath()}/peers`, { id: peerName });
@@ -201,7 +237,7 @@ export class HonchoClient {
   }
 
   async getOrCreateSession(sessionId: string, metadata: Record<string, unknown> = {}): Promise<HonchoRecord> {
-    const id = requiredText(sessionId, 'session');
+    const id = resourceId(sessionId, 'session');
     return this.request<HonchoRecord>('POST', `${await this.workspacePath()}/sessions`, { id, metadata });
   }
 
@@ -210,7 +246,13 @@ export class HonchoClient {
   }
 
   async addMessages(sessionId: string, messages: HonchoMessageInput[]): Promise<unknown> {
-    const normalized = normalizeHonchoMessages(messages).map(({ peer, content }) => ({ peer_id: peer, content }));
+    const normalized = normalizeHonchoMessages(messages).map(({ peer, content }, index) => ({
+      peer_id: resourceId(peer, `messages.${index}.peer_id`),
+      content
+    }));
+    if (normalized.length > HONCHO_MAX_MESSAGES_PER_BATCH) {
+      throw new HonchoContractError('messages', `Honcho accepts at most ${HONCHO_MAX_MESSAGES_PER_BATCH} messages per batch`);
+    }
     return this.request('POST', `${await this.sessionPath(sessionId)}/messages`, { messages: normalized });
   }
 
@@ -245,16 +287,16 @@ export class HonchoClient {
     const { dreamType = 'omni', observed } = options;
     if (dreamType !== 'omni' && dreamType !== 'card_refresh') throw new HonchoContractError('dreamType');
     const body: HonchoRecord = {
-      observer: requiredText(observerPeer, 'observer'),
-      session_id: requiredText(sessionId, 'session'),
+      observer: resourceId(observerPeer, 'observer'),
+      session_id: resourceId(sessionId, 'session'),
       dream_type: dreamType
     };
-    if (observed !== undefined) body.observed = requiredText(observed, 'observed');
+    if (observed !== undefined) body.observed = resourceId(observed, 'observed');
     return this.request('POST', `${await this.workspacePath()}/schedule_dream`, body);
   }
 
   async queueStatus(observerPeer: string, sessionId: string): Promise<unknown> {
-    const query = { observer_id: requiredText(observerPeer, 'observer'), session_id: requiredText(sessionId, 'session') };
+    const query = { observer_id: resourceId(observerPeer, 'observer_id'), session_id: resourceId(sessionId, 'session') };
     return this.request('GET', `${await this.workspacePath()}/queue/status`, undefined, query);
   }
 
@@ -274,7 +316,7 @@ export class HonchoClient {
 
   /** Validates the session id before the workspace is initialised, so bad input never reaches fetch. */
   private async sessionPath(sessionId: string): Promise<string> {
-    const segment = encodeURIComponent(requiredText(sessionId, 'session'));
+    const segment = encodeURIComponent(resourceId(sessionId, 'session'));
     return `${await this.workspacePath()}/sessions/${segment}`;
   }
 
@@ -306,4 +348,27 @@ export class HonchoClient {
 
 export function createHonchoClient(options: HonchoClientOptions): HonchoClient {
   return new HonchoClient(options);
+}
+
+export interface HonchoServiceOptions {
+  apiUrl?: string;
+  workspaceId?: string;
+  fetch?: HonchoFetch;
+  env?: Readonly<Record<string, string | undefined>>;
+  logger?: { info(message: string): void };
+}
+
+/** Creates the optional host integration without opening a connection at startup. */
+export function createHonchoService({
+  env = process.env,
+  apiUrl = env.HONCHO_API_URL,
+  workspaceId = env.HONCHO_WORKSPACE_ID || 'brainbase',
+  fetch: fetchImpl = globalThis.fetch,
+  logger,
+}: HonchoServiceOptions = {}): HonchoClient | null {
+  if (!apiUrl) {
+    logger?.info('HonchoService disabled: HONCHO_API_URL not set');
+    return null;
+  }
+  return createHonchoClient({ apiUrl, workspaceId, fetch: fetchImpl });
 }
