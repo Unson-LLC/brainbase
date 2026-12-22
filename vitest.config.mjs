@@ -37,6 +37,15 @@ const FORKED_TEST_PATTERNS = [
 // file's static imports are evaluated. They get their own project so the guard never touches other tests.
 const DIGITAL_TWIN_TEST_PATTERNS = ['tests/digital-twin/**/*.test.ts'];
 
+// Three cold installs and a live audit can saturate the shared runner's
+// registry connection when the sequencer starts the slowest files together.
+const REGISTRY_TEST_PATTERNS = [
+  'tests/npm-release-validation.integration.test.ts',
+  'tests/npm-consumer-smoke.integration.test.ts',
+  'tests/judgment-harness-consumer-smoke.integration.test.ts',
+  'tests/queue-task-tools-consumer.test.ts',
+];
+
 const timeouts = sharedRunnerTimeouts(process.env);
 
 function cliExcludes(argv = process.argv) {
@@ -81,8 +90,20 @@ export default defineConfig({
             ...ISOLATED_TEST_PATTERNS,
             ...FORKED_TEST_PATTERNS,
             ...DIGITAL_TWIN_TEST_PATTERNS,
+            ...REGISTRY_TEST_PATTERNS,
             ...extraExcludes,
           ],
+        },
+      },
+      {
+        test: {
+          name: 'npm-registry',
+          ...timeouts,
+          pool: 'threads',
+          maxWorkers: 1,
+          sequence: { groupOrder: 1 },
+          include: REGISTRY_TEST_PATTERNS,
+          exclude: extraExcludes,
         },
       },
       {
