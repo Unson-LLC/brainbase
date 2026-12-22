@@ -4,26 +4,59 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
 const temporaryRoots: string[] = [];
 
-async function auditProductionDependencies(runAudit: () => string): Promise<string> {
-  try {
-    return runAudit();
-  } catch (error) {
-    // npm falls back to the retired quick endpoint when the bulk request fails.
-    // Retry the bulk request once. Vulnerability reports must fail immediately.
-    if (!(error instanceof Error && 'stderr' in error &&
-      String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
-      throw error;
+const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+
+async function auditProductionDependencies(runAudit: () => string, wait: (ms: number) => Promise<void> = delay): Promise<string> {
+  // npm falls back to the retired quick endpoint when the bulk request fails.
+  // Only retry that fallback failure, never a vulnerability report.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return runAudit();
+    } catch (error) {
+      const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
+      if (attempt >= 2 || !(
+        stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) ||
+        stderr.includes(`request to ${quickEndpoint} failed, reason:`)
+      )) {
+        throw error;
+      }
+      await wait(1000 * (attempt + 1));
     }
-    await delay(1000);
-    return runAudit();
   }
 }
+
+describe('production audit retries', () => {
+  const badRequest = Object.assign(new Error(), { stderr: `400 Bad Request - POST ${quickEndpoint}` });
+  const networkError = Object.assign(new Error(), { stderr: `request to ${quickEndpoint} failed, reason: ` });
+
+  it('retries both quick endpoint errors and returns the actual audit result', async () => {
+    const audit = vi.fn()
+      .mockImplementationOnce(() => { throw badRequest; })
+      .mockImplementationOnce(() => { throw networkError; })
+      .mockReturnValue('found 0 vulnerabilities');
+    await expect(auditProductionDependencies(audit, async () => {})).resolves.toBe('found 0 vulnerabilities');
+    expect(audit).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails after three unsuccessful attempts', async () => {
+    const audit = vi.fn(() => { throw networkError; });
+    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(networkError);
+    expect(audit).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates vulnerability reports immediately', async () => {
+    const report = Object.assign(new Error(), { stdout: '1 high severity vulnerability', stderr: '' });
+    const audit = vi.fn(() => { throw report; });
+    await expect(auditProductionDependencies(audit)).rejects.toBe(report);
+    expect(audit).toHaveBeenCalledTimes(1);
+  });
+});
 
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
