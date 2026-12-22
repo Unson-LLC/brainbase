@@ -3,6 +3,8 @@ import { FakeElement, findAll } from './graph-ui-harness.mjs';
 import { projectWorldWork } from '../../src/world-extension.js';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 const runtime = vi.hoisted(() => ({ renderer: null, controls: null, frames: [], resize: null }));
 vi.mock('../../ui/world/world-vendor.js', async () => {
   const three = await import('three');
