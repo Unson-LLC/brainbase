@@ -17,9 +17,20 @@
  * (HTTP 200).  It is shown as unavailable, never as zero items; a host with no
  * World Model source at all can pass `unavailableNotice` to show one notice
  * with its own copy instead of four.
+ *
+ * Reads go through `ui/surface-cache.js`: one cache per section, all under one
+ * scope (`createWorldModelSurface`).  Before a section's first complete read the
+ * common `workspaceSkeleton` stands in its place; a revisit (`attach()`, or a new
+ * view on a host-kept `surface`) shows the last complete read at once and reads it
+ * again behind it.  A failed re-read keeps the last read marked as not the latest
+ * (stale_error), never as ready.  The registration writes go through
+ * `ui/optimistic-action.js` as confirmed_only: nothing is shown before the host
+ * has saved it and it has been read back.
  */
 
-import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle } from './workspace-kit.js?capability=loading-stage-v1';
+import { workspaceButton, workspaceLedger, workspaceNotice, workspaceSectionTitle, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const WORLD_MODEL_VIEW_CONTRACT_VERSION = 'brainbase.world-model-view.v1';
 
@@ -50,6 +61,15 @@ const UNAVAILABLE_SECTION_LABELS = Object.freeze({
   observations: '観測',
   adoptions: 'モデルの採用',
 });
+
+/** The scope a local single-owner host reads under when it names none. */
+export const WORLD_MODEL_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const WORLD_MODEL_STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const WORLD_MODEL_INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。',
+});
+const READING_STATES = Object.freeze(['loading_initial', 'revalidating', 'partial_streaming']);
 
 function getDocument(explicit) {
   const value = explicit ?? (typeof document === 'undefined' ? null : document);
@@ -178,9 +198,22 @@ function noticeBody(doc, message, action) {
  * Returns `{ notice, rows }`: rows is false when the section has none to show.
  */
 function sectionStatus(doc, label, section, sectionState, callbacks, emptyText) {
+  const status = sectionBaseStatus(doc, label, section, sectionState, callbacks, emptyText);
+  if (!sectionState.stale) return status;
+  // A failed re-read keeps the last complete read on screen, said to be not the latest (INV-2).
+  const retry = workspaceButton(doc, { text: '再試行', variant: 'quiet', onClick: () => void callbacks.onRetry?.(section) });
+  const stale = workspaceNotice(doc, {
+    label, tone: 'warning',
+    text: noticeBody(doc, `${WORLD_MODEL_STALE_TEXT}（${sectionState.stale.reason ?? '理由不明'}）`, retry),
+  });
+  stale.setAttribute?.('data-surface-state', 'stale_error');
+  return { ...status, stale };
+}
+
+function sectionBaseStatus(doc, label, section, sectionState, callbacks, emptyText) {
   const { state } = sectionState;
   if (state === 'loading' || state === 'idle') {
-    return { notice: workspaceNotice(doc, { label, text: '読み込んでいます。' }), rows: false };
+    return { notice: workspaceSkeleton(doc, { variant: 'rows', count: 2, ariaLabel: `${label}を読み込み中` }), rows: false };
   }
   if (state === 'approval_unverifiable') {
     return {
@@ -592,7 +625,10 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
     variables: sectionStatus(doc, '変数', 'variables', state.variables, callbacks, '変数はまだ登録がありません。'),
     models: sectionStatus(doc, 'モデル', 'models', state.models, callbacks, 'モデルはまだ登録がありません。'),
   };
-  for (const status of Object.values(statuses)) if (status.notice) view.append(status.notice);
+  for (const status of Object.values(statuses)) {
+    if (status.stale) view.append(status.stale);
+    if (status.notice) view.append(status.notice);
+  }
   const rows = viewRows(doc, state, statuses, variables.names, callbacks);
   if (rows.length > 0) {
     view.append(workspaceLedger(doc, { className: 'bb-wm-view-ledger', ariaLabel: '変数とモデル', columns: ['名前', '種類', '認識の状態', '版'], rows }));
@@ -601,6 +637,7 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
 
   const observed = block(doc, '観測', '観測：記録された値', '実際に記録された値です。推定や予測は含みません。訂正は新しい観測として残り、元の観測との関係を示します。');
   const observedStatus = sectionStatus(doc, '観測', 'observations', state.observations, callbacks, '観測はまだ記録がありません。');
+  if (observedStatus.stale) observed.append(observedStatus.stale);
   if (observedStatus.notice) observed.append(observedStatus.notice);
   if (observedStatus.rows) {
     observed.append(workspaceLedger(doc, {
@@ -614,6 +651,7 @@ export function renderWorldModelView(root, state, callbacks = {}, options = {}) 
 
   const adopted = block(doc, 'モデルの採用', 'モデルの採用', 'どのモデルを、どの根拠で判断などに使うことにしたか。');
   const adoptedStatus = sectionStatus(doc, '採用', 'adoptions', state.adoptions, callbacks, 'モデルの採用はまだありません。');
+  if (adoptedStatus.stale) adopted.append(adoptedStatus.stale);
   if (adoptedStatus.notice) adopted.append(adoptedStatus.notice);
   if (adoptedStatus.rows) {
     adopted.append(workspaceLedger(doc, {
@@ -639,6 +677,103 @@ async function readError(response) {
 }
 
 /**
+ * The read caches of this screen for one scope: one per section.  A host that wants the
+ * sections shown at once on a revisit keeps this and passes it as `surface`; then the host
+ * disposes it, for example when the organization or the session changes.  One invalidation
+ * (here, or in another tab on `brainbase:surface-cache:invalidate`) clears every section.
+ */
+export function createWorldModelSurface(scope = WORLD_MODEL_LOCAL_SCOPE, { window: host } = {}) {
+  const scopeKey = surfaceScopeKey(scope);
+  const caches = new Map();
+  const listeners = new Set();
+  let disposed = false;
+  let dropping = false;
+
+  /** Clears every section here only: the invalidation that called this has already crossed tabs. */
+  function drop() {
+    dropping = true;
+    try {
+      const all = [...caches.values()];
+      caches.clear();
+      for (const cache of all) cache.dispose();
+    } finally {
+      dropping = false;
+    }
+  }
+
+  function section(name) {
+    if (disposed) throw new Error('Surface is disposed');
+    if (!WORLD_MODEL_SECTIONS.includes(name)) throw new TypeError(`Unknown World Model section: ${name}`);
+    let cache = caches.get(name);
+    if (!cache) {
+      cache = createSurfaceCache(scope, { window: host });
+      caches.set(name, cache);
+      cache.onInvalidate((event) => {
+        if (dropping || disposed) return;
+        drop();
+        for (const listener of [...listeners]) {
+          try {
+            listener(event);
+          } catch (error) {
+            if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+            else console.error(error);
+          }
+        }
+      });
+    }
+    return cache;
+  }
+
+  return Object.freeze({
+    scopeKey,
+    section,
+    get disposed() { return disposed; },
+    /** Called once per invalidation with `{ type }`, after every section was cleared. */
+    onInvalidate(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** Clears every section of the scope, in this tab and the others. */
+    invalidate({ type = 'scope-invalidated' } = {}) {
+      if (disposed) return;
+      section(WORLD_MODEL_SECTIONS[0]).invalidate({ type });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      drop();
+    },
+  });
+}
+
+/** A section as the page draws it, from its cache's snapshot.  Only complete reads are drawn (INV-3). */
+function sectionFromSnapshot(snapshot, stale) {
+  if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) {
+    return stale ? { ...snapshot.data, stale } : snapshot.data;
+  }
+  if (snapshot.state === 'error' && isRecord(snapshot.error)) return snapshot.error;
+  // empty, loading_initial and partial_streaming: nothing complete yet.
+  return { state: 'loading', items: null };
+}
+
+function renderCleared(root, doc, reason, onReload) {
+  root.replaceChildren();
+  const surface = makeElement(doc, 'section', { className: 'bb-wm', attrs: { 'data-contract-version': WORLD_MODEL_VIEW_CONTRACT_VERSION, 'aria-label': '現状と見通し' } });
+  const reload = workspaceButton(doc, { text: '読み込み直す', variant: 'quiet', onClick: () => void onReload() });
+  surface.append(
+    workspaceSectionTitle(doc, { title: '現状と見通し' }),
+    workspaceNotice(doc, { label: '表示を消しました', tone: 'warning', role: 'status', text: noticeBody(doc, reason, reload) }),
+  );
+  root.append(surface);
+  return surface;
+}
+
+function statusOf(value) {
+  return Number.isInteger(value?.status) ? value.status : null;
+}
+
+/**
  * Mounts the World Model view.
  *
  * @param {object} options
@@ -654,7 +789,13 @@ async function readError(response) {
  *   with this title (the notice's short label) and guidance, plus the reasons, replaces the blocks.
  *   `reasonLabels` says a reason code in the host's words.  Without it each block reports its own
  *   state, as by default.
- * @returns The controller: `state`, `render()`, `load()`, `loadSection(section)`.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope the
+ *   view reads under when it makes its own caches (default: the local single owner).
+ * @param {ReturnType<typeof createWorldModelSurface>} [options.surface] Read caches the host keeps across
+ *   mounts.  When given, the view uses them and makes none; the host disposes them.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard (default: the document's window).
+ * @returns The controller: `state`, `surface`, `render()`, `load()`, `loadSection(section)`, `register(payload)`,
+ *   `detach()`, `attach()`, `destroy()`.
  */
 export function createWorldModelView({
   root,
@@ -668,6 +809,9 @@ export function createWorldModelView({
   unavailableNotice,
   canRetire,
   onRetire,
+  scope = WORLD_MODEL_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
@@ -675,45 +819,162 @@ export function createWorldModelView({
     ? fetcher
     : typeof globalThis.fetch === 'function' ? (path, init) => globalThis.fetch(path, init) : null;
   const base = String(basePath).replace(/\/+$/u, '');
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const surface = hostSurface ?? createWorldModelSurface(scope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
   const state = Object.fromEntries(WORLD_MODEL_SECTIONS.map((section) => [section, { state: 'loading', items: null }]));
+  const staleBySection = new Map();
+  let attachedView = true;
+  let disposed = false;
+  /** Why the sections were cleared (sign-out, 401/403, organization switch), until the next read. */
+  let cleared = null;
+  /** Counts invalidations: a write or a read begun under an earlier one is not applied (INV-1). */
+  let scopeEpoch = 0;
 
   const registration = { state: 'idle', message: null };
   const callbacks = {
     canRetire,
-    onRetire,
+    onRetire: typeof onRetire === 'function' ? retireThroughHost : undefined,
     load: () => controller.loadSection('models'),
     onRetry: (section) => controller.loadSection(section),
     onRegister: (payload) => controller.register(payload),
   };
 
+  const usable = () => !disposed && !surface.disposed;
+
+  function onSnapshot(section) {
+    return (snapshot) => {
+      // The warning stays through a re-read and goes only with a complete success (INV-2).
+      if (snapshot.state === 'stale_error') staleBySection.set(section, { reason: snapshot.error?.reason ?? null });
+      else if (!READING_STATES.includes(snapshot.state)) staleBySection.delete(section);
+      state[section] = sectionFromSnapshot(snapshot, staleBySection.get(section));
+      if (attachedView) controller.render();
+    };
+  }
+
+  function attachAll() {
+    if (!usable()) return;
+    for (const section of WORLD_MODEL_SECTIONS) surface.section(section).attach(onSnapshot(section));
+  }
+
+  /** Ends the session for the scope: every section is cleared here and in other tabs (INV-1). */
+  function endSession() {
+    if (usable()) surface.invalidate({ type: 'session-invalidated' });
+  }
+
+  /** Drops reads of these sections that left before a write: they may carry the state before it (INV-8). */
+  function supersedeReads(sections) {
+    for (const section of sections) {
+      const cache = surface.section(section);
+      if (READING_STATES.includes(cache.read().state)) cache.supersede();
+    }
+  }
+
+  /** Retirement is the host's (a confirmed_only change of the record); a model read in flight is dropped first. */
+  async function retireThroughHost(retireRequest, context) {
+    if (usable()) supersedeReads(['models']);
+    try {
+      return await onRetire(retireRequest, context);
+    } catch (error) {
+      if (statusOf(error) === 401 || statusOf(error) === 403) endSession();
+      throw error;
+    }
+  }
+
+  const stopInvalidation = surface.onInvalidate((event) => {
+    if (disposed) return;
+    scopeEpoch += 1;
+    cleared = WORLD_MODEL_INVALIDATED_TEXT[event?.type] ?? WORLD_MODEL_INVALIDATED_TEXT['scope-invalidated'];
+    staleBySection.clear();
+    registration.state = 'idle';
+    registration.message = null;
+    for (const section of WORLD_MODEL_SECTIONS) state[section] = { state: 'loading', items: null };
+    if (attachedView) attachAll();
+    controller.render();
+  });
+
+  /** One write, confirmed_only: nothing is shown as saved before the host answers (INV-5). */
+  function writeRecord(path, body) {
+    return createOptimisticAction({
+      mode: 'confirmed_only',
+      irreversible: true,
+      async submit({ headers, signal }) {
+        const response = await request(`${base}${path}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...headers,
+            ...(token ? { 'X-Brainbase-Review-Token': token } : {}),
+          },
+          body: JSON.stringify(body),
+          signal,
+        });
+        if (!response.ok) return { status: response.status, error: await readError(response) };
+        return { status: response.status, body: await response.json() };
+      },
+    }).run();
+  }
+
+  function writeFailure(settled) {
+    const status = settled.response?.status;
+    const error = settled.response?.error;
+    const detail = error?.message ?? error?.code ?? (status ? `HTTP ${status}` : '通信が途中で切れました');
+    if (settled.state === 'reconciling_unknown') {
+      return `${detail}。保存されたかは確定していません。最新の記録を読み直しました。`;
+    }
+    return detail;
+  }
+
   const controller = {
     get state() { return state; },
+    get surface() { return surface; },
+    get attached() { return attachedView; },
     render() {
+      if (disposed) return controller;
+      if (cleared) {
+        renderCleared(root, doc, cleared, () => controller.load());
+        return controller;
+      }
       renderWorldModelView(root, state, callbacks, { document: doc, unavailableNotice, registration });
       return controller;
     },
     async loadSection(section) {
-      state[section] = { state: 'loading', items: null };
-      controller.render();
+      if (!usable()) return state[section];
+      if (cleared) {
+        cleared = null;
+        if (attachedView) attachAll();
+      }
+      const cache = surface.section(section);
+      const requestGen = cache.begin();
       if (!request) {
-        state[section] = { state: 'error', items: null, reason: '取得先が設定されていません' };
-        controller.render();
+        cache.fail(requestGen, { state: 'error', items: null, reason: '取得先が設定されていません' });
         return state[section];
       }
+      let settled;
       try {
         const response = await request(`${base}/${section}`);
+        const status = statusOf(response);
+        if (status === 401 || status === 403) {
+          // Only a read of the current scope ends its session; one begun under an earlier scope is dropped.
+          if (usable() && surface.section(section) === cache && cache.read().requestGen === requestGen) endSession();
+          return state[section];
+        }
         if (!response.ok) {
           const error = await readError(response);
-          state[section] = error.code === 'approval_reference_unresolved'
-            ? { state: 'approval_unverifiable', items: null }
-            : { state: 'error', items: null, reason: error.message ?? error.code ?? `HTTP ${response.status}` };
+          settled = error.code === 'approval_reference_unresolved'
+            ? { data: { state: 'approval_unverifiable', items: null } }
+            : { error: { state: 'error', items: null, reason: error.message ?? error.code ?? `HTTP ${response.status}` } };
         } else {
-          state[section] = normalizeWorldModelSection(section, await response.json());
+          const normalized = normalizeWorldModelSection(section, await response.json());
+          // A malformed answer is a failed read: the last complete one stays, said to be not the latest.
+          settled = normalized.state === 'invalid' ? { error: normalized } : { data: normalized };
         }
       } catch (error) {
-        state[section] = { state: 'error', items: null, reason: error instanceof Error ? error.message : 'request_failed' };
+        settled = { error: { state: 'error', items: null, reason: error instanceof Error ? error.message : 'request_failed' } };
       }
-      controller.render();
+      // A read superseded by a newer one, by leaving the screen or by a write is dropped here (INV-4, INV-8).
+      if (settled.data) cache.accept(requestGen, { data: settled.data, isComplete: true });
+      else cache.fail(requestGen, settled.error);
       return state[section];
     },
     async load() {
@@ -721,62 +982,97 @@ export function createWorldModelView({
       return state;
     },
     async register(payload) {
+      // One registration at a time: a second submit while saving is not sent (INV-8).
+      if (registration.state === 'saving' || !usable()) return registration;
       if (!request) {
         registration.state = 'error';
         registration.message = '登録先が設定されていません。';
         controller.render();
-        return;
+        return registration;
       }
+      const epoch = scopeEpoch;
+      const sameScope = () => usable() && epoch === scopeEpoch;
       registration.state = 'saving';
       registration.message = '登録しています…';
       controller.render();
-      const write = async (path, body) => {
-        const response = await request(`${base}${path}`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(token ? { 'X-Brainbase-Review-Token': token } : {}),
-          },
-          body: JSON.stringify(body),
-        });
-        if (!response.ok) {
-          const error = await readError(response);
-          throw new Error(error.message ?? error.code ?? `HTTP ${response.status}`);
-        }
-        return response.json();
-      };
+      // Reads that left before the write would draw the state before it: drop them, read again after.
+      supersedeReads(['variables', 'observations']);
       let variableReference = null;
-      try {
-        const created = await write('/variables', {
-          meaning: payload.meaning,
-          subject: payload.subject,
-          valueKind: payload.valueKind,
-          ...(payload.unit ? { unit: payload.unit } : {}),
-          aggregation: payload.aggregation,
-          granularity: payload.granularity,
-          measurementMethod: payload.measurementMethod,
-        });
-        const reference = created?.reference;
+      let failure = null;
+      const variable = await writeRecord('/variables', {
+        meaning: payload.meaning,
+        subject: payload.subject,
+        valueKind: payload.valueKind,
+        ...(payload.unit ? { unit: payload.unit } : {}),
+        aggregation: payload.aggregation,
+        granularity: payload.granularity,
+        measurementMethod: payload.measurementMethod,
+      });
+      // The scope changed while saving: the answer belongs to the earlier scope and is not applied (INV-1).
+      if (!sameScope()) return registration;
+      if (variable.state === 'confirmed') {
+        const reference = variable.response?.body?.reference;
         if (!reference || typeof reference.id !== 'string' || typeof reference.revision !== 'string') {
-          throw new Error('変数の登録結果を読み取れませんでした');
+          failure = '変数の登録結果を読み取れませんでした';
+        } else {
+          variableReference = reference;
+          const observation = await writeRecord('/observations', { variableRef: reference, value: payload.value });
+          if (!sameScope()) return registration;
+          if (observation.state !== 'confirmed') failure = observation;
         }
-        variableReference = reference;
-        await write('/observations', { variableRef: reference, value: payload.value });
-        registration.state = 'idle';
-        registration.message = null;
-        await controller.load();
-      } catch (error) {
+      } else {
+        failure = variable;
+      }
+      const status = failure?.response?.status;
+      if (status === 401 || status === 403) {
+        endSession();
+        return registration;
+      }
+      if (failure) {
         registration.state = 'error';
-        const detail = error instanceof Error ? error.message : '登録できませんでした';
+        const detail = typeof failure === 'string' ? failure : writeFailure(failure);
         registration.message = variableReference
           ? `変数は登録されましたが、最初の観測値を保存できませんでした。${detail}`
           : detail;
-        await controller.load();
-        controller.render();
+      } else {
+        registration.state = 'idle';
+        registration.message = null;
       }
+      // What is shown afterwards is read back from the host: a saved record, a conflict (409) or an
+      // unknown result all read the sections again (INV-7, INV-8).
+      await controller.load();
+      if (sameScope()) controller.render();
       return registration;
     },
+    /** Leaves the screen without forgetting the sections: a read in flight is dropped (INV-4). */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      if (!usable()) return;
+      for (const section of WORLD_MODEL_SECTIONS) {
+        const cache = surface.section(section);
+        cache.detach();
+        cache.supersede();
+      }
+    },
+    /** Comes back: the last complete read is shown at once and read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      attachAll();
+      controller.render();
+      if (revalidate && !cleared) void controller.load();
+    },
+    destroy() {
+      if (disposed) return;
+      controller.detach();
+      disposed = true;
+      stopInvalidation();
+      if (ownsSurface) surface.dispose();
+    },
   };
+  controller.dispose = controller.destroy;
+  attachAll();
   controller.render();
   if (autoLoad) void controller.load();
   return controller;
