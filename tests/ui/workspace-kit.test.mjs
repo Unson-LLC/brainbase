@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   workspaceButton,
@@ -214,6 +214,42 @@ describe('workspace kit (the organization edition screen pattern)', () => {
     expect(byClass(rows[2], 'is-unresolved')[0].textContent).toBe('未記録');
   });
 
+  it('marks two to six columns with data-cols and leaves one column and more than six to the single track or the caller', () => {
+    const cols = (n) => Array.from({ length: n }, (_, index) => `列${index + 1}`);
+    expect(workspaceLedger(doc, { columns: cols(1), rows: [] }).attributes['data-cols']).toBeUndefined();
+    for (const n of [2, 3, 4, 5, 6]) {
+      const ledger = workspaceLedger(doc, { columns: cols(n), rows: [] });
+      expect(ledger.attributes['data-cols']).toBe(String(n));
+      expect(ledger.attributes['data-kit-layout']).toBe('');
+    }
+    expect(workspaceLedger(doc, { columns: cols(7), rows: [] }).attributes['data-cols']).toBeUndefined();
+    expect(workspaceLedger(doc, { rows: [] }).attributes['data-cols']).toBeUndefined();
+    const owned = workspaceLedger(doc, { className: 'bb-fov-objective-ledger', columns: cols(4), rows: [] });
+    expect(owned.className).toBe('bb-ws-ledger bb-fov-objective-ledger');
+    expect(owned.attributes['data-cols']).toBe('4');
+    expect(owned.attributes.role).toBe('table');
+  });
+
+  it('trims a blank or padded className so it adds no empty token and keeps the kit-only ledger match', () => {
+    const cols = ['名前', '状態', '更新'];
+    for (const blank of [' ', '  ', '\t', ' \n ']) {
+      const ledger = workspaceLedger(doc, { className: blank, columns: cols, rows: [{ cells: ['a', 'b', 'c'], className: blank }] });
+      expect(ledger.attributes['data-kit-layout']).toBe('');
+      expect(ledger.className).toBe('bb-ws-ledger');
+      expect(ledger.attributes['data-cols']).toBe('3');
+      expect(ledger.children[1].className).toBe('bb-ws-ledger-row');
+      expect(workspaceRailBlock(doc, { title: '概要', className: blank }).className).toBe('bb-ws-rail-block');
+      expect(workspaceNotificationCard(doc, { className: blank }).className).toBe('bb-ws-notification-card is-info');
+    }
+    const padded = workspaceLedger(doc, { className: '  bb-fov-objective-ledger  ', columns: cols, rows: [{ cells: ['a', 'b', 'c'], className: ' is-stale ' }] });
+    expect(padded.className).toBe('bb-ws-ledger bb-fov-objective-ledger');
+    expect(padded.children[1].className).toBe('bb-ws-ledger-row is-stale');
+    expect(workspaceLedger(doc, { className: ' a   b ', columns: cols, rows: [] }).className).toBe('bb-ws-ledger a b');
+    expect(workspaceRailBlock(doc, { title: '概要', className: ' host ' }).className).toBe('bb-ws-rail-block host');
+    expect(workspaceNotificationCard(doc, { className: ' host ' }).className).toBe('bb-ws-notification-card is-info host');
+    expect(workspaceLedger(doc, { className: undefined, columns: cols, rows: [] }).className).toBe('bb-ws-ledger');
+  });
+
   it('says why a ledger is empty instead of leaving a blank table', () => {
     const ledger = workspaceLedger(doc, { columns: ['名前'], rows: [], empty: 'まだ登録がありません。' });
     expect(byClass(ledger, 'bb-ws-ledger-empty')[0].textContent).toBe('まだ登録がありません。');
@@ -368,6 +404,154 @@ describe('readable colors', () => {
   });
 });
 
+
+describe('ledger column layout', () => {
+  const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+  const rulesFor = (pattern) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)]
+    .map(([, selector, body]) => ({ selector: selector.trim().replace(/^\/\*[\s\S]*?\*\/\s*/u, ''), body }))
+    .filter(({ selector }) => pattern.test(selector));
+
+  it('gives two to six equal columns at the specificity of .bb-ws-ledger-row, so screen templates still win', () => {
+    const rules = rulesFor(/data-cols="\d"\]\) > \.bb-ws-ledger-row$/u).filter(({ body }) => /grid-template-columns/u.test(body));
+    expect(rules.map(({ selector }) => selector)).toEqual([2, 3, 4, 5, 6].map((n) => `:where(.bb-ws-ledger[data-cols="${n}"]) > .bb-ws-ledger-row`));
+    for (const [index, { body }] of rules.entries()) {
+      expect(body).toContain(`grid-template-columns: repeat(${index + 2}, minmax(0, 1fr))`);
+    }
+    // Every data-cols selector stays inside :where(), so it adds no specificity
+    // over `.bb-ws-ledger-row` (0,1,0) and loses to `.bb-<screen>-ledger .bb-ws-ledger-row` (0,2,0).
+    for (const { selector } of rulesFor(/data-cols/u)) {
+      expect(selector.replace(/:where\([^()]*\)/gu, '')).not.toContain('data-cols');
+    }
+    // The single-track default stays for one column.
+    expect(rulesFor(/^\.bb-ws-ledger-row$/u)[0].body).toMatch(/grid-template-columns:\s*minmax\(0, 1fr\);/u);
+  });
+
+  it('scrolls a kit-laid ledger sideways at 760px or less and leaves screen ledgers with their own narrow layout', () => {
+    const start = css.indexOf('@media (max-width: 760px) {\n  :where(.bb-ws-ledger[data-kit-layout][data-cols])');
+    expect(start).toBeGreaterThan(css.indexOf(':where(.bb-ws-ledger[data-cols="6"]) > .bb-ws-ledger-row'));
+    const block = css.slice(start, css.indexOf('\n}\n', start));
+    expect(block).toContain(':where(.bb-ws-ledger[data-kit-layout][data-cols]) { overflow-x: auto; }');
+    for (const n of [2, 3, 4, 5, 6]) {
+      expect(block).toContain(`:where(.bb-ws-ledger[data-kit-layout][data-cols="${n}"]) > .bb-ws-ledger-row { min-width: ${n * 8}rem; }`);
+    }
+    // Overflow and min-width are never set for a ledger that carries a screen class.
+    for (const { selector, body } of rulesFor(/data-cols/u)) {
+      if (/overflow|min-width/u.test(body)) expect(selector).toContain('[data-kit-layout]');
+    }
+  });
+});
+
+// Specificity [ids, classes/attributes/pseudo-classes, types] of one complex
+// selector, enough for the selectors in ui/*.css: :where() counts zero, and
+// :is()/:not()/:has() count their most specific argument.
+function splitSelectorList(list) {
+  const parts = [];
+  let depth = 0;
+  let current = '';
+  for (const char of list) {
+    if (char === '(') depth += 1;
+    if (char === ')') depth -= 1;
+    if (char === ',' && depth === 0) { parts.push(current.trim()); current = ''; } else current += char;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+function specificity(selector) {
+  const total = [0, 0, 0];
+  let rest = selector;
+  for (;;) {
+    const match = /:(where|is|not|has)\(/u.exec(rest);
+    if (!match) break;
+    let depth = 1;
+    let end = match.index + match[0].length;
+    while (depth > 0) { if (rest[end] === '(') depth += 1; if (rest[end] === ')') depth -= 1; end += 1; }
+    if (match[1] !== 'where') {
+      const best = splitSelectorList(rest.slice(match.index + match[0].length, end - 1)).map(specificity)
+        .reduce((a, b) => (compareSpecificity(a, b) >= 0 ? a : b), [0, 0, 0]);
+      for (let index = 0; index < 3; index += 1) total[index] += best[index];
+    }
+    rest = `${rest.slice(0, match.index)} ${rest.slice(end)}`;
+  }
+  rest = rest.replace(/\[[^\]]*\]/gu, () => { total[1] += 1; return ' '; });
+  rest = rest.replace(/::[\w-]+/gu, () => { total[2] += 1; return ' '; });
+  rest = rest.replace(/#[\w-]+/gu, () => { total[0] += 1; return ' '; });
+  rest = rest.replace(/[.:][\w-]+(\([^()]*\))?/gu, () => { total[1] += 1; return ' '; });
+  for (const token of rest.split(/[\s>+~]+/u)) if (/^[a-z][\w-]*$/iu.test(token)) total[2] += 1;
+  return total;
+}
+function compareSpecificity(a, b) {
+  for (let index = 0; index < 3; index += 1) if (a[index] !== b[index]) return a[index] - b[index];
+  return 0;
+}
+function cssRules(source) {
+  return [...source.replace(/\/\*[\s\S]*?\*\//gu, '').matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+    .map(([, selector, body]) => ({ selectors: splitSelectorList(selector.trim()), body }));
+}
+
+describe('existing screen ledgers against the kit column rules (non-breaking)', () => {
+  const uiDir = new URL('../../ui/', import.meta.url);
+  const kitRules = cssRules(readFileSync(new URL('workspace-kit.css', uiDir), 'utf8'));
+  const screenFiles = readdirSync(uiDir).filter((name) => name.endsWith('.css') && name !== 'workspace-kit.css');
+  const screenRules = screenFiles.flatMap((file) => cssRules(readFileSync(new URL(file, uiDir), 'utf8')).map((rule) => ({ ...rule, file })));
+  const kitColumnSelectors = kitRules.flatMap(({ selectors }) => selectors).filter((selector) => selector.includes('data-cols'));
+  const screenRowTemplates = screenRules.flatMap(({ selectors, body, file }) => selectors
+    .filter((selector) => /\.bb-ws-ledger-row$/u.test(selector) && /grid-template-columns/u.test(body))
+    .map((selector) => ({ selector, file })));
+
+  it('checks the specificity counter on known selectors', () => {
+    expect(specificity('.bb-ws-ledger-row')).toEqual([0, 1, 0]);
+    expect(specificity(':where(.bb-ws-ledger[data-cols="4"]) > .bb-ws-ledger-row')).toEqual([0, 1, 0]);
+    expect(specificity('.bb-go-type-ledger.is-counted .bb-ws-ledger-row')).toEqual([0, 3, 0]);
+    expect(specificity('.bb-objective-workspace button.bb-ws-ledger-row')).toEqual([0, 2, 1]);
+    expect(specificity('.a .b:is(.c, #d)')).toEqual([1, 2, 0]);
+  });
+
+  it('reads the real screen CSS and finds the ledgers that set their own row template', () => {
+    expect(screenFiles.length).toBeGreaterThan(5);
+    const files = new Set(screenRowTemplates.map(({ file }) => file));
+    for (const file of ['foundation-overview.css', 'judgment-history.css', 'world-model-view.css', 'people-and-companies-view.css']) {
+      expect(files.has(file)).toBe(true);
+    }
+    expect(screenRowTemplates.length).toBeGreaterThan(10);
+  });
+
+  it('keeps every kit data-cols rule at most as specific as .bb-ws-ledger-row', () => {
+    expect(kitColumnSelectors.length).toBeGreaterThan(0);
+    for (const selector of kitColumnSelectors) {
+      expect(compareSpecificity(specificity(selector), [0, 1, 0]), selector).toBeLessThanOrEqual(0);
+    }
+  });
+
+  it('lets each existing screen row template outrank the kit columns on specificity alone, independent of load order', () => {
+    const strongest = kitColumnSelectors.map(specificity).reduce((a, b) => (compareSpecificity(a, b) >= 0 ? a : b));
+    for (const { selector, file } of screenRowTemplates) {
+      expect(compareSpecificity(specificity(selector), strongest), `${file}: ${selector}`).toBeGreaterThan(0);
+    }
+  });
+
+  it('never lets the kit sideways scroll or min-width reach a ledger that carries a screen class', () => {
+    const screenLedgerClasses = [...new Set(screenRowTemplates.flatMap(({ selector }) => [...selector.matchAll(/\.(bb-[\w-]*ledger)\b/gu)].map(([, name]) => name)))]
+      .filter((name) => name !== 'bb-ws-ledger');
+    expect(screenLedgerClasses.length).toBeGreaterThan(5);
+    const layoutRules = kitRules.filter(({ selectors, body }) => selectors.some((selector) => selector.includes('data-cols')) && /overflow|min-width/u.test(body));
+    expect(layoutRules.length).toBeGreaterThan(0);
+    for (const { selectors } of layoutRules) for (const selector of selectors) expect(selector).toContain('[data-kit-layout]');
+    for (const name of screenLedgerClasses) {
+      for (const padded of [name, ` ${name}`, `${name} `]) {
+        const ledger = workspaceLedger(doc, { className: padded, columns: ['a', 'b', 'c'], rows: [] });
+        expect(ledger.className).toBe(`bb-ws-ledger ${name}`);
+        expect(ledger.className).not.toBe('bb-ws-ledger');
+        expect(ledger.attributes['data-kit-layout']).toBeUndefined();
+      }
+    }
+  });
+
+  it('adds no data-cols rule or attribute to any existing screen stylesheet', () => {
+    for (const { selectors, file } of screenRules) {
+      for (const selector of selectors) expect(selector, file).not.toContain('data-cols');
+    }
+  });
+});
 
 describe('centered loading stage', () => {
   it('renders a friendly status with three dots inside a hidden mark, a title and an optional detail', () => {
@@ -628,5 +812,135 @@ describe('workspace skeleton', () => {
       const source = readFileSync(new URL(`../../ui/${screen}.${extension}`, import.meta.url), 'utf8');
       expect(source).not.toContain(legacyPrefix);
     }
+  });
+});
+
+describe('shared two-stage consent UI primitives', () => {
+  const fullCss = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+  const tokensCss = readFileSync(new URL('../../ui/brainbase-tokens.css', import.meta.url), 'utf8');
+  const consentStart = fullCss.indexOf('/* Shared two-stage consent blocks:');
+  const consentSection = consentStart >= 0 ? fullCss.slice(consentStart) : '';
+  const consentBody = consentSection.replace(/\/\*[\s\S]*?\*\//gu, '');
+  const definedTokens = new Set(
+    [...tokensCss.matchAll(/(--bb-[a-z0-9-]+)\s*:/gu)].map((match) => match[1]),
+  );
+  const consentRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const match = consentBody.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'u'));
+    expect(match, `missing consent rule: ${selector}`).not.toBeNull();
+    return match[1];
+  };
+
+  it('defines the generic consent block, summary list, required/optional stages, badges, and action classes', () => {
+    expect(consentStart).toBeGreaterThan(0);
+    for (const className of [
+      '.bb-ws-consent',
+      '.bb-ws-consent-head',
+      '.bb-ws-consent-lead',
+      '.bb-ws-consent-summary',
+      '.bb-ws-consent-summary-item',
+      '.bb-ws-consent-summary-icon',
+      '.bb-ws-consent-summary-text',
+      '.bb-ws-consent-section',
+      '.bb-ws-consent-section.is-required',
+      '.bb-ws-consent-section.is-optional',
+      '.bb-ws-consent-section-head',
+      '.bb-ws-consent-section-title',
+      '.bb-ws-consent-badge',
+      '.bb-ws-consent-badge.is-required',
+      '.bb-ws-consent-badge.is-optional',
+      '.bb-ws-consent-check',
+      '.bb-ws-consent-checkbox',
+      '.bb-ws-consent-check-label',
+      '.bb-ws-consent-link',
+      '.bb-ws-consent-note',
+      '.bb-ws-consent-docs',
+      '.bb-ws-consent-doc-item',
+      '.bb-ws-consent-doc-meta',
+      '.bb-ws-consent-addendum',
+      '.bb-ws-consent-actions',
+      '.bb-ws-consent-secondary-action',
+    ]) {
+      expect(consentBody, className).toContain(className);
+    }
+
+    const container = consentRule('.bb-ws-consent');
+    expect(container).toMatch(/max-width:\s*520px/);
+    expect(container).toMatch(/font-family:\s*var\(--bb-font-sans\)/);
+    expect(container).toMatch(/font-weight:\s*var\(--bb-font-weight-body\)/);
+  });
+
+  it('visually separates required and optional stages and badges with distinct shared tokens', () => {
+    const requiredSection = consentRule('.bb-ws-consent-section.is-required');
+    expect(requiredSection).toMatch(/border-left:\s*3px solid var\(--bb-color-action\)/);
+    expect(requiredSection).toMatch(/background:\s*var\(--bb-color-paper\)/);
+
+    const optionalSection = consentRule('.bb-ws-consent-section.is-optional');
+    expect(optionalSection).toMatch(/background:\s*var\(--bb-color-canvas\)/);
+    expect(optionalSection).toMatch(/border-color:\s*var\(--bb-color-border\)/);
+    expect(optionalSection).not.toMatch(/--bb-color-action/);
+
+    const requiredBadge = consentRule('.bb-ws-consent-badge.is-required');
+    expect(requiredBadge).toMatch(/background:\s*var\(--bb-color-accent-soft\)/);
+    expect(requiredBadge).toMatch(/color:\s*var\(--bb-color-action\)/);
+
+    const optionalBadge = consentRule('.bb-ws-consent-badge.is-optional');
+    expect(optionalBadge).toMatch(/background:\s*var\(--bb-color-surface\)/);
+    expect(optionalBadge).toMatch(/color:\s*var\(--bb-color-muted-on-surface\)/);
+    expect(optionalBadge).not.toMatch(/--bb-color-action/);
+
+    expect(consentBody).toMatch(/\.bb-ws-consent-section\[hidden\],\s*\.bb-ws-consent-addendum\[hidden\]\s*\{\s*display:\s*none;\s*\}/u);
+  });
+
+  it('preserves accessible focus indicators, native checkbox tinting, and narrow-viewport layout', () => {
+    expect(consentBody).toMatch(/accent-color:\s*var\(--bb-color-action\)/);
+    expect(consentBody).toMatch(/\.bb-ws-consent-checkbox:focus-visible,\s*\.bb-ws-consent-check > input\[type="checkbox"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--bb-color-focus\)/u);
+    expect(consentRule('.bb-ws-consent-link:focus-visible')).toMatch(/outline:\s*2px solid var\(--bb-color-focus\)/);
+    expect(consentRule('.bb-ws-consent-secondary-action:focus-visible')).toMatch(/outline:\s*2px solid var\(--bb-color-focus\)/);
+    expect(consentBody).not.toMatch(/outline:\s*(?:none|0)\b/i);
+
+    const mobileStart = consentBody.indexOf('@media (max-width: 600px)');
+    expect(mobileStart).toBeGreaterThan(0);
+    const mobileBlock = consentBody.slice(mobileStart);
+    expect(mobileBlock).toContain('.bb-ws-consent-actions');
+    expect(mobileBlock).toMatch(/flex-direction:\s*column/);
+  });
+
+  it('uses only existing brainbase-tokens variables with zero hardcoded colors, zero !important, zero unapproved fonts, and zero legal or PII copy', () => {
+    // Zero hardcoded color literals or color functions.
+    expect(consentBody).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(consentBody).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|light-dark)\s*\(/i);
+    for (const colorName of ['white', 'black', 'red', 'blue', 'green', 'gray', 'grey', 'navy', 'orange', 'yellow', 'purple']) {
+      expect(consentBody, `hardcoded color keyword: ${colorName}`).not.toMatch(new RegExp(`:\\s*[^;]*\\b${colorName}\\b`, 'i'));
+    }
+
+    // Zero !important overrides.
+    expect(consentBody).not.toMatch(/!\s*important/i);
+
+    // Zero custom property overrides (read-only consumption of brainbase-tokens.css).
+    expect(consentBody).not.toMatch(/(?:^|[;{\s])--(?:bb|sidebar)-[a-z0-9-]+\s*:/iu);
+
+    // Every var(--bb-*) token exists in ui/brainbase-tokens.css with no literal fallback.
+    const varRefs = [...consentBody.matchAll(/var\(([^)]+)\)/gu)];
+    expect(varRefs.length).toBeGreaterThan(0);
+    for (const [, inner] of varRefs) {
+      expect(inner, `unexpected var() fallback: var(${inner})`).not.toContain(',');
+      const tokenName = inner.trim();
+      expect(definedTokens.has(tokenName), `undefined token: ${tokenName}`).toBe(true);
+    }
+
+    // Only approved font declarations (var(--bb-font-sans) or inherit).
+    for (const [, prop, value] of consentBody.matchAll(/\b(font-family|font)\s*:\s*([^;]+);/giu)) {
+      const normalized = value.trim();
+      if (prop.toLowerCase() === 'font-family') {
+        expect(normalized).toBe('var(--bb-font-sans)');
+      } else {
+        expect(normalized).toBe('inherit');
+      }
+    }
+
+    // Pure generic CSS: no legal text, privacy copy, company names, or Japanese domain copy.
+    expect(consentSection).not.toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/u);
+    expect(consentSection).not.toMatch(/\b(?:unson|growin|hubspot|terms of service|privacy policy|gdpr)\b/i);
   });
 });
