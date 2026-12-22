@@ -37,7 +37,6 @@ import {
   type EntityTypeRegistration,
 } from '../indexer/ontology.js';
 import { isActiveLifecycle } from '../entity-indexer.js';
-import { objectiveBodyText } from '../judgment-frame.js';
 import type { DecisionReviewPromise, GraphDecision, GraphEntityMetadata } from '../indexer/types.js';
 import { applyPersonProjectRoles, raciAssignmentFields } from './graph-project-roles.js';
 import type { GraphPersonProjectRoles } from './graph-project-roles.js';
@@ -56,8 +55,8 @@ export interface GraphEntity {
   version?: number;
   /**
    * Person only: the canonical affiliation read from active `member_of` edges
-   * (person -> org) in the same snapshot. Set by the snapshot loader, never by
-   * the Graph payload.
+   * (person -> org) visible in the same read scope. Set by the MCP read, never by the
+   * Graph payload.
    */
   membership?: GraphPersonMembership;
   /**
@@ -73,14 +72,16 @@ export interface GraphEntity {
  * - `resolved`: one or more active `member_of` edges to active orgs that this
  *   snapshot can see. `org_ids` lists them in name order.
  * - `none`: the edge read succeeded and found no such edge.
- * - `unavailable`: the Graph API refused or does not offer the edge read
- *   (403/404); the legacy `payload.org` text is kept for existing callers.
+ * - `unavailable`: the exact read could not prove a complete org list, or the
+ *   edge read returned 403/404. The legacy `payload.org` text is kept.
  */
 export interface GraphPersonMembership {
   status: 'resolved' | 'none' | 'unavailable';
   org_ids: string[];
   /** Display names of `org_ids`, same order. */
   org_names: string[];
+  /** Current company membership roles, in organization display order. */
+  roles?: Person['membership_roles'];
   /**
    * One entry per current edge behind `org_ids`, in the same org order, with
    * the edge's own body and source reference. Empty unless `resolved`.
@@ -201,11 +202,24 @@ export function applyPersonMembership(
         updated_at: edge.updated_at,
         payload: edge.payload,
       }));
+    const rolesByOrg = new Map<string, Set<string>>();
+    for (const edge of currentEdges) {
+      const roles = rolesByOrg.get(edge.to_id) ?? new Set<string>();
+      rolesByOrg.set(edge.to_id, roles);
+      const role = [edge.payload?.role, edge.payload?.role_code]
+        .map(value => typeof value === 'string' ? value.trim() : '')
+        .find(Boolean);
+      if (role) roles.add(role.length > 200 ? `${role.slice(0, 199)}…` : role);
+    }
+    const roles = orgIds.flatMap(org_id => Array.from(rolesByOrg.get(org_id) ?? [], role => ({
+      org_id, org_name: orgName(org_id), role,
+    })));
     person.membership = {
       status: orgIds.length > 0 ? 'resolved' : 'none',
       org_ids: orgIds,
       org_names: orgIds.map(orgName),
       evidence,
+      ...(roles.length ? { roles } : {}),
     };
   }
   return entities;
@@ -249,7 +263,15 @@ export interface PhilosophyContext {
   anti_patterns?: string[];
 }
 
+export interface GraphRequestScope {
+  projects?: string;
+  role?: string;
+  clearance?: string;
+}
+
 export interface GraphAPISourceOptions {
+  /** Resolve request headers from the current host authorization context. */
+  resolveRequestScope?: (token: string, defaults: Readonly<GraphRequestScope>) => GraphRequestScope;
   /** Maximum time allowed to build one complete Graph snapshot. */
   initializeTimeoutMs?: number;
   /** Maximum time allowed for one Graph API request, including its body. */
@@ -520,6 +542,7 @@ export class GraphAPISource implements EntitySource {
   private initializeTimeoutMs: number;
   private fetchTimeoutMs: number;
   private tokenRefreshTimeoutMs: number;
+  private readonly resolveRequestScope?: GraphAPISourceOptions['resolveRequestScope'];
 
   constructor(
     apiUrl: string,
@@ -536,6 +559,7 @@ export class GraphAPISource implements EntitySource {
     this.snapshots = snapshotCaches.get(tokenManager) ?? new Map();
     snapshotCaches.set(tokenManager, this.snapshots);
     this.projectCodes = projectCodes;
+    this.resolveRequestScope = options.resolveRequestScope;
     this.initializeTimeoutMs = configuredTimeout(
       options.initializeTimeoutMs,
       DEFAULT_INITIALIZE_TIMEOUT_MS,
@@ -570,8 +594,9 @@ export class GraphAPISource implements EntitySource {
       // Hash the complete credential rather than trusting unverified JWT claims.
       // This partitions principal + tenant, including opaque credentials, and
       // headers partition project scope, role and clearance. Never log the key.
+      const headers = this.buildHeaders(token);
       const key = createHash('sha256').update(JSON.stringify([
-        this.apiUrl, this.buildHeaders(token),
+        this.apiUrl, headers, this.projectCodes,
         this.initializeTimeoutMs, this.fetchTimeoutMs, this.tokenRefreshTimeoutMs,
       ])).digest('hex');
       let entry = this.snapshots.get(key);
@@ -584,7 +609,7 @@ export class GraphAPISource implements EntitySource {
         if (this.snapshots.size >= 64) {
           this.snapshots.delete(this.snapshots.keys().next().value!);
         }
-        const pending = { expiresAt: Infinity, promise: this.loadSnapshot(token, deadline.signal) };
+        const pending = { expiresAt: Infinity, promise: this.loadSnapshot(headers, deadline.signal) };
         entry = pending;
         this.snapshots.set(key, pending);
         void pending.promise.then(() => {
@@ -626,9 +651,9 @@ export class GraphAPISource implements EntitySource {
     }
   }
 
-  private async loadSnapshot(token: string, signal: AbortSignal): Promise<GraphEntity[]> {
+  private async loadSnapshot(headers: Record<string, string>, signal: AbortSignal): Promise<GraphEntity[]> {
     try {
-      return await this.fetchSnapshot(token, signal);
+      return await this.fetchSnapshot(headers, signal);
     } catch (error) {
       if (!(error instanceof GraphSourceUnavailableError) || error.status !== 401 || !this.tokenManager.refresh) {
         throw error;
@@ -638,11 +663,11 @@ export class GraphAPISource implements EntitySource {
       this.snapshots.clear();
       await this.tokenManager.refresh({ signal, timeoutMs: this.tokenRefreshTimeoutMs });
       const newToken = await this.tokenManager.getToken({ signal, timeoutMs: this.tokenRefreshTimeoutMs });
-      return this.fetchSnapshot(newToken, signal);
+      return this.fetchSnapshot(this.buildHeaders(newToken), signal);
     }
   }
 
-  private async fetchSnapshot(token: string, signal: AbortSignal): Promise<GraphEntity[]> {
+  private async fetchSnapshot(headers: Record<string, string>, signal: AbortSignal): Promise<GraphEntity[]> {
     const baseUrl = `${this.apiUrl}/api/info/graph/entities`;
     const allEntities: GraphEntity[] = [];
     let orgPageFull = false;
@@ -651,13 +676,12 @@ export class GraphAPISource implements EntitySource {
     for (const type of getGraphFetchTypes()) {
       const response = await this.fetchWithRetry(
         `${baseUrl}?type=${type}&limit=500`,
-        token,
+        headers,
         signal,
-        false,
       );
 
       if (!response.ok) {
-        throw this.unavailableForResponse(type, response);
+        throw GraphAPISource.unavailableForResponse(type, response);
       }
 
       const data = await response.json() as unknown;
@@ -681,12 +705,11 @@ export class GraphAPISource implements EntitySource {
     for (const type of GRAPH_ALIAS_TYPES) {
       const response = await this.fetchWithRetry(
         `${baseUrl}?type=${type}&limit=500`,
-        token,
+        headers,
         signal,
-        false,
       );
       if (!response.ok) {
-        throw this.unavailableForResponse(type, response);
+        throw GraphAPISource.unavailableForResponse(type, response);
       }
       const data = await response.json() as unknown;
       const records = this.recordsFromResponse(data, type).map(r => {
@@ -722,7 +745,13 @@ export class GraphAPISource implements EntitySource {
     }
     let edges: GraphEdgeRecord[] | null = null;
     if (!orgPageFull) {
-      edges = orgIds.length === 0 ? [] : await this.fetchMembershipEdges(personIds, orgIds, token, signal);
+      edges = orgIds.length === 0
+        ? []
+        : await GraphAPISource.fetchMembershipEdges(personIds, orgIds, params => this.fetchWithRetry(
+          `${this.apiUrl}/api/info/graph/edges?${params}`,
+          headers,
+          signal,
+        ));
     }
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
@@ -743,7 +772,13 @@ export class GraphAPISource implements EntitySource {
     }
     let projectEdges: GraphEdgeRecord[] | null = null;
     if (!projectPageFull) {
-      projectEdges = projectIds.length === 0 ? [] : await this.fetchMembershipEdges(personIds, projectIds, token, signal);
+      projectEdges = projectIds.length === 0
+        ? []
+        : await GraphAPISource.fetchMembershipEdges(personIds, projectIds, params => this.fetchWithRetry(
+          `${this.apiUrl}/api/info/graph/edges?${params}`,
+          headers,
+          signal,
+        ));
     }
     if (signal.aborted) {
       throw this.requestDeadlineError(signal, signal.reason);
@@ -760,11 +795,10 @@ export class GraphAPISource implements EntitySource {
    * larger side first) until it no longer does, so a silently truncated page is
    * never treated as complete.
    */
-  private async fetchMembershipEdges(
+  static async fetchMembershipEdges(
     personIds: string[],
     orgIds: string[],
-    token: string,
-    signal: AbortSignal,
+    read: (params: URLSearchParams) => Promise<Response>,
   ): Promise<GraphEdgeRecord[] | null> {
     const edges: GraphEdgeRecord[] = [];
     const chunk = (ids: string[]) => {
@@ -785,20 +819,15 @@ export class GraphAPISource implements EntitySource {
         from_ids: batch.people.join(','),
         to_ids: batch.orgs.join(','),
       });
-      const response = await this.fetchWithRetry(
-        `${this.apiUrl}/api/info/graph/edges?${params.toString()}`,
-        token,
-        signal,
-        false,
-      );
+      const response = await read(params);
       if (response.status === 403 || response.status === 404) {
         console.error(`[GraphAPISource] member_of edges unavailable (${response.status}); keeping person.org as recorded text`);
         return null;
       }
       if (!response.ok) {
-        throw this.unavailableForResponse('member_of', response);
+        throw GraphAPISource.unavailableForResponse('member_of', response);
       }
-      const records = this.edgesFromResponse(await response.json() as unknown);
+      const records = GraphAPISource.edgesFromResponse(await response.json() as unknown);
       if (records.length >= GRAPH_EDGE_PAGE_LIMIT) {
         if (batch.people.length === 1 && batch.orgs.length === 1) {
           throw new GraphSourceUnavailableError(
@@ -823,7 +852,7 @@ export class GraphAPISource implements EntitySource {
     return edges;
   }
 
-  private edgesFromResponse(data: unknown): GraphEdgeRecord[] {
+  private static edgesFromResponse(data: unknown): GraphEdgeRecord[] {
     const records = data && typeof data === 'object' && !Array.isArray(data)
       ? (data as Record<string, unknown>).records ?? (data as Record<string, unknown>).edges
       : undefined;
@@ -877,11 +906,10 @@ export class GraphAPISource implements EntitySource {
 
   private async fetchWithRetry(
     url: string,
-    token: string,
+    credential: string | Record<string, string>,
     parentSignal?: AbortSignal,
-    refreshOnUnauthorized = true,
   ): Promise<Response> {
-    const fetchOnce = async (requestToken: string): Promise<Response> => {
+    const fetchOnce = async (headers: Record<string, string>): Promise<Response> => {
       const deadline = createDeadlineSignal(
         parentSignal,
         this.fetchTimeoutMs,
@@ -889,7 +917,7 @@ export class GraphAPISource implements EntitySource {
       );
       try {
         const response = await fetch(url, {
-          headers: this.buildHeaders(requestToken),
+          headers,
           redirect: 'error',
           signal: deadline.signal,
         });
@@ -932,8 +960,8 @@ export class GraphAPISource implements EntitySource {
       }
     };
 
-    let response = await fetchOnce(token);
-    if (response.status === 401 && refreshOnUnauthorized) {
+    let response = await fetchOnce(typeof credential === 'string' ? this.buildHeaders(credential) : credential);
+    if (response.status === 401 && typeof credential === 'string') {
       console.error('[GraphAPISource] Token expired, refreshing...');
       if (!this.tokenManager.refresh) return response;
       // A refreshed credential may represent a different principal or tenant.
@@ -948,7 +976,7 @@ export class GraphAPISource implements EntitySource {
         signal: parentSignal,
         timeoutMs: this.tokenRefreshTimeoutMs,
       });
-      response = await fetchOnce(newToken);
+      response = await fetchOnce(this.buildHeaders(newToken));
     }
 
     return response;
@@ -967,7 +995,7 @@ export class GraphAPISource implements EntitySource {
     });
   }
 
-  private unavailableForResponse(type: string, response: Response): GraphSourceUnavailableError {
+  private static unavailableForResponse(type: string, response: Response): GraphSourceUnavailableError {
     const statusText = response.statusText ? ` ${response.statusText}` : '';
     return new GraphSourceUnavailableError(
       `Graph API snapshot incomplete: failed to fetch ${type} (${response.status}${statusText})`,
@@ -1021,9 +1049,12 @@ export class GraphAPISource implements EntitySource {
   }
 
   private buildHeaders(token: string): Record<string, string> {
-    const projects = this.projectCodes?.join(',') || process.env.BRAINBASE_PROJECTS;
-    const role = process.env.BRAINBASE_ROLE;
-    const clearance = process.env.BRAINBASE_CLEARANCE;
+    const defaults = {
+      projects: this.projectCodes?.join(',') || process.env.BRAINBASE_PROJECTS,
+      role: process.env.BRAINBASE_ROLE,
+      clearance: process.env.BRAINBASE_CLEARANCE,
+    };
+    const { projects, role, clearance } = this.resolveRequestScope?.(token, defaults) ?? defaults;
     return {
       Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
@@ -1225,6 +1256,8 @@ export class GraphAPISource implements EntitySource {
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
       membership_status: membership?.status ?? 'unavailable',
       member_of_evidence: membership?.status === 'resolved' ? (membership.evidence ?? []).map(item => structuredClone(item)) : [],
+      ...(membership?.status === 'resolved' && membership.roles?.length
+        ? { membership_roles: membership.roles.map(role => ({ ...role })) } : {}),
       ...(orgNote ? { org_note: orgNote } : {}),
       ...(entity.projectRoles ? {
         project_membership_status: entity.projectRoles.status,
@@ -1490,22 +1523,18 @@ export class GraphAPISource implements EntitySource {
       title,
       status: typeof payload.status === 'string' ? payload.status : undefined,
       payload,
-      content: this.contentFromPayload(payload, entity.entity_type),
+      content: this.contentFromPayload(payload),
       retrieval_evidence: extractEvidence(payload),
       updated: entity.updated_at,
       ...graphMetadata(entity),
     };
   }
 
-  private contentFromPayload(payload: Record<string, unknown>, entityType?: string): string {
+  private contentFromPayload(payload: Record<string, unknown>): string {
     for (const field of ['content', 'markdown', 'body_summary', 'summary', 'description', 'notes', 'statement', 'decision', 'body', 'rationale']) {
       const value = payload[field];
       if (hasSubstantiveValue(value)) return typeof value === 'string' ? value : JSON.stringify(value);
     }
-    // An objective keeps its body under payload.foundation. Read it with the
-    // judgment frame's rule, after every flat field, so direct content and a
-    // legacy statement keep their place and no other foundation value is read.
-    if (entityType === 'objective') return objectiveBodyText(payload) ?? '';
     return '';
   }
 

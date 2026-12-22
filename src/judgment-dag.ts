@@ -97,9 +97,6 @@ export type {
   JudgmentDAGEvaluationScoring,
   JudgmentDAGNodeCalibration,
   JudgmentDAGNodeCalibrationStatus,
-  JudgmentDAGNodeContractResult,
-  JudgmentDAGNodeContractSummary,
-  JudgmentDAGNodeNonRegressionContract,
   JudgmentDAGOutcomeAttachment,
   JudgmentDAGOutcomeObservation,
   JudgmentDAGReplayEvaluationErrorCode,
@@ -142,51 +139,3 @@ export type {
   JudgmentDAGVersionResolver,
   JudgmentDAGVersionResolverRequest
 } from './judgment-dag-composition.js';
-
-export {
-  FACTORY_STALL_RECOVERY_DAG,
-  buildFactoryStallJudgmentDAG,
-  createFactoryStallJudgmentDAGRunners,
-  executeFactoryStallJudgmentDAG,
-  factoryStallBranchCutSchema,
-  factoryStallCliResult,
-  factoryStallLv3CardSchema,
-  factoryStallPreviousArtifactId,
-  type FactoryStallBranchCut,
-  type FactoryStallSnapshot
-} from './factory-stall-judgment-dag.js';
-
-export {
-  attachFactoryStallOutcome,
-  evaluateFactoryStallJudgmentDAG,
-  factoryStallCandidateReplayId,
-  FACTORY_STALL_ATTACHED_INITIAL_SEC,
-  FACTORY_STALL_ATTACHED_SETTLE_SEC,
-  factoryStallSince,
-  FactoryStallOutcomeConflictError,
-  reportFactoryStallAttachedFailures,
-  sealFactoryStallAttachedWindow,
-  FactoryStallSealError,
-  reportFactoryStallOutcomes,
-  replayFactoryStallEvaluation,
-  replayFactoryStallWithCounts,
-  requireFactoryStallArtifactRoot,
-  type FactoryStallReportComparison
-} from './factory-stall-judgment-dag-eval.js';
-
-export {
-  FACTORY_FLOW_MAP_REQUIRED_FIELDS,
-  factoryIdFor,
-  factoryObservationSchema,
-  factoryObservationSnapshot,
-  FactoryTickBusyError,
-  runFactoryTick,
-  type FactoryObservation,
-  type FactoryTickStatus
-} from './factory-stall-observation.js';
-
-export { evaluateJudgmentDAGVersionsBatch } from './judgment-dag-replay-evaluation.js';
-export type {
-  EvaluateJudgmentDAGVersionsBatchRequest,
-  JudgmentDAGBatchVersionComparison
-} from './judgment-dag-replay-evaluation.js';
