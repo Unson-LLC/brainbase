@@ -868,7 +868,10 @@ function installTarball(tarballPath, consumerRoot, environment) {
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
-    'install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
+    'install', '--ignore-scripts', '--no-audit', '--no-fund',
+    // Keep registry retries within the fresh-install smoke test budget.
+    '--fetch-timeout=30000', '--fetch-retry-mintimeout=1000', '--fetch-retry-maxtimeout=5000',
+    tarballPath
   ], consumerRoot, environment);
 }
 

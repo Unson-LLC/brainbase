@@ -234,6 +234,20 @@ export function npmRegistryConvergenceDelays(attempts = NPM_REGISTRY_CONVERGENCE
   return Array.from({ length: Math.max(attempts - 1, 0) }, (_, index) => Math.min(2 ** index * 1000, NPM_REGISTRY_CONVERGENCE_MAX_DELAY_MS));
 }
 
+export async function auditProductionDependencies(runAudit, delay = wait) {
+  try {
+    return runAudit();
+  } catch (error) {
+    // npm falls back to the retired quick endpoint when the bulk request fails.
+    // Retry the bulk request once. Vulnerability reports must fail immediately.
+    if (!String(error?.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick')) {
+      throw error;
+    }
+    await delay(1000);
+    return runAudit();
+  }
+}
+
 async function retry(operation, attempts = NPM_REGISTRY_CONVERGENCE_ATTEMPTS, delay = wait) {
   let lastError;
   for (let index = 0; index < attempts; index += 1) {
@@ -403,7 +417,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  execute('npm', ['audit', '--omit=dev'], root);
+  await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
