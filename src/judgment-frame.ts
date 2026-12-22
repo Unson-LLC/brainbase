@@ -21,10 +21,6 @@ import {
   type JudgmentModelOutcomeRepresentativeness,
   type JudgmentModelOutcomeSummary,
 } from './judgment-model-outcome.js';
-import {
-  judgmentNodeEvidenceHighRiskCategory,
-  type JudgmentNodeEvidenceHighRiskCategory,
-} from './judgment-node-evidence.js';
 
 /**
  * Judgment frame (brainbase-project ADR-014).
@@ -331,17 +327,6 @@ export function judgmentFrameRecordDigest(value: JudgmentFrameRecord): `sha256:$
   return `sha256:${createHash('sha256').update(canonicalJson(publicFrameRecord(value)), 'utf8').digest('hex')}`;
 }
 
-/**
- * Read an objective's body text: desiredState, then meaning, then the legacy
- * flat statement. This is the single reading rule for objective bodies; the
- * judgment frame, its read tool, and the Graph projection all use it.
- * Only these string fields are read, so no other foundation value can leak.
- */
-export function objectiveBodyText(payload: Record<string, unknown>): string | undefined {
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
-  return text(foundation.desiredState) ?? text(foundation.meaning) ?? text(payload.statement);
-}
-
 // Graph wraps definitions in foundation. A flat ConstraintDefinition carries
 // its own adoption state and revision. Never promote a nested draft using outer metadata.
 export function frameDefinition(kind: JudgmentFrameKind, payload: Record<string, unknown>): Record<string, unknown> {
@@ -359,7 +344,7 @@ export function itemText(kind: JudgmentFrameKind, payload: Record<string, unknow
     if (!statement) return undefined;
     return name && name !== statement ? `${name}：${statement}` : statement;
   }
-  if (kind === 'objective') return objectiveBodyText(payload);
+  if (kind === 'objective') return text(foundation.desiredState) ?? text(foundation.meaning) ?? text(payload.statement);
   return text(foundation.meaning) ?? text(payload.statement) ?? text(payload.title);
 }
 
@@ -1218,64 +1203,3 @@ export type {
   JudgmentFrameReadDependencies,
   JudgmentFrameReadRecord,
 } from './judgment-frame-read.js';
-
-/**
- * Frame requirement mode (RFC-004B). `enabled` keeps the frame required on
- * every judgment-bearing turn; `scoped` keeps it on high-risk turns and
- * estimation or validation-period turns; `off` drops it everywhere.
- */
-export type JudgmentFrameMode = 'enabled' | 'scoped' | 'off';
-export const JUDGMENT_FRAME_MODE_ENV = 'BRAINBASE_JUDGMENT_FRAME_MODE';
-
-/** Unset, empty, and unknown values resolve to `enabled`. */
-export function resolveJudgmentFrameMode(
-  env: Record<string, string | undefined> = process.env,
-): JudgmentFrameMode {
-  const raw = (env[JUDGMENT_FRAME_MODE_ENV] ?? '').trim().toLowerCase();
-  if (raw === 'scoped' || raw === 'off') return raw;
-  return 'enabled';
-}
-
-export type JudgmentFrameRequirementEvaluation = {
-  mode: JudgmentFrameMode;
-  required: boolean;
-  exempt_reason: 'frame_mode_exempt' | 'frame_mode_off' | null;
-  high_risk_category: JudgmentNodeEvidenceHighRiskCategory | null;
-  reason?: 'clock_estimation_or_validation';
-};
-
-const CLOCK_ESTIMATION_OR_VALIDATION_KEYWORDS =
-  /見積り|見積もり|工期|リードタイム|日数|週間|shadow|様子見|poc|検証期間|スケジュール|ロードマップ/i;
-
-export function evaluateJudgmentFrameRequirement(input: {
-  receipt: unknown;
-  baseRequired: boolean;
-  request?: string;
-  targetContext?: string;
-  mode?: JudgmentFrameMode;
-  env?: Record<string, string | undefined>;
-}): JudgmentFrameRequirementEvaluation {
-  const mode = input.mode ?? resolveJudgmentFrameMode(input.env);
-  if (!input.baseRequired) {
-    return { mode, required: false, exempt_reason: null, high_risk_category: null };
-  }
-  if (mode === 'off') {
-    return { mode, required: false, exempt_reason: 'frame_mode_off', high_risk_category: null };
-  }
-  const high_risk_category = judgmentNodeEvidenceHighRiskCategory(input.receipt);
-  if (mode === 'scoped') {
-    const classification = isRecord(input.receipt) ? input.receipt.classification : null;
-    const intent = isRecord(classification) ? classification.intent : null;
-    if (
-      (intent === 'design' || intent === 'operate' || intent === 'investigate')
-      && (CLOCK_ESTIMATION_OR_VALIDATION_KEYWORDS.test(input.request ?? '')
-        || CLOCK_ESTIMATION_OR_VALIDATION_KEYWORDS.test(input.targetContext ?? ''))
-    ) {
-      return { mode, required: true, exempt_reason: null, high_risk_category, reason: 'clock_estimation_or_validation' };
-    }
-  }
-  if (mode === 'enabled' || high_risk_category !== null) {
-    return { mode, required: true, exempt_reason: null, high_risk_category };
-  }
-  return { mode, required: false, exempt_reason: 'frame_mode_exempt', high_risk_category: null };
-}

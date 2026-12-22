@@ -2,6 +2,8 @@
  * memory candidates wait for the owner (ledger P18 / U3).  A host that cannot read them shows 未接続. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 import { createWorldView } from '../../ui/world/world-view.js';
 import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 

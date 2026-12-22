@@ -16,6 +16,13 @@
  *
  * The host injects the fetcher, base path and page context; this module keeps
  * no global state.
+ *
+ * The read goes through `ui/surface-cache.js` (stale-while-revalidate under the
+ * scope `${orgId || 'personal'}:${personId}:${sessionEpoch}`).  Before the first
+ * complete read the common `workspaceSkeleton` shows; a failed re-read keeps the
+ * definitions with 最新ではありません (never as the latest).  A host that switches
+ * screens calls `detach()` and `attach()`; `destroy()` is for good.  The screen
+ * only reads: it has no write, so nothing here is optimistic.
  */
 
 import {
@@ -38,15 +45,40 @@ import {
   GRAPH_RELATION_LABELS,
 } from './graph-view-shared.js';
 import {
+  workspaceButton,
   workspaceLedger,
+  workspaceNotice,
   workspacePageHeader,
   workspaceSectionTitle,
 } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache } from './surface-cache.js';
 
 export const GRAPH_ONTOLOGY_VIEW_CONTRACT_VERSION = 'brainbase.graph-ontology-view.v1';
 export const GRAPH_ONTOLOGY_TITLE = '情報の種類とつながり方';
 
 const INVALID = Object.freeze({ state: 'invalid', reason: '応答の形式が不正です' });
+/** The scope a local single-owner host reads under when it names none. */
+export const GRAPH_ONTOLOGY_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const INVALIDATED_NOTICES = Object.freeze({
+  'session-invalidated': Object.freeze({ state: 'error', code: 'session_invalidated', reason: 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+  'scope-invalidated': Object.freeze({ state: 'error', code: 'scope_invalidated', reason: '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+});
+
+/**
+ * The read cache of this screen for one scope.  A host that wants the definitions shown at
+ * once after `destroy()` keeps it and passes it as `surface`, then disposes it when the
+ * organization or the session changes.
+ */
+export function createGraphOntologySurface(scope = GRAPH_ONTOLOGY_LOCAL_SCOPE, { window: host } = {}) {
+  return createSurfaceCache(scope, { window: host });
+}
+
+/** A read that did not answer the ontology: kept apart from the last complete one. */
+function isFailedRead(result) {
+  return result?.state === 'error' || result?.state === 'invalid';
+}
 
 // A host that could not finish counting sends null (with countStatus
 // 'unknown', or 'at_least' plus atLeast) rather than a number it cannot vouch for.
@@ -196,7 +228,10 @@ export function renderOntologyDefinitions(doc, { payload }, { canCorrect = false
  * @param {string} [options.basePath='/api/graph'] Where the Graph routes are served.
  * @param {boolean} [options.canCorrect=false] Lists what 情報と関係 can correct (the host's answer says what).
  * @param {boolean} [options.autoLoad=true]
- * @returns The controller: `state`, `render()`, `load()`.
+ * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of the read.
+ * @param {ReturnType<typeof createGraphOntologySurface>} [options.surface] A read cache the host keeps across `destroy()`.
+ * @param {Window} [options.surfaceWindow] Where cross-tab invalidation is heard.
+ * @returns The controller: `state`, `surface`, `attached`, `render()`, `load()`, `detach()`, `attach()`, `destroy()`.
  */
 export function createGraphOntologyView({
   root,
@@ -206,41 +241,128 @@ export function createGraphOntologyView({
   basePath = '/api/graph',
   canCorrect = false,
   autoLoad = true,
+  scope = GRAPH_ONTOLOGY_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
   const client = readOnlyGraphClient(createGraphClient({ fetcher, basePath }));
   const context = graphPageContext(page);
-  const state = { ontology: { state: 'loading' } };
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const cache = hostSurface ?? createGraphOntologySurface(scope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  const state = { ontology: { state: 'loading' }, stale: null };
+  let cleared = null;
+  let attachedView = true;
+  let disposed = false;
+
+  /** The definitions as drawn, from the cache: only a complete read is drawn (INV-2, INV-3). */
+  function onSnapshot(snapshot) {
+    // The warning stays through a re-read and goes only with a complete success (INV-2).
+    if (snapshot.state === 'stale_error') state.stale = snapshot.error ?? {};
+    else if (!['revalidating', 'partial_streaming'].includes(snapshot.state)) state.stale = null;
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) state.ontology = snapshot.data;
+    else if (snapshot.state === 'error') state.ontology = snapshot.error;
+    else if (snapshot.state === 'empty' && cleared) state.ontology = cleared;
+    else state.ontology = { state: 'loading' };
+    controller.render();
+  }
+
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears what is shown (INV-1).
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = cache.onInvalidate((event) => {
+      if (disposed) return;
+      cleared = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      state.ontology = cleared;
+      state.stale = null;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+  watchInvalidation();
+
+  function notice() {
+    if (state.ontology.state === 'loading') {
+      return workspaceSkeleton(doc, { variant: 'table', count: 4, ariaLabel: '情報の種類を読み込み中' });
+    }
+    return graphStateNotice(doc, state.ontology, { onRetry: () => controller.load() });
+  }
+
+  function staleNotice() {
+    if (!state.stale) return null;
+    const reason = textOrNull(state.stale.reason);
+    const warning = workspaceNotice(doc, { label: '最新ではありません', tone: 'warning', text: `${STALE_TEXT}${reason ? `（${reason}）` : ''}` });
+    warning.setAttribute?.('data-surface-state', 'stale_error');
+    warning.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: () => void controller.load() }));
+    return warning;
+  }
 
   const controller = {
     get state() { return state; },
+    get surface() { return cache; },
+    get attached() { return attachedView; },
     render() {
-      const surface = makeElement(doc, 'section', {
+      if (disposed || !attachedView) return controller;
+      const section = makeElement(doc, 'section', {
         className: 'bb-graph bb-go',
         attrs: { 'data-contract-version': GRAPH_ONTOLOGY_VIEW_CONTRACT_VERSION, 'aria-label': GRAPH_ONTOLOGY_TITLE },
       });
-      surface.append(workspacePageHeader(doc, {
+      section.append(workspacePageHeader(doc, {
         crumbs: context.crumbs,
         title: GRAPH_ONTOLOGY_TITLE,
         lead: 'Graphに登録できる記録の種類と、記録どうしのつながり方の決まり（オントロジー）です。記録そのものは「情報と関係」で見ます。',
         source: context.source,
       }));
-      const notice = graphStateNotice(doc, state.ontology, { onRetry: () => controller.load(), loadingText: '情報の種類を読み込んでいます。' });
-      if (notice) surface.append(notice);
-      else surface.append(...renderOntologyDefinitions(doc, state.ontology, { canCorrect }).filter(Boolean));
-      root.replaceChildren(surface);
+      const head = notice();
+      if (head) section.append(head);
+      else section.append(...[staleNotice(), ...renderOntologyDefinitions(doc, state.ontology, { canCorrect })].filter(Boolean));
+      root.replaceChildren(section);
       return controller;
     },
+    /** Reads the definitions.  Shown definitions stay on screen while they are read again. */
     async load() {
-      state.ontology = { state: 'loading' };
-      controller.render();
-      state.ontology = normalizeOntology(await client.read('/ontology'));
-      controller.render();
+      if (disposed) return state.ontology;
+      cleared = null;
+      const requestGen = cache.begin();
+      const result = normalizeOntology(await client.read('/ontology'));
+      // A 401/403 ends the session even after destroy() so a host-held surface is cleared (INV-1).
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        cache.invalidate({ type: 'session-invalidated' });
+        return state.ontology;
+      }
+      if (disposed) return state.ontology;
+      // A newer read or leaving the screen has superseded this one: it is dropped (INV-4).
+      if (isFailedRead(result)) cache.fail(requestGen, result);
+      else cache.accept(requestGen, { data: result, isComplete: true });
       return state.ontology;
     },
+    /** Leaves the screen without forgetting it: a read in flight cannot redraw it (INV-4). */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      cache.detach();
+      cache.supersede();
+      root.replaceChildren();
+    },
+    /** Comes back: the last complete read shows at once, then is read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      cache.attach(onSnapshot);
+      if (revalidate) void controller.load();
+    },
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      stopInvalidation();
+      cache.detach();
+      if (ownsSurface) cache.dispose();
+      root.replaceChildren();
+    },
   };
-  controller.render();
+  cache.attach(onSnapshot);
   if (autoLoad) void controller.load();
   return controller;
 }

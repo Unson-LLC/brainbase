@@ -1,4 +1,4 @@
-import { workspaceDetailDrawer, workspaceHelp, workspaceButton, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 import { knowledgeDirectoryToolbar, knowledgeRegistrationChooser } from './knowledge-directory.js';
 
 /*
@@ -192,32 +192,9 @@ function asArray(value) {
   return Array.isArray(value) ? value : null;
 }
 
-const RECORD_TYPE_ALIASES = Object.freeze({
-  judgment: 'decision',
-  document: 'knowledge',
-});
-
-const KNOWLEDGE_DIRECTORY_COLUMNS = Object.freeze([
-  ['種類', 'type'],
-  ['タイトル', 'title'],
-  ['プロジェクト', 'project'],
-  ['更新日', 'updated'],
-]);
-
-/**
- * Normalize the record type aliases used by the directory list. The canonical
- * token drives the color token, while the label keeps the existing Japanese
- * names and falls back to the caller's text for unrecognized values.
- */
-export function normalizeKnowledgeRecordType(value) {
-  const normalized = optionalText(value).trim().toLowerCase();
-  if (!normalized) return { canonical: 'unknown', label: UNKNOWN };
-  const canonical = RECORD_TYPE_ALIASES[normalized] ?? normalized;
-  return { canonical, label: TYPE_LABELS[canonical] ?? text(value) };
-}
-
 function typeLabel(value) {
-  return normalizeKnowledgeRecordType(value).label;
+  const normalized = optionalText(value).toLowerCase();
+  return TYPE_LABELS[normalized] ?? text(value);
 }
 
 function scopeLabel(value) {
@@ -541,7 +518,7 @@ function draftReadbackFrom(value, expectedDraftId = null) {
 }
 
 
-function errorFromPayload(payload, status = null, options) {
+function errorFromPayload(payload, status = null) {
   const body = isRecord(payload) ? payload : {};
   const source = isRecord(body.error) ? body.error : body;
   const rawCode = optionalText(fieldValue(source, 'code', 'error_code', 'type')).trim();
@@ -550,7 +527,7 @@ function errorFromPayload(payload, status = null, options) {
     || ['forbidden', 'permission_denied', 'permission_insufficient', 'not_allowed', 'read_only_permission_denied', 'permission_decision_denied'].includes(rawCode.toLowerCase())
     || ['forbidden', 'permission_denied', 'permission_insufficient', 'not_allowed', 'read_only_permission_denied', 'permission_decision_denied'].includes(rawState);
   const code = permissionFailure ? 'permission_denied' : rawCode || 'unknown_upstream_error';
-  const error = new Error(code, options);
+  const error = new Error(code);
   error.code = code;
   error.status = status ?? fieldValue(source, 'status', 'http_status') ?? fieldValue(body, 'status', 'http_status');
   error.detail = fieldValue(source, 'message', 'detail', 'reason');
@@ -586,16 +563,18 @@ export async function callKnowledgeApi(api, path, init = {}) {
       const payload = isRecord(rawPayload)
         ? rawPayload
         : { message: caught instanceof Error ? caught.message : String(caught) };
-      const error = errorFromPayload(payload, status, { cause: caught });
+      const error = errorFromPayload(payload, status);
       if (!error.detail && caught instanceof Error && caught.message) error.detail = caught.message;
       // ORG apiMutation throws a plain Error with status/payload but no code.
       // Keep the original object so callers can inspect the upstream failure
       // while the normalized error preserves conflict/permission metadata.
+      error.cause = caught;
       if (rawPayload !== undefined) error.payload = rawPayload;
       throw error;
     }
-    const error = new Error(caught instanceof Error ? caught.message : String(caught), { cause: caught });
+    const error = new Error(caught instanceof Error ? caught.message : String(caught));
     error.code = 'unknown_upstream_error';
+    error.cause = caught;
     throw error;
   }
 }
@@ -877,31 +856,17 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
   } else if (state === 'unknown' || !Array.isArray(collection.records)) {
     section.append(statusNotice({ state: 'unknown', detail: '結果の有無を確認できません。空の一覧とは扱いません。' }, { retry: true, onRetry: callbacks.onRetry }));
   } else {
-    const rows = makeElement('div', {
-      className: `knowledge-list-rows${callbacks.directory ? ' knowledge-directory-rows' : ''}`,
-      attrs: callbacks.directory ? { role: 'table', 'aria-label': '知識・判断の一覧' } : undefined,
-    });
+    const rows = makeElement('div', { className: `knowledge-list-rows${callbacks.directory ? ' knowledge-directory-rows' : ''}` });
     if (callbacks.directory) {
-      const headings = makeElement('div', { className: 'knowledge-directory-columns', attrs: { role: 'row' } });
-      for (const [label, column] of KNOWLEDGE_DIRECTORY_COLUMNS) {
-        headings.append(makeElement('span', { text: label, attrs: { role: 'columnheader', scope: 'col', 'data-column': column } }));
-      }
+      const headings = makeElement('div', { className: 'knowledge-directory-columns', attrs: { 'aria-hidden': 'true' } });
+      for (const text of ['種類', 'タイトル', 'プロジェクト', '更新日']) headings.append(makeElement('span', { text }));
       rows.append(headings);
     }
     const hasSelectedId = callbacks.selectedId !== undefined && callbacks.selectedId !== null;
     if (!collection.records.length) rows.append(makeElement('div', { className: 'knowledge-empty', text: '検索結果を確認できません。空の一覧とは扱いません。' }));
     for (const item of collection.records) {
       const title = knowledgeItemHeading(item);
-      const row = makeElement('button', {
-        className: 'knowledge-list-row',
-        attrs: {
-          type: 'button',
-          'aria-pressed': String(item.id === callbacks.selectedId),
-          'aria-controls': 'knowledge-selected-detail',
-          title,
-          ...(callbacks.directory ? { role: 'row' } : {}),
-        },
-      });
+      const row = makeElement('button', { className: 'knowledge-list-row', attrs: { type: 'button', 'aria-pressed': String(item.id === callbacks.selectedId), 'aria-controls': 'knowledge-selected-detail', title } });
       const main = makeElement('span', { className: 'knowledge-row-main' });
       const meta = makeElement('span', { className: 'knowledge-row-meta' });
       if (callbacks.showProject) meta.append(makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel) }));
@@ -919,14 +884,12 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
         makeElement('span', { className: 'knowledge-row-chevron', text: '›', attrs: { 'aria-hidden': 'true' } }),
       );
       if (callbacks.directory) {
-        const recordType = normalizeKnowledgeRecordType(item.type);
-        main.setAttribute('role', 'cell');
         main.replaceChildren(makeElement('span', { className: 'knowledge-row-title', text: title }), makeElement('span', { className: 'knowledge-row-summary', text: item.summary || '' }));
         if (item.lifecycle.status && item.lifecycle.status !== 'active') main.append(makeElement('span', { className: 'knowledge-row-state', text: lifecycleStatusLabel(item.lifecycle.status) }));
         row.replaceChildren(
-          makeElement('span', { className: 'knowledge-row-type', text: recordType.label, attrs: { 'data-record-type': recordType.canonical, role: 'cell' } }), main,
-          makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel), attrs: { role: 'cell' } }),
-          makeElement('span', { className: 'knowledge-row-updated', text: item.updated_at && !Number.isNaN(Date.parse(item.updated_at)) ? new Date(item.updated_at).toLocaleDateString('ja-JP', { ...(new Date(item.updated_at).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), month: 'numeric', day: 'numeric' }) : UNKNOWN, attrs: { role: 'cell', title: displayDateTime(item.updated_at) } }),
+          makeElement('span', { className: 'knowledge-row-type', text: item.type === 'document' ? '知識' : item.type ? typeLabel(item.type) : UNKNOWN, attrs: { 'data-record-type': ({ judgment: 'decision', document: 'knowledge' })[optionalText(item.type).trim().toLowerCase()] || optionalText(item.type).trim().toLowerCase() || 'unknown' } }), main,
+          makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel) }),
+          makeElement('span', { className: 'knowledge-row-updated', text: item.updated_at && !Number.isNaN(Date.parse(item.updated_at)) ? new Date(item.updated_at).toLocaleDateString('ja-JP', { ...(new Date(item.updated_at).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), month: 'numeric', day: 'numeric' }) : UNKNOWN, attrs: { title: displayDateTime(item.updated_at) } }),
         );
       }
       row.addEventListener('click', () => callbacks.onSelect?.(item));
