@@ -646,6 +646,8 @@
   --bb-color-muted: var(--bb-color-muted-on-surface);
 }
 
+.bb-minutes-connections[hidden] { display: none; }
+
 .bb-minutes-connections-title {
   margin: 0;
   color: var(--bb-color-muted);
