@@ -4,26 +4,58 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
 const temporaryRoots: string[] = [];
 
-async function auditProductionDependencies(runAudit: () => string): Promise<string> {
-  try {
-    return runAudit();
-  } catch (error) {
-    // npm falls back to the retired quick endpoint when the bulk request fails.
-    // Retry the bulk request once. Vulnerability reports must fail immediately.
-    if (!(error instanceof Error && 'stderr' in error &&
-      String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
-      throw error;
+async function auditProductionDependencies(
+  runAudit: () => string,
+  wait: (ms: number) => Promise<void> = delay
+): Promise<string> {
+  // npm falls back to the retired quick endpoint when the bulk request fails.
+  // Space out fresh bulk requests and keep the final failure visible.
+  for (const backoff of [1000, 4000]) {
+    try {
+      return runAudit();
+    } catch (error) {
+      if (!(error instanceof Error && 'stderr' in error &&
+        String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
+        throw error;
+      }
+      await wait(backoff);
     }
-    await delay(1000);
-    return runAudit();
   }
+  return runAudit();
 }
+
+describe('production audit retries', () => {
+  const unavailable = Object.assign(new Error('audit failed'), {
+    stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'
+  });
+
+  it('recovers after two failed bulk requests', async () => {
+    const wait = vi.fn(async () => {});
+    const fail = () => { throw unavailable; };
+    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(fail).mockImplementationOnce(fail);
+    await expect(auditProductionDependencies(audit, wait)).resolves.toBe('found 0 vulnerabilities');
+    expect(wait.mock.calls).toEqual([[1000], [4000]]);
+  });
+
+  it('fails if the endpoint stays unavailable', async () => {
+    const audit = vi.fn(() => { throw unavailable; });
+    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(unavailable);
+    expect(audit).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates vulnerability findings immediately', async () => {
+    const finding = Object.assign(new Error('audit failed'), { stdout: '1 high severity vulnerability', stderr: '' });
+    const audit = vi.fn(() => { throw finding; });
+    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(finding);
+    expect(audit).toHaveBeenCalledTimes(1);
+  });
+});
 
 afterEach(async () => {
   await Promise.all(temporaryRoots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -57,7 +89,7 @@ describe('npm release validation evidence', () => {
       env: environment
     });
 
-    const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev']));
+    const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000']));
     expect(audit).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
