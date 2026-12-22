@@ -5,7 +5,8 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ensureBuiltPackage, getConsumerReleaseArtifact } from './helpers/consumer-build-guard.js';
 
-const NPM_CONSUMER_SMOKE_TIMEOUT_MS = 180_000;
+// A fresh public-registry install can exceed three minutes on shared runners.
+const NPM_CONSUMER_SMOKE_TIMEOUT_MS = 300_000;
 const temporaryRoots: string[] = [];
 
 afterEach(async () => {

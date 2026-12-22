@@ -6,7 +6,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
+import { registryTimeoutFlag, runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const rootDefault = path.resolve(path.dirname(scriptPath), '..');
@@ -94,7 +94,7 @@ export function releaseCommandEnvironment(command, args, env) {
   if (command !== 'npm' || args[0] !== 'audit') return env;
   // On slower networks Node can abandon each registry IP before TCP connects.
   // Give each address time to respond without changing the overall fetch timeout.
-  const flag = '--network-family-autoselection-attempt-timeout';
+  const flag = registryTimeoutFlag;
   if (!process.allowedNodeEnvironmentFlags.has(flag) || env.NODE_OPTIONS?.includes(flag)) return env;
   return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, `${flag}=2000`].filter(Boolean).join(' ') };
 }

@@ -864,9 +864,13 @@ function resolveNpmEntrypoint(environment) {
   return npmEntrypoint;
 }
 
+// Allow slow TCP handshakes before Node tries the next registry address.
+export const registryTimeoutFlag = '--network-family-autoselection-attempt-timeout';
+
 function installTarball(tarballPath, consumerRoot, environment) {
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
+    ...(process.allowedNodeEnvironmentFlags.has(registryTimeoutFlag) ? [`${registryTimeoutFlag}=2000`] : []),
     npmEntrypoint,
     'install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
   ], consumerRoot, environment);
