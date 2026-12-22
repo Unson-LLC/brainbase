@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { Readable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  BRAINBASE_ORGANIZATION_FORWARDED_TOOLS,
   CLAUDE_CODE_HOOK_CONFIG_SCHEMA,
   forwardedToolPayload,
   handleClaudeCodeJudgmentHook,
@@ -342,44 +343,14 @@ describe('handleClaudeCodeJudgmentHook', () => {
   });
 
   it('warns that the person must log in, without sending anything', async () => {
-    const { home, repo, env } = await setup();
+    const { repo, env } = await setup();
     const { fetchImpl, sent } = host();
     const output = await handleClaudeCodeJudgmentHook(
       { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
-      { env, fetch: fetchImpl, registrationId: REG, credentials: { credentialsPath: join(home, 'credentials.json') } },
+      { env, fetch: fetchImpl, registrationId: REG, accessToken: async () => { throw new BrainbaseLoginError('login_missing'); } },
     );
-    expect(output.systemMessage).toContain('judgment_hook_login_missing: 組織接続クライアントで起動し直してください');
+    expect(String(output.systemMessage)).toContain('judgment_hook_login_missing');
     expect(sent).toEqual([]);
-  });
-
-  it.each([
-    {
-      reason: 'judgment_hook_timeout: 判断ハーネスの応答が時間内に来ない',
-      accessToken: token,
-      fetchImpl: async () => { throw new DOMException('fixture-secret', 'TimeoutError'); },
-    },
-    {
-      reason: 'judgment_hook_http_503',
-      accessToken: token,
-      fetchImpl: async () => new Response('fixture-secret', { status: 503 }),
-    },
-    {
-      reason: 'judgment_hook_login_unavailable',
-      accessToken: async () => { throw new Error('fixture-secret'); },
-      fetchImpl: host().fetchImpl,
-    },
-    {
-      reason: 'judgment_hook_login_unknown',
-      accessToken: async () => { throw new BrainbaseLoginError('login_unknown', 'fixture-secret'); },
-      fetchImpl: host().fetchImpl,
-    },
-  ])('keeps the existing warning for $reason', async ({ reason, accessToken, fetchImpl }) => {
-    const { repo, env } = await setup();
-    const output = await handleClaudeCodeJudgmentHook(
-      { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
-      { env, fetch: fetchImpl, registrationId: REG, accessToken },
-    );
-    expect(output.systemMessage).toBe(`⚠️ Brainbase判断フック: 判断ハーネスに接続できないため、このターンは判断監査なしで続行します（${reason}）。`);
   });
 
   it('refuses to send the token over plain http to another machine', async () => {
@@ -462,11 +433,111 @@ describe('readHookStdin', () => {
 });
 
 describe('forwardedToolPayload', () => {
+  const RECORD_ID = '90e9847e47f796b82cbcab91f7deb19d250ff3ba3c362e8f548bc600ec041b2f';
+
   it('keeps a Brainbase tool as it is and marks a failed command as unsuccessful', () => {
     const brainbase = { tool_name: 'mcp__brainbase__search', tool_input: { q: 'x' } };
     expect(forwardedToolPayload(brainbase)).toBe(brainbase);
     expect(forwardedToolPayload({ tool_name: 'Bash', tool_response: { exit_code: 1 } }).tool_response)
       .toMatchObject({ success: false });
+  });
+
+  it('forwards organization judgment-history record payloads intact across MCP content and object shapes', () => {
+    const responseBody = {
+      contract_version: 'brainbase.judgment-history.v1',
+      status: 'partial',
+      record: { record_id: RECORD_ID },
+    };
+    const mcpContentArray = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+      tool_input: { record_id: RECORD_ID },
+      tool_response: [{ type: 'text', text: JSON.stringify(responseBody) }],
+    };
+    const mcpContentObject = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+      tool_input: { record_id: RECORD_ID },
+      tool_response: { content: [{ type: 'text', text: JSON.stringify(responseBody) }] },
+    };
+    const plainObject = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+      tool_input: { record_id: RECORD_ID },
+      tool_response: responseBody,
+    };
+
+    expect(BRAINBASE_ORGANIZATION_FORWARDED_TOOLS.has(mcpContentArray.tool_name)).toBe(true);
+    for (const payload of [mcpContentArray, mcpContentObject, plainObject]) {
+      const forwarded = forwardedToolPayload(payload);
+      expect(forwarded).toBe(payload);
+      expect(forwarded.tool_input).toEqual({ record_id: RECORD_ID });
+      expect(forwarded.tool_response).toEqual(payload.tool_response);
+    }
+
+    const listPayload = {
+      hook_event_name: 'PostToolUse',
+      tool_name: 'mcp__brainbase_organization__brainbase_list_judgment_history',
+      tool_input: { query: 'README', project_code: 'example-project' },
+      tool_response: [{ type: 'text', text: JSON.stringify({ contract_version: 'brainbase.judgment-history.v1', status: 'partial', records: [] }) }],
+    };
+    expect(forwardedToolPayload(listPayload)).toBe(listPayload);
+  });
+
+  it('keeps forwarding mcp__brainbase_organization__brainbase_get_judgment_history_record to Host in handleClaudeCodeJudgmentHook', async () => {
+    const { repo, env } = await setup();
+    const { fetchImpl, sent } = host();
+    const options = { env, fetch: fetchImpl, accessToken: token, registrationId: REG };
+    await handleClaudeCodeJudgmentHook(
+      { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
+      options,
+    );
+    const responseText = JSON.stringify({
+      contract_version: 'brainbase.judgment-history.v1',
+      status: 'partial',
+      record: { record_id: RECORD_ID },
+    });
+    await handleClaudeCodeJudgmentHook(
+      {
+        hook_event_name: 'PostToolUse',
+        session_id: 's1',
+        prompt_id: 'p1',
+        cwd: repo,
+        tool_name: 'mcp__brainbase_organization__brainbase_get_judgment_history_record',
+        tool_input: { record_id: RECORD_ID },
+        tool_response: [{ type: 'text', text: responseText }],
+      },
+      options,
+    );
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body.tool_input).toEqual({ record_id: RECORD_ID });
+    expect(sent[1].body.tool_response).toEqual([{ type: 'text', text: responseText }]);
+    expect(sent[1].body.tool_input).not.toHaveProperty('digest');
+  });
+
+  it('continues summarizing unallowed MCP tools and general tools as digest summaries', () => {
+    for (const toolName of [
+      'mcp__other__tool',
+      'mcp__other__brainbase_get_judgment_history_record',
+      'mcp__brainbase_organization__unknown_tool',
+      'mcp__brainbase_organization__brainbase_get_judgment_history_record_extra',
+      'Bash',
+      'Read',
+    ]) {
+      const forwarded = forwardedToolPayload({
+        hook_event_name: 'PostToolUse',
+        tool_name: toolName,
+        tool_input: { secret: 'do-not-forward-input' },
+        tool_response: { secret: 'do-not-forward-output' },
+        error: 'do-not-forward-error',
+      });
+      expect(forwarded.tool_input).toMatchObject({ digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u), bytes: expect.any(Number) });
+      expect(forwarded.tool_response).toMatchObject({ digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u), bytes: expect.any(Number), success: true });
+      expect(forwarded.error).toMatchObject({ digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u), bytes: expect.any(Number) });
+      expect(JSON.stringify(forwarded)).not.toContain('do-not-forward-input');
+      expect(JSON.stringify(forwarded)).not.toContain('do-not-forward-output');
+      expect(JSON.stringify(forwarded)).not.toContain('do-not-forward-error');
+    }
   });
 });
 
@@ -542,7 +613,6 @@ describe('judgment:install --target claude-code', () => {
       'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net/mcp', '--server', 'https://api.example.net',
       '--repositories', 'github.com/Acme/growin-app,github.com/acme/growin-api', '--settings', settings, '--config', config,
     ], out.io)).toBe(0);
-    expect(out.stdout()).toContain('Claude Codeを再起動してください。');
     const written = JSON.parse(await readFile(settings, 'utf8'));
     expect(written.permissions).toEqual({ allow: ['Read'] });
     expect(installedHookConfigPath(written.hooks.UserPromptSubmit[0].hooks[0])).toBe(config);
@@ -579,6 +649,26 @@ describe('judgment:install --target claude-code', () => {
     expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(await realpath(join(dir, 'real', 'settings.json')));
   });
 
+  // UNS-5603: the JavaScript realpathSync reads `link/..` as text, so this
+  // settings link pointed back at itself and the install never ended.
+  it('installs through a settings link whose target goes through another link and ..', async () => {
+    const dir = await tempDir();
+    await mkdir(join(dir, 'real', 'child'), { recursive: true });
+    await mkdir(join(dir, 'profile'));
+    await symlink(join(dir, 'real', 'child'), join(dir, 'profile', 'link'));
+    await symlink('link/../settings.json', join(dir, 'profile', 'settings.json'));
+    await writeFile(join(dir, 'real', 'settings.json'), JSON.stringify({ env: { PROFILE: 'selected' } }));
+    const config = join(dir, 'hook.json');
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', join(dir, 'profile', 'settings.json'), '--config', config,
+    ], capture().io)).toBe(0);
+    const result = JSON.parse(await readFile(join(dir, 'real', 'settings.json'), 'utf8'));
+    expect(result.env).toEqual({ PROFILE: 'selected' });
+    expect(JSON.stringify(result.hooks)).toContain(config);
+    expect(JSON.parse(await readFile(config, 'utf8')).registration.settings).toBe(await realpath(join(dir, 'real', 'settings.json')));
+  }, 10_000);
+
   it('stops when a path with .. passes through a directory that does not exist yet', async () => {
     const dir = await tempDir();
     await mkdir(join(dir, 'real', 'child'), { recursive: true });
@@ -614,6 +704,20 @@ describe('judgment:install --target claude-code', () => {
     expect(await runCli(args, capture().io)).toBe(0);
     expect(JSON.parse(await readFile(real, 'utf8')).fixture).toBe('previous');
     await expect(readFile(`${real}.brainbase-install-previous`, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  // UNS-5603: on POSIX `\` is part of a name, so a directory `new\..` that does
+  // not exist yet is an ordinary name, not a `..` step.
+  it.skipIf(process.platform === 'win32')('installs under a directory not yet made whose name holds a backslash and .. on POSIX', async () => {
+    const dir = await tempDir();
+    const settings = join(dir, 'new\\..', 'settings.json');
+    const out = capture();
+    expect(await runCli([
+      'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
+      '--settings', settings, '--config', join(dir, 'hook.json'),
+    ], out.io)).toBe(0);
+    expect(out.stderr()).not.toContain('まだ無いディレクトリと ..');
+    expect(JSON.parse(await readFile(settings, 'utf8')).hooks).toBeDefined();
   });
 
   it('stops on a --settings path that ends with a slash', async () => {

@@ -1,0 +1,100 @@
+{
+  "schema_version": "factory.stall.factory_observation.v1",
+  "producer": "harness/scripts/flow-map/stall/stall_sensor.py",
+  "collected_at_epoch": 1797148375,
+  "errors": [],
+  "stage_metrics": [
+    {
+      "stage": "quota_stop",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": null,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "routing",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": null,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "runner_queue",
+      "count": 3,
+      "oldest_wait_sec": 7200,
+      "oldest_subject": "codex",
+      "throughput_1h": 5,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "ci_queue",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": 2,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "ci_display",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": null,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "review_dispatch",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": 0,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "merge_queue",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": 0,
+      "observed_at": 1797148375,
+      "note": "うち人が止めている理由 0 本"
+    },
+    {
+      "stage": "verify_env",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": 0,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "ci_judgment",
+      "count": 0,
+      "oldest_wait_sec": null,
+      "oldest_subject": null,
+      "throughput_1h": null,
+      "observed_at": 1797148375
+    },
+    {
+      "stage": "flow_map",
+      "count": 0,
+      "oldest_wait_sec": 0,
+      "oldest_subject": "31095",
+      "throughput_1h": null,
+      "observed_at": 1797148375
+    }
+  ],
+  "breaches": [
+    {
+      "id": "runner_queue:oldest:codex",
+      "stage": "runner_queue",
+      "subject": "codex",
+      "age_min": 120,
+      "count": 3,
+      "evidence": "codex の run 待ち 3 件、最古 2時間0分（直近 1h 成功 5・失敗 0）"
+    }
+  ],
+  "snapshot_artifact_id": "sha256:bd814ebf7d5f8000533b4862e4a303da37a010a8f07f60a0bdd3e803651dde5f"
+}

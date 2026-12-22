@@ -1,4 +1,4 @@
-# マイメモリ
+# あなたの記憶
 
 Story: `story-personal-memory-viewer-v1`
 

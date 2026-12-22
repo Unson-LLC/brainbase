@@ -30,6 +30,10 @@ const SUPPORTED_TYPES = new Set(['object', 'array', 'string', 'number', 'integer
 
 const NULL_NOTE = 'null is also accepted.';
 const NULLABLE_OMIT_NOTE = 'Omit or pass null when unset.';
+const CLOSED_EMPTY_OBJECT_NOTE =
+  'Must be an empty object ({}); additionalProperties: false was relaxed to additionalProperties: true for Gemini schema compatibility.';
+const EMPTY_ENUM_INTERSECTION_NOTE =
+  'No string value satisfies the intersected enum constraints (empty enum intersection).';
 
 /**
  * JSON Schema keywords rejected or mis-rendered by Gemini FunctionDeclaration
@@ -76,6 +80,15 @@ interface MergedSchemaResult {
 
 function isPlainObject(value: unknown): value is JsonObject {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function setOwnProperty(target: JsonObject, key: string, value: unknown): void {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 function appendDescription(existing: unknown, addition: string): string {
@@ -148,20 +161,106 @@ function inferTypeFromValue(value: unknown): string {
   return 'string';
 }
 
+function finalizeNormalizedSchema(node: JsonObject, isRoot: boolean): void {
+  if (isPlainObject(node.properties)) {
+    for (const child of Object.values(node.properties)) {
+      if (isPlainObject(child)) {
+        finalizeNormalizedSchema(child, false);
+      }
+    }
+  }
+  if (isPlainObject(node.items)) {
+    finalizeNormalizedSchema(node.items, false);
+  }
+  if (isPlainObject(node.additionalProperties)) {
+    finalizeNormalizedSchema(node.additionalProperties, false);
+  }
+  if (node.type === 'object') {
+    if (Array.isArray(node.required)) {
+      const props = isPlainObject(node.properties) ? node.properties : {};
+      const filtered: string[] = [];
+      for (const key of uniqueStrings(
+        node.required.filter(
+          (entry): entry is string => typeof entry === 'string' && Object.hasOwn(props, entry),
+        ),
+      )) {
+        const propSchema = Object.getOwnPropertyDescriptor(props, key)?.value;
+        if (isPlainObject(propSchema) && propSchema.nullable === true) {
+          propSchema.description = replaceNullNoteWithOmitNote(propSchema.description);
+          continue;
+        }
+        filtered.push(key);
+      }
+      if (filtered.length > 0) {
+        node.required = filtered;
+      } else {
+        delete node.required;
+      }
+    }
+    if (!isRoot) {
+      const hasProperties = isPlainObject(node.properties) && Object.keys(node.properties).length > 0;
+      if (!hasProperties && !isPlainObject(node.additionalProperties) && node.additionalProperties !== true) {
+        const wasClosedEmpty = node.additionalProperties === false;
+        node.additionalProperties = true;
+        if (wasClosedEmpty) {
+          node.maxProperties = 0;
+          node.description = appendDescription(node.description, CLOSED_EMPTY_OBJECT_NOTE);
+        }
+      }
+    }
+  }
+}
+
+function pruneUndeclaredRequired(node: JsonObject): void {
+  if (isPlainObject(node.properties)) {
+    for (const child of Object.values(node.properties)) {
+      if (isPlainObject(child)) {
+        pruneUndeclaredRequired(child);
+      }
+    }
+  }
+  if (isPlainObject(node.items)) {
+    pruneUndeclaredRequired(node.items);
+  }
+  if (isPlainObject(node.additionalProperties)) {
+    pruneUndeclaredRequired(node.additionalProperties);
+  }
+  if (node.type === 'object' && Array.isArray(node.required)) {
+    const props = isPlainObject(node.properties) ? node.properties : {};
+    const filtered = uniqueStrings(
+      node.required.filter(
+        (key): key is string => typeof key === 'string' && Object.hasOwn(props, key),
+      ),
+    );
+    if (filtered.length > 0) {
+      node.required = filtered;
+    } else {
+      delete node.required;
+    }
+  }
+}
+
 function mergeNormalizedSchemas(
   branches: readonly JsonObject[],
   mode: 'union' | 'intersection',
+  preserveUndeclaredRequired = false,
 ): MergedSchemaResult {
   const nonNull = branches.filter((branch) => !isPureNullSchema(branch));
   if (nonNull.length === 0) return { schema: { type: 'string' }, notes: [] };
-  if (nonNull.length === 1) return { schema: structuredClone(nonNull[0]), notes: [] };
+  if (nonNull.length === 1) {
+    const single = structuredClone(nonNull[0]);
+    if (!preserveUndeclaredRequired) {
+      pruneUndeclaredRequired(single);
+    }
+    return { schema: single, notes: [] };
+  }
 
   const anyNullable = mode === 'union' && nonNull.some((branch) => branch.nullable === true);
   const types = new Set(nonNull.map((branch) => String(branch.type ?? 'string')));
   if (types.size === 1) {
     const singleType = [...types][0];
     if (singleType === 'object') {
-      const mergedObject = mergeObjectSchemas(nonNull, mode);
+      const mergedObject = mergeObjectSchemas(nonNull, mode, preserveUndeclaredRequired);
       if (anyNullable) {
         mergedObject.nullable = true;
         mergedObject.description = appendNullNote(mergedObject.description);
@@ -173,18 +272,61 @@ function mergeNormalizedSchemas(
       const notes: string[] = [];
       const description = nonNull.find((branch) => typeof branch.description === 'string')?.description;
       if (typeof description === 'string') result.description = description;
-      const allHaveEnum = nonNull.every((branch) => Array.isArray(branch.enum) && branch.enum.length > 0);
-      if (allHaveEnum) {
-        const mergedEnums = uniqueStrings(
-          nonNull.flatMap((branch) => (branch.enum as unknown[]).filter((item): item is string => typeof item === 'string')),
+      if (mode === 'intersection') {
+        const minLengths = nonNull
+          .map((branch) => branch.minLength)
+          .filter((value): value is number => typeof value === 'number');
+        if (minLengths.length > 0) result.minLength = Math.max(...minLengths);
+        const maxLengths = nonNull
+          .map((branch) => branch.maxLength)
+          .filter((value): value is number => typeof value === 'number');
+        if (maxLengths.length > 0) result.maxLength = Math.min(...maxLengths);
+        const format = nonNull.find((branch) => typeof branch.format === 'string')?.format;
+        if (typeof format === 'string') result.format = format;
+        const patterns = uniqueStrings(
+          nonNull
+            .map((branch) => branch.pattern)
+            .filter((value): value is string => typeof value === 'string'),
         );
-        if (mergedEnums.length > 0) {
-          if (anyNullable) {
-            const note = `Allowed values: ${mergedEnums.map((value) => JSON.stringify(value)).join(', ')}.`;
-            notes.push(note);
-            result.description = appendDescription(result.description, note);
+        if (patterns.length > 0) {
+          result.pattern = patterns[0];
+          if (patterns.length > 1) {
+            const patternNote = `Must also match pattern: ${patterns.slice(1).map((p) => JSON.stringify(p)).join(', ')}.`;
+            notes.push(patternNote);
+            result.description = appendDescription(result.description, patternNote);
+          }
+        }
+        const enumLists = nonNull
+          .filter((branch) => Array.isArray(branch.enum) && branch.enum.length > 0)
+          .map((branch) => (branch.enum as unknown[]).filter((item): item is string => typeof item === 'string'));
+        if (enumLists.length > 0) {
+          const [firstEnum, ...restEnums] = enumLists;
+          const intersectedEnums = uniqueStrings(
+            firstEnum.filter((value) => restEnums.every((list) => list.includes(value))),
+          );
+          if (intersectedEnums.length > 0) {
+            result.enum = intersectedEnums;
           } else {
-            result.enum = mergedEnums;
+            result.minLength = Math.max(typeof result.minLength === 'number' ? result.minLength : 0, 1);
+            result.maxLength = 0;
+            notes.push(EMPTY_ENUM_INTERSECTION_NOTE);
+            result.description = appendDescription(result.description, EMPTY_ENUM_INTERSECTION_NOTE);
+          }
+        }
+      } else {
+        const allHaveEnum = nonNull.every((branch) => Array.isArray(branch.enum) && branch.enum.length > 0);
+        if (allHaveEnum) {
+          const mergedEnums = uniqueStrings(
+            nonNull.flatMap((branch) => (branch.enum as unknown[]).filter((item): item is string => typeof item === 'string')),
+          );
+          if (mergedEnums.length > 0) {
+            if (anyNullable) {
+              const note = `Allowed values: ${mergedEnums.map((value) => JSON.stringify(value)).join(', ')}.`;
+              notes.push(note);
+              result.description = appendDescription(result.description, note);
+            } else {
+              result.enum = mergedEnums;
+            }
           }
         }
       }
@@ -199,9 +341,22 @@ function mergeNormalizedSchemas(
         .map((branch) => branch.items)
         .filter((item): item is JsonObject => isPlainObject(item));
       const mergedItems = itemSchemas.length > 0
-        ? mergeNormalizedSchemas(itemSchemas, 'union').schema
+        ? mergeNormalizedSchemas(itemSchemas, mode, preserveUndeclaredRequired).schema
         : { type: 'string' };
       const result: JsonObject = { type: 'array', items: mergedItems };
+      if (mode === 'intersection') {
+        const minItemsList = nonNull
+          .map((branch) => branch.minItems)
+          .filter((value): value is number => typeof value === 'number');
+        if (minItemsList.length > 0) result.minItems = Math.max(...minItemsList);
+        const maxItemsList = nonNull
+          .map((branch) => branch.maxItems)
+          .filter((value): value is number => typeof value === 'number');
+        if (maxItemsList.length > 0) result.maxItems = Math.min(...maxItemsList);
+        if (nonNull.some((branch) => branch.uniqueItems === true)) {
+          result.uniqueItems = true;
+        }
+      }
       const description = nonNull.find((branch) => typeof branch.description === 'string')?.description;
       if (typeof description === 'string') result.description = description;
       if (anyNullable) {
@@ -211,6 +366,24 @@ function mergeNormalizedSchemas(
       return { schema: result, notes: [] };
     }
     const base = structuredClone(nonNull[0]);
+    if (mode === 'intersection' && (singleType === 'number' || singleType === 'integer')) {
+      const minimums = nonNull
+        .map((branch) => branch.minimum)
+        .filter((value): value is number => typeof value === 'number');
+      if (minimums.length > 0) base.minimum = Math.max(...minimums);
+      const maximums = nonNull
+        .map((branch) => branch.maximum)
+        .filter((value): value is number => typeof value === 'number');
+      if (maximums.length > 0) base.maximum = Math.min(...maximums);
+      const exclusiveMinimums = nonNull
+        .map((branch) => branch.exclusiveMinimum)
+        .filter((value): value is number => typeof value === 'number');
+      if (exclusiveMinimums.length > 0) base.exclusiveMinimum = Math.max(...exclusiveMinimums);
+      const exclusiveMaximums = nonNull
+        .map((branch) => branch.exclusiveMaximum)
+        .filter((value): value is number => typeof value === 'number');
+      if (exclusiveMaximums.length > 0) base.exclusiveMaximum = Math.min(...exclusiveMaximums);
+    }
     if (anyNullable) {
       base.nullable = true;
       base.description = appendNullNote(base.description);
@@ -221,9 +394,27 @@ function mergeNormalizedSchemas(
   if (types.size === 2 && types.has('integer') && types.has('number')) {
     const description = nonNull.find((branch) => typeof branch.description === 'string')?.description;
     const result: JsonObject = {
-      type: 'number',
+      type: mode === 'intersection' ? 'integer' : 'number',
       ...(typeof description === 'string' ? { description } : {}),
     };
+    if (mode === 'intersection') {
+      const minimums = nonNull
+        .map((branch) => branch.minimum)
+        .filter((value): value is number => typeof value === 'number');
+      if (minimums.length > 0) result.minimum = Math.max(...minimums);
+      const maximums = nonNull
+        .map((branch) => branch.maximum)
+        .filter((value): value is number => typeof value === 'number');
+      if (maximums.length > 0) result.maximum = Math.min(...maximums);
+      const exclusiveMinimums = nonNull
+        .map((branch) => branch.exclusiveMinimum)
+        .filter((value): value is number => typeof value === 'number');
+      if (exclusiveMinimums.length > 0) result.exclusiveMinimum = Math.max(...exclusiveMinimums);
+      const exclusiveMaximums = nonNull
+        .map((branch) => branch.exclusiveMaximum)
+        .filter((value): value is number => typeof value === 'number');
+      if (exclusiveMaximums.length > 0) result.exclusiveMaximum = Math.min(...exclusiveMaximums);
+    }
     if (anyNullable) {
       result.nullable = true;
       result.description = appendNullNote(result.description);
@@ -233,6 +424,9 @@ function mergeNormalizedSchemas(
 
   const [first, ...rest] = nonNull;
   const merged = structuredClone(first);
+  if (!preserveUndeclaredRequired) {
+    pruneUndeclaredRequired(merged);
+  }
   const firstType = String(merged.type ?? 'value');
   const otherShapes = uniqueStrings(
     rest
@@ -252,7 +446,11 @@ function mergeNormalizedSchemas(
   return { schema: merged, notes };
 }
 
-function mergeObjectSchemas(branches: readonly JsonObject[], mode: 'union' | 'intersection'): JsonObject {
+function mergeObjectSchemas(
+  branches: readonly JsonObject[],
+  mode: 'union' | 'intersection',
+  preserveUndeclaredRequired = false,
+): JsonObject {
   const properties: JsonObject = {};
   const propertyBranches = new Map<string, JsonObject[]>();
 
@@ -266,10 +464,39 @@ function mergeObjectSchemas(branches: readonly JsonObject[], mode: 'union' | 'in
     }
   }
 
+  const closedBranches = mode === 'intersection'
+    ? branches.filter((branch) => branch.additionalProperties === false)
+    : [];
+
   for (const [key, list] of propertyBranches.entries()) {
-    properties[key] = list.length === 1
-      ? structuredClone(list[0])
-      : mergeNormalizedSchemas(list, mode).schema;
+    if (
+      closedBranches.length > 0
+      && closedBranches.some((branch) => !isPlainObject(branch.properties) || !Object.hasOwn(branch.properties, key))
+    ) {
+      continue;
+    }
+    const effectiveList = mode === 'intersection'
+      ? [
+          ...list,
+          ...branches
+            .filter(
+              (branch) =>
+                isPlainObject(branch.additionalProperties)
+                && (!isPlainObject(branch.properties) || !Object.hasOwn(branch.properties, key)),
+            )
+            .map((branch) => branch.additionalProperties as JsonObject),
+        ]
+      : list;
+    let mergedProp: JsonObject;
+    if (effectiveList.length === 1) {
+      mergedProp = structuredClone(effectiveList[0]);
+      if (!preserveUndeclaredRequired) {
+        pruneUndeclaredRequired(mergedProp);
+      }
+    } else {
+      mergedProp = mergeNormalizedSchemas(effectiveList, mode, preserveUndeclaredRequired).schema;
+    }
+    setOwnProperty(properties, key, mergedProp);
   }
 
   const branchRequiredLists = branches.map((branch) =>
@@ -287,16 +514,46 @@ function mergeObjectSchemas(branches: readonly JsonObject[], mode: 'union' | 'in
       first.filter((key) => branchRequiredLists.every((list) => list.includes(key))),
     );
   }
-  required = required.filter((key) => Object.hasOwn(properties, key));
+  if (!preserveUndeclaredRequired) {
+    required = required.filter((key) => Object.hasOwn(properties, key));
+  }
 
-  const allDisallowedAdditional = branches.every((branch) => branch.additionalProperties === false);
+  const disallowAdditional = mode === 'intersection'
+    ? branches.some((branch) => branch.additionalProperties === false)
+    : branches.every((branch) => branch.additionalProperties === false);
+  const additionalSchemas = branches
+    .map((branch) => branch.additionalProperties)
+    .filter((entry): entry is JsonObject => isPlainObject(entry));
+  let mergedAdditionalProperties: JsonObject | false | undefined;
+  if (disallowAdditional) {
+    mergedAdditionalProperties = false;
+  } else if (
+    additionalSchemas.length > 0
+    && (
+      mode === 'intersection'
+      || branches.every((branch) => isPlainObject(branch.additionalProperties) || branch.additionalProperties === false)
+    )
+  ) {
+    if (additionalSchemas.length === 1) {
+      mergedAdditionalProperties = structuredClone(additionalSchemas[0]);
+      if (!preserveUndeclaredRequired) {
+        pruneUndeclaredRequired(mergedAdditionalProperties);
+      }
+    } else {
+      mergedAdditionalProperties = mergeNormalizedSchemas(
+        additionalSchemas,
+        mode,
+        preserveUndeclaredRequired,
+      ).schema;
+    }
+  }
   const description = branches.find((branch) => typeof branch.description === 'string')?.description;
 
   const merged: JsonObject = {
     type: 'object',
     ...(Object.keys(properties).length > 0 ? { properties } : {}),
     ...(required.length > 0 ? { required } : {}),
-    ...(allDisallowedAdditional ? { additionalProperties: false } : {}),
+    ...(mergedAdditionalProperties !== undefined ? { additionalProperties: mergedAdditionalProperties } : {}),
     ...(typeof description === 'string' ? { description } : {}),
   };
   return merged;
@@ -307,6 +564,7 @@ function normalizeSchemaNode(
   root: JsonObject,
   seenRefs: ReadonlySet<string>,
   isRoot = false,
+  preserveUndeclaredRequired = false,
 ): JsonObject {
   if (!isPlainObject(rawNode)) {
     return isRoot ? { type: 'object', properties: {} } : { type: 'string' };
@@ -322,7 +580,13 @@ function normalizeSchemaNode(
       if (target) {
         const nextSeen = new Set(seenRefs);
         nextSeen.add(ref);
-        const resolvedTarget = normalizeSchemaNode(target, root, nextSeen, false);
+        const resolvedTarget = normalizeSchemaNode(
+          target,
+          root,
+          nextSeen,
+          false,
+          preserveUndeclaredRequired || isPlainObject(working.properties),
+        );
         working = { ...resolvedTarget, ...working };
       }
     }
@@ -336,32 +600,89 @@ function normalizeSchemaNode(
     delete working[combinatorKey];
 
     const mode = combinatorKey === 'allOf' ? 'intersection' : 'union';
+    const hasOuterObjectFields =
+      isPlainObject(working.properties)
+      || Array.isArray(working.required)
+      || isPlainObject(working.additionalProperties)
+      || working.additionalProperties === false;
+    const hasOuterArrayItems = isPlainObject(working.items);
+    const preserveBranchRequired = preserveUndeclaredRequired || mode === 'intersection';
+    const preserveMergedRequired =
+      preserveUndeclaredRequired
+      || (mode === 'intersection' && (hasOuterObjectFields || hasOuterArrayItems));
     const hasNullBranch = rawBranches.some((branch) => isPureNullSchema(branch));
     const normalizedBranches = rawBranches
       .filter((branch) => !isPureNullSchema(branch))
-      .map((branch) => normalizeSchemaNode(branch, root, seenRefs, false));
-    const { schema: mergedBranch, notes: mergedNotes } = mergeNormalizedSchemas(normalizedBranches, mode);
+      .map((branch) => normalizeSchemaNode(branch, root, seenRefs, false, preserveBranchRequired));
+    const { schema: mergedBranch, notes: mergedNotes } = mergeNormalizedSchemas(
+      normalizedBranches,
+      mode,
+      preserveMergedRequired,
+    );
     const shouldBeNullable =
       working.nullable === true
       || mergedBranch.nullable === true
       || (mode === 'union' && hasNullBranch)
       || (hasNullBranch && normalizedBranches.length === 0);
 
-    // Merge outer sibling properties/required if present on object schemas.
-    const hasOuterObjectFields = isPlainObject(working.properties) || Array.isArray(working.required);
+    // Merge outer sibling properties/required/additionalProperties or array items if present.
     const outerDescription = typeof working.description === 'string' ? working.description : undefined;
     if (mergedBranch.type === 'object' && hasOuterObjectFields) {
       const outerCandidate: JsonObject = { type: 'object' };
       if (isPlainObject(working.properties)) {
         const normalizedOuterProps: JsonObject = {};
         for (const [k, v] of Object.entries(working.properties)) {
-          normalizedOuterProps[k] = normalizeSchemaNode(v, root, seenRefs, false);
+          setOwnProperty(
+            normalizedOuterProps,
+            k,
+            normalizeSchemaNode(v, root, seenRefs, false, preserveUndeclaredRequired || mode === 'intersection'),
+          );
         }
         outerCandidate.properties = normalizedOuterProps;
       }
       if (Array.isArray(working.required)) outerCandidate.required = working.required;
-      if (working.additionalProperties === false) outerCandidate.additionalProperties = false;
-      const combined = mergeObjectSchemas([outerCandidate, mergedBranch], 'intersection');
+      if (isPlainObject(working.additionalProperties)) {
+        outerCandidate.additionalProperties = normalizeSchemaNode(
+          working.additionalProperties,
+          root,
+          seenRefs,
+          false,
+          preserveUndeclaredRequired || mode === 'intersection',
+        );
+      } else if (working.additionalProperties === false) {
+        outerCandidate.additionalProperties = false;
+      }
+      const combined = mergeObjectSchemas([outerCandidate, mergedBranch], 'intersection', preserveUndeclaredRequired);
+      const finalDescription = outerDescription !== undefined
+        ? appendDescriptions(outerDescription, mergedNotes)
+        : (typeof combined.description === 'string' ? combined.description : undefined);
+      const nextWorking: JsonObject = { ...working };
+      delete nextWorking.properties;
+      delete nextWorking.required;
+      if (isPlainObject(nextWorking.additionalProperties) || nextWorking.additionalProperties === false) {
+        delete nextWorking.additionalProperties;
+      }
+      working = {
+        ...nextWorking,
+        ...combined,
+        ...(finalDescription !== undefined ? { description: finalDescription } : {}),
+      };
+    } else if (mergedBranch.type === 'array' && hasOuterArrayItems) {
+      const outerArrayCandidate: JsonObject = {
+        type: 'array',
+        items: normalizeSchemaNode(
+          working.items,
+          root,
+          seenRefs,
+          false,
+          preserveUndeclaredRequired || mode === 'intersection',
+        ),
+      };
+      const combined = mergeNormalizedSchemas(
+        [outerArrayCandidate, mergedBranch],
+        'intersection',
+        preserveUndeclaredRequired,
+      ).schema;
       const finalDescription = outerDescription !== undefined
         ? appendDescriptions(outerDescription, mergedNotes)
         : (typeof combined.description === 'string' ? combined.description : undefined);
@@ -463,7 +784,12 @@ function normalizeSchemaNode(
   if (typeof working.type !== 'string' || !SUPPORTED_TYPES.has(working.type)) {
     if (isRoot) {
       working.type = 'object';
-    } else if (isPlainObject(working.properties) || Array.isArray(working.required)) {
+    } else if (
+      isPlainObject(working.properties)
+      || Array.isArray(working.required)
+      || isPlainObject(working.additionalProperties)
+      || typeof working.additionalProperties === 'boolean'
+    ) {
       working.type = 'object';
     } else if (working.items !== undefined || Array.isArray(working.prefixItems)) {
       working.type = 'array';
@@ -485,9 +811,11 @@ function normalizeSchemaNode(
     if (rawPrefixItems && rawPrefixItems.length > 0) {
       const hasExplicitItems = isPlainObject(rawItems) && Object.keys(rawItems).length > 0;
       if (hasExplicitItems) {
-        working.items = normalizeSchemaNode(rawItems, root, seenRefs, false);
+        working.items = normalizeSchemaNode(rawItems, root, seenRefs, false, preserveUndeclaredRequired);
       } else {
-        const tupleBranches = rawPrefixItems.map((entry) => normalizeSchemaNode(entry, root, seenRefs, false));
+        const tupleBranches = rawPrefixItems.map((entry) =>
+          normalizeSchemaNode(entry, root, seenRefs, false, preserveUndeclaredRequired),
+        );
         if (rawItems === false && working.maxItems === undefined) {
           working.maxItems = rawPrefixItems.length;
         }
@@ -496,7 +824,7 @@ function normalizeSchemaNode(
         )
           ? tupleBranches.map((entry) => (entry.enum as string[])[0])
           : null;
-        working.items = mergeNormalizedSchemas(tupleBranches, 'union').schema;
+        working.items = mergeNormalizedSchemas(tupleBranches, 'union', preserveUndeclaredRequired).schema;
         if (fixedOrderValues && fixedOrderValues.length > 0) {
           working.description = appendDescription(
             working.description,
@@ -505,15 +833,21 @@ function normalizeSchemaNode(
         }
       }
     } else if (Array.isArray(rawItems)) {
-      const tupleBranches = rawItems.map((entry) => normalizeSchemaNode(entry, root, seenRefs, false));
+      const tupleBranches = rawItems.map((entry) =>
+        normalizeSchemaNode(entry, root, seenRefs, false, preserveUndeclaredRequired),
+      );
       if (isPlainObject(working.additionalItems)) {
-        tupleBranches.push(normalizeSchemaNode(working.additionalItems, root, seenRefs, false));
+        tupleBranches.push(
+          normalizeSchemaNode(working.additionalItems, root, seenRefs, false, preserveUndeclaredRequired),
+        );
       } else if (working.additionalItems === false && working.maxItems === undefined) {
         working.maxItems = rawItems.length;
       }
-      working.items = tupleBranches.length > 0 ? mergeNormalizedSchemas(tupleBranches, 'union').schema : { type: 'string' };
+      working.items = tupleBranches.length > 0
+        ? mergeNormalizedSchemas(tupleBranches, 'union', preserveUndeclaredRequired).schema
+        : { type: 'string' };
     } else if (isPlainObject(rawItems)) {
-      working.items = normalizeSchemaNode(rawItems, root, seenRefs, false);
+      working.items = normalizeSchemaNode(rawItems, root, seenRefs, false, preserveUndeclaredRequired);
     } else {
       working.items = { type: 'string' };
     }
@@ -525,7 +859,11 @@ function normalizeSchemaNode(
     if (isPlainObject(working.properties)) {
       const normalizedProperties: JsonObject = {};
       for (const [key, child] of Object.entries(working.properties)) {
-        normalizedProperties[key] = normalizeSchemaNode(child, root, seenRefs, false);
+        setOwnProperty(
+          normalizedProperties,
+          key,
+          normalizeSchemaNode(child, root, seenRefs, false, preserveUndeclaredRequired),
+        );
       }
       working.properties = normalizedProperties;
     } else if (isRoot) {
@@ -533,31 +871,38 @@ function normalizeSchemaNode(
     }
 
     if (isPlainObject(working.additionalProperties)) {
-      working.additionalProperties = normalizeSchemaNode(working.additionalProperties, root, seenRefs, false);
-    }
-
-    if (!isRoot) {
-      const hasProperties = isPlainObject(working.properties) && Object.keys(working.properties).length > 0;
-      if (!hasProperties && !isPlainObject(working.additionalProperties) && working.additionalProperties !== true) {
-        if (working.additionalProperties === false) working.maxProperties = 0;
-        working.additionalProperties = true;
-      }
+      working.additionalProperties = normalizeSchemaNode(
+        working.additionalProperties,
+        root,
+        seenRefs,
+        false,
+        preserveUndeclaredRequired,
+      );
     }
 
     if (Array.isArray(working.required)) {
       const props = isPlainObject(working.properties) ? working.properties : {};
       const filtered: string[] = [];
       for (const key of uniqueStrings(
-        working.required.filter((entry): entry is string => typeof entry === 'string' && Object.hasOwn(props, entry)),
+        working.required.filter(
+          (entry): entry is string =>
+            typeof entry === 'string' && (preserveUndeclaredRequired || Object.hasOwn(props, entry)),
+        ),
       )) {
-        const propSchema = props[key];
-        if (isPlainObject(propSchema) && propSchema.nullable === true) {
-          propSchema.description = replaceNullNoteWithOmitNote(propSchema.description);
-          continue;
+        if (Object.hasOwn(props, key)) {
+          const propSchema = Object.getOwnPropertyDescriptor(props, key)?.value;
+          if (isPlainObject(propSchema) && propSchema.nullable === true) {
+            propSchema.description = replaceNullNoteWithOmitNote(propSchema.description);
+            continue;
+          }
         }
         filtered.push(key);
       }
-      working.required = filtered;
+      if (filtered.length > 0) {
+        working.required = filtered;
+      } else {
+        delete working.required;
+      }
     } else if (working.required !== undefined) {
       delete working.required;
     }
@@ -604,7 +949,9 @@ export function normalizeMcpToolInputSchemaForPortability(
   schema: Tool['inputSchema'],
 ): Tool['inputSchema'] {
   const cloned = isPlainObject(schema) ? (structuredClone(schema) as JsonObject) : { type: 'object', properties: {} };
-  return normalizeSchemaNode(cloned, cloned, new Set<string>(), true) as Tool['inputSchema'];
+  const normalized = normalizeSchemaNode(cloned, cloned, new Set<string>(), true);
+  finalizeNormalizedSchema(normalized, true);
+  return normalized as Tool['inputSchema'];
 }
 
 /**

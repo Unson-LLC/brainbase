@@ -1,0 +1,156 @@
+{
+  "id": "factory-stall-measure-classify",
+  "version": "2026-12-14.1-candidate",
+  "nodes": [
+    {
+      "id": "context.normalize_factory_snapshot",
+      "node_type": "observation",
+      "layer": "context",
+      "scope": {
+        "type": "organization",
+        "id": "factory-stall"
+      },
+      "version": "2.0.0",
+      "description": "N1: 900 秒以内のセンサー観測とハッシュを検証する。欠測・未来・期限切れ・収集エラーでは OBSERVATION_BLIND として N2/N3 を停止する。harness の oldest_subject、note、待ちなしや未計測 throughput の null を保持する。",
+      "depends_on": [],
+      "input_contract": "factory.stall.measure_classify_input.v1",
+      "output_contract": "factory.stall.n1_snapshot.v1",
+      "runner_type": "deterministic",
+      "authority": {
+        "level": "Lv.0",
+        "mode": "read_only"
+      },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        {
+          "source": "caller",
+          "schema": "factory.stall.raw_snapshot.v1"
+        },
+        {
+          "source": "harness",
+          "schema": "factory.stall.factory_observation.v1",
+          "reference": "scripts/stall-sensor"
+        }
+      ],
+      "evaluation": {
+        "criteria": [
+          "stall_sensor_required_or_observation_blind",
+          "snapshot_artifact_id_verified",
+          "n1_bypass_zero"
+        ],
+        "stall_sensor_max_age_sec": 900
+      }
+    },
+    {
+      "id": "judgment.detect_repeated_stall",
+      "node_type": "judgment",
+      "layer": "judgment",
+      "scope": {
+        "type": "organization",
+        "id": "factory-stall"
+      },
+      "version": "2.0.0",
+      "description": "N2: 単一 tick の観測から blocker_code と工程ごとの件数を分類する。1件は SINGLE_OPS、2件以上は STRUCTURAL_GAP。実測された停滞期間と定義の閾値から TRIPPED を判定し、センサーの breach があれば少なくとも WATCH を返す。履歴再生は対象外。",
+      "depends_on": [
+        "context.normalize_factory_snapshot"
+      ],
+      "input_contract": "factory.stall.n1_snapshot.v1",
+      "output_contract": "factory.stall.stall_detection.v2",
+      "runner_type": "deterministic",
+      "authority": {
+        "level": "Lv.0",
+        "mode": "pure_judgment"
+      },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        {
+          "source": "research",
+          "reference": "Progress Drift (AACL 2026)"
+        },
+        {
+          "source": "research",
+          "reference": "Stop Going in Circles (Nov 2026)"
+        }
+      ],
+      "evaluation": {
+        "criteria": [
+          "observed_baseline_required",
+          "single_tick_duration_threshold",
+          "cluster_type_deterministic",
+          "sensor_breach_never_healthy"
+        ],
+        "stall_thresholds_by_blocker": {
+          "WATCHDOG_ORPHAN_OR_RATE_LIMITED_CHAT": {
+            "ticks": 1,
+            "seconds": 1800
+          },
+          "SHARED_BOX_LOAD_OVERLOAD_UNABLE": {
+            "ticks": 1,
+            "seconds": 1800
+          },
+          "GITHUB_API_QUOTA_SKEW_403": {
+            "ticks": 1,
+            "seconds": 1800
+          },
+          "DUPLICATE_PIN_PR_PROLIFERATION": {
+            "ticks": 1,
+            "seconds": 1800
+          }
+        }
+      }
+    },
+    {
+      "id": "decision.select_top_bottleneck",
+      "node_type": "decision",
+      "layer": "judgment",
+      "scope": {
+        "type": "organization",
+        "id": "factory-stall"
+      },
+      "version": "1.1.0",
+      "description": "N3: 件数・停滞期間・優先度で最大の詰まりを選ぶ。entity が閾値を超えていなければセンサーの breach を待ち時間×件数、工程名の順で選ぶ。待ち時間が null の非時間型 breach の時間スコアは0とし、値自体は保持する。通知が既存の最上位を置き換えるには明示した割込理由が必要。",
+      "depends_on": [
+        "judgment.detect_repeated_stall"
+      ],
+      "input_contract": "factory.stall.stall_detection.v2",
+      "output_contract": "factory.stall.top_bottleneck.v2",
+      "runner_type": "deterministic",
+      "authority": {
+        "level": "Lv.0",
+        "mode": "pure_decision"
+      },
+      "confidence": 1,
+      "valid_from": "2026-12-08T00:00:00.000Z",
+      "valid_to": null,
+      "provenance": [
+        {
+          "source": "policy",
+          "reference": "outcome-invariant-monitoring.md#toc-single-bottleneck"
+        }
+      ],
+      "evaluation": {
+        "criteria": [
+          "single_top_bottleneck_selected_when_tripped",
+          "deterministic_tie_break",
+          "notification_cannot_replace_top_without_interrupt_reason"
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": "context.normalize_factory_snapshot",
+      "to": "judgment.detect_repeated_stall",
+      "relation": "depends_on"
+    },
+    {
+      "from": "judgment.detect_repeated_stall",
+      "to": "decision.select_top_bottleneck",
+      "relation": "depends_on"
+    }
+  ]
+}
