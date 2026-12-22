@@ -7,6 +7,8 @@ import {
   createJudgmentHistoryUI,
   judgmentHistorySurfaceScope,
   describeJudgmentBasis,
+  missingJudgmentReasonText,
+  missingJudgmentSummaryText,
   normalizeJudgmentHistoryHome,
   parseJudgmentFrameUsage,
 } from '../../ui/judgment-history.js';
@@ -2262,6 +2264,76 @@ describe('judgment history scoped revalidation', () => {
     expect(view.state.phase).toBe('revalidating');
     requests.shift().resolve(normalHome([normalRecord({ record_id: 'snapshot', feedback_events: [event] })]));
     await revisit;
+    view.dispose();
+  });
+});
+
+// Item 2956 (#1291): a normal record whose judgment contract never resolved
+// lists judgment.contract_unresolved and withholds its summary and reason.
+// Only that record names the cause; a record with a summary keeps its text.
+describe('judgment history record whose judgment contract did not resolve', () => {
+  const unresolvedRecord = () => normalRecord({
+    record_id: 'contract-unresolved',
+    turn_ref: 'turn-unresolved',
+    judgment: { status: 'unknown', summary: null, reason: null, selected_references: null, alternatives: null },
+    missing_fields: ['judgment.contract_unresolved', 'judgment.summary', 'judgment.reason'],
+  });
+
+  it('picks the empty text from missing_fields', () => {
+    expect(missingJudgmentSummaryText(['judgment.contract_unresolved', 'judgment.summary']))
+      .toBe('判断契約が確定しなかったため内容を表示できません');
+    expect(missingJudgmentSummaryText(['judgment.summary'])).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentSummaryText([])).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentSummaryText(undefined)).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentReasonText(['judgment.contract_unresolved', 'judgment.reason']))
+      .toBe('判断契約が確定しなかったため理由を表示できません。');
+    expect(missingJudgmentReasonText(['judgment.reason'])).toBe('理由は記録されていません。');
+    expect(missingJudgmentReasonText(null)).toBe('理由は記録されていません。');
+  });
+
+  it('names the unresolved contract in the row and the detail, and leaves the resolved record unchanged', async () => {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const resolved = normalRecord();
+    const view = createJudgmentHistoryUI({
+      root,
+      rail,
+      document: new FakeDocument(),
+      autoLoad: false,
+      now: OWNER_NOW,
+      fetcher: async (path) => ({
+        ok: true,
+        status: 200,
+        json: async () => (String(path).includes('/records/')
+          ? { record: String(path).includes('contract-unresolved') ? unresolvedRecord() : resolved }
+          : normalHome([resolved, unresolvedRecord()])),
+      }),
+    });
+    await view.load();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const rows = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row');
+    const unresolvedRow = rows.find((node) => collectText(node).includes('判断契約が確定しなかったため内容を表示できません'));
+    const resolvedRow = rows.find((node) => collectText(node).includes('既存の項目で進める'));
+    expect(unresolvedRow).toBeTruthy();
+    expect(resolvedRow).toBeTruthy();
+    expect(unresolvedRow).not.toBe(resolvedRow);
+    expect(collectText(unresolvedRow)).not.toContain('判断の内容は記録されていません');
+    expect(collectText(resolvedRow)).not.toContain('判断契約が確定しなかった');
+
+    unresolvedRow.listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('判断契約が確定しなかったため内容を表示できません');
+    expect(collectText(rail)).toContain('判断契約が確定しなかったため理由を表示できません。');
+    expect(collectText(rail)).toContain('判断契約の確定');
+    expect(collectText(rail)).not.toContain('判断の内容は記録されていません');
+    expect(collectText(rail)).not.toContain('理由は記録されていません。');
+
+    resolvedRow.listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('既存の項目で進める');
+    expect(collectText(rail)).toContain('当時のプロジェクト基準に一致するため');
+    expect(collectText(rail)).not.toContain('判断契約が確定しなかった');
     view.dispose();
   });
 });
