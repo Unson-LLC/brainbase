@@ -4,7 +4,6 @@ import { access, appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
@@ -90,10 +89,9 @@ export async function isVersionPublishedAtSha(
   return Boolean(published && published.gitHead === expectedSha);
 }
 
-function run(command, args, cwd = rootDefault, envOverrides = {}) {
+function run(command, args, cwd = rootDefault) {
   const result = spawnSync(command, args, {
     cwd,
-    env: { ...process.env, ...envOverrides },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -381,32 +379,26 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
-const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
-
-export async function auditProductionDependencies(runAudit, wait = delay) {
-  // npm falls back to the retired quick endpoint when the bulk request fails.
-  // Only retry that fallback failure, never a vulnerability report.
-  let overrides = {};
-  for (const backoff of [1000, 4000]) {
+// Retry only when npm could not retrieve a report. Findings and persistent
+// endpoint failures must still block release validation.
+export async function auditProduction(audit, delay = wait) {
+  const delays = [1000, 2000, 4000];
+  for (const milliseconds of delays) {
     try {
-      return runAudit(overrides);
+      return audit();
     } catch (error) {
-      const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
-      if (!(
-        stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) ||
-        stderr.includes(`request to ${quickEndpoint} failed, reason:`)
-      )) {
+      const stderr = String(error?.stderr ?? '');
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
         throw error;
       }
-      // Try IPv4 first on dual-stack runners without changing the parent
-      // process or passing registry credentials into isolated tests.
-      overrides = {
-        NODE_OPTIONS: [process.env.NODE_OPTIONS, '--dns-result-order=ipv4first'].filter(Boolean).join(' ')
-      };
-      await wait(backoff);
+      process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
+      await delay(milliseconds);
     }
   }
-  return runAudit(overrides);
+  return audit();
 }
 
 export async function validateRelease(
@@ -433,7 +425,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  await auditProductionDependencies((overrides) => execute('npm', ['audit', '--omit=dev'], root, overrides));
+  await auditProduction(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);

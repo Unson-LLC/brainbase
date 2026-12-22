@@ -4,39 +4,36 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { auditProductionDependencies, createReleaseArtifact } from '../scripts/npm-release.mjs';
+import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
-const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
+const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
 const temporaryRoots: string[] = [];
 
-const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+it('retries only audit endpoint failures with bounded backoff', async () => {
+  const unavailable = Object.assign(new Error('npm failed'), {
+    stderr: 'npm error audit endpoint returned an error'
+  });
+  const delay = vi.fn(async () => {});
+  const recovered = vi.fn(() => 'found 0 vulnerabilities')
+    .mockImplementationOnce(() => { throw unavailable; })
+    .mockImplementationOnce(() => { throw unavailable; });
+  await expect(auditProduction(recovered, delay)).resolves.toBe('found 0 vulnerabilities');
+  expect(recovered).toHaveBeenCalledTimes(3);
+  expect(delay.mock.calls).toEqual([[1000], [2000]]);
+  delay.mockClear();
+  const finding = new Error('1 high severity vulnerability');
+  const audit = vi.fn(() => { throw unavailable; });
+  await expect(auditProduction(audit, delay)).rejects.toBe(unavailable);
+  expect(audit).toHaveBeenCalledTimes(4);
+  expect(delay.mock.calls).toEqual([[1000], [2000], [4000]]);
+  delay.mockClear();
+  const report = vi.fn(() => { throw finding; });
+  await expect(auditProduction(report, delay)).rejects.toBe(finding);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(delay).not.toHaveBeenCalled();
+});
 
 describe('production audit retries', () => {
-  const badRequest = Object.assign(new Error(), { stderr: `400 Bad Request - POST ${quickEndpoint}` });
-  const networkError = Object.assign(new Error(), { stderr: `request to ${quickEndpoint} failed, reason: ` });
-
-  it('retries both quick endpoint errors and returns the actual audit result', async () => {
-    const audit = vi.fn()
-      .mockImplementationOnce(() => { throw badRequest; })
-      .mockImplementationOnce(() => { throw networkError; })
-      .mockReturnValue('found 0 vulnerabilities');
-    await expect(auditProductionDependencies(audit, async () => {})).resolves.toBe('found 0 vulnerabilities');
-    expect(audit).toHaveBeenCalledTimes(3);
-  });
-
-  it('fails after three unsuccessful attempts', async () => {
-    const audit = vi.fn(() => { throw networkError; });
-    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(networkError);
-    expect(audit).toHaveBeenCalledTimes(3);
-  });
-
-  it('propagates vulnerability reports immediately', async () => {
-    const report = Object.assign(new Error(), { stdout: '1 high severity vulnerability', stderr: '' });
-    const audit = vi.fn(() => { throw report; });
-    await expect(auditProductionDependencies(audit)).rejects.toBe(report);
-    expect(audit).toHaveBeenCalledTimes(1);
-  });
-
   const unavailable = Object.assign(new Error('audit failed'), {
     stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'
   });
@@ -49,24 +46,20 @@ describe('production audit retries', () => {
     const audit = vi.fn(() => 'found 0 vulnerabilities')
       .mockImplementationOnce(() => { throw unavailable; })
       .mockImplementationOnce(() => { throw disconnected; });
-    await expect(auditProductionDependencies(audit, wait)).resolves.toBe('found 0 vulnerabilities');
-    expect(audit).toHaveBeenNthCalledWith(1, {});
-    const retryOptions = { NODE_OPTIONS: expect.stringMatching(/--dns-result-order=ipv4first$/u) };
-    expect(audit).toHaveBeenNthCalledWith(2, retryOptions);
-    expect(audit).toHaveBeenNthCalledWith(3, retryOptions);
-    expect(wait.mock.calls).toEqual([[1000], [4000]]);
+    await expect(auditProduction(audit, wait)).resolves.toBe('found 0 vulnerabilities');
+    expect(wait.mock.calls).toEqual([[1000], [2000]]);
   });
 
   it('fails if the endpoint stays unavailable', async () => {
     const audit = vi.fn(() => { throw unavailable; });
-    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(unavailable);
-    expect(audit).toHaveBeenCalledTimes(3);
+    await expect(auditProduction(audit, async () => {})).rejects.toBe(unavailable);
+    expect(audit).toHaveBeenCalledTimes(4);
   });
 
   it('propagates vulnerability findings immediately', async () => {
     const finding = Object.assign(new Error('audit failed'), { stdout: '1 high severity vulnerability', stderr: '' });
     const audit = vi.fn(() => { throw finding; });
-    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(finding);
+    await expect(auditProduction(audit, async () => {})).rejects.toBe(finding);
     expect(audit).toHaveBeenCalledTimes(1);
   });
 });
@@ -97,16 +90,13 @@ describe('npm release validation evidence', () => {
       NPM_CONFIG_GLOBALCONFIG: npmGlobalConfig,
       NPM_CONFIG_CACHE: npmCache
     };
-    const execute = (command: string, args: string[], cwd = root, overrides: NodeJS.ProcessEnv = {}): string => execFileSync(command, args, {
+    const execute = (command: string, args: string[], cwd = root): string => execFileSync(command, args, {
       cwd,
       encoding: 'utf8',
-      env: { ...environment, ...overrides }
+      env: environment
     });
 
-    const audit = await auditProductionDependencies((overrides: NodeJS.ProcessEnv) =>
-      execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000'], root, overrides)
-    );
-    expect(audit).toMatch(/found 0 vulnerabilities/u);
+    expect(await auditProduction(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=10000']))).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
     const artifact = await createReleaseArtifact(root, evidenceRoot, currentVersion, sha, execute);
