@@ -370,7 +370,7 @@ a.bb-inbox-title:focus-visible {
 .bb-inbox-queue-toolbar .bb-inbox-tabs { margin: 0 0 -1px; }
 .bb-inbox-queue-toolbar .bb-inbox-tab.is-selected .bb-inbox-count { background: var(--bb-color-mint); color: var(--bb-color-accent); }
 .bb-inbox-queue-panel { flex: 1; min-width: 0; padding-bottom: var(--bb-space-5); }
-.bb-inbox-queue-panel > .bb-ws-notice { margin-bottom: var(--bb-space-3); }
+.bb-inbox-queue-panel > .bb-ws-notice { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--bb-space-1); margin: 0 0 var(--bb-space-4); }
 .bb-inbox-queue-written { margin: var(--bb-space-2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .bb-inbox-queue-section { margin-bottom: var(--bb-space-5); }
 .bb-inbox-queue-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 2px var(--bb-space-2); color: var(--bb-color-muted); font-size: 13px; }

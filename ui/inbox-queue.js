@@ -797,6 +797,8 @@ export function createInboxQueueUI({
     destroy() {
       if (state.destroyed) return;
       const left = leave();
+      // Those rows wait again, also in the host's count.
+      if (left.length) reportCount();
       state.destroyed = true;
       generation += 1;
       guardLeaving();

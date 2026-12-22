@@ -333,7 +333,9 @@ describe('送る前なら戻せる', () => {
     const storage = fakeStorage();
     const drafts = () => createLocalInboxDrafts(storage, { personId: 'person-a', now: () => NOW });
     const page = await answered({ drafts: drafts() });
+    expect(page.seen.counts.at(-1).count).toBe(3);
     page.view.destroy();
+    expect(page.seen.counts.at(-1).count).toBe(4);
     await page.timers.run(8000);
     expect(page.runAction).not.toHaveBeenCalled();
     expect(page.seen.unsent).toEqual([{ itemId: 'q1', title: question.title, label: '答えを送る', state: 'not_sent' }]);
