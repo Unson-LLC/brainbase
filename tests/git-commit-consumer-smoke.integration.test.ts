@@ -70,12 +70,14 @@ describe('exact git commit consumer contract', () => {
     });
 
     // Linux can briefly reject esbuild's postinstall version check while the
-    // binary is still open for writing. Let npm prepare a fresh git clone once.
+    // binary is still open for writing. npm can also exit before preparation
+    // finishes. In either case, let npm prepare a fresh git clone once.
     try {
       install();
     } catch (error) {
       const stderr = (error as { stderr?: string }).stderr ?? '';
-      if (!/spawnSync .*\/esbuild\/bin\/esbuild ETXTBSY/.test(stderr)) throw error;
+      if (!stderr.includes('npm error Exit handler never called!') &&
+        !/spawnSync .*\/esbuild\/bin\/esbuild ETXTBSY/.test(stderr)) throw error;
       await delay(250);
       install();
     }
