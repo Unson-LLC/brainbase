@@ -3,27 +3,19 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createReleaseArtifact } from '../scripts/npm-release.mjs';
+import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
 const temporaryRoots: string[] = [];
 
-// A failed bulk request can fall back to the retired quick endpoint. Retry
-// the whole audit once, never a vulnerability report or a persistent outage.
-async function auditProduction(audit: () => string): Promise<string> {
-  try {
-    return audit();
-  } catch (error) {
-    if (!(error instanceof Error) || !error.message.includes('audit endpoint returned an error')) throw error;
-    await delay(1000);
-    return audit();
-  }
-}
-
 it('retries only audit endpoint failures and propagates a second failure', async () => {
-  const unavailable = new Error('npm error audit endpoint returned an error');
+  const unavailable = Object.assign(new Error('npm failed'), {
+    stderr: 'npm error audit endpoint returned an error'
+  });
+  const recovered = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(() => { throw unavailable; });
+  await expect(auditProduction(recovered)).resolves.toBe('found 0 vulnerabilities');
+  expect(recovered).toHaveBeenCalledTimes(2);
   const finding = new Error('1 high severity vulnerability');
   const audit = vi.fn(() => { throw unavailable; });
   await expect(auditProduction(audit)).rejects.toBe(unavailable);

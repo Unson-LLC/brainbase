@@ -379,6 +379,19 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
+// Retry the whole audit once if npm could not retrieve a report. Findings
+// and a second endpoint failure must still block release validation.
+export async function auditProduction(audit) {
+  try {
+    return audit();
+  } catch (error) {
+    if (!error?.stderr?.includes('audit endpoint returned an error')) throw error;
+    process.stderr.write('npm audit endpoint unavailable, retrying once in 1s\n');
+    await wait(1000);
+    return audit();
+  }
+}
+
 export async function validateRelease(
   root,
   proofFile,
@@ -403,7 +416,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  execute('npm', ['audit', '--omit=dev'], root);
+  await auditProduction(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
