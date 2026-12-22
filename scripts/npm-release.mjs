@@ -4,6 +4,7 @@ import { access, appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
@@ -379,6 +380,27 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
+const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+
+export async function auditProductionDependencies(runAudit, wait = delay) {
+  // npm falls back to the retired quick endpoint when the bulk request fails.
+  // Only retry that fallback failure, never a vulnerability report.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return runAudit();
+    } catch (error) {
+      const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
+      if (attempt >= 2 || !(
+        stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) ||
+        stderr.includes(`request to ${quickEndpoint} failed, reason:`)
+      )) {
+        throw error;
+      }
+      await wait(1000 * (attempt + 1));
+    }
+  }
+}
+
 export async function validateRelease(
   root,
   proofFile,
@@ -403,7 +425,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  execute('npm', ['audit', '--omit=dev'], root);
+  await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
