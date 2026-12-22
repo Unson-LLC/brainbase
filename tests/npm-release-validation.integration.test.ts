@@ -23,8 +23,8 @@ it('retries only audit endpoint failures with bounded backoff', async () => {
   delay.mockClear();
   const audit = vi.fn(() => { throw unavailable; });
   await expect(auditProduction(audit, delay)).rejects.toBe(unavailable);
-  expect(audit).toHaveBeenCalledTimes(5);
-  expect(delay.mock.calls).toEqual([[1000], [4000], [8000], [16000]]);
+  expect(audit).toHaveBeenCalledTimes(6);
+  expect(delay.mock.calls).toEqual([[1000], [4000], [8000], [16000], [30000]]);
   delay.mockClear();
   const finding = new Error('1 high severity vulnerability');
   const report = vi.fn(() => { throw finding; });
@@ -65,7 +65,7 @@ describe('production audit retries', () => {
   it('fails if the endpoint stays unavailable', async () => {
     const audit = vi.fn(() => { throw unavailable; });
     await expect(auditProduction(audit, async () => {})).rejects.toBe(unavailable);
-    expect(audit).toHaveBeenCalledTimes(5);
+    expect(audit).toHaveBeenCalledTimes(6);
   });
 
   it('propagates vulnerability findings immediately', async () => {

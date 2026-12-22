@@ -394,7 +394,7 @@ function isTransientAuditFailure(error) {
 // Retry only when npm could not retrieve a report. Findings and persistent
 // endpoint failures must still block release validation.
 export async function auditProduction(audit, delay = wait) {
-  const delays = [1000, 4000, 8000, 16000];
+  const delays = [1000, 4000, 8000, 16000, 30000];
   for (const milliseconds of delays) {
     try {
       return audit();
