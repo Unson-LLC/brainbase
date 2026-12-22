@@ -5,15 +5,15 @@ import {
   JUDGMENT_HISTORY_ENTRYPOINTS,
   JUDGMENT_HISTORY_RECORD_SCHEMA,
 } from './judgment-history.js';
-import type { LocalMcpRuntimeTool } from './mcp-runtime.js';
-import type { VerifiedOrganizationMeetingSession } from './organization-meeting-minutes-mcp.js';
+import type { LocalMcpRuntimeTool, VerifiedOrganizationSession } from './mcp-runtime.js';
 import { MCP_OPTIONAL_TOOL_CATEGORIES, toolInMcpToolProfile, type McpToolProfile } from './tools/mcp-tool-profile.js';
 
-export interface VerifiedOrganizationJudgmentHistorySession extends VerifiedOrganizationMeetingSession {
+export interface VerifiedOrganizationJudgmentHistorySession extends VerifiedOrganizationSession {
   tenantId: string;
 }
 
 export interface OrganizationJudgmentHistoryOptions {
+  /** Accept only the host verifier’s output for the current request. */
   verifiedSession?: VerifiedOrganizationJudgmentHistorySession;
   startupProfile: McpToolProfile;
   requestProfile: McpToolProfile;

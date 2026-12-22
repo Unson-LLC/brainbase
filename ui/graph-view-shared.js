@@ -20,7 +20,7 @@
  * `graph-view-shared.css` with the screen CSS.
  */
 
-import { workspaceButton, workspaceNotice } from './workspace-kit.js';
+import { workspaceButton, workspaceNotice, workspaceFormRow } from './workspace-kit.js';
 import {
   PROJECT_ICON_MAX_BYTES,
   PROJECT_ICON_MIME_TYPES,
@@ -196,8 +196,8 @@ const FIELD_LABELS = Object.freeze({
 });
 
 const CORRECTION_KIND_LABELS = Object.freeze({
-  update_entity: '記録を直した',
-  update_edge: '関係を直した',
+  update_entity: '記録を変更',
+  update_edge: '関係を変更',
   create_edge: '関係を加えた',
   create_entity: '記録を加えた',
 });
@@ -219,8 +219,8 @@ export const GRAPH_CORRECTION_FIELDS = Object.freeze({
 export const GRAPH_CORRECTION_ERROR_MESSAGES = Object.freeze({
   correction_reason_required: '理由を1文で書いてください。',
   correction_reason_invalid: '理由は改行を含まない1文（500文字まで）にしてください。',
-  correction_no_change: '変更がありません。直したい項目を書き換えてください。',
-  correction_digest_required: '元にした記録を確かめられません。読み直してから、もう一度直してください。',
+  correction_no_change: '変更がありません。変更したい項目を書き換えてください。',
+  correction_digest_required: '元にした記録を確かめられません。読み直してから、もう一度編集してください。',
   correction_delete_not_allowed: '記録は削除できません。終わったものは終了日で表します。',
   correction_relation_not_allowed: 'この種類の関係は、ここでは加えられません。',
   correction_relation_change_not_allowed: '関係の種類は変えられません。今の関係を終えてから、新しい関係を加えてください。',
@@ -229,12 +229,12 @@ export const GRAPH_CORRECTION_ERROR_MESSAGES = Object.freeze({
   correction_entity_type_not_allowed: 'ここで作れるのは人と会社だけです。',
   correction_name_required: '名前を書いてください。',
   entity_already_exists: '同じ名前の記録がすでにあります。今の記録を開いて確かめてください。',
-  correction_field_not_allowed: 'この項目は、ここでは直せません。',
-  correction_changes_required: '変更がありません。直したい項目を書き換えてください。',
-  correction_scope_not_allowed: 'この画面では、この記録や関係は直せません。',
+  correction_field_not_allowed: 'この項目は、ここでは編集できません。',
+  correction_changes_required: '変更がありません。変更したい項目を書き換えてください。',
+  correction_scope_not_allowed: 'この画面では、この記録や関係は編集できません。',
   entity_not_found: '対象の記録が見つかりません。読み直してください。',
   edge_not_found: '対象の関係が見つかりません。読み直してください。',
-  entity_id_ambiguous: '同じIDの記録が複数あるため直せません。CLIで確かめてください。',
+  entity_id_ambiguous: '同じIDの記録が複数あるため編集できません。CLIで確かめてください。',
   graph_not_initialized: 'Brainbaseのデータがまだありません。',
   migration_required: 'Graphの移行が必要です。ホストは自動で移行しません。',
   readback_mismatch: '保存後に読み直した内容が一致しませんでした。読み直して確かめてください。',
@@ -499,6 +499,12 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
       try {
         response = await request(url(path, params));
       } catch (error) {
+        // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 ends the
+        // session like a response answering 401/403 (INV-1), never read as a network failure.
+        const status = error?.status ?? error?.response?.status;
+        if (Number.isInteger(status) && status > 0) {
+          return { state: 'error', code: `http_${status}`, reason: error instanceof Error ? error.message : `HTTP ${status}`, status };
+        }
         return { state: 'error', code: 'network_error', reason: error instanceof Error ? error.message : 'ホストに接続できません', status: 0 };
       }
       const payload = await readJson(response);
@@ -526,7 +532,14 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
           headers: { 'Content-Type': 'application/json', ...(token ? { [tokenHeader]: token } : {}) },
           body: JSON.stringify(body),
         });
-      } catch {
+      } catch (error) {
+        // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 ends the
+        // session like a response answering 401/403 (INV-1), never read as a network failure.
+        const status = error?.status ?? error?.response?.status;
+        if (Number.isInteger(status) && status > 0) {
+          const failure = errorOf(status, undefined);
+          return { state: 'error', code: failure.code, message: failure.message, status };
+        }
         return { state: 'error', code: 'network_error', message: GRAPH_CORRECTION_ERROR_MESSAGES.network_error };
       }
       const payload = await readJson(response);
@@ -541,7 +554,7 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
       if (response.status === 409 && current) {
         return { state: 'conflict', code: failure.code, message: failure.message, current };
       }
-      return { state: 'error', code: failure.code, message: failure.message };
+      return { state: 'error', code: failure.code, message: failure.message, status: response.status };
     },
   });
 }
@@ -737,7 +750,7 @@ export function renderGraphIssues(doc, issues) {
   return workspaceNotice(doc, {
     label: '一部読めません',
     tone: 'warning',
-    text: noticeBody(doc, makeElement(doc, 'p', { text: `出典や訂正の履歴のうち、読めない記録が${issues.length}件あります。読めた記録だけを表示しています。` }), list),
+    text: noticeBody(doc, makeElement(doc, 'p', { text: `出典や変更履歴のうち、読めない記録が${issues.length}件あります。読めた記録だけを表示しています。` }), list),
   });
 }
 
@@ -775,7 +788,7 @@ export function renderEvidenceAndHistory(doc, { source = null, issues = [], hist
     }
     section(
       '読めない記録',
-      makeElement(doc, 'p', { text: `この記録の出典や訂正の履歴のうち、壊れていて読めない記録が${unreadable.length}件あります。表示している内容は読めた記録だけから作っているため、最後の訂正や出典が抜けているかもしれません。` }),
+      makeElement(doc, 'p', { text: `この記録の出典や変更履歴のうち、壊れていて読めない記録が${unreadable.length}件あります。表示している内容は読めた記録だけから作っているため、最後の変更や出典が抜けているかもしれません。` }),
       list,
     );
   }
@@ -784,12 +797,12 @@ export function renderEvidenceAndHistory(doc, { source = null, issues = [], hist
     for (const record of corrections) {
       const fields = Array.isArray(record.changedFields) ? record.changedFields.map((field) => FIELD_LABELS[field] ?? field).join('・') : '';
       list.append(makeElement(doc, 'li', {
-        text: `${formatDateTime(record.at)} ${CORRECTION_KIND_LABELS[record.kind] ?? '直した'}${fields ? `（${fields}）` : ''}。理由: ${String(record.reason ?? '')}`,
+        text: `${formatDateTime(record.at)} ${record.kind === 'update_entity' && fields ? `${fields}を変更` : `${CORRECTION_KIND_LABELS[record.kind] ?? '変更'}${fields ? `（${fields}）` : ''}`}。理由: ${String(record.reason ?? '')}`,
       }));
     }
-    section(`訂正の履歴（${corrections.length}件）`, list);
+    section(`変更履歴（${corrections.length}件）`, list);
   } else if (Array.isArray(history)) {
-    section('訂正の履歴', makeElement(doc, 'p', { className: 'bb-graph-empty', text: 'この記録は、まだ訂正されていません。' }));
+    section('変更履歴', makeElement(doc, 'p', { className: 'bb-graph-empty', text: 'この記録は、まだ変更されていません。' }));
   }
   return details;
 }
@@ -859,27 +872,57 @@ export function createGraphLayout(doc, { root, rail, label, className, contractV
 /** Plain-Japanese provenance: kind, and the source record it resolves to. */
 /** Keys of a structured source the page may show; anything else in a host's source record stays hidden. */
 const SOURCE_ENTRY_TEXT_KEYS = Object.freeze(['label', 'title', 'kind', 'ref', 'path']);
+/** The most characters one shown source value may take, the ellipsis included. */
 const SOURCE_TEXT_LIMIT = 160;
+const SOURCE_TEXT_KEEP = SOURCE_TEXT_LIMIT - 1;
+
+/** A source value on one line, or null; C0 and C1 control characters and DEL (newlines included) never reach the page. */
+function flatSourceText(value) {
+  const text = textOrNull(value);
+  if (!text) return null;
+  return textOrNull(text.replace(/[\u0000-\u001f\u007f-\u009f]+/gu, ' '));
+}
+
+/**
+ * A shown text within the source limit, counted in Unicode code points so an
+ * emoji or other astral character is never split: 160 or fewer stay whole, a
+ * longer text keeps 159 code points and gains the ellipsis.
+ */
+function clipSourceText(text) {
+  const points = Array.from(text);
+  return points.length > SOURCE_TEXT_LIMIT ? `${points.slice(0, SOURCE_TEXT_KEEP).join('')}…` : text;
+}
 
 /** A short, single-line text of a source value, or null; objects and other types are never dumped. */
 function sourceText(value) {
-  const text = textOrNull(value);
-  if (!text) return null;
-  // Control characters (newlines included) never reach the page.
-  const flat = text.replace(/[\u0000-\u001f\u007f]+/gu, ' ').trim();
-  return flat.length > SOURCE_TEXT_LIMIT ? `${flat.slice(0, SOURCE_TEXT_LIMIT)}…` : flat;
+  const flat = flatSourceText(value);
+  return flat ? clipSourceText(flat) : null;
 }
 
-/** An `http:` / `https:` URL as text, or null; any other scheme (javascript:, data:, file:) is dropped. */
+/**
+ * An `http:` / `https:` URL as shown text, or null; any other scheme
+ * (javascript:, data:, file:) is dropped.  The whole value is parsed and
+ * normalized first (non-ASCII is percent-encoded), and only the final text is
+ * cut: a URL of 160 characters or fewer stays whole; a longer one keeps at most
+ * 159 characters, dropping a `%XX` escape that would straddle that boundary,
+ * and gains the ellipsis, so what is shown is at most 160 and is never a link.
+ */
 export function safeSourceUrl(value) {
-  const text = sourceText(value);
+  const text = flatSourceText(value);
   if (!text) return null;
+  let href;
   try {
     const url = new URL(text);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    href = url.href;
   } catch {
     return null;
   }
+  if (href.length <= SOURCE_TEXT_LIMIT) return href;
+  let cut = SOURCE_TEXT_KEEP;
+  const escape = href.lastIndexOf('%', cut - 1);
+  if (escape >= 0 && escape > cut - 3) cut = escape;
+  return `${href.slice(0, cut)}…`;
 }
 
 function sourceDay(value) {
@@ -889,13 +932,14 @@ function sourceDay(value) {
 /**
  * One allowlisted source entry of an organization Graph record as plain text:
  * its label (or title), then kind / ref / path, a safe URL and the day it was
- * recorded.  Unknown keys and nested values are not read.
+ * recorded (`recorded_at` only; a camelCase `recordedAt` is not an allowed key
+ * and never replaces it).  Unknown keys and nested values are not read.
  */
 export function sourceEntryText(entry) {
   if (typeof entry === 'string') return sourceText(entry);
   if (!isRecord(entry)) return null;
   const [label, title, kind, ref, path] = SOURCE_ENTRY_TEXT_KEYS.map((key) => sourceText(entry[key]));
-  const parts = [kind, ref, path, safeSourceUrl(entry.url), sourceDay(entry.recordedAt ?? entry.recorded_at)].filter(Boolean);
+  const parts = [kind, ref, path, safeSourceUrl(entry.url), sourceDay(entry.recorded_at)].filter(Boolean);
   const head = label ?? title ?? parts.shift() ?? null;
   if (!head) return null;
   return parts.length > 0 ? `${head}（${parts.join('、')}）` : head;
@@ -945,16 +989,16 @@ export function renderProvenance(doc, provenance) {
   return wrap;
 }
 
-export function renderCorrectionHistory(doc, history) {
+export function renderCorrectionHistory(doc, history, { presentation } = {}) {
   if (!Array.isArray(history) || history.length === 0) return null;
-  const details = makeElement(doc, 'details', { className: 'bb-graph-history' });
-  details.append(makeElement(doc, 'summary', { text: `訂正の履歴（${history.length}件）` }));
+  const details = makeElement(doc, presentation === 'inline' ? 'div' : 'details', { className: 'bb-graph-history' });
+  if (presentation !== 'inline') details.append(makeElement(doc, 'summary', { text: `変更履歴（${history.length}件）` }));
   const list = makeElement(doc, 'ol', { className: 'bb-graph-history-list' });
   for (const record of history) {
     if (!isRecord(record)) continue;
     const fields = Array.isArray(record.changedFields) ? record.changedFields.map((field) => FIELD_LABELS[field] ?? field).join('・') : '';
     list.append(makeElement(doc, 'li', {
-      text: `${formatDateTime(record.at)} ${CORRECTION_KIND_LABELS[record.kind] ?? '直した'}${fields ? `（${fields}）` : ''}。理由: ${String(record.reason ?? '')}`,
+      text: `${formatDateTime(record.at)} ${record.kind === 'update_entity' && fields ? `${fields}を変更` : `${CORRECTION_KIND_LABELS[record.kind] ?? '変更'}${fields ? `（${fields}）` : ''}`}。理由: ${String(record.reason ?? '')}`,
     }));
   }
   details.append(list);
@@ -1077,6 +1121,13 @@ export function buildCorrectionRequest(form) {
       if (!form.projects.some((project) => project.code === projectCode)) return { ok: false, message: '人を加えるプロジェクトを選んでください。' };
       entity.projectCode = projectCode;
     }
+    if (type === 'org' && Array.isArray(form.companyHomeOptions) && form.companyHomeOptions.length > 0) {
+      const homeCompanyId = String(form.draft.homeCompanyId ?? '');
+      if (!form.companyHomeOptions.some((option) => option.id === homeCompanyId)) {
+        return { ok: false, message: '保存先の基準組織を選んでください。' };
+      }
+      entity.homeCompanyId = homeCompanyId;
+    }
     const aliases = splitAliases(form.draft.aliases ?? '').filter((alias) => alias !== name);
     const summary = String(form.draft.summary ?? '').trim();
     if (aliases.length > 0) entity.aliases = aliases;
@@ -1138,9 +1189,13 @@ function readBackFields(form, payload) {
 /** What a new record is, as rows shown before its values. */
 function createdEntityRows(form, record) {
   const project = form.projects.find((candidate) => candidate.code === form.draft.projectCode);
+  const homeCompany = Array.isArray(form.companyHomeOptions)
+    ? form.companyHomeOptions.find((candidate) => candidate.id === form.draft.homeCompanyId)
+    : null;
   return [
     ['種類', form.typeNames[record?.type] ?? typeLabel(record?.type)],
     ...(project ? [['関わるプロジェクト', project.name ?? project.code]] : []),
+    ...(homeCompany ? [['保存先の基準組織', homeCompany.name]] : []),
   ];
 }
 
@@ -1160,7 +1215,7 @@ function mcpNote(payload) {
   return `次にMCPの ${tools.join('・')} を使うときから、この内容が使われます。`;
 }
 
-function fieldControl(doc, form, field, callbacks) {
+function fieldControl(doc, form, field, callbacks, { appearance } = {}) {
   const definition = GRAPH_CORRECTION_FIELDS[field];
   const id = `${form.formId}-${field}`;
   const wrap = makeElement(doc, 'div', { className: 'bb-graph-field' });
@@ -1183,10 +1238,14 @@ function fieldControl(doc, form, field, callbacks) {
     if (form.draft[field]) {
       preview.append(button(doc, 'アイコンを外す', () => callbacks.onInput(field, null), { className: 'bb-ws-button is-quiet' }));
     }
+    if (appearance === 'quiet') {
+      input.hidden = true;
+      preview.append(workspaceButton(doc, { text: '画像を選ぶ', size: 'compact', onClick: () => input.click?.() }));
+    }
     wrap.append(input, preview);
     if (form.fieldErrors?.[field]) wrap.append(makeElement(doc, 'small', { className: 'bb-graph-field-error', text: form.fieldErrors[field], attrs: { role: 'alert' } }));
     if (definition.help) wrap.append(makeElement(doc, 'small', { className: 'bb-graph-help', text: definition.help }));
-    return wrap;
+    return appearance === 'quiet' ? quietCorrectionField(doc, wrap, { id, label: definition.label, top: true }) : wrap;
   }
   const control = definition.control === 'textarea'
     ? makeElement(doc, 'textarea', { attrs: { id, name: field, rows: 3, maxlength: definition.max } })
@@ -1197,28 +1256,35 @@ function fieldControl(doc, form, field, callbacks) {
   control.addEventListener('change', update);
   wrap.append(control);
   if (definition.help) wrap.append(makeElement(doc, 'small', { className: 'bb-graph-help', text: definition.help }));
-  return wrap;
+  return appearance === 'quiet' ? quietCorrectionField(doc, wrap, { id, label: definition.label, top: definition.control === 'textarea' || Boolean(definition.help) }) : wrap;
 }
 
-function reasonControl(doc, form, callbacks) {
+function quietCorrectionField(doc, wrap, { id, label, top = false, required = false }) {
+  const slot = makeElement(doc, 'div', { className: 'bb-graph-field-control' });
+  for (const child of Array.from(wrap.children).slice(1)) slot.append(child);
+  const row = workspaceFormRow(doc, { label, labelFor: id, control: slot, appearance: 'quiet', top, required });
+  row.className += ' bb-graph-quiet-field'; return row;
+}
+
+function reasonControl(doc, form, callbacks, { appearance } = {}) {
   const id = `${form.formId}-reason`;
   const wrap = makeElement(doc, 'div', { className: 'bb-graph-field is-reason' });
   wrap.append(makeElement(doc, 'label', { text: '理由（1文、必須）', attrs: { for: id } }));
   const control = makeElement(doc, 'input', {
-    attrs: { id, name: 'reason', type: 'text', required: true, maxlength: 500, placeholder: '例: 役割が変わったため。', 'aria-required': 'true' },
+    attrs: { id, name: 'reason', type: 'text', required: true, maxlength: 500, placeholder: appearance === 'quiet' ? '1文で書いてください' : '例: 役割が変わったため。', 'aria-required': 'true' },
   });
   control.value = String(form.reason ?? '');
   const update = (event) => callbacks.onReason(event?.target?.value ?? control.value);
   control.addEventListener('input', update);
   control.addEventListener('change', update);
-  wrap.append(control, makeElement(doc, 'small', { className: 'bb-graph-help', text: '直した理由は履歴に残り、後から「いつ何を直したか」をたどれます。' }));
-  return wrap;
+  wrap.append(control, makeElement(doc, 'small', { className: 'bb-graph-help', text: '変更の理由は履歴に残り、あとから「いつ何を変えたか」をたどれます。' }));
+  return appearance === 'quiet' ? quietCorrectionField(doc, wrap, { id, label: '理由', required: true, top: true }) : wrap;
 }
 
-function selectControl(doc, { id, name, label, options, value, onChange, disabled = false }) {
+function selectControl(doc, { id, name, label, options, value, onChange, disabled = false, required = false }) {
   const wrap = makeElement(doc, 'div', { className: 'bb-graph-field' });
   wrap.append(makeElement(doc, 'label', { text: label, attrs: { for: id } }));
-  const select = makeElement(doc, 'select', { attrs: { id, name, disabled } });
+  const select = makeElement(doc, 'select', { attrs: { id, name, disabled, ...(required ? { required: true, 'aria-required': 'true' } : {}) } });
   for (const option of options) {
     const element = makeElement(doc, 'option', { text: option.label, attrs: { value: option.value } });
     if (option.value === value) {
@@ -1320,6 +1386,21 @@ function renderCreateEntityFields(doc, form, callbacks) {
     }));
     group.append(notice(doc, 'muted', '人はこのプロジェクトの関係者として記録されます。会社への所属は、作った後に加えてください。'));
   }
+  if (form.draft.type === 'org' && Array.isArray(form.companyHomeOptions) && form.companyHomeOptions.length > 0) {
+    group.append(selectControl(doc, {
+      id: `${form.formId}-home-company`,
+      name: 'homeCompanyId',
+      label: '保存先の基準組織（必須）',
+      required: true,
+      value: String(form.draft.homeCompanyId ?? ''),
+      options: [
+        { value: '', label: '選択してください' },
+        ...form.companyHomeOptions.map((option) => ({ value: option.id, label: companyHomeOptionLabel(option) })),
+      ],
+      onChange: (value) => callbacks.onInput('homeCompanyId', value),
+    }));
+    group.append(notice(doc, 'muted', '複数の会社に所属しているため、自動では決めません。この会社を記録する基準組織を選んでください。'));
+  }
   for (const field of form.fields) group.append(fieldControl(doc, form, field, callbacks));
   return group;
 }
@@ -1336,16 +1417,37 @@ function creationProjects(projects) {
   });
 }
 
+/** The writable home organizations a host offers for a new company, without duplicates. */
+function creationCompanyHomeOptions(options) {
+  const seen = new Set();
+  return (Array.isArray(options) ? options : []).flatMap((option) => {
+    if (!isRecord(option)) return [];
+    const id = typeof option.id === 'string' ? option.id.trim() : '';
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const name = typeof option.name === 'string' && option.name.trim() ? option.name.trim() : id;
+    const projectCode = typeof option.projectCode === 'string' && option.projectCode.trim() ? option.projectCode.trim() : undefined;
+    const normalized = { id, name };
+    if (projectCode) normalized.projectCode = projectCode;
+    if (option.isTenantGraphOrg === true) normalized.isTenantGraphOrg = true;
+    return [normalized];
+  });
+}
+
+function companyHomeOptionLabel(option) {
+  return option.isTenantGraphOrg === true ? `${option.name}（組織設定の基準組織）` : option.name;
+}
+
 /**
  * The correction panel.  `form` is the state held by `createGraphCorrection`;
  * callbacks are the controller's handlers.
  */
-export function renderCorrectionPanel(doc, form, callbacks) {
-  const panel = makeElement(doc, 'section', { className: `bb-graph-correction is-${form.phase}`, attrs: { 'aria-label': form.title, tabindex: '-1' } });
+export function renderCorrectionPanel(doc, form, callbacks, { appearance, showHeading = true } = {}) {
+  const panel = makeElement(doc, 'section', { className: `bb-graph-correction is-${form.phase}${appearance === 'inline' ? ' bb-graph-correction--inline bb-ws-settings-inline' : ''}`, attrs: { 'aria-label': form.title, tabindex: '-1' } });
   const head = makeElement(doc, 'div', { className: 'bb-graph-correction-head' });
   head.append(makeElement(doc, 'h3', { text: form.title }));
   if (form.subject) head.append(makeElement(doc, 'p', { className: 'bb-graph-lead', text: form.subject }));
-  panel.append(head);
+  if (showHeading) panel.append(head);
 
   if (form.phase === 'saved') {
     const payload = form.saved;
@@ -1397,10 +1499,10 @@ export function renderCorrectionPanel(doc, form, callbacks) {
     formElement.append(renderCreateEntityFields(doc, form, callbacks));
   } else {
     const group = makeElement(doc, 'div', { className: 'bb-graph-fields' });
-    for (const field of form.fields) group.append(fieldControl(doc, form, field, callbacks));
+    for (const field of form.fields) group.append(fieldControl(doc, form, field, callbacks, { appearance: appearance === 'inline' ? 'quiet' : undefined }));
     formElement.append(group);
   }
-  formElement.append(reasonControl(doc, form, callbacks));
+  formElement.append(reasonControl(doc, form, callbacks, { appearance: appearance === 'inline' ? 'quiet' : undefined }));
   const actions = makeElement(doc, 'div', { className: 'bb-graph-actions' });
   const saving = form.phase === 'saving';
   const iconReadPending = form.iconReadPending === true;
@@ -1418,8 +1520,9 @@ export function renderCorrectionPanel(doc, form, callbacks) {
       text: submitLabel,
       attrs: { type: 'submit', disabled: saving || iconReadPending || iconHasError },
     }),
-    button(doc, '取り消す', callbacks.onClose, { attrs: { disabled: saving } }),
+    button(doc, 'キャンセル', callbacks.onClose, { attrs: { disabled: saving } }),
   );
+  if (appearance === 'inline') { const buttons = Array.from(actions.children); actions.replaceChildren(...buttons.reverse()); }
   formElement.append(actions);
   panel.append(formElement);
   return panel;
@@ -1439,12 +1542,13 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
   let form = null;
   let focusPending = false;
   let sequence = 0;
+  let revision = 0;
   // A file read can finish after a newer selection, removal, cancellation or
   // form switch.  Invalidate the older read before touching the draft.
   let iconReadGeneration = 0;
   // Label/input ids stay unique when two screens are on one page.
   const idPrefix = `bb-graph-form-${Math.random().toString(36).slice(2, 8)}`;
-  const redraw = () => rerender?.();
+  const redraw = () => { revision += 1; rerender?.(); };
 
   function baseForm(kind, extra) {
     sequence += 1;
@@ -1498,7 +1602,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
           form.message = null;
         }
         form.draft[field] = value;
-        if (field === 'icon') redraw();
+        if (field === 'icon' || (field === 'type' && form.kind === 'create_entity' && form.companyHomeOptions?.length > 0)) redraw();
       }
     },
     async onIconFile(file) {
@@ -1568,9 +1672,10 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
 
   const controller = {
     get form() { return form; },
+    get revision() { return revision; },
     get callbacks() { return callbacks; },
     /** Correct an entity.  `fields` limits what the form shows.  Null when the scope allows no field of it. */
-    openEntity(record, { fields, title = '記録を直す', subject } = {}) {
+    openEntity(record, { fields, title = '記録を編集', subject } = {}) {
       const shown = allowed.entity(record.type) ? allowed.fields(fields ?? graphEntityCorrectionFields(record.type)) : [];
       if (shown.length === 0) return null;
       const values = graphRecordValues(record);
@@ -1598,7 +1703,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
       const draft = { ...original };
       if (mode === 'end' && !draft.validTo) draft.validTo = localDay(now());
       form = baseForm('update_edge', {
-        title: title ?? (mode === 'role' ? '役割を直す' : mode === 'end' ? '関わりを終える' : '関係を直す'),
+        title: title ?? (mode === 'role' ? '役割を編集' : mode === 'end' ? '関わりを終える' : '関係を編集'),
         subject: subject ?? null,
         targetId: edge.id,
         expectedDigest: edge.digest,
@@ -1633,7 +1738,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
      * `person` and `org` are created; others are dropped), `typeNames` their
      * labels.  Null outside the scope.
      */
-    openCreateEntity({ types = ['person', 'org'], type, typeNames = {}, title = '記録を加える', subject, projects = [] } = {}) {
+    openCreateEntity({ types = ['person', 'org'], type, typeNames = {}, title = '記録を加える', subject, projects = [], companyHomeOptions = [] } = {}) {
       const entityTypes = allowed.createEntities
         ? types.filter((candidate) => (candidate === 'person' || candidate === 'org') && allowed.entity(candidate))
         : [];
@@ -1646,8 +1751,9 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
         typeNames,
         fields,
         projects: entityTypes.length === 1 && entityTypes[0] === 'person' ? creationProjects(projects) : [],
+        companyHomeOptions: entityTypes.includes('org') ? creationCompanyHomeOptions(companyHomeOptions) : [],
         original: Object.fromEntries(fields.map((field) => [field, ''])),
-        draft: { type: entityTypes.includes(type) ? type : entityTypes[0], name: '', aliases: '', summary: '', validFrom: '', projectCode: '' },
+        draft: { type: entityTypes.includes(type) ? type : entityTypes[0], name: '', aliases: '', summary: '', validFrom: '', projectCode: '', homeCompanyId: '' },
       });
       redraw();
       return form;
@@ -1727,9 +1833,9 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
       return target;
     },
     /** The open panel, or null. */
-    render(doc) {
+    render(doc, options) {
       if (!form) return null;
-      const panel = renderCorrectionPanel(doc, form, callbacks);
+      const panel = renderCorrectionPanel(doc, form, callbacks, options);
       if (focusPending) {
         focusPending = false;
         const focus = () => {

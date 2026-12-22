@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createJudgmentHostOssResolver, createJudgmentLifecycleOssAdapter, createJudgmentLifecycleResolver } from '../src/judgment-host-oss-adapter.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -309,5 +310,31 @@ describe('portable judgment lifecycle core', () => {
     await expect(core.start({ request: value, accepted_at: '2026-10-19T00:01:00.000Z' }))
       .rejects.toThrow('judgment_receipt_request_mismatch');
     expect(resolver).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('judgment host compatibility adapter', () => {
+  it('uses the injected resolver and journal for a normalized hook', async () => {
+    const journal = new MemoryJournal();
+    const resolveLocalJudgment = vi.fn(receiptFor);
+    const resolveBeforeModel = createJudgmentHostOssResolver({ oss: { resolveLocalJudgment } });
+    const adapter = createJudgmentLifecycleOssAdapter({
+      journal, resolver: createJudgmentLifecycleResolver(resolveBeforeModel),
+    });
+    const input = {
+      hookEventName: 'UserPromptSubmit' as const,
+      request: request(),
+      accepted_at: '2026-10-19T00:00:00.000Z',
+    };
+    const episode = await adapter.processJudgmentHook(input);
+    expect(episode).toEqual(journal.episode);
+    expect(await adapter.processJudgmentHook(input)).toEqual(episode);
+    expect(resolveLocalJudgment).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a resolver receipt for a different turn before adoption', async () => {
+    const wrong = await receiptFor(requestWith({ turn_id: 'wrong-turn' }));
+    const resolve = createJudgmentHostOssResolver({ oss: { resolveLocalJudgment: async () => wrong } });
+    await expect(resolve(request())).rejects.toThrow('judgment_receipt_turn_mismatch');
   });
 });

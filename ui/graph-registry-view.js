@@ -9,7 +9,7 @@ import { workspaceTabStrip } from './workspace-kit.js';
  * Everything applies as it changes.  A record opens as its own screen with an
  * address the host keeps (`onRouteChange`): what it is, its connections read
  * as sentences and grouped by the other record's kind, 根拠と履歴 (folded:
- * source, period, corrections, ids) and 直す, which first shows what a fix
+ * source, period, corrections, ids) and 編集, which first shows what a fix
  * reaches.  The right rail stays empty.
  *
  * This screen answers what the Graph knows (ledger D14).  The kinds of
@@ -24,6 +24,14 @@ import { workspaceTabStrip } from './workspace-kit.js';
  * token, page context and the record's address; this module keeps no global
  * state.  Another host composes it unchanged and adds only its own controls
  * through the options of `createGraphRegistryView`.
+ *
+ * The search and the kinds are read through `ui/surface-cache.js` (stale-while-
+ * revalidate under `${orgId || 'personal'}:${personId}:${sessionEpoch}`): the common
+ * `workspaceSkeleton` until the first complete read, the last complete read at once
+ * on a revisit (`attach()` after `detach()`), and 最新ではありません when a re-read of
+ * the same search fails.  Every correction goes through `ui/optimistic-action.js`
+ * with `mode: 'confirmed_only'` (INV-5): a correction has no restore, so nothing is
+ * shown as saved before the host answers, and what is shown afterwards is read back.
  */
 
 import {
@@ -71,10 +79,60 @@ import {
   workspaceNotice,
   workspacePageHeader,
 } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
 
 export const GRAPH_REGISTRY_VIEW_CONTRACT_VERSION = 'brainbase.graph-registry-view.v3';
 export const GRAPH_SEARCH_LIMIT = 50;
 export const GRAPH_ENTITY_LEDGER_COLUMNS = Object.freeze(['名前', '種類', '説明', '最終更新']);
+/** The scope a local single-owner host reads under when it names none. */
+export const GRAPH_REGISTRY_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const INVALIDATED_NOTICES = Object.freeze({
+  'session-invalidated': Object.freeze({ state: 'error', code: 'session_invalidated', reason: 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+  'scope-invalidated': Object.freeze({ state: 'error', code: 'scope_invalidated', reason: '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。' }),
+});
+
+/**
+ * The read caches of this screen for one scope: the search and the kinds.  A host that wants
+ * them shown at once after `destroy()` keeps this and passes it as `surface`, then disposes it
+ * when the organization or the session changes.  One invalidation clears both.
+ */
+export function createGraphRegistrySurface(scope = GRAPH_REGISTRY_LOCAL_SCOPE, { window: host } = {}) {
+  const options = { window: host };
+  const search = createSurfaceCache(scope, options);
+  const ontology = createSurfaceCache(scope, options);
+  return Object.freeze({
+    scopeKey: surfaceScopeKey(scope),
+    search,
+    ontology,
+    dispose() {
+      search.dispose();
+      ontology.dispose();
+    },
+  });
+}
+
+/** A read that did not answer: an error or a malformed answer (not_initialized and the like are answers). */
+function isFailedRead(result) {
+  return result?.state === 'error' || result?.state === 'invalid';
+}
+
+function sameQuery(left, right) {
+  return Boolean(left && right) && left.q === right.q && left.type === right.type && left.asOfDay === right.asOfDay;
+}
+
+/** The HTTP status a correction answered with, or 0 when it may or may not have reached the host. */
+function correctionStatus(result, observed) {
+  if (result?.state === 'saved') return 200;
+  if (result?.state === 'conflict') return 409;
+  if (Number.isInteger(observed) && observed > 0) return observed;
+  if (Number.isInteger(result?.status) && result.status > 0) return result.status;
+  // Refused before anything was sent (read only, no fetcher): a definite no.
+  if (result?.code === 'write_protection_missing' || result?.code === 'fetcher_missing') return 400;
+  return 0;
+}
 
 const INVALID = Object.freeze({ state: 'invalid', reason: '応答の形式が不正です' });
 const DETAIL_ID = 'bb-gr-detail';
@@ -271,16 +329,16 @@ function textCell(value, fallback) {
  * @param {string} [options.initialEntityId] Opens this exact entity after the initial Graph read.
  * @param {() => Date} [options.now] The owner's clock.
  * @param {boolean} [options.canCorrect=true] When false, no correction control is drawn anywhere
- *   (この記録を直す, 関係を加える, この関係を直す, and この画面で直せること under the kinds of
+ *   (この記録を編集, 関係を加える, この関係を編集, and この画面で編集できること under the kinds of
  *   information), and the client refuses every correction before sending it.
  * @param {{ entityTypes?: string[], fields?: string[], edges?: boolean, createEdges?: boolean }} [options.correctionScope]
  *   With corrections allowed, only these (see `graphCorrectionScope`): `entityTypes` lists the kinds that
- *   offer この記録を直す, `fields` limits its form, `edges: false` withholds この関係を直す and
+ *   offer この記録を編集, `fields` limits its form, `edges: false` withholds この関係を編集 and
  *   `createEdges: false` withholds 関係を加える.  A withheld control is not drawn and the client refuses
  *   such a correction before sending it.  Without it every correction is allowed.
  * @param {string | ((record: { id: string, type: string | null, metadata: object } | null) => string | Element | null)} [options.readOnlyNote]
  *   With `canCorrect: false`, or where `correctionScope` withholds a
- *   control of the open record, a note shown under 直す where the correction buttons would be.
+ *   control of the open record, a note shown under 編集 where the correction buttons would be.
  *   Without it nothing is said about corrections.
  * @param {{ label?: string, text: string | Element }} [options.emptyNotice] Replaces the 未登録 notice
  *   and its `brainbase onboard:*` commands when the host's Graph has nothing registered.
@@ -317,10 +375,34 @@ export function createGraphRegistryView({
   readOnlyNote,
   sourceNotice,
   emptyNotice,
+  scope: readScope = GRAPH_REGISTRY_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
-  const graphClient = createGraphClient({ fetcher, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const surface = hostSurface ?? createGraphRegistrySurface(readScope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  // The correction in progress puts its Idempotency-Key on the one POST it sends and learns its status.
+  let correctionRequest = null;
+  const baseFetcher = typeof fetcher === 'function'
+    ? fetcher
+    : typeof globalThis.fetch === 'function' ? (path, init) => globalThis.fetch(path, init) : null;
+  const trackedFetcher = baseFetcher && (async (path, init) => {
+    const pending = init?.method === 'POST' ? correctionRequest : null;
+    if (pending) correctionRequest = null;
+    try {
+      const response = await baseFetcher(path, pending ? { ...init, headers: { ...init.headers, ...pending.headers } } : init);
+      pending?.observe(response?.status);
+      return response;
+    } catch (error) {
+      const status = error?.status ?? error?.response?.status;
+      if (Number.isInteger(status) && status > 0) pending?.observe(status);
+      throw error;
+    }
+  });
+  const graphClient = createGraphClient({ fetcher: trackedFetcher ?? undefined, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
   const writable = canCorrect !== false;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -358,9 +440,134 @@ export function createGraphRegistryView({
   let composing = false;
   let renderDeferred = false;
   let searchTimer = null;
+  // A failed re-read of the shown search (INV-2), and why the screen was cleared (INV-1).
+  let searchStale = null;
+  let lastWrite = null;
+  let attachedView = true;
+  let disposed = false;
+
+  /** The session ended (401/403): clear every cache of the scope, here and in other tabs (INV-1). */
+  function endSession() {
+    surface.search.invalidate({ type: 'session-invalidated' });
+    surface.ontology.invalidate({ type: 'session-invalidated' });
+  }
+
+  /** Settles one read in its cache; a 401/403 ends the session for the whole scope (INV-1). */
+  function settleRead(cache, requestGen, result, data = result) {
+    if (isFailedRead(result)) {
+      if (result.status === 401 || result.status === 403) {
+        endSession();
+        return false;
+      }
+      return cache.fail(requestGen, result);
+    }
+    return cache.accept(requestGen, { data, isComplete: true });
+  }
+
+  /** The search as drawn after a read: a failed re-read of the same search keeps its results, said to be old. */
+  function searchFromCache(applied, result) {
+    const snapshot = surface.search.read();
+    if (snapshot.state === 'stale_error' && sameQuery(snapshot.data?.applied, applied)) {
+      searchStale = snapshot.error ?? {};
+      return snapshot.data.result;
+    }
+    searchStale = null;
+    return isFailedRead(result) ? result : snapshot.data?.result ?? result;
+  }
+
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the results,
+  // the kinds and the open record (INV-1).
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = surface.search.onInvalidate((event) => {
+      if (disposed) return;
+      const notice = INVALIDATED_NOTICES[event?.type] ?? INVALIDATED_NOTICES['scope-invalidated'];
+      if (correction.form) correction.close();
+      // A correction sent before the session ended must not read the cleared screen back when it
+      // answers (a refresh after a refusal, or a reconcile after an unknown answer): it ends here.
+      if (['pending', 'reconciling_unknown'].includes(lastWrite?.read().state)) lastWrite.cancel();
+      // A search waiting to start, or a redraw held back for an open conversion, must not keep the
+      // old results on screen: both are dropped and the notice is drawn now, mid-conversion or not.
+      cancelScheduledSearch();
+      composing = false;
+      renderDeferred = false;
+      state.search = notice;
+      state.searching = false;
+      state.ontology = notice;
+      state.detail = null;
+      state.anchor = null;
+      state.trail = [];
+      searchStale = null;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+
+  /**
+   * Every correction is confirmed_only (INV-5): it has no restore, so nothing is shown as saved
+   * before the host answers, and what is shown afterwards is read back from the host.
+   */
+  async function correctThroughAction(body) {
+    let result;
+    let observed;
+    // INV-8: a read that left before this write may carry the state before it; drop it,
+    // and read again once the write has settled.
+    const inFlight = (cache) => ['loading_initial', 'revalidating', 'partial_streaming'].includes(cache.read().state);
+    const droppedSearch = inFlight(surface.search);
+    if (droppedSearch) surface.search.supersede();
+    const droppedOntology = inFlight(surface.ontology);
+    if (droppedOntology) surface.ontology.supersede();
+    const action = createOptimisticAction({
+      mode: 'confirmed_only',
+      irreversible: true,
+      async submit(request) {
+        correctionRequest = { headers: request.headers, observe: (status) => { observed = status; } };
+        try {
+          result = await client.correct(body);
+        } finally {
+          correctionRequest = null;
+        }
+        return { status: correctionStatus(result, observed) };
+      },
+      // An answer that may or may not have been saved: read the record and the results again
+      // for the host's truth.  The read itself cannot prove which way it went.
+      async lookup() {
+        await Promise.all([
+          state.detail ? controller.loadEntity(state.detail.id, { keep: true }) : null,
+          controller.refreshResults(),
+          controller.loadOntology({ keep: true }),
+        ]);
+        return { outcome: 'unknown' };
+      },
+    });
+    lastWrite = action;
+    const settled = await action.run();
+    const status = settled.response?.status;
+    // A 401/403 ends the session even after destroy() so a host-held surface is cleared (INV-1).
+    if (settled.state !== 'canceled' && (status === 401 || status === 403)) endSession();
+    // The session or the scope ended while the correction was out: nothing is read back (INV-1).
+    if (settled.state === 'canceled' || disposed) return result;
+    // A confirmed save and a conflict read back on their own (onSaved, onConflict).
+    if (settled.state === 'rolled_back' && result?.state !== 'conflict' && status !== 401 && status !== 403 && !disposed) {
+      if (droppedSearch) void controller.refreshResults();
+      if (droppedOntology) void controller.loadOntology({ keep: true });
+    }
+    if (settled.state === 'reconciling_unknown' && !disposed) {
+      void action.reconcile();
+      return { ...result, message: `${result?.message ?? '保存できたか分かりません。'}保存されたかはまだ確定していません。最新の内容を読み直しています。` };
+    }
+    return result;
+  }
+
+  /** A read made for a correction (the counterpart candidates): a 401/403 ends the session too (INV-1). */
+  async function readForCorrection(path, params) {
+    const result = await client.read(path, params);
+    if (isFailedRead(result) && (result.status === 401 || result.status === 403)) endSession();
+    return result;
+  }
 
   const correction = createGraphCorrection({
-    client,
+    client: Object.freeze({ ...client, read: readForCorrection, correct: correctThroughAction }),
     now,
     scope: correctionScope,
     rerender: () => controller.render(),
@@ -512,13 +719,29 @@ export function createGraphRegistryView({
     return bar;
   }
 
+  /** A failed re-read: the results stay, said to be not the latest (INV-2). */
+  function staleNotice() {
+    if (!searchStale) return null;
+    const reason = textOrNull(searchStale.reason);
+    const notice = workspaceNotice(doc, { label: '最新ではありません', tone: 'warning', text: `${STALE_TEXT}${reason ? `（${reason}）` : ''}` });
+    notice.setAttribute?.('data-surface-state', 'stale_error');
+    notice.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: () => void controller.search() }));
+    return notice;
+  }
+
   function renderResults() {
     const section = makeElement(doc, 'section', { className: 'bb-gr-results', attrs: { 'aria-label': '検索結果', 'aria-busy': state.searching ? 'true' : 'false' } });
-    const stateNotice = graphStateNotice(doc, state.search, { onRetry: () => controller.search(), loadingText: '記録を探しています。' });
+    if (state.search.state === 'loading') {
+      section.append(workspaceSkeleton(doc, { variant: 'table', count: 6, ariaLabel: '記録を読み込み中' }));
+      return section;
+    }
+    const stateNotice = graphStateNotice(doc, state.search, { onRetry: () => controller.search() });
     if (stateNotice) {
       section.append(stateNotice);
       return section;
     }
+    const stale = staleNotice();
+    if (stale) section.append(stale);
     const { payload } = state.search;
     if (payload.graphEmpty === true) {
       const hostEmpty = graphHostEmptyNotice(doc, emptyNotice);
@@ -582,7 +805,7 @@ export function createGraphRegistryView({
     const dir = state.search.state === 'ok' ? textOrNull(state.search.payload.source?.dataDir) : null;
     return workspaceHostNotice(doc, hostSourceNotice(sourceNotice, sourceSubject())) ?? workspaceNotice(doc, {
       label: '出典',
-      text: `このMacのGraph${dir ? `（${dir}）` : ''}だけを表示します。ここで直した内容は、同じGraphを読むMCPの search・get_context・resolve_entity で次から使われます。`,
+      text: `このMacのGraph${dir ? `（${dir}）` : ''}だけを表示します。ここで編集した内容は、同じGraphを読むMCPの search・get_context・resolve_entity で次から使われます。`,
     });
   }
 
@@ -592,7 +815,7 @@ export function createGraphRegistryView({
       workspacePageHeader(doc, {
         crumbs: context.crumbs,
         title: '情報と関係',
-        lead: writable ? 'Graphに何がどう登録されているかを確かめ、誤りを直します。' : 'Graphに何がどう登録されているかを確かめます。',
+        lead: writable ? 'Graphに何がどう登録されているかを確かめ、記録を編集します。' : 'Graphに何がどう登録されているかを確かめます。',
         source: context.source,
       }),
       renderSearchForm(),
@@ -714,14 +937,14 @@ export function createGraphRegistryView({
     return section;
   }
 
-  /** 直す: first what a fix reaches, then the entries; a correction opens where it was asked for. */
+  /** 編集: first what a fix reaches, then the entries; a correction opens where it was asked for. */
   function renderFix(payload) {
     const { entity } = payload;
     const noteSubject = { id: entity.id, type: entity.type, metadata: payload.entity?.metadata ?? {} };
     const edges = [...payload.outgoing, ...payload.incoming];
     if (!writable) {
       const note = hostReadOnlyNote(doc, readOnlyNote, noteSubject);
-      return note ? pageSection('直す', [note], 'bb-gr-fix') : null;
+      return note ? pageSection('編集', [note], 'bb-gr-fix') : null;
     }
     const canFix = scope.entity(entity.type) && scope.fields(graphEntityCorrectionFields(entity.type)).length > 0;
     const relatable = newRelationOptions(entity.type).length > 0 && scope.createEdges;
@@ -734,22 +957,22 @@ export function createGraphRegistryView({
       const shown = counterparts.slice(0, 5).join('、');
       reach.append(makeElement(doc, 'li', { text: `つながる${counterparts.length}件の記録（${shown}${counterparts.length > 5 ? ' ほか' : ''}）の詳細に出る、この記録の名前とつながり` }));
     }
-    children.push(makeElement(doc, 'p', { className: 'bb-graph-block-lead', text: '直す前に、影響する先を確かめてください。直した内容は次に効きます。' }), reach);
+    children.push(makeElement(doc, 'p', { className: 'bb-graph-block-lead', text: '編集する前に、影響する先を確かめてください。編集した内容は次に効きます。' }), reach);
     const entries = [
-      canFix ? '「この記録を直す」' : null,
+      canFix ? '「この記録を編集」' : null,
       relatable ? '「関係を加える」' : null,
-      edgesWritable && editableEdges.length > 0 ? '関係ごとの「この関係を直す」' : null,
+      edgesWritable && editableEdges.length > 0 ? '関係ごとの「この関係を編集」' : null,
     ].filter(Boolean);
     if (entries.length > 0) {
       const last = entries.at(-1);
       const list = entries.length === 1 ? last : `${entries.slice(0, -1).join('、')}、または${last}`;
       children.push(makeElement(doc, 'p', {
         className: 'bb-gr-fix-flow',
-        text: `誤りを見つけたときの訂正入口です。${list}から変更案を入力します。承認待ちの提出ではなく、保存するとその場でGraphに反映され、理由と変更前後が履歴に残ります。保存後に読み直して一致を確かめ、確認できた内容は、次のMCPの search・get_context・resolve_entity で使われます。`,
+        text: `誤りを見つけたときの編集入口です。${list}から変更案を入力します。承認待ちの提出ではなく、保存するとその場でGraphに反映され、理由と変更前後が履歴に残ります。保存後に読み直して一致を確かめ、確認できた内容は、次のMCPの search・get_context・resolve_entity で使われます。`,
       }));
     }
     const actions = [
-      canFix ? workspaceButton(doc, { text: 'この記録を直す', onClick: () => openCorrection('entity', () => correction.openEntity(entity, { title: 'この記録を直す' })) }) : null,
+      canFix ? workspaceButton(doc, { text: 'この記録を編集', onClick: () => openCorrection('entity', () => correction.openEntity(entity, { title: 'この記録を編集' })) }) : null,
       relatable ? workspaceButton(doc, { text: '関係を加える', onClick: () => openCorrection('entity', () => correction.openCreate(entity, { title: '関係を加える' })) }) : null,
     ].filter(Boolean);
     if (actions.length > 0) children.push(workspaceActions(doc, actions));
@@ -757,14 +980,14 @@ export function createGraphRegistryView({
     const inRelation = editableEdges.some((edge) => edge.id === state.panelAt);
     if (!inRelation) children.push(correction.render(doc));
     if (edgesWritable && editableEdges.length > 0) {
-      const list = makeElement(doc, 'ul', { className: 'bb-gr-fix-relations', attrs: { 'aria-label': '関係を直す' } });
+      const list = makeElement(doc, 'ul', { className: 'bb-gr-fix-relations', attrs: { 'aria-label': '関係を編集' } });
       for (const edge of editableEdges) {
         const item = makeElement(doc, 'li', { className: 'bb-gr-fix-relation' });
         const subject = edge.direction === 'outgoing'
           ? `${entity.name} → ${relationLabel(edge.relation)} → ${edge.counterpart.name}`
           : `${edge.counterpart.name} → ${relationLabel(edge.relation)} → ${entity.name}`;
         item.append(relationSentence(edge, entity, { link: false }), workspaceButton(doc, {
-          text: 'この関係を直す',
+          text: 'この関係を編集',
           variant: 'quiet',
           onClick: () => openCorrection(edge.id, () => correction.openEdge(edge, { mode: 'edit', subject })),
         }));
@@ -780,12 +1003,12 @@ export function createGraphRegistryView({
     if (!canFix || (newRelationOptions(entity.type).length > 0 && !scope.createEdges) || (edges.length > 0 && !scope.edges)) {
       children.push(hostReadOnlyNote(doc, readOnlyNote, noteSubject));
     }
-    return pageSection('直す', children, 'bb-gr-fix');
+    return pageSection('編集', children, 'bb-gr-fix');
   }
 
   /**
    * The open record as its own screen: back to the list, its name and kind, then
-   * 何者か → つながり → 根拠と履歴 → 直す.  使われた場所 is not drawn: no read path
+   * 何者か → つながり → 根拠と履歴 → 編集.  使われた場所 is not drawn: no read path
    * reaches the work, judgments and minutes that mention a record yet.
    */
   function renderDetailPage() {
@@ -807,7 +1030,9 @@ export function createGraphRegistryView({
     if (state.trail.length > 0) head.append(makeElement(doc, 'p', { className: 'bb-gr-detail-trail', text: `「${state.trail[0].name}」のつながりからたどっています。` }));
     page.append(head);
     if (!loaded) {
-      page.append(graphStateNotice(doc, detail, { onRetry: () => controller.loadEntity(detail.id), loadingText: 'この記録を読み込んでいます。' }));
+      page.append(detail.state === 'loading'
+        ? workspaceSkeleton(doc, { variant: 'drawer', count: 1, ariaLabel: 'この記録を読み込み中' })
+        : graphStateNotice(doc, detail, { onRetry: () => controller.loadEntity(detail.id) }));
       return page;
     }
     const record = loaded.entity;
@@ -873,16 +1098,22 @@ export function createGraphRegistryView({
   }
 
   // Escape on the record's screen goes back to the list, like 「← 一覧に戻る」.
-  root.addEventListener?.('keydown', (event) => {
+  const onRootKeydown = (event) => {
     if (event?.key !== 'Escape' || !state.detail || correction.form) return;
     event.preventDefault?.();
     controller.backToList();
-  });
+  };
+  root.addEventListener?.('keydown', onRootKeydown);
 
   const controller = {
     get state() { return state; },
     get correction() { return correction; },
+    get surface() { return surface; },
+    get attached() { return attachedView; },
+    /** The last correction's state (`confirmed_only` always), or null before any. */
+    get lastWrite() { return lastWrite?.read() ?? null; },
     render() {
+      if (disposed || !attachedView) return controller;
       // Redrawing mid-conversion would drop the characters being composed; draw when it ends.
       if (composing) {
         renderDeferred = true;
@@ -919,14 +1150,29 @@ export function createGraphRegistryView({
       }
       state.queryMessage = null;
       state.applied = { ...state.query };
+      const requestGen = surface.search.begin();
       if (state.search.state === 'ok') state.searching = true;
       else state.search = { state: 'loading' };
       controller.render();
       const applied = state.applied;
       const result = await readSearch(applied);
-      if (state.applied !== applied) return state.search;
+      // A 401/403 ends the session even after another search started or destroy() ran (INV-1).
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.search;
+      }
+      if (disposed || state.applied !== applied) return state.search;
+      // A newer search, a correction or leaving the screen superseded this read: it is dropped (INV-4, INV-8).
+      if (!settleRead(surface.search, requestGen, result, { applied, result })) {
+        // Superseded by a correction (the same search is read again after it): stop saying it is being read.
+        if (state.applied === applied && state.searching) {
+          state.searching = false;
+          controller.render();
+        }
+        return state.search;
+      }
       state.searching = false;
-      state.search = result;
+      state.search = searchFromCache(applied, result);
       controller.render();
       return state.search;
     },
@@ -975,10 +1221,18 @@ export function createGraphRegistryView({
     },
     /** Reads the last search again without showing it as loading (after a correction). */
     async refreshResults() {
+      if (disposed) return state.search;
       const applied = state.applied;
+      const requestGen = surface.search.begin();
       const result = await readSearch(applied);
-      if (state.applied !== applied) return state.search;
-      state.search = result;
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.search;
+      }
+      if (disposed || state.applied !== applied) return state.search;
+      if (!settleRead(surface.search, requestGen, result, { applied, result })) return state.search;
+      state.searching = false;
+      state.search = searchFromCache(applied, result);
       controller.render();
       return state.search;
     },
@@ -992,7 +1246,13 @@ export function createGraphRegistryView({
         controller.render();
       }
       const result = await client.read(`/entities/${encodeURIComponent(id)}`, { as_of: asOfParam() });
-      if (state.detail?.id !== id) return state.detail;
+      // A 401/403 ends the session even after detach(), closing, switching records or destroy() (INV-1).
+      if (result.state === 'error' && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.detail;
+      }
+      // A record closed, replaced or left (detach) is not reopened by a late answer (INV-4).
+      if (disposed || !attachedView || state.detail?.id !== id) return state.detail;
       const base = { id, pending: state.detail.pending ?? null };
       state.detail = result.state === 'error' && result.status === 404
         ? { ...base, state: 'not_found', reason: 'この記録は見つかりません。検索結果から探し直してください。' }
@@ -1027,11 +1287,22 @@ export function createGraphRegistryView({
       return controller.loadEntity(previous.id, { pending: previous });
     },
     async loadOntology({ keep = false } = {}) {
+      if (disposed) return state.ontology;
+      const requestGen = surface.ontology.begin();
       if (!(keep && state.ontology.state === 'ok')) {
         state.ontology = { state: 'loading' };
         controller.render();
       }
-      state.ontology = normalizeOntology(await client.read('/ontology'));
+      const result = normalizeOntology(await client.read('/ontology'));
+      if (isFailedRead(result) && (result.status === 401 || result.status === 403)) {
+        endSession();
+        return state.ontology;
+      }
+      if (disposed) return state.ontology;
+      if (!settleRead(surface.ontology, requestGen, result)) return state.ontology;
+      const snapshot = surface.ontology.read();
+      // The kinds are only a navigation aid: a failed re-read keeps the last complete kinds.
+      state.ontology = snapshot.isComplete ? snapshot.data : result;
       controller.render();
       return state.ontology;
     },
@@ -1039,7 +1310,62 @@ export function createGraphRegistryView({
       await Promise.all([controller.search(), controller.loadOntology()]);
       return state;
     },
+    /**
+     * Leaves the screen without forgetting it: the DOM, the timer and the open correction go,
+     * reads in flight are superseded so they cannot redraw it (INV-4), and the last complete
+     * reads stay in the caches for `attach()`.
+     */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      cancelScheduledSearch();
+      composing = false;
+      renderDeferred = false;
+      surface.search.supersede();
+      surface.ontology.supersede();
+      root.replaceChildren?.();
+      rail?.replaceChildren?.();
+    },
+    /** Comes back: the cached search and kinds show at once, then are read again behind them. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      const search = surface.search.read();
+      if (search.isComplete) {
+        state.applied = { ...search.data.applied };
+        state.query = { ...search.data.applied };
+        state.search = searchFromCache(state.applied, search.data.result);
+      }
+      const ontology = surface.ontology.read();
+      if (ontology.isComplete) state.ontology = ontology.data;
+      controller.render();
+      if (!revalidate) return;
+      void controller.refreshResults();
+      void controller.loadOntology({ keep: true });
+      if (state.detail) void controller.loadEntity(state.detail.id, { keep: true });
+    },
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      cancelScheduledSearch();
+      if (correction.form) correction.close();
+      root.removeEventListener?.('keydown', onRootKeydown);
+      stopInvalidation();
+      if (ownsSurface) surface.dispose();
+    },
   };
+  watchInvalidation();
+  // A host that kept the caches shows the last complete reads at once (a revisit).
+  {
+    const search = surface.search.read();
+    if (search.isComplete && search.state !== 'stale_error') {
+      state.applied = { ...search.data.applied };
+      state.query = { ...search.data.applied };
+      state.search = search.data.result;
+    }
+    const ontology = surface.ontology.read();
+    if (ontology.isComplete) state.ontology = ontology.data;
+  }
   controller.render();
   if (autoLoad) {
     void controller.load().then(() => {

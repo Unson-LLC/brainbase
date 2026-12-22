@@ -4,7 +4,7 @@ import { test } from 'vitest';
 import {
   handleMeetingMinutesContextToolCall,
   meetingMinutesContextTools,
-} from '../src/meeting-minutes-context-tools.js';
+} from '@unson/brainbase-mcp/meeting-minutes-context-tools';
 
 const args = {
   receipt_id: 'mmctx_123',
