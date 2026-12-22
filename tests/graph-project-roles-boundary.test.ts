@@ -78,9 +78,10 @@ describe('applyPersonProjectRoles', () => {
     applyPersonProjectRoles([person, project, expired], [current], now - 1);
     expect(person.projectRoles).toMatchObject({
       status: 'resolved',
-      memberships: [{ project_id: 'project', role_code: 'lead' }],
+      memberships: [{ project_id: 'project', project_code: 'P' }],
       raci_roles: [],
     });
+    expect(person.projectRoles?.memberships[0]).not.toHaveProperty('role_code');
   });
 
   it('skips cycles while looking for recorded source references', () => {
