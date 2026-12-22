@@ -9,6 +9,12 @@ import {
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import {
+  handleMcpProtectedResourceMetadataRequest,
+  mcpBearerChallenge,
+  type McpProtectedResourceConfig
+} from './mcp-protected-resource.js';
 
 const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
 const DEFAULT_MCP_PATH = '/mcp';
@@ -93,8 +99,15 @@ export interface StreamableHttpDependencies<Auth = AuthInfo> {
   /** Run the MCP request inside host context, such as a per-caller Graph scope. */
   runRequest?: (scope: StreamableHttpRequestScope<Auth>, handle: () => Promise<void>) => Promise<void>;
   /**
-   * In stateless mode, return the session ID echoed to the client on this
-   * request. The session is still disposed after the request.
+   * In stateless mode, return the session ID to issue to the client on its
+   * `initialize` request. This hook is called only for a POST whose body is an
+   * MCP `initialize` request (alone or inside a JSON-RPC batch); the returned
+   * ID is sent back in the `Mcp-Session-Id` response header. Every later POST
+   * is handled statelessly even when it carries that ID: the hook is not
+   * called, no session ID is enforced, and the request never answers
+   * 400 "Server not initialized". The session is still disposed after each
+   * request, so the ID is a host-side correlation value, not an MCP session
+   * the server keeps. Return undefined to issue no session ID.
    */
   statelessSessionId?: (scope: StreamableHttpRequestScope<Auth>, body: unknown) => string | undefined;
   /** Observe a request failure that answered 500 or reset the response. */
@@ -109,6 +122,11 @@ export interface StreamableHttpDependencies<Auth = AuthInfo> {
   ) => MaybePromise<Partial<StreamableHttpRequestScope<Auth>>>;
   /** Health is deliberately independent from MCP authentication and application routes. */
   health?: (scope: StreamableHttpHealthScope) => MaybePromise<unknown>;
+  /**
+   * Serve RFC 9728 Protected Resource Metadata before authentication and point
+   * the 401 challenge at it. Build it with createMcpProtectedResourceConfig.
+   */
+  protectedResource?: McpProtectedResourceConfig | null;
   bodyLimitBytes?: number;
   mcpPath?: string;
   healthPath?: string;
@@ -141,6 +159,10 @@ class InvalidJsonError extends Error {
     super('Parse error: Invalid JSON');
     this.name = 'InvalidJsonError';
   }
+}
+
+function isInitializeBody(body: unknown): boolean {
+  return Array.isArray(body) ? body.some((message) => isInitializeRequest(message)) : isInitializeRequest(body);
 }
 
 function jsonRpcError(code: number, message: string): Record<string, unknown> {
@@ -243,6 +265,8 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const bodyLimitBytes = dependencies.bodyLimitBytes ?? DEFAULT_BODY_LIMIT_BYTES;
   const mcpPath = dependencies.mcpPath ?? DEFAULT_MCP_PATH;
   const healthPath = dependencies.healthPath ?? DEFAULT_HEALTH_PATH;
+  const protectedResource = dependencies.protectedResource ?? null;
+  const defaultChallenge = protectedResource ? mcpBearerChallenge(protectedResource) : 'Bearer';
   if (!Number.isInteger(bodyLimitBytes) || bodyLimitBytes <= 0) {
     throw new Error('bodyLimitBytes must be a positive integer');
   }
@@ -253,11 +277,11 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const challenge = (request: IncomingMessage): string => {
     try {
       const value = dependencies.authChallenge?.(request);
-      if (typeof value !== 'string' || value.length === 0) return 'Bearer';
+      if (typeof value !== 'string' || value.length === 0) return defaultChallenge;
       validateHeaderValue('WWW-Authenticate', value);
       return value;
     } catch {
-      return 'Bearer';
+      return defaultChallenge;
     }
   };
   const reportError = (error: unknown, request: IncomingMessage): void => {
@@ -292,7 +316,12 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
   const createSession = async (scope: StreamableHttpRequestScope<Auth>, body: unknown): Promise<Session> => {
     const server = await dependencies.createServer(scope);
     let session!: Session;
-    const echoedSessionId = dependencies.stateless ? dependencies.statelessSessionId?.(scope, body) : undefined;
+    // Issue a host session ID only on initialize. Giving the SDK transport a
+    // sessionIdGenerator turns on session validation, and a fresh stateless
+    // transport would then reject every later request as uninitialized.
+    const echoedSessionId = dependencies.stateless && isInitializeBody(body)
+      ? dependencies.statelessSessionId?.(scope, body)
+      : undefined;
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: dependencies.stateless
         ? (echoedSessionId ? () => echoedSessionId : undefined)
@@ -362,6 +391,9 @@ export function createStreamableHttpHandler<Auth = AuthInfo>(
       writeJson(response, 500, jsonRpcError(-32603, 'Internal server error'));
       return;
     }
+
+    // Discovery metadata is public: it is served before authentication and never reads the request.
+    if (protectedResource && handleMcpProtectedResourceMetadataRequest(request, response, protectedResource)) return;
 
     if (path === healthPath && request.method === 'GET') {
       try {

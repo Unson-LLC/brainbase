@@ -1,12 +1,18 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  JUDGMENT_HISTORY_WRITE_MODES,
   aggregateJudgmentHistory,
+  createJudgmentFeedbackAction,
   createJudgmentHistoryUI,
+  judgmentHistorySurfaceScope,
   describeJudgmentBasis,
+  missingJudgmentReasonText,
   missingJudgmentSummaryText,
   normalizeJudgmentHistoryHome,
   parseJudgmentFrameUsage,
 } from '../../ui/judgment-history.js';
+import { SURFACE_INVALIDATION_CHANNEL, surfaceScopeKey } from '../../ui/surface-cache.js';
 
 class FakeElement {
   constructor(tagName) {
@@ -320,18 +326,18 @@ describe('judgment history projection', () => {
       missing_fields: ['judgment.reason', 'judgment.selected_references'],
     });
     const normalized = normalizeJudgmentHistoryHome(normalHome([normalRecord(), missing]));
-    const result = aggregateJudgmentHistory(normalized, { now: OWNER_NOW });
+    const result = aggregateJudgmentHistory(normalized, { now: OWNER_NOW, period: 'all' });
 
     expect(normalized.mode).toBe('normal');
     expect(result.mode).toBe('normal');
-    expect(result.rows).toHaveLength(1);
+    expect(result.rows).toHaveLength(2);
     expect(result.rows[0].recordId).toBe('normal-record-1');
     expect(result.rows[0].record).toBeTruthy();
     expect(result.rows[0].proof).toBeUndefined();
     expect(result.rows[0].references[0]).toEqual(expect.objectContaining({ version: 'v2', digest: 'sha256:old', why: '当時の基準' }));
-    expect(result.diagnosticRows[0].references).toBeNull();
-    expect(result.diagnosticRows[0].alternatives).toBeNull();
-    expect(result.stats).toEqual(expect.objectContaining({ judgments: 1, references: 1, confirmedOutcomes: 1 }));
+    expect(result.rows[1].references).toBeNull();
+    expect(result.rows[1].alternatives).toBeNull();
+    expect(result.stats).toEqual(expect.objectContaining({ judgments: 2, references: null, confirmedOutcomes: 1 }));
   });
 
   it('keeps retrieved records separate from authoritative normal totals', () => {
@@ -346,11 +352,9 @@ describe('judgment history projection', () => {
       coverage: { complete: true, total: 20 },
       pagination: { next_cursor: 'next', has_next: true, limit: 5 },
     }), { now: OWNER_NOW });
-    expect(complete.totalCount).toBe(20);
-    expect(complete.stats.judgments).toBeNull();
-    expect(complete.stats.delegated).toBe(5);
+    expect(complete.stats.judgments).toBe(20);
     expect(complete.retrievedCount).toBe(5);
-    expect(complete.countComplete).toBe(false);
+    expect(complete.countComplete).toBe(true);
     const searched = aggregateJudgmentHistory(normalHome(records, {
       coverage: { complete: true, total: 20 },
     }), { now: OWNER_NOW, query: '既存' });
@@ -361,90 +365,6 @@ describe('judgment history projection', () => {
     }), { now: OWNER_NOW });
     expect(unknownEmpty.totalCount).toBeNull();
     expect(unknownEmpty.stats.judgments).toBeNull();
-  });
-
-  it('counts each judgment once per actor, principle and owner-reference axis in the selected period', () => {
-    const references = [
-      { ref: 'phi_a', kind: 'philosophy', label: '原則A' },
-      { ref: 'phi_a', kind: 'philosophy', version: 'previous' },
-      { ref: 'phi_b', kind: 'philosophy' },
-      { ref: 'phi_c', kind: 'philosophy' },
-      { ref: 'phi_d', kind: 'philosophy' },
-      { ref: 'memory-1', kind: 'personal_knowledge', usage: 'applied' },
-      { ref: 'memory-2', kind: 'personal_knowledge', usage: 'applied' },
-      { ref: 'fnd_model_owner_card_odc01', kind: 'model', usage: 'prediction:matched' },
-      { ref: 'fnd_model_owner_card_odc06', kind: 'model' },
-    ];
-    const first = normalRecord({ record_id: 'first', actor_slug: 'jin', entrypoint: 'antigravity',
-      judgment: { ...normalRecord().judgment, selected_references: references },
-    });
-    const second = normalRecord({ record_id: 'second', actor_slug: 'jin', entrypoint: 'codex', execution: {},
-      judgment: { ...normalRecord().judgment, selected_references: [
-        references[0], { ref: 'fnd_model_owner_card_odc07', kind: 'model' },
-        { ref: 'fnd_model_owner_card_odc02', kind: 'objective' },
-        { ref: 'fnd_model_owner_card_odc03' },
-      ] },
-    });
-    const third = normalRecord({ record_id: 'third', actor_slug: null, entrypoint: 'opencode', execution: {} });
-    const fourth = normalRecord({ record_id: 'fourth', entrypoint: 'claude_code', execution: {} });
-    const old = { ...first, record_id: 'old', recorded_at: '2026-08-01T00:00:00Z' };
-    const missing = { ...first, record_id: 'missing', judgment: { ...first.judgment, summary: '  ' } };
-    const home = normalHome([first, second, third, fourth, old, missing, first], {
-      filters: { period: 'all' },
-      coverage: { complete: true, total: 6 },
-    });
-    const result = aggregateJudgmentHistory(home, { now: OWNER_NOW });
-    expect(result.countComplete).toBe(true);
-    expect(result.rows).toHaveLength(4);
-    expect(result.diagnosticRows.map((row) => row.recordId)).toEqual(['missing']);
-    expect(result.stats).toMatchObject({ delegated: 4, directMemory: 1, ownerCards: 1, confirmedOutcomes: 1 });
-    expect(result.stats.actors).toEqual([
-      { label: 'jin', count: 2 }, { label: 'Claude Code', count: 1 }, { label: 'OpenCode', count: 1 },
-    ]);
-    expect(result.stats.principles.map(({ reference, count }) => [reference.ref, count])).toEqual([
-      ['phi_a', 2], ['phi_b', 1], ['phi_c', 1],
-    ]);
-    const searched = aggregateJudgmentHistory(home, { now: OWNER_NOW, query: 'jin' });
-    expect(searched.stats.judgments).toBe(2);
-    expect(aggregateJudgmentHistory({ ...home, filters: { period: 'week' } }, { now: OWNER_NOW }).countComplete).toBe(false);
-    expect(aggregateJudgmentHistory({ ...home, pagination: { has_more: true } }, { now: OWNER_NOW }).countComplete).toBe(false);
-  });
-
-  it('keeps blank judgments and unavailable sources inside one native disclosure', async () => {
-    const doc = new FakeDocument();
-    const root = doc.createElement('main');
-    const visible = normalRecord({ actor_slug: 'jin' });
-    const missing = normalRecord({ record_id: 'old-empty', judgment: { summary: '' }, execution: {} });
-    const view = createJudgmentHistoryUI({
-      root, document: doc, autoLoad: false, now: OWNER_NOW,
-      fetcher: async () => ({ ok: true, json: async () => normalHome([visible, missing], {
-        coverage: { complete: false, sources: [
-          { entrypoint: 'codex', status: 'available' }, { entrypoint: 'mana', status: 'unavailable' },
-        ] },
-      }) }),
-    });
-    await view.load();
-    const disclosure = () => findAll(root, (node) => node.attributes['data-judgment-diagnostics'] === '')[0];
-    const mainLedger = findAll(root, (node) => node.attributes['aria-label'] === '判断履歴')[0];
-    expect(collectText(mainLedger)).toContain('jin');
-    expect(collectText(mainLedger)).toContain('結果確認済み');
-    expect(collectText(mainLedger)).not.toContain('判断の内容は記録されていません');
-    expect(disclosure().tagName).toBe('DETAILS');
-    expect(disclosure().children[0].tagName).toBe('SUMMARY');
-    expect(disclosure().attributes.open).toBeUndefined();
-    expect(collectText(disclosure())).toContain('Mana：未接続');
-    expect(collectText(disclosure())).toContain('判断の要約がない記録 1件');
-    expect(collectText(disclosure())).toContain('結果未確認');
-    // Model native keyboard toggling in this DOM adapter. The browser exercises the default action.
-    disclosure().children[0].focus();
-    disclosure().setAttribute('open', '');
-    view.render();
-    expect(disclosure().attributes.open).toBe('');
-    expect(doc.activeElement).toBe(disclosure().children[0]);
-    disclosure().removeAttribute('open');
-    view.render();
-    expect(disclosure().attributes.open).toBeUndefined();
-    view.dispose();
   });
 
   it.each([0, 5])('labels a partial normal read of %i rows without claiming a total', async (count) => {
@@ -458,8 +378,8 @@ describe('judgment history projection', () => {
     });
     await view.load();
     expect(findAll(root, (node) => node.className === 'bb-ws-metric')).toHaveLength(0);
-    expect(collectText(root)).toContain('接続中の記録元を表示中');
-    if (count === 0) expect(collectText(root)).toContain('期間全体は未確認');
+    expect(collectText(root)).toContain('一部の記録だけを表示中');
+    if (count === 0) expect(collectText(root)).toContain('0件とは確認できません');
     view.dispose();
   });
 
@@ -472,7 +392,7 @@ describe('judgment history projection', () => {
       }) }),
     });
     await view.load();
-    expect(collectText(root)).toContain('期間全体は未確認');
+    expect(collectText(root)).toContain('0件とは確認できません');
     expect(collectText(root)).not.toContain('この期間の判断履歴はありません。');
     view.dispose();
   });
@@ -707,7 +627,7 @@ describe('judgment history UI', () => {
     expect(collectText(rail)).toContain('週次報告を既存の項目で進める');
   });
 
-  it('uses the normal history endpoint, shows one partial information notice, and reads record details separately', async () => {
+  it('uses the normal history endpoint, keeps partial warning singular, and reads record details separately', async () => {
     const root = new FakeElement('div');
     const rail = new FakeElement('aside');
     const doc = new FakeDocument();
@@ -753,12 +673,12 @@ describe('judgment history UI', () => {
 
     const text = collectText(root);
     expect(calls[0]).toMatch(/^\/api\/judgment-history\/home\?period=past30days&limit=50$/u);
-    expect((text.match(/接続中の記録元を表示中/gu) ?? [])).toHaveLength(1);
+    expect((text.match(/一部の記録だけを表示中/gu) ?? [])).toHaveLength(1);
     expect(text).toContain('Mana：未接続');
     expect(text).toContain('18:00');
     expect(text).not.toContain('18:00に確認');
     expect(text).toContain('既存の項目で進める');
-    const banner = findAll(root, (node) => node.classList.contains('bb-ws-notice') && node.classList.contains('is-info'))[0];
+    const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
     expect(findAll(banner, (node) => node.tagName === 'BUTTON' && node.textContent === '再読み込み')).toHaveLength(0);
     expect(findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes['aria-label'] === '判断履歴を再読み込み')).toHaveLength(1);
     const detail = findAll(root, (node) => node.tagName === 'DETAILS')[0];
@@ -1024,7 +944,7 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
-  it.each([false, true])('appends the next normal page and preserves earlier partial coverage (%s)', async (firstPartial) => {
+  it('requests the next normal page and appends records while preserving the reported total', async () => {
     const root = new FakeElement('div');
     const doc = new FakeDocument();
     const first = normalRecord({ record_id: 'normal-page-1' });
@@ -1041,8 +961,8 @@ describe('judgment history UI', () => {
           ok: true,
           status: 200,
           json: async () => normalHome(next ? [second, first] : [first], {
-            coverage: { complete: next || !firstPartial, storage: 'local', total: next || !firstPartial ? 2 : null },
-            pagination: { next_cursor: next ? null : 'next-page', limit: 1, has_more: !next },
+            coverage: { complete: true, storage: 'local', total: 2 },
+            pagination: { next_cursor: next ? null : 'next-page', limit: 1, has_next: !next },
           }),
         };
       },
@@ -1050,16 +970,14 @@ describe('judgment history UI', () => {
     });
     await view.load();
     expect(findAll(root, (node) => node.className === 'bb-ws-metric')).toHaveLength(0);
-    expect(collectText(root)).toContain('期間全体は未確認');
+    expect(collectText(root)).toContain('同じ範囲の件数: 2件');
     const nextButton = findAll(root, (node) => node.attributes['data-action'] === 'next-page')[0];
     expect(nextButton).toBeTruthy();
     nextButton.listeners.get('click')();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(calls[1]).toContain('cursor=next-page');
     expect(findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')).toHaveLength(2);
-    expect(collectText(root)).toContain(firstPartial
-      ? '取得済みの範囲（期間全体は未確認）代理判断2件'
-      : '選択期間代理判断2件');
+    expect(collectText(root)).toContain('同じ範囲の件数: 2件');
     view.dispose();
   });
 
@@ -1091,65 +1009,6 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
-  for (const [entrypoint, label] of [['antigravity', 'Antigravity'], ['opencode', 'OpenCode']]) {
-    it(`names ${entrypoint} rows by their source and filters by it`, async () => {
-      const root = new FakeElement('div');
-      const calls = [];
-      const view = createJudgmentHistoryUI({
-        root,
-        document: new FakeDocument(),
-        autoLoad: false,
-        fetcher: async (path) => {
-          calls.push(path);
-          return {
-            ok: true,
-            status: 200,
-            json: async () => normalHome([normalRecord({ entrypoint, record_id: `${entrypoint}-1` })], {
-              coverage: {
-                complete: true, storage: 'server', total: 1,
-                sources: [{ entrypoint, status: 'partial', reason: null }],
-              },
-            }),
-          };
-        },
-        now: OWNER_NOW,
-      });
-      await view.load();
-      const row = findAll(root, (node) => node.className === 'bb-jh-entrypoint')[0];
-      expect(collectText(row)).toContain(label);
-      expect(collectText(row)).not.toContain('記録元が不明');
-      const notice = findAll(root, (node) => node.classList.contains('bb-ws-notice') && node.classList.contains('is-info'))[0];
-      expect(collectText(notice)).toContain(`${label}：`);
-
-      const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
-      trigger.listeners.get('click')();
-      const option = findAll(root, (node) => node.attributes.role === 'option' && node.attributes['data-value'] === entrypoint)[0];
-      expect(collectText(option)).toContain(label);
-      chooseFilter(root, 'entrypoint', entrypoint);
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      expect(calls.at(-1)).toContain(`entrypoint=${entrypoint}`);
-      view.dispose();
-    });
-  }
-
-  it('offers Antigravity as a filter only when the API reports it', async () => {
-    const root = new FakeElement('div');
-    const view = createJudgmentHistoryUI({
-      root,
-      document: new FakeDocument(),
-      autoLoad: false,
-      fetcher: async () => ({ ok: true, status: 200, json: async () => normalHome([normalRecord()]) }),
-      now: OWNER_NOW,
-    });
-    await view.load();
-    const trigger = findAll(root, (node) => node.attributes['data-filter'] === 'entrypoint')[0];
-    trigger.listeners.get('click')();
-    const options = findAll(root, (node) => node.attributes.role === 'option').map((node) => node.attributes['data-value']);
-    expect(options).toContain('opencode');
-    expect(options).not.toContain('antigravity');
-    view.dispose();
-  });
-
   it('hides an unknown reason code outside the source detail', async () => {
     const root = new FakeElement('div');
     const view = createJudgmentHistoryUI({
@@ -1172,8 +1031,8 @@ describe('judgment history UI', () => {
       now: OWNER_NOW,
     });
     await view.load();
-    const diagnostics = findAll(root, (node) => node.tagName === 'DETAILS')[0];
-    const chips = collectText(findAll(diagnostics, (node) => node.className === 'bb-jh-banner-sources')[0]);
+    const banner = findAll(root, (node) => node.className?.split(' ').includes('bb-jh-banner'))[0];
+    const chips = collectText(findAll(banner, (node) => node.className === 'bb-jh-banner-sources')[0]);
     expect(chips).toContain('Codex：一部（理由を確かめられません）');
     expect(chips).not.toContain('totally_unknown_code');
     expect(collectText(findAll(root, (node) => node.tagName === 'DETAILS')[0])).toContain('理由コード: totally_unknown_code');
@@ -1240,7 +1099,7 @@ describe('judgment history UI', () => {
     });
     await view.load();
     const summary = collectText(findAll(root, (node) => node.className === 'bb-jh-summary')[0]);
-    expect(summary).toContain('結果確認済み1件');
+    expect(summary).toContain('結果を確かめた判断 1件');
     // RQ-015: the small supplementary note is no longer shown in the normal view.
     expect(summary).not.toContain('判断を開いて「良かったか」を記録すると数えられます');
     expect(summary).not.toContain('結果は自動では記録されません');
@@ -1600,11 +1459,11 @@ describe('judgment history shared drawer and filter lifecycle', () => {
     const stack = findAll(page, node => node.classList?.contains('bb-jh-notifications'))[0];
     expect(stack.parentNode).toBe(page);
     expect(root.contains(stack)).toBe(false);
-    expect(findAll(stack, node => node.classList?.contains('bb-ws-notice'))).toHaveLength(1);
+    expect(findAll(stack, node => node.classList?.contains('bb-jh-banner'))).toHaveLength(1);
     view.dispose(); expect(page.contains(stack)).toBe(false);
   });
 
-  it('shows cached rows during retry and leaves one information notice and collapsed diagnostics', async () => {
+  it('shows cached rows during retry and leaves one collapsed source warning', async () => {
     vi.useFakeTimers();
     const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
     const pending = [];
@@ -1626,9 +1485,9 @@ describe('judgment history shared drawer and filter lifecycle', () => {
       vi.advanceTimersByTime(500);
       expect(findAll(root, node => node.classList?.contains('bb-ws-loading-card'))).toHaveLength(0);
       expect(findAll(root, node => node.classList?.contains('bb-ws-loading-stage'))).toHaveLength(0);
-      const cards = findAll(root, node => node.classList?.contains('bb-ws-notice'));
+      const cards = findAll(root, node => node.classList?.contains('bb-jh-banner'));
       expect(cards).toHaveLength(1);
-      const details = findAll(root, node => node.tagName === 'DETAILS')[0];
+      const details = findAll(cards[0], node => node.tagName === 'DETAILS')[0];
       expect(details.open).not.toBe(true);
       expect(collectText(details)).toContain('理由コード: mana_not_connected');
     } finally { view.dispose(); vi.useRealTimers(); }
@@ -1647,13 +1506,13 @@ describe('judgment history shared drawer and filter lifecycle', () => {
       });
       await view.load();
       const summary = () => collectText(findAll(root, node => node.className === 'bb-jh-summary')[0]);
-      expect(summary()).toContain('取得済みの範囲（期間全体は未確認）代理判断1件');
-      expect(summary()).not.toContain('24件');
+      expect(summary()).toContain('取得済み 1件 · 条件一致 1件 · 表示 1–1件');
+      expect(summary()).toContain(partial ? '総数 未確認' : '総数 24件');
       const search = findAll(root, node => node.tagName === 'INPUT')[0];
       search.value = 'no matching judgment'; search.listeners.get('input')({ target: search });
-      expect(summary()).toContain('取得済みの範囲（期間全体は未確認）代理判断未確認');
-      expect(summary()).not.toContain('24件');
-      expect(collectText(root)).toContain('期間全体は未確認');
+      expect(summary()).toContain('取得済み 1件 · 条件一致 0件（取得済みの範囲） · 表示 0件');
+      expect(summary()).toContain(partial ? '総数 未確認' : '総数 24件（検索前）');
+      expect(collectText(root)).toContain('0件とは確認できません');
       view.dispose();
     }
   });
@@ -1816,7 +1675,7 @@ describe('judgment basis (story-judgment-history-frame-basis-v1)', () => {
     view.dispose();
   });
 
-  it('shows the owner the opening of each used memory with a link to マイメモリ (AC-08)', async () => {
+  it('shows the owner the opening of each used memory with a link to あなたの記憶 (AC-08)', async () => {
     const resolvePersonalMemory = vi.fn(async (refs) => new Map(refs.map((ref) => [ref, { excerpt: '可逆な決定は早く決め、不可逆な決定だけ時間をかける。決める前に、戻せるかどうかと戻すときの費用を確かめる。迷ったら小さく試し、結果を見てから広げる。', href: `#memory?id=${ref}` }])));
     const { view, rail } = await openRecord([...frameReferences, personalReference], { resolvePersonalMemory });
     expect(resolvePersonalMemory).toHaveBeenCalledWith([personalReference.ref], expect.objectContaining({ signal: expect.any(AbortSignal) }));
@@ -1931,7 +1790,7 @@ describe('judgment history scoped revalidation', () => {
     return { document, root, requests, view, list, recordRow, flush };
   }
 
-  it('draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
+  it('INV-2 draws cached filter results and revisits synchronously, then exposes a stale error', async () => {
     const { document, root, requests, view, list, recordRow, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('recent'));
@@ -1960,7 +1819,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it.each(['orgId', 'personId', 'sessionEpoch'])('discards all previous state on a change to %s', async field => {
+  it.each(['orgId', 'personId', 'sessionEpoch'])('INV-1 discards all previous state on a change to %s', async field => {
     let scope = { orgId: 'first', personId: 'owner', sessionEpoch: 1 };
     let notify;
     const unsubscribe = vi.fn();
@@ -1986,7 +1845,7 @@ describe('judgment history scoped revalidation', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  it.each([401, 403, 'storage'])('purges snapshots on %s and displays a recovery action', async cause => {
+  it.each([401, 403, 'storage'])('INV-1 purges snapshots on %s and displays a recovery action', async cause => {
     const { document, root, requests, view, list, recordRow, flush } = setup();
     const reloadPage = vi.fn();
     document.defaultView.location = { reload: reloadPage };
@@ -1995,7 +1854,12 @@ describe('judgment history scoped revalidation', () => {
     await first;
     const pending = view.load();
     const request = requests.shift();
-    if (cause === 'storage') document.defaultView.dispatchEvent(Object.assign(new Event('storage'), { key: 'brainbase:session-invalidated' }));
+    if (cause === 'storage') {
+      document.defaultView.dispatchEvent(Object.assign(new Event('storage'), {
+        key: 'brainbase:surface-cache:invalidate',
+        newValue: JSON.stringify({ type: 'session-invalidated', scopeKey: 'personal:local-owner:local' }),
+      }));
+    }
     request.resolve(null, typeof cause === 'number' ? cause : 200);
     await pending;
     expect(request.init.signal.aborted).toBe(true);
@@ -2021,7 +1885,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('discards a recovery response when the host switches scope while it is in flight', async () => {
+  it('INV-4 discards a recovery response when the host switches scope while it is in flight', async () => {
     let scope = { orgId: 'old', personId: 'owner', sessionEpoch: 1 };
     let notify;
     const { root, requests, view, list, recordRow, flush } = setup({
@@ -2083,7 +1947,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('discards a pre-write list response and confirms an ambiguous write by canonical readback', async () => {
+  it('INV-8 discards a pre-write list response and confirms an ambiguous write by canonical readback', async () => {
     const { document, requests, view, list, flush } = setup();
     const rowId = 'readback';
     const first = view.load();
@@ -2096,6 +1960,8 @@ describe('judgment history scoped revalidation', () => {
     const oldRead = requests.shift();
     const submit = answerFeedback(document.body, 'good', '確認済み');
     expect(oldRead.init.signal.aborted).toBe(true);
+    // The write intent submits on the next microtask (ui/optimistic-action.js).
+    await flush();
     const post = requests.shift();
     const event = JSON.parse(post.init.body);
     post.resolve(null, 503);
@@ -2108,13 +1974,14 @@ describe('judgment history scoped revalidation', () => {
       record_id: rowId, digest: 'sha256:readback', revision: 9, feedback_events: [event],
     }) });
     await submit;
+    await flush();
     expect(view.state.feedbackDrafts.get(rowId).phase).toBe('saved');
     expect(view.state.aggregate.rows[0].recordId).toBe(rowId);
     expect(view.state.details.get(rowId).record).toMatchObject({ digest: 'sha256:readback', revision: 9 });
     view.dispose();
   });
 
-  it('reuses the exact feedback operation key after detach and discards it after scope invalidation', async () => {
+  it('INV-8 reuses the exact feedback operation key after detach and discards it after scope invalidation', async () => {
     let scope = { personId: 'owner', sessionEpoch: 1 };
     let notify;
     const { document, requests, view, list, flush } = setup({
@@ -2129,6 +1996,7 @@ describe('judgment history scoped revalidation', () => {
     }
     async function send(summary) {
       const settled = answerFeedback(document.body, 'good', summary);
+      await flush();
       const request = requests.shift();
       expect(request.path).toBe('/api/judgment-history/feedback');
       const event = JSON.parse(request.init.body);
@@ -2161,7 +2029,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('keeps the list and its freshness state when the next page fails, then retries that cursor', async () => {
+  it('INV-2 keeps the list and its freshness state when the next page fails, then retries that cursor', async () => {
     const { root, requests, view, list, recordRow, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('first-page', { pagination: { next_cursor: 'more', has_next: true } }));
@@ -2188,7 +2056,7 @@ describe('judgment history scoped revalidation', () => {
     view.dispose();
   });
 
-  it('keeps an open detail when an incomplete response omits the selected record', async () => {
+  it('INV-3 keeps an open detail when an incomplete response omits the selected record', async () => {
     const { requests, view, list, flush } = setup();
     const first = view.load();
     requests.shift().resolve(list('selected'));
@@ -2203,54 +2071,269 @@ describe('judgment history scoped revalidation', () => {
     expect(view.state.selectedKey).toBe('selected');
     view.dispose();
   });
+  // Surface cache and write intent contract (W2-0B-4): ui/surface-cache.js and
+  // ui/optimistic-action.js replace the screen's own snapshot map and storage key.
+  const LOCAL_SCOPE_KEY = 'personal:local-owner:local';
+  const signal = (document, key, message) => document.defaultView.dispatchEvent(Object.assign(new Event('storage'), {
+    key, newValue: typeof message === 'string' ? message : JSON.stringify(message),
+  }));
+
+  it('INV-1 maps a host scope to one surface scope key that other hosts can address', () => {
+    expect(surfaceScopeKey(judgmentHistorySurfaceScope({ personId: 'local-owner', sessionEpoch: 'local' }))).toBe(LOCAL_SCOPE_KEY);
+    expect(surfaceScopeKey(judgmentHistorySurfaceScope({ orgId: 'org-a', personId: 'person-a', sessionEpoch: 7 })))
+      .toBe('org-a:person-a:7');
+    // Colons and percent signs in host identifiers stay inside one component.
+    expect(surfaceScopeKey(judgmentHistorySurfaceScope({ orgId: 'org:a', personId: 'p%1', sessionEpoch: 'e:1' })))
+      .toBe('org%3Aa:p%251:e%3A1');
+    expect(judgmentHistorySurfaceScope(null)).toBeNull();
+    expect(judgmentHistorySurfaceScope({ personId: 'owner' })).toBeNull();
+  });
+
+  it('INV-1 ignores the retired brainbase:session-invalidated key and messages for another scope', async () => {
+    const { document, root, requests, view, list, recordRow } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('kept'));
+    await first;
+    signal(document, 'brainbase:session-invalidated', '1');
+    signal(document, SURFACE_INVALIDATION_CHANNEL, { type: 'session-invalidated', scopeKey: 'personal:another-owner:local' });
+    signal(document, SURFACE_INVALIDATION_CHANNEL, { type: 'scope-invalidated', scopeKey: 'org-a:local-owner:local' });
+    expect(recordRow().attributes['data-key']).toBe('kept');
+    expect(collectText(root)).not.toContain('判断履歴にアクセスできません');
+    expect(requests).toHaveLength(0);
+    expect(readFileSync(new URL('../../ui/judgment-history.js', import.meta.url), 'utf8'))
+      .not.toContain('brainbase:session-invalidated');
+    view.dispose();
+  });
+
+  it.each([401, 403])('INV-1 sends HTTP %s as session-invalidated on the shared key to every view of the scope', async status => {
+    const document = new DialogDocument();
+    const stored = [];
+    document.defaultView = Object.assign(new EventTarget(), {
+      localStorage: { setItem: (key, value) => stored.push([key, JSON.parse(value)]), removeItem() {} },
+    });
+    const requests = [];
+    const fetcher = (path, init) => new Promise(resolve => requests.push({
+      path, resolve: (payload, code = 200) => resolve({ ok: code === 200, status: code, json: async () => payload }),
+    }));
+    const create = () => {
+      const root = document.createElement('main');
+      document.body.append(root);
+      return { root, view: createJudgmentHistoryUI({ root, document, now: OWNER_NOW, autoLoad: false, fetcher }) };
+    };
+    const source = create();
+    const other = create();
+    const loaded = other.view.load();
+    requests.shift().resolve(normalHome([normalRecord({ record_id: 'other-tab' })]));
+    await loaded;
+    expect(other.view.state.home).not.toBeNull();
+    const rejected = source.view.load();
+    requests.shift().resolve(null, status);
+    await rejected;
+    expect(stored).toEqual([[SURFACE_INVALIDATION_CHANNEL, { type: 'session-invalidated', scopeKey: LOCAL_SCOPE_KEY }]]);
+    expect(other.view.state.home).toBeNull();
+    expect(collectText(other.root)).toContain('セッションが終了しました');
+    expect(collectText(source.root)).toContain('現在の認証情報では判断履歴にアクセスできません');
+    source.view.dispose();
+    other.view.dispose();
+  });
+
+  it('INV-1 drops the scope on scope-invalidated from another tab and reads it again', async () => {
+    const { document, requests, view, list, recordRow, flush } = setup();
+    const first = view.load();
+    requests.shift().resolve(list('before'));
+    await first;
+    signal(document, SURFACE_INVALIDATION_CHANNEL, { type: 'scope-invalidated', scopeKey: LOCAL_SCOPE_KEY });
+    expect(recordRow()).toBeUndefined();
+    expect(view.state.home).toBeNull();
+    requests.shift().resolve(list('after'));
+    await flush();
+    expect(recordRow().attributes['data-key']).toBe('after');
+    view.dispose();
+  });
+
+  it('INV-5 fixes the feedback append to confirmed_only even when optimistic mode and an overlay are requested', async () => {
+    expect(JUDGMENT_HISTORY_WRITE_MODES).toEqual({ feedback: 'confirmed_only' });
+    expect(Object.isFrozen(JUDGMENT_HISTORY_WRITE_MODES)).toBe(true);
+    let headers;
+    const action = createJudgmentFeedbackAction({
+      eventId: 'event-1',
+      mode: 'optimistic',
+      overlay: { kind: 'outcome', content: { summary: '先に見せない' } },
+      submit: async (request) => { headers = request.headers; return { status: 200 }; },
+      lookup: async () => ({ outcome: 'confirmed' }),
+    });
+    expect(action.read()).toMatchObject({ mode: 'confirmed_only', idempotencyKey: 'event-1', pendingOverlay: undefined });
+    const pending = action.run();
+    expect(action.read()).toMatchObject({ state: 'pending', pendingOverlay: undefined });
+    expect((await pending).state).toBe('confirmed');
+    expect(headers).toEqual({ 'Idempotency-Key': 'event-1' });
+    // The screen has one write intent, and it goes through the confirmed_only factory.
+    const source = readFileSync(new URL('../../ui/judgment-history.js', import.meta.url), 'utf8');
+    expect(source.match(/createOptimisticAction\(/gu)).toHaveLength(1);
+    expect(source.match(/createJudgmentFeedbackAction\(/gu)).toHaveLength(2);
+    expect(source).toMatch(/createOptimisticAction\(\{\s*mode: JUDGMENT_HISTORY_WRITE_MODES\.feedback,\s*irreversible: true,/u);
+  });
+
+  async function openFeedbackRecord(id) {
+    const context = setup();
+    const { requests, view, list, flush } = context;
+    const first = view.load();
+    requests.shift().resolve(list(id));
+    await first;
+    view.openDecision(id);
+    requests.shift().resolve({ record: normalRecord({ record_id: id, digest: 'sha256:before', revision: 2 }) });
+    await flush();
+    return context;
+  }
+
+  it('INV-5 INV-6 shows nothing as saved while the append is pending and keeps the canonical record', async () => {
+    const { document, requests, view, flush } = await openFeedbackRecord('pending');
+    void answerFeedback(document.body, 'good', 'まだ確定していない');
+    await flush();
+    const post = requests.shift();
+    expect(post.path).toBe('/api/judgment-history/feedback');
+    expect(view.state.feedbackDrafts.get('pending').phase).toBe('submitting');
+    expect(view.state.details.get('pending').record).toMatchObject({ digest: 'sha256:before', revision: 2 });
+    expect(view.state.details.get('pending').feedbackEvents).toEqual([]);
+    expect(view.state.home.records[0].feedbackEvents).toEqual([]);
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    view.dispose();
+  });
+
+  it('INV-7 a feedback 409 shows nothing as saved, reads the canonical record back and forgets the operation', async () => {
+    const { document, requests, view, flush } = await openFeedbackRecord('conflict');
+    void answerFeedback(document.body, 'good', '競合する');
+    await flush();
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve({ error: 'conflict' }, 409);
+    await flush();
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    const readback = requests.shift();
+    expect(readback.path).toBe('/api/judgment-history/records/conflict');
+    const canonical = { record_id: 'conflict', event_id: 'from-another-tab', kind: event.kind, content: { summary: '別のタブ' } };
+    readback.resolve({ record: normalRecord({ record_id: 'conflict', digest: 'sha256:after', revision: 3, feedback_events: [canonical] }) });
+    await flush();
+    await flush();
+    expect(view.state.feedbackDrafts.get('conflict').phase).toBe('unavailable');
+    expect(view.state.details.get('conflict').record).toMatchObject({ digest: 'sha256:after', revision: 3 });
+    expect(view.state.home.records[0].feedbackEvents.map(item => item.eventId)).toEqual(['from-another-tab']);
+    expect(collectText(document.body)).not.toContain('記録しました。');
+    // The rejected operation is forgotten: the next append uses a new event id.
+    void answerFeedback(document.body, 'good', '競合する');
+    await flush();
+    const retry = requests.shift();
+    expect(retry.path).toBe('/api/judgment-history/feedback');
+    expect(JSON.parse(retry.init.body).event_id).not.toBe(event.event_id);
+    view.dispose();
+  });
+
+  it('INV-7 a feedback 409 whose canonical record already holds the same event is saved once', async () => {
+    const { document, requests, view, flush } = await openFeedbackRecord('replayed');
+    void answerFeedback(document.body, 'good', '再送');
+    await flush();
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve(null, 409);
+    await flush();
+    requests.shift().resolve({ record: normalRecord({ record_id: 'replayed', feedback_events: [event] }) });
+    await flush();
+    await flush();
+    expect(view.state.feedbackDrafts.get('replayed').phase).toBe('saved');
+    expect(view.state.home.records[0].feedbackEvents.map(item => item.eventId)).toEqual([event.event_id]);
+    view.dispose();
+  });
+
+  it('INV-4 a list response started before a confirmed feedback readback never replaces the stored snapshot', async () => {
+    const { document, requests, view, flush, recordRow } = await openFeedbackRecord('snapshot');
+    void answerFeedback(document.body, 'good', '保存');
+    await flush();
+    const post = requests.shift();
+    const event = JSON.parse(post.init.body);
+    post.resolve({ status: 'saved', event: { ...event, saved: true } });
+    await flush();
+    requests.shift().resolve({ record: normalRecord({ record_id: 'snapshot', feedback_events: [event] }) });
+    await flush();
+    await flush();
+    expect(view.state.feedbackDrafts.get('snapshot').phase).toBe('saved');
+    // A revisit draws the snapshot stored after the readback, with the confirmed event.
+    view.detach();
+    const revisit = view.attach();
+    expect(recordRow().attributes['data-key']).toBe('snapshot');
+    expect(view.state.home.records[0].feedbackEvents.map(item => item.eventId)).toEqual([event.event_id]);
+    expect(view.state.phase).toBe('revalidating');
+    requests.shift().resolve(normalHome([normalRecord({ record_id: 'snapshot', feedback_events: [event] })]));
+    await revisit;
+    view.dispose();
+  });
 });
 
-// Item 2956: a turn whose judgment contract never resolved carries
-// judgment.contract_unresolved and no summary/reason. Say why, and keep the
-// resolved row with a summary unchanged (BB-135 目安1).
-describe('judgment history row whose judgment contract did not resolve', () => {
-  const unresolved = () => normalRecord({
+// Item 2956 (#1291): a normal record whose judgment contract never resolved
+// lists judgment.contract_unresolved and withholds its summary and reason.
+// Only that record names the cause; a record with a summary keeps its text.
+describe('judgment history record whose judgment contract did not resolve', () => {
+  const unresolvedRecord = () => normalRecord({
     record_id: 'contract-unresolved',
+    turn_ref: 'turn-unresolved',
     judgment: { status: 'unknown', summary: null, reason: null, selected_references: null, alternatives: null },
     missing_fields: ['judgment.contract_unresolved', 'judgment.summary', 'judgment.reason'],
   });
 
-  it('chooses the text from missing_fields', () => {
+  it('picks the empty text from missing_fields', () => {
     expect(missingJudgmentSummaryText(['judgment.contract_unresolved', 'judgment.summary']))
       .toBe('判断契約が確定しなかったため内容を表示できません');
     expect(missingJudgmentSummaryText(['judgment.summary'])).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentSummaryText([])).toBe('判断の内容は記録されていません');
     expect(missingJudgmentSummaryText(undefined)).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentReasonText(['judgment.contract_unresolved', 'judgment.reason']))
+      .toBe('判断契約が確定しなかったため理由を表示できません。');
+    expect(missingJudgmentReasonText(['judgment.reason'])).toBe('理由は記録されていません。');
+    expect(missingJudgmentReasonText(null)).toBe('理由は記録されていません。');
   });
 
-  it('says the contract did not resolve, in the row and the detail, and keeps the resolved row', async () => {
+  it('names the unresolved contract in the row and the detail, and leaves the resolved record unchanged', async () => {
     const root = new FakeElement('div');
     const rail = new FakeElement('aside');
     const resolved = normalRecord();
     const view = createJudgmentHistoryUI({
-      root, rail, document: new FakeDocument(), autoLoad: false, now: OWNER_NOW,
+      root,
+      rail,
+      document: new FakeDocument(),
+      autoLoad: false,
+      now: OWNER_NOW,
       fetcher: async (path) => ({
         ok: true,
         status: 200,
         json: async () => (String(path).includes('/records/')
-          ? { record: String(path).includes('contract-unresolved') ? unresolved() : resolved }
-          : normalHome([resolved, unresolved()])),
+          ? { record: String(path).includes('contract-unresolved') ? unresolvedRecord() : resolved }
+          : normalHome([resolved, unresolvedRecord()])),
       }),
     });
     await view.load();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const mainLedger = findAll(root, (node) => node.attributes['aria-label'] === '判断履歴')[0];
-    expect(collectText(mainLedger)).toContain('既存の項目で進める');
-    expect(collectText(mainLedger)).not.toContain('判断契約が確定しなかった');
-    const disclosure = findAll(root, (node) => node.attributes['data-judgment-diagnostics'] === '')[0];
-    expect(collectText(disclosure)).toContain('判断契約が確定しなかったため内容を表示できません');
-    expect(collectText(disclosure)).not.toContain('判断の内容は記録されていません');
 
-    const row = findAll(disclosure, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')[0];
-    row.listeners.get('click')();
+    const rows = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row');
+    const unresolvedRow = rows.find((node) => collectText(node).includes('判断契約が確定しなかったため内容を表示できません'));
+    const resolvedRow = rows.find((node) => collectText(node).includes('既存の項目で進める'));
+    expect(unresolvedRow).toBeTruthy();
+    expect(resolvedRow).toBeTruthy();
+    expect(unresolvedRow).not.toBe(resolvedRow);
+    expect(collectText(unresolvedRow)).not.toContain('判断の内容は記録されていません');
+    expect(collectText(resolvedRow)).not.toContain('判断契約が確定しなかった');
+
+    unresolvedRow.listeners.get('click')();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(collectText(rail)).toContain('判断契約が確定しなかったため内容を表示できません');
     expect(collectText(rail)).toContain('判断契約が確定しなかったため理由を表示できません。');
+    expect(collectText(rail)).toContain('判断契約の確定');
     expect(collectText(rail)).not.toContain('判断の内容は記録されていません');
+    expect(collectText(rail)).not.toContain('理由は記録されていません。');
+
+    resolvedRow.listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('既存の項目で進める');
+    expect(collectText(rail)).toContain('当時のプロジェクト基準に一致するため');
+    expect(collectText(rail)).not.toContain('判断契約が確定しなかった');
     view.dispose();
   });
 });

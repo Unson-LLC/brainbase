@@ -5,6 +5,7 @@ import {
   MCP_TOOL_INTENT_INSTRUCTION,
   SEND_FEEDBACK_TOOL,
   createLocalMcpServer,
+  createMcpRuntimeToolProfileRegistry,
   createMcpSendFeedbackRuntimeTool,
   mcpToolCallHasIntent,
   parseMcpToolFeedbackInput,
@@ -230,6 +231,53 @@ describe('createLocalMcpServer toolIntent', () => {
       await runtime.close();
     }
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps hidden tools hidden and unrecorded when intent is combined with isToolVisible', async () => {
+    const record = vi.fn();
+    const runtime = await connect({
+      tools: [strictTool, bareTool],
+      isToolVisible: (name) => name !== 'bare',
+      toolIntent: { record }
+    });
+    try {
+      const { tools } = await runtime.client.listTools();
+      expect(tools.map((tool) => tool.name)).toEqual(['strict_echo']);
+      expect(tools[0]?.inputSchema.properties?.intent).toEqual({ type: 'string' });
+      await expect(runtime.client.callTool({ name: 'bare', arguments: { intent: 'try a hidden tool' } }))
+        .resolves.toMatchObject({ isError: true, content: [{ type: 'text', text: 'Unknown tool: bare' }] });
+      await runtime.client.callTool({ name: 'strict_echo', arguments: { value: 'v', intent: 'echo through visibility' } });
+      await flushRecords();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record.mock.calls[0]?.[0]).toMatchObject({ toolName: 'strict_echo', outcome: 'ok' });
+      expect(strictCalls).toEqual([{ value: 'v' }]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  it('adds intent to the tools of a selected tool profile', async () => {
+    const record = vi.fn();
+    const registry = createMcpRuntimeToolProfileRegistry<{ ok: true }>([
+      { id: 'read', resolveTools: () => [strictTool] }
+    ]);
+    const runtime = await connect({
+      tools: [],
+      toolProfile: registry.select('read', () => ({ ok: true })),
+      toolIntent: { record }
+    });
+    try {
+      const { tools } = await runtime.client.listTools();
+      expect(tools.map((tool) => tool.name)).toEqual(['strict_echo']);
+      expect(tools[0]?.inputSchema.properties?.intent).toEqual({ type: 'string' });
+      const result = await runtime.client.callTool({ name: 'strict_echo', arguments: { value: 'p', intent: 'profile call' } });
+      expect(result.isError).toBeUndefined();
+      expect(strictCalls).toEqual([{ value: 'p' }]);
+      await flushRecords();
+      expect(record).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close();
+    }
   });
 
   it('documents intent once in the shared instruction sentence', () => {
