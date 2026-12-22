@@ -31,6 +31,10 @@ export interface JudgmentEpisode {
 }
 
 export interface JudgmentKnowledgeEventAdapterOptions {
+  /** Organization scope verified by the host, independent of episode data. */
+  organizationId?: string;
+  /** Use the host route receipt as the last episode project source before the fallback. */
+  useInitialRouteProjectCode?: boolean;
   /**
    * Fallback `project_code` when the episode does not carry one.
    * Defaults to `'brainbase'` to preserve backward compatibility with callers
@@ -73,7 +77,9 @@ export interface JudgmentKnowledgeEvent {
     authorized: false;
     graph_promotion_allowed: false;
   };
+  organization_id?: string;
   applicability_scope: {
+    organization_id?: string;
     scope: 'judgment_episode';
     project_code: string;
   };
@@ -173,7 +179,7 @@ function isMissingProjectCode(value: unknown): boolean {
   return value === undefined || value === null || (typeof value === 'string' && value.trim().length === 0);
 }
 
-function rawEpisodeProjectCode(episode: JudgmentEpisode): unknown {
+function rawEpisodeProjectCode(episode: JudgmentEpisode, useInitialRouteProjectCode: boolean): unknown {
   if (!isMissingProjectCode(episode.project_code)) return episode.project_code;
   if (isRecord(episode.applicability_scope) && !isMissingProjectCode(episode.applicability_scope.project_code)) {
     return episode.applicability_scope.project_code;
@@ -187,7 +193,8 @@ function rawEpisodeProjectCode(episode: JudgmentEpisode): unknown {
     const receiptCode = isRecord(episode.adoption.receipt) ? episode.adoption.receipt.project_code : undefined;
     if (!isMissingProjectCode(receiptCode)) return receiptCode;
   }
-  return undefined;
+  return useInitialRouteProjectCode && isRecord(episode.initial_route_receipt)
+    ? episode.initial_route_receipt.project_code : undefined;
 }
 
 function resolveEpisodeProjectCode(
@@ -200,7 +207,7 @@ function resolveEpisodeProjectCode(
   if (!fallback) {
     throw new Error('fallbackProjectCode is invalid');
   }
-  const raw = rawEpisodeProjectCode(episode);
+  const raw = rawEpisodeProjectCode(episode, options.useInitialRouteProjectCode === true);
   let resolved: string;
   if (isMissingProjectCode(raw)) {
     resolved = fallback;
@@ -253,6 +260,9 @@ export function toKnowledgeEventFromJudgmentEpisode(
   if (outcome && outcome.status !== 'completed') return null;
   const projectCode = resolveEpisodeProjectCode(episode, options);
   if (!projectCode) return null;
+  const organizationId = options.organizationId === undefined
+    ? undefined : requiredString(options.organizationId, 'organizationId');
+  const organizationScope = organizationId === undefined ? {} : { organization_id: organizationId };
   const sourceType = outcome?.host.type === 'claude-code' || outcome?.host.type === 'antigravity'
     ? 'agent_judgment' : 'codex_judgment';
 
@@ -272,7 +282,8 @@ export function toKnowledgeEventFromJudgmentEpisode(
       authorized: false,
       graph_promotion_allowed: false
     },
-    applicability_scope: { scope: 'judgment_episode', project_code: projectCode },
+    ...organizationScope,
+    applicability_scope: { scope: 'judgment_episode', project_code: projectCode, ...organizationScope },
     permission_snapshot: { knowledge_registration: true, external_action: false },
     source_pointer: {
       uri: outcome

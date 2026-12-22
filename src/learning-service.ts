@@ -84,3 +84,5 @@ export class LearningService {
     return this.store.record({ id: `lep_${randomUUID()}`, ...episode });
   }
 }
+
+export { LearningPromotionService } from './learning-promotion-service.js';

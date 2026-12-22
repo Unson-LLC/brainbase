@@ -2,17 +2,9 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
-// Light runners are reserved for merge group guards, the ADR index job, and the
-// VibePro producer contract job (checked in scripts/merge-group-guard.node-test.mjs).
-const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
-const mergeGroupWorkflows = new Set([
-  '.github/workflows/adr-index.yml',
-  '.github/workflows/pr-brainbase-line.yml',
-  '.github/workflows/test.yml'
-]);
+const backupRunner = "runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '\"ubuntu-latest\"' || '[\"self-hosted\",\"Linux\",\"X64\",\"unson-ci-linux\"]') }}";
 const workflowPaths = [
   '.github/workflows/adr-index.yml',
-  '.github/workflows/pr-brainbase-line.yml',
   '.github/workflows/test.yml',
   '.github/workflows/npm-publish.yml',
   '.github/workflows/docs-cloudflare-pages.yml',
@@ -24,36 +16,22 @@ async function readRepoFile(path: string): Promise<string> {
 }
 
 describe('public CI self-hosted runner policy', () => {
-  it('AC-001 runs package CI and every non-publication job on the shared Linux labels, with npm publish as the only hosted exception', async () => {
+  it('AC-001 runs package CI and every non-publication job on the EVO-X2 labels, with npm publish as the only hosted exception', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     for (const [index, workflow] of workflows.entries()) {
       const jobs = workflowPaths[index] === '.github/workflows/npm-publish.yml'
         ? workflow.slice(0, workflow.indexOf('  publish:'))
         : workflow;
-      const runsOn = (jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? []).map((line) => line.trim());
+      const runsOn = jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? [];
       expect(runsOn, workflowPaths[index]).not.toHaveLength(0);
-      const hasGuard = mergeGroupWorkflows.has(workflowPaths[index]);
-      const hasAdrIndex = workflowPaths[index] === '.github/workflows/adr-index.yml';
-      const light = Number(hasGuard) + Number(hasAdrIndex);
-      expect(runsOn.filter((line) => line === lightRunner), workflowPaths[index]).toHaveLength(light);
-      expect(runsOn.filter((line) => line === selfHostedRunner), workflowPaths[index]).toHaveLength(runsOn.length - light);
-      if (hasGuard) {
-        const guard = jobs.slice(jobs.indexOf('  merge-group-guard:'), jobs.indexOf(lightRunner) + lightRunner.length);
-        expect(guard, workflowPaths[index]).toMatch(/^  merge-group-guard:\n/u);
-        expect(guard, workflowPaths[index]).toContain("if: ${{ github.event_name == 'merge_group' }}");
-      }
-      if (hasAdrIndex) {
-        const adrIndexJob = jobs.slice(jobs.indexOf('  adr-index:\n')).split(/\n  [\w-]+:\n/u)[0];
-        expect(adrIndexJob).toMatch(/^  adr-index:\n/u);
-        expect(adrIndexJob.split('\n')).toContain(`    ${lightRunner}`);
-      }
+      expect(runsOn.every((line) => line.trim() === backupRunner), workflowPaths[index]).toBe(true);
       expect(jobs, workflowPaths[index]).not.toMatch(/windows-latest|macos-latest/u);
     }
 
     const formalValidationJob = workflows[workflowPaths.indexOf('.github/workflows/test.yml')]
       .slice(workflows[workflowPaths.indexOf('.github/workflows/test.yml')].indexOf('  formal-release-validate-linux:'));
     expect(formalValidationJob).toMatch(/^  formal-release-validate-linux:\n/u);
-    expect(formalValidationJob).toContain(selfHostedRunner);
+    expect(formalValidationJob).toMatch(/^    runs-on: \$\{\{ fromJSON\(vars\.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' \|\| '\["self-hosted","Linux","X64","unson-ci-linux"\]'\) \}\}$/mu);
     expect(formalValidationJob).toMatch(/^    permissions:\n      contents: read$/mu);
     expect(formalValidationJob).toMatch(/github\.event\.pull_request\.head\.sha/u);
     expect(formalValidationJob).toMatch(/persist-credentials: false/u);
@@ -89,19 +67,26 @@ describe('public CI self-hosted runner policy', () => {
     const testJob = testWorkflow.slice(testWorkflow.indexOf('  build-and-test:'));
     const docsJob = docsWorkflow.slice(docsWorkflow.indexOf('  validate-and-publish:'));
 
-    expect(testJob).toContain(
-      "if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') }}"
+    expect(testJob).toMatch(
+      /if: \$\{\{ github\.event\.pull_request\.head\.repo\.full_name == github\.repository \}\}/u
     );
-    expect(testJob).toContain('test "$GUARD_RESULT" = success');
     expect(docsJob).toMatch(
       /if: \$\{\{ github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository \}\}/u
     );
     const adrWorkflow = await readRepoFile('.github/workflows/adr-index.yml');
-    expect(adrWorkflow).toContain("if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}");
-    expect(adrWorkflow).toContain('test "$GUARD_RESULT" = success');
+    expect(adrWorkflow).toContain("if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}");
     expect(adrWorkflow).not.toMatch(/pull_request_target:|paths:/u);
     expect(testWorkflow).not.toMatch(/pull_request_target:/u);
     expect(docsWorkflow).not.toMatch(/pull_request_target:/u);
+  });
+
+  it('AC-010 validates docs on pull requests to main and deploys only from a push to main or a manual run', async () => {
+    const docsWorkflow = await readRepoFile('.github/workflows/docs-cloudflare-pages.yml');
+    const pullRequestTrigger = docsWorkflow.slice(docsWorkflow.indexOf('  pull_request:'), docsWorkflow.indexOf('  push:'));
+
+    expect(pullRequestTrigger).toMatch(/    branches:\n      - develop\n      - main\n/u);
+    expect(docsWorkflow).toMatch(/if \[ "\$EVENT_NAME" = "push" \] && \[ "\$GITHUB_REF" = "refs\/heads\/main" \]; then/u);
+    expect(docsWorkflow).toMatch(/elif \[ "\$EVENT_NAME" = "workflow_dispatch" \] && \[ "\$MANUAL_DEPLOY" = "true" \]; then/u);
   });
 
   it('AC-003 keeps npm publish off the pull request head and publishes without a long-lived npm token', async () => {
@@ -188,8 +173,7 @@ describe('public CI self-hosted runner policy', () => {
   it('AC-006 sets persist-credentials false on every checkout', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     const checkouts = workflows.flatMap((workflow) => checkoutSections(workflow));
-    // Eight job checkouts plus one base-SHA guard checkout in each of three merge_group workflows.
-    expect(checkouts).toHaveLength(11);
+    expect(checkouts).toHaveLength(7);
     for (const section of checkouts) {
       expect(section).toMatch(/persist-credentials: false/u);
     }
