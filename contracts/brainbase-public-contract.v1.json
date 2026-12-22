@@ -260,6 +260,7 @@
     "bin": "brainbase",
     "commands": [
       "doctor",
+      "factory:stall",
       "graph:bundles",
       "graph:upgrade",
       "judgment:antigravity-hook",
