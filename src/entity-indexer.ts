@@ -129,14 +129,15 @@ export interface Person extends BaseEntity {
   raci_roles?: PersonRaciRole[];
 }
 
-/** One current person -> project `member_of` edge, as recorded on the edge. */
+/**
+ * One current person -> project `member_of` edge, representing participation
+ * and visibility boundary only. Canonical roles live on `raci_roles`.
+ */
 export interface PersonProjectMembership {
   project_id: string;
   project_code?: string;
   project_name?: string;
   edge_id?: string;
-  /** `payload.role_code` of the edge, when recorded. Never inferred from RACI. */
-  role_code?: string;
   updated_at?: string;
   /** `payload.source` of the edge, when recorded. */
   source?: string;
