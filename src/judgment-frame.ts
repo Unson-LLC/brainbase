@@ -30,8 +30,8 @@ import {
  * selected reference was used for each option. The catalog is small enough to
  * show in full; the record is checked structurally, never for semantic quality.
  *
- * Status is a label, not a gate: draft objectives and unverified models stay
- * usable. Retired and inactive records are excluded. Hosts can exclude drafts.
+ * Constraints require explicit adoption. Hosts can exclude draft objectives
+ * and models. Retired and inactive records are always excluded.
  */
 export const JUDGMENT_FRAME_CATALOG_VERSION = 'judgment-frame-catalog.v1' as const;
 export const JUDGMENT_FRAME_RECORD_VERSION = 'judgment-frame-record.v1' as const;
@@ -400,7 +400,8 @@ export function buildJudgmentFrameCatalog(
       continue;
     }
     const state = catalogState(kind, payload, record.lifecycle_status);
-    if (state === 'inactive' || state === 'retired' || (state === 'draft' && kind !== 'philosophy' && excludeDrafts)) {
+    const omitDraft = kind === 'constraint' || (kind !== 'philosophy' && excludeDrafts);
+    if (state === 'inactive' || state === 'retired' || (state === 'draft' && omitDraft)) {
       const reason = state === 'retired' && kind === 'philosophy' ? 'superseded' : state;
       excluded.push({ id: record.id, reason });
       continue;
@@ -867,7 +868,7 @@ const publicFrameSchema = {
 
 export const judgmentFrameTools: Tool[] = [{
   name: 'brainbase_judgment_frame_catalog',
-  description: 'On a judgment-bearing turn, read the catalog of philosophy, objectives, world models, and constraints visible to you. Select only what bears on this decision. Retired records are omitted. Draft objectives, models, and constraints may be omitted by host policy. An adopted_unverified model remains a hypothesis. Use brainbase_judgment_frame_read for selected references, then call brainbase_judgment_frame_record with the returned catalog_digest.',
+  description: 'On a judgment-bearing turn, read the catalog of philosophy, objectives, world models, and constraints visible to you. Select only what bears on this decision. Retired records are omitted. Only adopted constraints are listed. Hosts may omit draft objectives and models. An adopted_unverified model remains a hypothesis. Use brainbase_judgment_frame_read for selected references, then call brainbase_judgment_frame_record with the returned catalog_digest.',
   inputSchema: { type: 'object', additionalProperties: false, properties: {} },
   annotations: { readOnlyHint: true, destructiveHint: false },
 }, {

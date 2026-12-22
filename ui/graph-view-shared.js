@@ -499,6 +499,12 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
       try {
         response = await request(url(path, params));
       } catch (error) {
+        // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 ends the
+        // session like a response answering 401/403 (INV-1), never read as a network failure.
+        const status = error?.status ?? error?.response?.status;
+        if (Number.isInteger(status) && status > 0) {
+          return { state: 'error', code: `http_${status}`, reason: error instanceof Error ? error.message : `HTTP ${status}`, status };
+        }
         return { state: 'error', code: 'network_error', reason: error instanceof Error ? error.message : 'ホストに接続できません', status: 0 };
       }
       const payload = await readJson(response);
@@ -526,7 +532,14 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
           headers: { 'Content-Type': 'application/json', ...(token ? { [tokenHeader]: token } : {}) },
           body: JSON.stringify(body),
         });
-      } catch {
+      } catch (error) {
+        // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 ends the
+        // session like a response answering 401/403 (INV-1), never read as a network failure.
+        const status = error?.status ?? error?.response?.status;
+        if (Number.isInteger(status) && status > 0) {
+          const failure = errorOf(status, undefined);
+          return { state: 'error', code: failure.code, message: failure.message, status };
+        }
         return { state: 'error', code: 'network_error', message: GRAPH_CORRECTION_ERROR_MESSAGES.network_error };
       }
       const payload = await readJson(response);
@@ -541,7 +554,7 @@ export function createGraphClient({ fetcher, basePath = '/api/graph', token, tok
       if (response.status === 409 && current) {
         return { state: 'conflict', code: failure.code, message: failure.message, current };
       }
-      return { state: 'error', code: failure.code, message: failure.message };
+      return { state: 'error', code: failure.code, message: failure.message, status: response.status };
     },
   });
 }
@@ -1108,6 +1121,13 @@ export function buildCorrectionRequest(form) {
       if (!form.projects.some((project) => project.code === projectCode)) return { ok: false, message: '人を加えるプロジェクトを選んでください。' };
       entity.projectCode = projectCode;
     }
+    if (type === 'org' && Array.isArray(form.companyHomeOptions) && form.companyHomeOptions.length > 0) {
+      const homeCompanyId = String(form.draft.homeCompanyId ?? '');
+      if (!form.companyHomeOptions.some((option) => option.id === homeCompanyId)) {
+        return { ok: false, message: '保存先の基準組織を選んでください。' };
+      }
+      entity.homeCompanyId = homeCompanyId;
+    }
     const aliases = splitAliases(form.draft.aliases ?? '').filter((alias) => alias !== name);
     const summary = String(form.draft.summary ?? '').trim();
     if (aliases.length > 0) entity.aliases = aliases;
@@ -1169,9 +1189,13 @@ function readBackFields(form, payload) {
 /** What a new record is, as rows shown before its values. */
 function createdEntityRows(form, record) {
   const project = form.projects.find((candidate) => candidate.code === form.draft.projectCode);
+  const homeCompany = Array.isArray(form.companyHomeOptions)
+    ? form.companyHomeOptions.find((candidate) => candidate.id === form.draft.homeCompanyId)
+    : null;
   return [
     ['種類', form.typeNames[record?.type] ?? typeLabel(record?.type)],
     ...(project ? [['関わるプロジェクト', project.name ?? project.code]] : []),
+    ...(homeCompany ? [['保存先の基準組織', homeCompany.name]] : []),
   ];
 }
 
@@ -1257,10 +1281,10 @@ function reasonControl(doc, form, callbacks, { appearance } = {}) {
   return appearance === 'quiet' ? quietCorrectionField(doc, wrap, { id, label: '理由', required: true, top: true }) : wrap;
 }
 
-function selectControl(doc, { id, name, label, options, value, onChange, disabled = false }) {
+function selectControl(doc, { id, name, label, options, value, onChange, disabled = false, required = false }) {
   const wrap = makeElement(doc, 'div', { className: 'bb-graph-field' });
   wrap.append(makeElement(doc, 'label', { text: label, attrs: { for: id } }));
-  const select = makeElement(doc, 'select', { attrs: { id, name, disabled } });
+  const select = makeElement(doc, 'select', { attrs: { id, name, disabled, ...(required ? { required: true, 'aria-required': 'true' } : {}) } });
   for (const option of options) {
     const element = makeElement(doc, 'option', { text: option.label, attrs: { value: option.value } });
     if (option.value === value) {
@@ -1362,6 +1386,21 @@ function renderCreateEntityFields(doc, form, callbacks) {
     }));
     group.append(notice(doc, 'muted', '人はこのプロジェクトの関係者として記録されます。会社への所属は、作った後に加えてください。'));
   }
+  if (form.draft.type === 'org' && Array.isArray(form.companyHomeOptions) && form.companyHomeOptions.length > 0) {
+    group.append(selectControl(doc, {
+      id: `${form.formId}-home-company`,
+      name: 'homeCompanyId',
+      label: '保存先の基準組織（必須）',
+      required: true,
+      value: String(form.draft.homeCompanyId ?? ''),
+      options: [
+        { value: '', label: '選択してください' },
+        ...form.companyHomeOptions.map((option) => ({ value: option.id, label: companyHomeOptionLabel(option) })),
+      ],
+      onChange: (value) => callbacks.onInput('homeCompanyId', value),
+    }));
+    group.append(notice(doc, 'muted', '複数の会社に所属しているため、自動では決めません。この会社を記録する基準組織を選んでください。'));
+  }
   for (const field of form.fields) group.append(fieldControl(doc, form, field, callbacks));
   return group;
 }
@@ -1376,6 +1415,27 @@ function creationProjects(projects) {
     const name = typeof project.name === 'string' && project.name.trim() ? project.name.trim() : null;
     return [{ code, name }];
   });
+}
+
+/** The writable home organizations a host offers for a new company, without duplicates. */
+function creationCompanyHomeOptions(options) {
+  const seen = new Set();
+  return (Array.isArray(options) ? options : []).flatMap((option) => {
+    if (!isRecord(option)) return [];
+    const id = typeof option.id === 'string' ? option.id.trim() : '';
+    if (!id || seen.has(id)) return [];
+    seen.add(id);
+    const name = typeof option.name === 'string' && option.name.trim() ? option.name.trim() : id;
+    const projectCode = typeof option.projectCode === 'string' && option.projectCode.trim() ? option.projectCode.trim() : undefined;
+    const normalized = { id, name };
+    if (projectCode) normalized.projectCode = projectCode;
+    if (option.isTenantGraphOrg === true) normalized.isTenantGraphOrg = true;
+    return [normalized];
+  });
+}
+
+function companyHomeOptionLabel(option) {
+  return option.isTenantGraphOrg === true ? `${option.name}（組織設定の基準組織）` : option.name;
 }
 
 /**
@@ -1542,7 +1602,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
           form.message = null;
         }
         form.draft[field] = value;
-        if (field === 'icon') redraw();
+        if (field === 'icon' || (field === 'type' && form.kind === 'create_entity' && form.companyHomeOptions?.length > 0)) redraw();
       }
     },
     async onIconFile(file) {
@@ -1678,7 +1738,7 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
      * `person` and `org` are created; others are dropped), `typeNames` their
      * labels.  Null outside the scope.
      */
-    openCreateEntity({ types = ['person', 'org'], type, typeNames = {}, title = '記録を加える', subject, projects = [] } = {}) {
+    openCreateEntity({ types = ['person', 'org'], type, typeNames = {}, title = '記録を加える', subject, projects = [], companyHomeOptions = [] } = {}) {
       const entityTypes = allowed.createEntities
         ? types.filter((candidate) => (candidate === 'person' || candidate === 'org') && allowed.entity(candidate))
         : [];
@@ -1691,8 +1751,9 @@ export function createGraphCorrection({ client, rerender, onSaved, onConflict, n
         typeNames,
         fields,
         projects: entityTypes.length === 1 && entityTypes[0] === 'person' ? creationProjects(projects) : [],
+        companyHomeOptions: entityTypes.includes('org') ? creationCompanyHomeOptions(companyHomeOptions) : [],
         original: Object.fromEntries(fields.map((field) => [field, ''])),
-        draft: { type: entityTypes.includes(type) ? type : entityTypes[0], name: '', aliases: '', summary: '', validFrom: '', projectCode: '' },
+        draft: { type: entityTypes.includes(type) ? type : entityTypes[0], name: '', aliases: '', summary: '', validFrom: '', projectCode: '', homeCompanyId: '' },
       });
       redraw();
       return form;
