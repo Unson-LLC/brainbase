@@ -2063,6 +2063,15 @@ export function createMeetingMinutesUI({
       content.append(versionContent(doc, selected, { title: detail.meeting?.title }), bodyRoot);
     }
     section.append(content);
+    const transcript = documentRecord.metadata?.__brainbase_mcp_meeting_minutes_draft_v1?.transcript;
+    if (!editing && typeof transcript === 'string' && transcript.trim()) {
+      const text = makeElement(doc, 'div', { className: 'bb-minutes-body' });
+      section.append(workspaceKit.workspaceDisclosure(doc, {
+        title: '文字起こし',
+        content: text,
+        onToggle: open => { text.textContent = open ? transcript : ''; },
+      }));
+    }
     const meta = makeElement(doc, 'div', { className: 'bb-minutes-version-meta' });
     const latestMark = selected && latest && selected.version_id === latest.version_id ? '（最新）' : '';
     const metaSpan = makeElement(doc, 'span', {
