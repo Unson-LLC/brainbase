@@ -1,3 +1,4 @@
+import { workspaceTabStrip } from './workspace-kit.js';
 /*
  * 受信箱 (story-inbox-stage1-v1, docs/specs/inbox-stage1.md).
  *
@@ -20,9 +21,7 @@ import {
   workspaceErrorCard,
   workspaceNotice,
   workspacePageHeader,
-  workspaceSkeleton,
-  workspaceTabStrip,
-} from './workspace-kit.js?capability=workspace-skeleton-v1';
+} from './workspace-kit.js';
 
 export const INBOX_UI_CONTRACT_VERSION = 'brainbase.inbox-ui.v1';
 
@@ -45,15 +44,6 @@ export const INBOX_TODAY_SECTIONS = Object.freeze([
 ]);
 
 const el = makeWorkspaceElement;
-
-const MEETING_TRIAGE_CATEGORY = '会議の振り分け';
-const CARD_FILTERS = Object.freeze([
-  Object.freeze(['all', 'すべて']),
-  Object.freeze(['approve', '承認']),
-  Object.freeze(['answer', MEETING_TRIAGE_CATEGORY]),
-  Object.freeze(['triage', '記憶・取り込み']),
-  Object.freeze(['task', 'タスク']),
-]);
 
 // Why a read failed, in the viewer's words; the code stays beside it for support.
 const REASON_LABELS = Object.freeze({
@@ -107,7 +97,7 @@ export function inboxRouteTarget(route) {
 
 /** Blocking first, then the nearest due date (none last), then the newest arrival. */
 export function sortInboxItems(items) {
-  return (Array.isArray(items) ? items : []).toSorted((left, right) => {
+  return [...(Array.isArray(items) ? items : [])].sort((left, right) => {
     const blocking = Number(right.blocking === true) - Number(left.blocking === true);
     if (blocking !== 0) return blocking;
     const leftDue = timeOf(left.dueAt);
@@ -721,7 +711,7 @@ export function createInboxUI({
     bar.append(tablist);
     if (state.route.tab !== 'notices') {
       const filters = el(doc, 'div', { className: 'bb-inbox-card-filters', attrs: { role: 'group', 'aria-label': '種類で絞り込む' } });
-      for (const [id, label] of CARD_FILTERS) {
+      for (const [id, label] of [['all', 'すべて'], ['approve', '承認'], ['answer', '会議振り分け'], ['triage', '記憶・取り込み'], ['task', 'タスク']]) {
         const button = workspaceButton(doc, { text: label, variant: 'quiet', attrs: { 'aria-pressed': String(state.filter === id), 'aria-label': label },
           onClick: () => { state.filter = id; state.expanded = null; state.focus = { target: 'filter', filter: id }; render(); } });
         if (state.focus?.target === 'filter' && state.focus.filter === id) focusTarget = button;
@@ -739,6 +729,7 @@ export function createInboxUI({
   }
 
   function renderCard(item, view) {
+    const detailId = `${instanceId}-detail-${encodeURIComponent(item.id)}`;
     const running = state.running.has(item.id);
     const done = state.done.get(item.id);
     const expanded = state.expanded === item.id;
@@ -747,16 +738,12 @@ export function createInboxUI({
     const summary = el(doc, 'div', { className: 'bb-inbox-card-summary' });
     const main = el(doc, 'div', { className: 'bb-inbox-row-main' });
     const due = inboxDueLabel(item.dueAt, readNow());
-    const category = item.kind === 'meeting_triage' ? item.group === 'answer' ? 'プロジェクト振り分け' : actions.some(action => action.id === 'publish-suggested') ? '会議の一括公開' : MEETING_TRIAGE_CATEGORY
+    const category = item.kind === 'meeting_triage' ? item.group === 'answer' ? 'プロジェクト振り分け' : actions.some(action => action.id === 'publish-suggested') ? '会議の一括公開' : '会議の振り分け'
       : ({ agent_connection_requests: '利用申請', memory_candidates: 'ナレッジ蓄積', assigned_task: '個別タスク', waiting_task: '判断待ち' })[item.kind]
         ?? INBOX_GROUP_LABELS[item.group] ?? 'その他';
     const urgent = due && ['expired', 'soon'].includes(due.state);
-    const badge = el(doc, 'span', { className: `bb-inbox-card-badge${urgent ? ' is-urgent' : ''}`, text: category });
-    if (urgent) badge.append(el(doc, 'span', { text: `・${due.state === 'expired' ? '期限切れ' : '期限迫る'}`, attrs: { 'aria-hidden': 'true' } }));
-    main.append(badge);
+    main.append(el(doc, 'span', { className: `bb-inbox-card-badge${urgent ? ' is-urgent' : ''}`, text: urgent ? `${category}・${due.state === 'expired' ? '期限切れ' : '期限迫る'}` : category }));
     if (item.blocking) main.append(el(doc, 'span', { className: 'bb-inbox-blocking', text: '対応が必要' }));
-    // aria-controls is a space-separated ID list. Escape literal % to avoid collisions.
-    const detailId = `${instanceId}-detail-${item.id.replace(/[%\s]/gu, encodeURIComponent)}`;
     const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item) });
     if (state.focus?.itemId === item.id && state.focus.target === 'opener') focusTarget = opener;
     const cardHeading = el(doc, 'h3', { className: 'bb-inbox-card-heading' });
@@ -830,7 +817,6 @@ export function createInboxUI({
 
   function matchesCardFilter(item, filter = state.filter) {
     if (filter === 'all') return true;
-    if (!GROUPS.includes(item.group)) return false;
     if (filter === 'approve') return item.group === 'approve';
     if (filter === 'answer') return item.kind === 'meeting_triage';
     if (filter === 'triage') return item.kind === 'memory_candidates';
@@ -856,17 +842,15 @@ export function createInboxUI({
       rows.forEach(item => list.append(renderCard(item, which))); section.append(list);
       problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
     }
-    if (state.filter === 'all') {
-      const unknown = shown[which].filter(item => !GROUPS.includes(item.group));
-      const problems = (state.result.sources ?? []).filter(source => !GROUPS.includes(source.group) && cardSourceProblem(source));
-      if (unknown.length || problems.length) {
-        any = true;
-        const section = el(doc, 'section', { className: 'bb-inbox-group', attrs: { 'aria-label': 'その他' } });
-        section.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: 'その他' }));
-        const list = el(doc, 'div', { className: 'bb-inbox-list', attrs: { role: 'list' } });
-        unknown.forEach(item => list.append(renderCard(item, which))); section.append(list);
-        problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
-      }
+    const unknown = shown[which].filter(item => !GROUPS.includes(item.group) && matchesCardFilter(item));
+    const problems = (state.result.sources ?? []).filter(source => !GROUPS.includes(source.group) && matchesCardFilter(source) && cardSourceProblem(source));
+    if (unknown.length || problems.length) {
+      any = true;
+      const section = el(doc, 'section', { className: 'bb-inbox-group', attrs: { 'aria-label': 'その他' } });
+      section.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: 'その他' }));
+      const list = el(doc, 'div', { className: 'bb-inbox-list', attrs: { role: 'list' } });
+      unknown.forEach(item => list.append(renderCard(item, which))); section.append(list);
+      problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
     }
     if (!any) panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: state.filter !== 'all' ? '該当する項目はありません。' : which === 'later' ? '保留した項目はありません。' : which === 'cleared' ? '対応済の項目はありません。' : '待っているものはありません。' }));
     if (which === 'waiting') {
@@ -1111,8 +1095,8 @@ export function createInboxUI({
     view.append(workspaceButton(doc, { text: '対応待ちへ', variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
     view.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: which === 'later' ? 'あとで' : '片付けた' }));
     const rows = which === 'later'
-      ? shown.later.toSorted((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
-      : shown.cleared.toSorted((left, right) => (timeOf(state.dispositions.get(right.id)?.at) ?? 0) - (timeOf(state.dispositions.get(left.id)?.at) ?? 0));
+      ? [...shown.later].sort((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
+      : [...shown.cleared].sort((left, right) => (timeOf(state.dispositions.get(right.id)?.at) ?? 0) - (timeOf(state.dispositions.get(left.id)?.at) ?? 0));
     if (rows.length === 0) {
       view.append(el(doc, 'p', { className: 'bb-inbox-empty', text: which === 'later' ? 'あとでにしたものはありません。' : '片付けたものはありません。' }));
       return view;
@@ -1172,10 +1156,7 @@ export function createInboxUI({
         attrs: decideUnknown ? { role: 'status' } : {},
       }));
     }
-    if (state.phase === 'loading') {
-      view.append(el(doc, 'div', { className: 'bb-ws-visually-hidden', text: '読み込んでいます', attrs: { role: 'status' } }));
-      if (!shown) view.append(workspaceSkeleton(doc, { variant: 'rows', ariaLabel: '受信箱を読み込み中' }));
-    }
+    if (state.phase === 'loading') view.append(el(doc, 'div', { className: 'bb-inbox-loading', text: '読み込んでいます', attrs: { role: 'status' } }));
     const undoBand = renderUndoBand();
     if (undoBand) view.append(undoBand);
     if (state.notice) view.append(workspaceNotice(doc, { label: 'できませんでした', text: state.notice, tone: 'warning', role: 'alert' }));
@@ -1201,8 +1182,7 @@ export function createInboxUI({
     }
     if (state.focus) {
       focusTarget?.focus?.({ preventScroll: true });
-      // The tabs and filters sit in the sticky toolbar, so scrolling to them only moves the page.
-      if (cards && !['tab', 'filter'].includes(state.focus.target)) focusTarget?.scrollIntoView?.({ block: 'nearest' });
+      if (cards) focusTarget?.scrollIntoView?.({ block: 'nearest' });
       state.focus = null;
     }
   }

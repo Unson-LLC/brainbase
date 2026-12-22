@@ -1,0 +1,342 @@
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { createMinutesPage, minutesListState, minutesDay, minutesDateCell } from '../../ui/meeting-minutes-page.js';
+
+const documentRecord = (id, extra = {}) => ({ minutes_id: id, current_version_id: `${id}-current`, ...extra });
+const currentState = (id, status) => ({ minutes_id: id, version_id: `${id}-current`, status });
+const receipt = { actor_id: 'fixture-reviewer', confirmed_at: '2026-11-12T00:00:00Z' };
+const doc = { createElement: tag => ({ tagName: tag.toUpperCase(), children: [], attributes: {},
+  append(...nodes) { this.children.push(...nodes); }, setAttribute(key, value) { this.attributes[key] = value; } }) };
+
+describe('meeting page confirmation state', () => {
+  it('prioritizes any pending current document and ignores withdrawn documents', () => {
+    const entry = { minutes: [documentRecord('a'), documentRecord('b')],
+      current_version_states: [currentState('a', 'confirmed'), currentState('b', 'pending')] };
+    expect(minutesListState(entry)).toEqual({ code: 'pending', label: '確認待ち' });
+    expect(minutesListState({ ...entry, minutes: [...entry.minutes].reverse() })?.code).toBe('pending');
+    expect(minutesListState({ ...entry, minutes: [documentRecord('a'), documentRecord('b', { withdrawal: {} })] })?.code).toBe('confirmed');
+    expect(minutesListState({ minutes: [documentRecord('a', { withdrawal: {} })] })).toBeNull();
+    expect(minutesListState({ minutes: [] })).toBeNull();
+  });
+
+  it('never labels a missing, unknown, or mismatched current state as confirmed', () => {
+    const entry = { minutes: [documentRecord('a'), documentRecord('b')] };
+    for (const states of [[currentState('a', 'confirmed')], [currentState('a', 'confirmed'), currentState('b', 'unknown')],
+      [currentState('a', 'confirmed'), { ...currentState('b', 'confirmed'), version_id: 'b-old' }], []]) {
+      expect(minutesListState({ ...entry, current_version_states: states })).toBeNull();
+    }
+    expect(minutesListState({ ...entry, current_version_states: [currentState('a', 'pending'), currentState('b', 'unknown')] })?.code).toBe('pending');
+    // Explicit summary absence is authoritative; historical full versions cannot override it.
+    expect(minutesListState({ minutes: [documentRecord('a')], current_version_states: [],
+      versions: [{ version_id: 'a-current', confirmation: receipt }] })).toBeNull();
+  });
+
+  it('supports old APIs with top-level or document versions and checks the current ID', () => {
+    const entry = { minutes: [documentRecord('a')], versions: [
+      { version_id: 'a-old', confirmation: receipt }, { version_id: 'a-current' },
+    ] };
+    expect(minutesListState(entry)?.code).toBe('pending');
+    expect(minutesListState({ minutes: [documentRecord('a', { versions: [{ version_id: 'a-current', confirmation: receipt }] })] })?.code).toBe('confirmed');
+    expect(minutesListState({ ...entry, versions: [{ version_id: 'a-old', confirmation: receipt }] })).toBeNull();
+    expect(minutesListState({ ...entry, versions: [{ version_id: 'a-current', confirmation: {} }] })).toBeNull();
+  });
+});
+
+describe('meeting page Tokyo dates', () => {
+  it('uses Tokyo midnight across UTC day and year boundaries', () => {
+    expect(minutesDay('2026-11-11T14:59:59Z')).toBe('2026-11-11');
+    expect(minutesDay('2026-11-11T15:00:00Z')).toBe('2026-11-12');
+    expect(minutesDay('2026-12-31T15:00:00Z')).toBe('2027-01-01');
+    for (const value of [undefined, null, '', 'invalid-date']) expect(minutesDay(value)).toBe('');
+  });
+
+  it('shows two-digit month/day, Tokyo weekday, and today across the UTC boundary', () => {
+    const cell = minutesDateCell(doc, { scheduled_at: '2026-01-03T15:00:00Z' }, '2026-01-04T02:00:00Z');
+    expect(cell.children.map(node => node.textContent)).toEqual(['01/04', '日']);
+    expect(cell.className).toContain('is-today');
+    expect(cell.title).toBe('今日');
+    const otherDay = minutesDateCell(doc, { scheduled_at: '2026-01-03T14:59:59Z' }, '2026-01-04T02:00:00Z');
+    expect(otherDay.children.map(node => node.textContent)).toEqual(['01/03', '土']);
+    expect(otherDay.className).not.toContain('is-today');
+    expect(otherDay.title).toBeUndefined();
+  });
+
+  it('keeps missing and invalid dates explicit', () => {
+    for (const scheduled_at of [undefined, 'invalid-date']) {
+      const cell = minutesDateCell(doc, { scheduled_at }, '2026-11-12T00:00:00Z');
+      expect(cell.className).toBe('mp-nodate');
+      expect(cell.textContent).toBe('日時なし');
+      expect(cell.children).toHaveLength(0);
+    }
+  });
+});
+
+// Exercise the page's filter orchestration independently of layout/animation.
+const controls = vi.hoisted(() => ({ boxes: [], buttons: [], chips: [] }));
+vi.mock('../../ui/workspace-kit.js?capability=search-band-v1', () => {
+  const make = (doc, tag, { className = '', text = '', attrs = {} } = {}) => {
+    const node = doc.createElement(tag); node.className = className; node.textContent = text;
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    return node;
+  };
+  return {
+    makeWorkspaceElement: make,
+    workspaceButton: (doc, options) => { const node = make(doc, 'button', options); node.click = options.onClick; controls.buttons.push(node); return node; },
+    workspaceTopbar: doc => make(doc, 'header'), workspaceActionIcon: doc => make(doc, 'i'),
+    workspaceTabStrip: () => ({ update() {}, destroy() {} }),
+    workspaceConditionChips: (doc, options) => { const node = make(doc, 'div'); node.items = options.items; controls.chips = options.items; return node; },
+    workspaceControlRow: (doc, options) => { const node = make(doc, 'div'); node.append(options.control); return node; },
+    workspaceCombobox: (doc, options) => {
+      const ctl = { root: make(doc, 'div'), ...options, update(next) { Object.assign(this, next); }, destroy() {} };
+      controls.boxes.push(ctl); return ctl;
+    },
+    workspaceFilterPopover: (doc, options) => ({ root: options.content, panel: make(doc, 'div'), setOpen() {}, destroy() {} }),
+    workspaceCardRow: (doc, options) => { const node = make(doc, 'div', { attrs: { 'data-key': options.key } }); node.key = options.key; return node; },
+    workspaceRowMotion: () => ({ play() {}, capture() {} }),
+    workspaceSettingsSection: (doc, options) => {
+      const node = make(doc, 'section', { attrs: { 'aria-label': options.label } });
+      Object.assign(node, { title: options.title, count: options.count, countAppearance: options.countAppearance });
+      node.append(...options.content); return node;
+    },
+  };
+});
+
+function pageHarness(selected = [], options = {}) {
+  controls.boxes.length = 0; controls.buttons.length = 0;
+  const createElement = tag => ({ tagName: tag.toUpperCase(), children: [], attributes: {}, classList: { add() {}, toggle() {} },
+    append(...nodes) { this.children.push(...nodes); }, prepend(...nodes) { this.children.unshift(...nodes); },
+    before() {}, replaceWith() {}, replaceChildren(...nodes) { this.children = nodes; },
+    setAttribute(key, value) { this.attributes[key] = String(value); },
+    querySelector(tag) { return this.children.find(child => child.tagName === tag.toUpperCase()); },
+  });
+  const doc = { createElement };
+  const record = (id, project, participants, status = 'pending') => ({ meeting: { meeting_id: id, title: id, project_codes: [project], participant_ids: participants },
+    minutes: [documentRecord(id)], current_version_states: [currentState(id, status)] });
+  const entries = [record('a', 'alpha', ['self']), record('b', 'beta', ['self'], 'confirmed'), record('c', 'gamma', ['other'], 'confirmed')];
+  const filter = { id: 'project', label: 'プロジェクト', multiple: true, values: selected,
+    options: [{ value: '', label: 'すべて' }, ...['alpha', 'beta', 'gamma'].map(value => ({ value, label: value }))],
+    matches: (entry, values) => !values.length || values.includes(entry.meeting.project_codes[0]),
+    onChange(values) { if (h.blocked) h.deferred = () => { filter.values = values; h.render(); }; else filter.values = values; },
+  };
+  const state = { filters: { query: '', from: '', to: '', participant: '', status: '' } };
+  const h = { filter, entries, state, render() { h.visible = page.render(h.entries); }, box() { return controls.boxes.find(box => box.label === 'プロジェクト'); },
+    choose(value) { const box = h.box(); const option = box.options.find(option => option.value === value); box.onChange(value ? [...box.values.filter(v => v !== value), ...(box.values.includes(value) ? [] : [value])] : [], option); },
+    recommend() { controls.buttons.find(button => button.textContent === 'おすすめ').click(); },
+  };
+  const listPane = createElement('div');
+  h.rows = () => listPane.children.filter(node => node.className === 'mp-rows').at(-1).children;
+  const page = createMinutesPage({ doc, state, toolbar: createElement('div'), listPane, keyword: createElement('input'),
+    clock: () => '2026-11-12T00:00:00Z', hostFilters: () => [filter], principalIds: () => ['self'],
+    sortMeetings: entries => entries, matchesFilters: () => true, listState: minutesListState, versionNumber: () => 1,
+    onRender: () => h.render(), canCreate: () => true, ...options,
+  });
+  h.render(); return h;
+}
+
+describe('meeting page project selection', () => {
+  it('shows the same own projects in the picker and recommendation, including confirmed minutes', () => {
+    const h = pageHarness();
+    expect(h.box().values).toEqual(['alpha', 'beta']);
+    expect(h.box().selectionLabel).toBe('自分の2つ');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a', 'b']);
+    expect(h.filter.values).toEqual([]);
+  });
+
+  it('preserves explicit scope without a second hidden own-project condition', () => {
+    const h = pageHarness(['gamma']);
+    expect(h.box().values).toEqual(['gamma']);
+    expect(h.box().selectionLabel).toBe('');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['c']);
+  });
+
+  it('replaces mine with manual project checks and restores mine through its option or recommendation', () => {
+    const h = pageHarness();
+    h.choose('gamma');
+    expect(h.filter.values).toEqual(['alpha', 'beta', 'gamma']);
+    expect(h.box().selectionLabel).toBe('');
+    expect(h.visible).toHaveLength(3);
+    h.choose('__minutes_mine_projects__');
+    expect(h.filter.values).toEqual([]);
+    expect(h.box().values).toEqual(['alpha', 'beta']);
+    h.choose('gamma'); h.recommend();
+    expect(h.filter.values).toEqual([]);
+    expect(h.box().selectionLabel).toBe('自分の2つ');
+    expect(h.visible).toHaveLength(2);
+  });
+
+  it('keeps the accepted preset and checks while the host edit guard defers scope changes', () => {
+    const h = pageHarness(); h.blocked = true;
+    h.choose('gamma');
+    expect(h.box().values).toEqual(['alpha', 'beta']);
+    expect(h.box().selectionLabel).toBe('自分の2つ');
+    expect(h.visible).toHaveLength(2);
+    h.deferred();
+    expect(h.box().values).toEqual(['alpha', 'beta', 'gamma']);
+    expect(h.box().selectionLabel).toBe('');
+    expect(h.visible).toHaveLength(3);
+    h.recommend();
+    expect(h.box().selectionLabel).toBe('');
+    expect(h.filter.values).toEqual(['alpha', 'beta', 'gamma']);
+    h.deferred();
+    expect(h.box().selectionLabel).toBe('自分の2つ');
+    expect(h.visible).toHaveLength(2);
+  });
+
+  it('recomputes own projects from the current snapshot after explicit scope is cleared', () => {
+    const h = pageHarness(['alpha']); const all = h.entries;
+    h.entries = [all[0]]; h.render();
+    h.choose('__minutes_mine_projects__');
+    expect(h.box().values).toEqual(['alpha']);
+    h.entries = all; h.render();
+    expect(h.box().values).toEqual(['alpha', 'beta']);
+    expect(h.box().selectionLabel).toBe('自分の2つ');
+  });
+});
+
+describe('meeting page tab counts', () => {
+  const tabCounts = () => Object.fromEntries(['おすすめ', '自分が出た会議', '確認待ち', 'すべて'].map(label => {
+    const badge = controls.buttons.find(button => button.textContent === label).querySelector('b');
+    return [label, [badge.textContent, badge.attributes['aria-label']]];
+  }));
+
+  it('shows the loaded counts as exact when every page has been read', () => {
+    const h = pageHarness();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2', '2件'], 自分が出た会議: ['2', '2件'], 確認待ち: ['1', '1件'], すべて: ['3', '3件'],
+    });
+    expect(h.visible).toHaveLength(2);
+  });
+
+  it('marks every tab count as a lower bound while older pages remain unread', () => {
+    const h = pageHarness();
+    h.state.nextCursor = 'older'; h.render();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2+', '2件以上'], 自分が出た会議: ['2+', '2件以上'], 確認待ち: ['1+', '1件以上'], すべて: ['3+', '3件以上'],
+    });
+    h.state.nextCursor = null; h.render();
+    expect(tabCounts()['すべて']).toEqual(['3', '3件']);
+  });
+});
+
+describe('meeting page waiting tab across pages', () => {
+  const tab = label => controls.buttons.find(button => button.textContent === label);
+  const unstated = id => ({ meeting: { meeting_id: id, title: id, project_codes: ['alpha'], participant_ids: ['self'] }, minutes: [] });
+
+  it('keeps "確認待ち 0+" selectable while older pages remain, then settles every count after the last page', () => {
+    const h = pageHarness(); const later = h.entries;
+    h.entries = [unstated('x'), unstated('y')];
+    h.state.nextCursor = 'older'; h.render();
+    const waiting = tab('確認待ち');
+    expect(waiting.querySelector('b').textContent).toBe('0+');
+    expect(waiting.querySelector('b').attributes['aria-label']).toBe('0件以上');
+    expect(waiting.disabled).toBe(false);
+    waiting.click();
+    expect(waiting.attributes['aria-selected']).toBe('true');
+    expect(h.state.filters.status).toBe('pending');
+    expect(h.visible).toHaveLength(0);
+
+    // The next page arrives and it is the last one: the pending row appears on the chosen tab.
+    h.entries = [...h.entries, ...later]; h.state.nextCursor = null; h.render();
+    expect(tab('確認待ち').attributes['aria-selected']).toBe('true');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a']);
+    const counts = Object.fromEntries(['おすすめ', '自分が出た会議', '確認待ち', 'すべて'].map(label => {
+      const badge = tab(label).querySelector('b'); return [label, [badge.textContent, badge.attributes['aria-label']]];
+    }));
+    expect(counts).toEqual({
+      おすすめ: ['4', '4件'], 自分が出た会議: ['4', '4件'], 確認待ち: ['1', '1件'], すべて: ['5', '5件'],
+    });
+    for (const [text] of Object.values(counts)) expect(text).not.toContain('+');
+  });
+
+  it('keeps the waiting tab disabled when no row has a state and no page remains', () => {
+    const h = pageHarness();
+    h.entries = [unstated('x')]; h.state.nextCursor = null; h.render();
+    expect(tab('確認待ち').disabled).toBe(true);
+    expect(tab('確認待ち').querySelector('b').textContent).toBe('0');
+  });
+});
+
+describe('meeting drawer presentation contract', () => {
+  const read = path => readFileSync(new URL(`../../ui/${path}`, import.meta.url), 'utf8');
+  it('names the drawer view instead of inferring it from content, and keeps no catalog overrides', () => {
+    const source = read('meeting-minutes.js');
+    for (const call of ["setDrawerView('detail')", "setDrawerView(editing ? 'edit' : 'detail')", "setDrawerView('create')"]) expect(source).toContain(call);
+    expect(source).toContain("setAttribute('data-minutes-drawer', view)");
+    expect(source).toContain("workspaceActionIcon(doc, 'more')");
+    for (const file of ['meeting-minutes.css', 'meeting-minutes-page.css']) {
+      const css = read(file);
+      expect(css).not.toContain(':has(');
+      expect(css).not.toContain('見た目の実験');
+      expect(css).not.toContain('mask:url');
+    }
+    expect(read('meeting-minutes-page.css')).not.toContain('.mp-detail-tools');
+  });
+  it('keeps the pointer focus rule and the boxed field in the shared stylesheet', () => {
+    const kit = read('workspace-kit.css');
+    expect(kit).toContain(':root[data-input-mode="pointer"] :is(button, summary, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"]):focus-visible { outline:none !important; }');
+    expect(kit).toContain('.bb-ws-form-row.is-boxed .bb-ws-combobox-trigger');
+    // The boxed dropdown keeps its keyboard ring; only text entry drops the outline.
+    expect(kit).toContain('.bb-ws-form-row.is-boxed :is(input, textarea):not(.bb-ws-combobox-search) { outline:none; }');
+  });
+});
+
+describe('meeting page recommendation grouped by project', () => {
+  const projectContext = meeting => ({ alpha: { label: 'Alpha' }, beta: { label: 'Beta' } })[meeting.project_codes?.[0]] ?? { label: '' };
+  const meeting = (id, projects, status = 'pending', participants = ['self']) => ({
+    meeting: { meeting_id: id, title: id, project_codes: projects, participant_ids: participants },
+    minutes: [documentRecord(id)], current_version_states: [currentState(id, status)] });
+  // Sorted pending-first: a1 / b1 / n1 are pending, then a2 / b2 / g1 / n2 confirmed.
+  const fixture = () => [meeting('a1', ['alpha']), meeting('b1', ['beta']), meeting('n1', []), meeting('b2', ['beta'], 'confirmed'),
+    meeting('g1', ['gamma'], 'confirmed'), meeting('a2', ['alpha', 'beta'], 'confirmed'), meeting('n2', [], 'confirmed')];
+  const grouped = h => h.rows().map(section => [section.title, section.count, section.children.map(row => row.key)]);
+
+  it('gathers each project into one heading with a count badge and puts 未分類 last', () => {
+    const h = pageHarness([], { recommendGrouping: 'project', projectContext });
+    h.entries = fixture(); h.render();
+    expect(h.rows().every(section => section.tagName === 'SECTION' && section.countAppearance === 'badge')).toBe(true);
+    // Mine is on: only alpha / beta / gamma meetings show. gamma has no label, so it is unclassified.
+    expect(grouped(h)).toEqual([['Alpha', 2, ['a1', 'a2']], ['Beta', 2, ['b1', 'b2']], ['未分類', 1, ['g1']]]);
+    expect(h.rows()[0].attributes['aria-label']).toBe('Alpha 2件');
+    // The returned order matches the visual order, so the count note and keyboard order agree.
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a1', 'a2', 'b1', 'b2', 'g1']);
+  });
+
+  it('collects meetings without a project into 未分類 at the end when mine is removed', () => {
+    const h = pageHarness([], { recommendGrouping: 'project', projectContext });
+    h.entries = fixture(); h.render();
+    controls.chips.find(chip => chip.label === '自分が関わっているプロジェクト').onRemove();
+    expect(grouped(h)).toEqual([['Alpha', 2, ['a1', 'a2']], ['Beta', 2, ['b1', 'b2']], ['未分類', 3, ['n1', 'g1', 'n2']]]);
+  });
+
+  it('keeps the flat list on other tabs and when the host does not opt in', () => {
+    const h = pageHarness([], { recommendGrouping: 'project', projectContext });
+    h.entries = fixture(); h.render();
+    controls.buttons.find(button => button.textContent === 'すべて').click();
+    expect(h.rows().every(row => row.tagName === 'DIV')).toBe(true);
+    expect(h.rows().map(row => row.key)).toHaveLength(7);
+    const plain = pageHarness([], { projectContext });
+    plain.entries = fixture(); plain.render();
+    expect(plain.rows().every(row => row.tagName === 'DIV')).toBe(true);
+    expect(plain.rows().map(row => row.key)).toEqual(['a1', 'b1', 'b2', 'g1', 'a2']);
+  });
+
+  it('excludes withdrawn meetings from all tabs and counts while keeping unstated empty-minutes rows', () => {
+    const h = pageHarness([], { projectContext });
+    const active = meeting('active-1', ['alpha'], 'pending');
+    const withdrawnFlag = { ...meeting('w-flag', ['alpha'], 'pending'), withdrawn: true, minutes: [] };
+    const allWithdrawnFlag = { ...meeting('w-all', ['beta'], 'pending'), all_minutes_withdrawn: true, minutes: [] };
+    const withdrawnDocs = {
+      meeting: { meeting_id: 'w-docs', title: 'w-docs', project_codes: ['alpha'], participant_ids: ['self'] },
+      minutes: [documentRecord('w-docs', { withdrawal: { actor_id: 'per_owner', withdrawn_at: '2026-10-16T01:00:00.000Z' } })],
+    };
+    const emptyUnstated = {
+      meeting: { meeting_id: 'empty-1', title: 'empty-1', project_codes: ['alpha'], participant_ids: ['self'] },
+      minutes: [],
+    };
+    h.entries = [active, withdrawnFlag, allWithdrawnFlag, withdrawnDocs, emptyUnstated];
+    h.render();
+    controls.buttons.find(button => button.textContent === 'すべて').click();
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['active-1', 'empty-1']);
+    expect(controls.buttons.find(button => button.textContent === 'すべて').querySelector('b').textContent).toBe('2');
+  });
+});

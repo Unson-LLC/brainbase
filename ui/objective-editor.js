@@ -249,17 +249,10 @@ function canonicalDateTimeValue(value) {
   return Number.isNaN(date.getTime()) ? input : date.toISOString();
 }
 
-function copyJsonProjection(value) {
-  // Host projections can supply toJSON methods. Preserve their wire shape in
-  // drafts, reference snapshots and payloads sent to injected ports.
-  const json = JSON.stringify(value);
-  return JSON.parse(json);
-}
-
 // Empty date inputs are an unspecified draft period. A partial or invalid
 // period must still reach canonical validation instead of being discarded.
 function definitionForSave(definition) {
-  const draft = copyJsonProjection(definition);
+  const draft = JSON.parse(JSON.stringify(definition));
   const period = objectValue(draft.evaluationPeriod);
   const blankDate = (value) => value === null || value === undefined || (typeof value === 'string' && !value.trim());
   if (period && Object.keys(period).every((key) => ['from', 'until'].includes(key))
@@ -618,7 +611,7 @@ function parseTarget(value) {
 function copyDefinition(normalized) {
   if (!normalized) return null;
   const source = objectValue(normalized.definition) ?? objectValue(normalized.raw) ?? {};
-  return copyJsonProjection(source);
+  return JSON.parse(JSON.stringify(source));
 }
 
 function editorDraftFromObjective(objective, options = {}) {
@@ -631,7 +624,7 @@ function editorDraftFromObjective(objective, options = {}) {
     meaning: objective?.meaning ?? definition.meaning ?? '',
     beneficiaryIds: [...(objective?.beneficiaryIds ?? definition.beneficiaryIds ?? [])],
     desiredState: objective?.desiredState ?? definition.desiredState ?? '',
-    criteria: copyJsonProjection(objective?.criteria ?? definition.criteria ?? []),
+    criteria: JSON.parse(JSON.stringify(objective?.criteria ?? definition.criteria ?? [])),
     evaluationPeriod: {
       from: objective?.evaluationPeriod?.from ?? definition.evaluationPeriod?.from ?? '',
       until: objective?.evaluationPeriod?.until ?? definition.evaluationPeriod?.until ?? '',
@@ -826,7 +819,7 @@ function renderCriteria(root, draft, callbacks) {
 }
 
 function collectDefinition(form, baseDraft, { keepEmptyCriteria = false } = {}) {
-  const draft = structuredClone(baseDraft ?? {});
+  const draft = JSON.parse(JSON.stringify(baseDraft ?? {}));
   const value = (name) => findField(form, name)?.value ?? '';
   draft.id = optionalText(value('id')).trim();
   draft.meaning = value('meaning');
@@ -993,16 +986,16 @@ export function renderObjectiveEditor(root, state, callbacks = {}) {
   const wrapper = makeElement('div', { className: 'objective-editor-root', attrs: { 'data-contract-version': OBJECTIVE_EDITOR_CONTRACT_VERSION, 'data-view': state.view ?? 'list' } });
   const header = makeElement('header', { className: 'objective-editor-header bb-ws-page-head' });
   const copy = makeElement('div', { className: 'objective-editor-header-copy bb-ws-page-copy' });
+  const guide = workspaceHelp(getDocument(), { label: '目的と評価基準', text: '現状の理解（観測や仮説）とは分けて扱います。' });
+  guide.className += ' is-page-guide';
+  guide.children[0].textContent = '？';
   append(copy,
     makeElement('h1', { text: '目的と評価基準' }),
     makeElement('p', { text: '目指す状態と評価基準を、版つきで編集・確認します。' }),
   );
-  const headerStatus = state.save.state !== 'idle' ? state.save.state : state.objectives.state;
   const side = makeElement('div', { className: 'bb-ws-page-side' });
-  const guide = workspaceHelp(getDocument(), { label: '目的と評価基準', text: '現状の理解（観測や仮説）とは分けて扱います。' });
-  guide.className += ' is-page-guide';
-  guide.children[0].textContent = '？';
-  side.append(guide, statusBadge(headerStatus));
+  const headerStatus = state.save.state !== 'idle' ? state.save.state : state.objectives.state;
+  side.append(statusBadge(headerStatus), guide);
   header.append(copy, side);
   wrapper.append(header);
   const toolbar = makeElement('div', { className: 'objective-editor-toolbar' });
@@ -1066,7 +1059,7 @@ function workspaceStatusNotice(doc, value, { label, onRetry, retryLabel = '再�
     body.append(makeElement('p', { text: 'データが0件とは確認できていません。再読込して確かめてください。' }));
   }
   if (status === 'conflict' && normalized.currentRevision) {
-    body.append(makeElement('p', { text: `現在の版: ${normalized.currentRevision}。入力は残しています。現在の版を確かめてから直してください。` }));
+    body.append(makeElement('p', { text: `現在の版: ${normalized.currentRevision}。入力は残しています。現在の版を確かめてから編集してください。` }));
   }
   if (normalized.checked_at) {
     body.append(
@@ -1170,7 +1163,7 @@ export function renderObjectiveWorkspace(root, rail, state, callbacks = {}, page
   wrapper.append(workspacePageHeader(doc, {
     crumbs: Array.isArray(page?.crumbs) ? page.crumbs : [],
     title: nonEmptyText(host?.title) ?? '目的と現状',
-    lead: nonEmptyText(host?.lead) ?? '目指す状態と評価基準を、版つきで確かめて直します。下の「現状と見通し」は、目的とは分けた、いまの理解（観測と仮説）です。',
+    lead: nonEmptyText(host?.lead) ?? '目指す状態と評価基準を、版つきで確かめて編集します。下の「現状と見通し」は、目的とは分けた、いまの理解（観測と仮説）です。',
     source: nonEmptyText(page?.source),
     actions,
   }));
@@ -1230,7 +1223,7 @@ function constraintContent(doc, state, callbacks) {
     className: 'bb-objective-note',
     text: callbacks.constraintsEditable === false || !callbacks.canEdit
       ? '制約の参照はここでは表示だけです。'
-      : '参照の追加と外しは「目的を直す」から行えます。',
+      : '参照の追加と外しは「目的を編集」から行えます。',
   }));
   return content;
 }
@@ -1287,8 +1280,8 @@ function renderObjectiveDetail(doc, state, callbacks) {
   parts.push(workspaceRailBlock(doc, { title: '制約の参照', className: 'bb-objective-constraints-block', content: constraintContent(doc, state, callbacks) }));
   parts.push(workspaceRailBlock(doc, { title: '判断に使えるか', className: 'bb-objective-readiness-block', content: readinessContent(doc, state.readiness, callbacks) }));
   if (callbacks.canEdit) {
-    parts.push(makeElement('p', { className: 'objective-editor-muted bb-objective-revision-note', text: '直して保存すると同じ目的の新しい版を作ります。保存結果を読み戻して確認し、確認できない場合はその状態を表示します。' }));
-    parts.push(workspaceActions(doc, [{ text: '目的を直す', variant: 'primary', onClick: callbacks.onEdit }]));
+    parts.push(makeElement('p', { className: 'objective-editor-muted bb-objective-revision-note', text: '編集して保存すると同じ目的の新しい版を作ります。保存結果を読み戻して確認し、確認できない場合はその状態を表示します。' }));
+    parts.push(workspaceActions(doc, [{ text: '目的を編集', variant: 'primary', onClick: callbacks.onEdit }]));
   }
   return parts;
 }
@@ -1298,7 +1291,7 @@ function renderObjectiveFormRail(doc, state, callbacks) {
   const draft = state.editor.draft;
   const parts = [workspaceRailHead(doc, {
     kicker: '目的',
-    title: creating ? '新しい目的' : '目的を直す',
+    title: creating ? '新しい目的' : '目的を編集',
     sub: creating ? '保存すると版1になります。' : `${draft.id}@${state.editor.expectedRevision ?? draft.revision} を元に新しい版を作ります。`,
   })];
   if (state.save.state !== 'idle' && state.save.state !== 'saving') {
@@ -1538,7 +1531,7 @@ export function createObjectiveEditorController(options = {}) {
       state.constraints = normalizeReferenceCollection(payload, ['refs', 'references', 'constraints', 'records', 'items', 'data']);
       if (state.constraints.refs && !state.editor.constraintRefsChanged) {
         state.editor.constraintRefs = state.constraints.refs;
-        state.editor.originalConstraintRefs = copyJsonProjection(state.constraints.refs);
+        state.editor.originalConstraintRefs = JSON.parse(JSON.stringify(state.constraints.refs));
         state.editor.constraintRefsChanged = false;
       }
     } catch (error) {
@@ -1695,7 +1688,7 @@ export function createObjectiveEditorController(options = {}) {
       ...state.editor,
       state: 'ready', mode: 'edit', draft: editorDraftFromObjective(state.selected), expectedRevision: state.selected.revision,
       constraintRefs: state.constraints.refs ?? state.editor.constraintRefs ?? null,
-      originalConstraintRefs: state.constraints.refs ? copyJsonProjection(state.constraints.refs) : state.editor.originalConstraintRefs,
+      originalConstraintRefs: state.constraints.refs ? JSON.parse(JSON.stringify(state.constraints.refs)) : state.editor.originalConstraintRefs,
       constraintRefsChanged: false,
     };
     state.save = { state: 'idle' };
@@ -1760,7 +1753,7 @@ export function createObjectiveEditorController(options = {}) {
     const mode = state.editor.mode;
     const expectedRevision = state.editor.expectedRevision;
     const constraintRefsChanged = state.editor.constraintRefsChanged;
-    const constraintRefs = copyJsonProjection(state.editor.constraintRefs ?? []);
+    const constraintRefs = JSON.parse(JSON.stringify(state.editor.constraintRefs ?? []));
     const updateMethod = mode === 'create' ? null : portMethod(port, 'updateObjective');
     const createMethod = mode === 'create' ? portMethod(port, 'createObjective') : null;
     if ((mode === 'create' && !createMethod) || (mode !== 'create' && !updateMethod)) {
