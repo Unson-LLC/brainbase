@@ -3,9 +3,33 @@
  * The host supplies the actions; this module never creates judgment, Task, or
  * execution records by itself.  That keeps the screen usable with any
  * minutes provider while preserving the existing adoption and Task owners.
+ *
+ * Reads go through `ui/surface-cache.js` (one cache per minutes version, kept by
+ * `createMeetingMinutesLineageSurface`); a revisit of a version shows its last
+ * complete read at once and reads it again behind it.  The host's actions run
+ * through `ui/optimistic-action.js` as confirmed_only: confirmation and adoption
+ * are approvals with no restore, so nothing is shown as done before the host
+ * answers and the projection is read back.
  */
 
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
+import { createOptimisticAction } from './optimistic-action.js';
+
 export const MEETING_MINUTES_LINEAGE_UI_CONTRACT_VERSION = 'brainbase.meeting-minutes-lineage-ui.v1';
+
+/** The scope a local single-owner host reads under when it names none. */
+export const MEETING_MINUTES_LINEAGE_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+/** How many minutes versions keep their last lineage read for a revisit. */
+const VERSION_CACHE_LIMIT = 20;
+const READING_STATES = Object.freeze(['loading_initial', 'revalidating', 'partial_streaming']);
+const STALE_TEXT = '最新の判断履歴を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const UNKNOWN_TEXT = '保存できたか確定していません。最新の内容を読み直しています。';
+const BUSY_TEXT = '別の操作を保存しています。終わってからもう一度お試しください。';
+const INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、表示していた判断履歴を消しました。もう一度開いてください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、表示していた判断履歴を消しました。もう一度開いてください。',
+});
 
 const STATUS_LABELS = Object.freeze({
   unconfirmed: '未確認',
@@ -371,11 +395,23 @@ function renderUnavailable(root, normalized, doc) {
 }
 
 /** Render one lineage projection into a host-owned slot. */
-export function renderMeetingMinutesLineage(root, payload, { actions = {}, candidateDefaults = null, onCandidateCreated, actionError = null, documentRef = globalThis.document } = {}) {
+export function renderMeetingMinutesLineage(root, payload, { actions = {}, candidateDefaults = null, onCandidateCreated, actionError = null, onDismissActionError = null, surfaceState = null, cleared = null, documentRef = globalThis.document } = {}) {
   if (!root || !documentRef || typeof documentRef.createElement !== 'function') throw new TypeError('root and documentRef are required');
   const normalized = normalizeMeetingMinutesLineageView(payload);
   while (root.firstChild) root.removeChild(root.firstChild);
   root.className = `${root.className || ''} bb-mml`.trim();
+  if (cleared) {
+    const notice = makeElement(documentRef, 'p', 'bb-mml-notice', cleared);
+    notice.setAttribute('data-lineage-status', 'cleared');
+    notice.setAttribute('role', 'status');
+    root.appendChild(notice);
+    return root;
+  }
+  // Before the first complete read the common skeleton stands in the slot.
+  if (normalized.status !== 'available' && surfaceState === 'loading') {
+    root.appendChild(workspaceSkeleton(documentRef, { variant: 'rows', count: 2, ariaLabel: '判断履歴を読み込み中' }));
+    return root;
+  }
   if (normalized.status !== 'available') return renderUnavailable(root, normalized, documentRef);
 
   const heading = makeElement(documentRef, 'header', 'bb-mml-heading');
@@ -384,9 +420,23 @@ export function renderMeetingMinutesLineage(root, payload, { actions = {}, candi
     makeElement(documentRef, 'p', 'bb-mml-evidence', `根拠: ${evidenceLabel(normalized.evidence)}`));
   root.appendChild(heading);
 
+  // A failed re-read keeps the last complete read on screen, said to be not the latest (INV-2).
+  if (surfaceState === 'stale_error') {
+    const stale = makeElement(documentRef, 'p', 'bb-mml-notice', STALE_TEXT);
+    stale.setAttribute('data-surface-state', 'stale_error');
+    stale.setAttribute('role', 'status');
+    root.appendChild(stale);
+  }
+
   if (actionError) {
     const notice = makeElement(documentRef, 'p', 'bb-mml-notice', `操作に失敗しました。${actionErrorMessage(actionError)} 再試行できます。`);
     notice.setAttribute('data-lineage-action-status', 'error');
+    if (typeof onDismissActionError === 'function') {
+      const dismiss = makeElement(documentRef, 'button', 'bb-mml-action bb-mml-dismiss', '閉じる');
+      dismiss.type = 'button';
+      dismiss.addEventListener('click', () => onDismissActionError());
+      notice.appendChild(dismiss);
+    }
     root.appendChild(notice);
   }
 
@@ -423,25 +473,226 @@ export function renderMeetingMinutesLineage(root, payload, { actions = {}, candi
   return root;
 }
 
-/** Host adapter: the core owns loading and action implementations. */
-export function createMeetingMinutesLineageView({ root, load, actions = {}, candidateDefaults = null, documentRef = globalThis.document } = {}) {
-  let state = { status: 'unavailable', reason: 'not_loaded' };
-  let actionError = null;
-  let wrappedActions;
-  const renderCurrent = () => renderMeetingMinutesLineage(root, state, {
-    actions: wrappedActions,
-    candidateDefaults,
-    onCandidateCreated: () => controller.refresh(),
-    actionError,
-    documentRef,
-  });
-  const runAction = async (action, candidate) => {
+/** One cache key per exact minutes version (the evidence a lineage read is made from). */
+export function meetingMinutesLineageReferenceKey(reference) {
+  const value = isRecord(reference) ? reference : {};
+  return JSON.stringify([text(value.meetingId), text(value.minutesId), text(value.versionId), text(value.contentDigest)]);
+}
+
+/**
+ * The lineage read caches of one scope, one per minutes version.  A host keeps this
+ * across mounts (or passes the one it keeps for the scope) and disposes it when the
+ * organization or the session changes.  One invalidation (here, or in another tab on
+ * `brainbase:surface-cache:invalidate`) clears every version.
+ */
+export function createMeetingMinutesLineageSurface(scope = MEETING_MINUTES_LINEAGE_LOCAL_SCOPE, { window: host } = {}) {
+  const scopeKey = surfaceScopeKey(scope);
+  const caches = new Map();
+  const listeners = new Set();
+  let disposed = false;
+  let dropping = false;
+
+  /** Clears every version here only: the invalidation that called this has already crossed tabs. */
+  function drop() {
+    dropping = true;
     try {
-      await action(candidate);
+      const all = [...caches.values()];
+      caches.clear();
+      for (const cache of all) cache.dispose();
+    } finally {
+      dropping = false;
+    }
+  }
+
+  function version(key) {
+    if (disposed) throw new Error('Surface is disposed');
+    let cache = caches.get(key);
+    if (cache) {
+      caches.delete(key);
+    } else {
+      cache = createSurfaceCache(scope, { window: host });
+      cache.onInvalidate((event) => {
+        if (dropping || disposed) return;
+        drop();
+        for (const listener of [...listeners]) {
+          try {
+            listener(event);
+          } catch (error) {
+            if (typeof globalThis.reportError === 'function') globalThis.reportError(error);
+            else console.error(error);
+          }
+        }
+      });
+    }
+    caches.set(key, cache);
+    while (caches.size > VERSION_CACHE_LIMIT) {
+      const [oldest, dropped] = caches.entries().next().value;
+      caches.delete(oldest);
+      dropping = true;
+      try {
+        dropped.dispose();
+      } finally {
+        dropping = false;
+      }
+    }
+    return cache;
+  }
+
+  return Object.freeze({
+    scopeKey,
+    version,
+    get disposed() { return disposed; },
+    onInvalidate(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    /** Clears every version of the scope, in this tab and the others. */
+    invalidate({ type = 'scope-invalidated' } = {}) {
+      if (disposed) return;
+      (caches.values().next().value ?? version('__invalidate__')).invalidate({ type });
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      listeners.clear();
+      drop();
+    },
+  });
+}
+
+function statusOf(error) {
+  return Number.isInteger(error?.status) ? error.status : null;
+}
+
+function withMessage(error, suffix) {
+  const message = `${actionErrorMessage(error)}${suffix ? ` ${suffix}` : ''}`;
+  return Object.assign(new Error(message), { code: error?.code, status: error?.status });
+}
+
+/**
+ * Host adapter: the core owns loading and action implementations.
+ *
+ * `cache` is the read cache of this exact version (from `createMeetingMinutesLineageSurface`);
+ * without it the view keeps a private one that does not outlive it.
+ */
+export function createMeetingMinutesLineageView({ root, load, actions = {}, candidateDefaults = null, documentRef = globalThis.document, cache: hostCache } = {}) {
+  // A private cache is not shared, so it listens to no window (nothing to hear, nothing left open).
+  const cache = hostCache ?? createSurfaceCache(MEETING_MINUTES_LINEAGE_LOCAL_SCOPE, { window: null });
+  const ownsCache = !hostCache;
+  const cached = cache.read();
+  // A revisit of the version shows its last complete read at once (it is read again by refresh()).
+  let state = cached.isComplete ? cached.data : { status: 'unavailable', reason: 'not_loaded' };
+  let surfaceState = cached.isComplete
+    ? (cached.state === 'stale_error' ? 'stale_error' : 'ready')
+    : typeof load === 'function' ? 'loading' : null;
+  let actionError = null;
+  /**
+   * The notice above is state, drawn again by every render.  An unknown result (the host may
+   * or may not have saved it) stays through re-reads until the next action starts, an action is
+   * confirmed, or the user closes it; other notices go with the next plain re-read.
+   */
+  let actionErrorSticky = false;
+  let cleared = null;
+  let attachedView = true;
+  let destroyed = false;
+  /** The write being saved: one at a time for this version (INV-8). */
+  let writing = false;
+  let wrappedActions;
+
+  const renderCurrent = () => {
+    if (destroyed || !attachedView) return;
+    renderMeetingMinutesLineage(root, state, {
+      actions: wrappedActions,
+      candidateDefaults,
+      onCandidateCreated: () => controller.refresh(),
+      actionError,
+      onDismissActionError: () => {
+        actionError = null;
+        actionErrorSticky = false;
+        renderCurrent();
+      },
+      surfaceState,
+      cleared,
+      documentRef,
+    });
+  };
+
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the projection (INV-1).
+  cache.onInvalidate((event) => {
+    if (destroyed) return;
+    cleared = INVALIDATED_TEXT[event?.type] ?? INVALIDATED_TEXT['scope-invalidated'];
+    state = { status: 'unavailable', reason: event?.type === 'session-invalidated' ? 'session_invalidated' : 'scope_invalidated' };
+    surfaceState = null;
+    actionError = null;
+    actionErrorSticky = false;
+    renderCurrent();
+  });
+
+  /**
+   * Runs one host action as confirmed_only (INV-5): no overlay, and what is shown afterwards
+   * is read back from the host.  Returns `{ outcome, result, error }`.
+   */
+  async function settleAction(action, candidate) {
+    if (cleared) return { outcome: 'canceled', error: new Error(cleared) };
+    if (writing) return { outcome: 'busy', error: new Error(BUSY_TEXT) };
+    writing = true;
+    // Starting the next action settles the notice of the one before it.
+    actionError = null;
+    actionErrorSticky = false;
+    // A read that left before this write may carry the state before it: drop it (INV-8).
+    if (READING_STATES.includes(cache.read().state)) cache.supersede();
+    let thrown = null;
+    let result;
+    let settled;
+    try {
+      settled = await createOptimisticAction({
+        mode: 'confirmed_only',
+        irreversible: true,
+        async submit() {
+          try {
+            result = await action(candidate);
+            return { status: 200 };
+          } catch (error) {
+            thrown = error;
+            // Refused before anything was sent (the transport's own input check).
+            if (error?.code === 'invalid_input' && statusOf(error) === null) return { status: 400 };
+            if (statusOf(error) !== null) return { status: error.status };
+            throw error;
+          }
+        },
+      }).run();
+    } finally {
+      writing = false;
+    }
+    if (cleared || destroyed) return { outcome: 'canceled', error: thrown };
+    const status = settled.response?.status;
+    if (status === 401 || status === 403) {
+      cache.invalidate({ type: 'session-invalidated' });
+      return { outcome: 'canceled', error: thrown };
+    }
+    if (settled.state === 'confirmed') return { outcome: 'confirmed', result };
+    if (settled.state === 'rolled_back') return { outcome: status === 409 ? 'conflict' : 'rejected', error: thrown };
+    return { outcome: 'unknown', error: thrown };
+  }
+
+  const runAction = async (action, candidate) => {
+    const settled = await settleAction(action, candidate);
+    if (settled.outcome === 'confirmed') {
       actionError = null;
       await controller.refresh();
-    } catch (error) {
-      actionError = error;
+    } else if (settled.outcome === 'conflict') {
+      // A conflict reads the projection again: what is shown is the host's current state (INV-7).
+      actionError = settled.error;
+      await controller.refresh({ keepActionError: true });
+    } else if (settled.outcome === 'unknown') {
+      // The host may or may not have saved it: read the projection again for its truth (INV-8).
+      actionError = withMessage(settled.error, UNKNOWN_TEXT);
+      actionErrorSticky = true;
+      renderCurrent();
+      await controller.refresh({ keepActionError: true });
+    } else if (settled.outcome !== 'canceled') {
+      // Refused: nothing was shown as done, so the confirmed projection stays as it is (INV-7).
+      actionError = settled.error;
       renderCurrent();
     }
   };
@@ -451,34 +702,101 @@ export function createMeetingMinutesLineageView({ root, load, actions = {}, cand
       wrappedActions[name] = (candidate) => runAction(actions[name], candidate);
     }
   }
+  if (typeof actions.createCandidate === 'function') {
+    // The form shows the outcome and reads the projection again itself once a candidate is created.
+    wrappedActions.createCandidate = async (input) => {
+      const settled = await settleAction(actions.createCandidate, input);
+      if (settled.outcome === 'confirmed') return settled.result;
+      if (settled.outcome === 'unknown' || settled.outcome === 'conflict') {
+        // A 409, 5xx or timeout may have saved the candidate.  The notice is held as state so the
+        // re-read and its render draw it again, not written into a form that render replaces (INV-8).
+        const error = withMessage(settled.error, UNKNOWN_TEXT);
+        actionError = error;
+        actionErrorSticky = true;
+        renderCurrent();
+        await controller.refresh({ keepActionError: true });
+        throw error;
+      }
+      throw settled.error ?? new Error('候補を作成できませんでした。');
+    };
+  }
+
   const controller = {
     get state() { return state; },
+    /** How the shown projection stands against the host: ready, loading, revalidating, stale_error, error or cleared. */
+    get surfaceState() { return cleared ? 'cleared' : surfaceState; },
+    get cache() { return cache; },
     render(payload = state) {
       actionError = null;
+      actionErrorSticky = false;
       state = normalizeMeetingMinutesLineageView(payload);
       renderCurrent();
       return state;
     },
-    async refresh() {
+    async refresh({ keepActionError = false } = {}) {
+      if (destroyed || cleared) return state;
       if (typeof load !== 'function') {
         state = { status: 'unavailable', reason: 'loader_not_connected' };
         renderCurrent();
         return state;
       }
+      const requestGen = cache.begin();
+      const hadComplete = cache.read().isComplete;
+      surfaceState = hadComplete ? (surfaceState === 'stale_error' ? 'stale_error' : 'revalidating') : 'loading';
+      if (!hadComplete) renderCurrent();
+      let normalized;
+      let failure = null;
       try {
-        const payload = await load();
-        return controller.render(payload);
+        normalized = normalizeMeetingMinutesLineageView(await load());
+        if (normalized.status !== 'available') failure = normalized;
       } catch (error) {
-        state = {
-          status: 'unavailable',
-          reason: error && typeof error.code === 'string' ? error.code : 'lineage_unavailable',
-        };
-        renderCurrent();
-        return state;
+        // A read superseded by a newer one, by leaving or by a write is dropped (INV-4).
+        if (cache.read().requestGen !== requestGen || cleared) return state;
+        if (statusOf(error) === 401 || statusOf(error) === 403) {
+          cache.invalidate({ type: 'session-invalidated' });
+          return state;
+        }
+        failure = { status: 'unavailable', reason: error && typeof error.code === 'string' ? error.code : 'lineage_unavailable' };
       }
+      if (failure) {
+        if (!cache.fail(requestGen, failure)) return state;
+        // With a complete read kept, it stays on screen said to be not the latest; never as ready (INV-2).
+        if (cache.read().state === 'stale_error') {
+          surfaceState = 'stale_error';
+        } else {
+          state = failure;
+          surfaceState = 'error';
+        }
+      } else {
+        if (!cache.accept(requestGen, { data: normalized, isComplete: true })) return state;
+        state = normalized;
+        surfaceState = 'ready';
+      }
+      if (!keepActionError && !actionErrorSticky) actionError = null;
+      renderCurrent();
+      return state;
+    },
+    /** Leaves the slot without forgetting the read: a read in flight is dropped (INV-4). */
+    detach() {
+      if (destroyed || !attachedView) return;
+      attachedView = false;
+      cache.supersede();
+    },
+    /** Comes back: the last complete read is shown at once and read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (destroyed || attachedView) return;
+      attachedView = true;
+      renderCurrent();
+      if (revalidate) void controller.refresh();
+    },
+    destroy() {
+      if (destroyed) return;
+      cache.supersede();
+      destroyed = true;
+      if (ownsCache) cache.dispose();
     },
   };
-  controller.render(state);
+  renderCurrent();
   return controller;
 }
 
