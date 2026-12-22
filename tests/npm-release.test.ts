@@ -6,6 +6,7 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  auditProductionDependencies,
   assertPublishedMetadata,
   assertSerializedPublicationContext,
   classifyOidcEndpoint,
@@ -28,6 +29,31 @@ import {
 } from '../scripts/npm-release.mjs';
 
 const temporaryRoots: string[] = [];
+
+describe('production dependency audit', () => {
+  const quickError = Object.assign(new Error('audit endpoint returned an error'), {
+    stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick - Bad Request'
+  });
+
+  it('retries the same audit once after a quick endpoint error', async () => {
+    const execute = vi.fn().mockImplementationOnce(() => { throw quickError; }).mockReturnValue('clean');
+    await expect(auditProductionDependencies('.', execute)).resolves.toBe('clean');
+    expect(execute.mock.calls).toEqual(Array(2).fill(['npm', ['audit', '--omit=dev'], '.']));
+  });
+
+  it('fails when the retry also fails', async () => {
+    const execute = vi.fn(() => { throw quickError; });
+    await expect(auditProductionDependencies('.', execute)).rejects.toBe(quickError);
+    expect(execute).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry a vulnerability report', async () => {
+    const report = Object.assign(new Error('audit failed'), { stdout: '1 high severity vulnerability', stderr: '' });
+    const execute = vi.fn(() => { throw report; });
+    await expect(auditProductionDependencies('.', execute)).rejects.toBe(report);
+    expect(execute).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('serialized publication context', () => {
   const context = {

@@ -379,6 +379,22 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
+export async function auditProductionDependencies(root, execute = run) {
+  const runAudit = () => execute('npm', ['audit', '--omit=dev'], root);
+  try {
+    return runAudit();
+  } catch (error) {
+    // npm falls back to the retired quick endpoint when the bulk request fails.
+    // Retry the bulk request once. Vulnerability reports must fail immediately.
+    if (!(error instanceof Error && 'stderr' in error &&
+      String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
+      throw error;
+    }
+    await wait(1000);
+    return runAudit();
+  }
+}
+
 export async function validateRelease(
   root,
   proofFile,
@@ -403,7 +419,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  execute('npm', ['audit', '--omit=dev'], root);
+  await auditProductionDependencies(root, execute);
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
