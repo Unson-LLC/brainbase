@@ -390,8 +390,10 @@ export async function auditProduction(audit, delay = wait) {
       return audit();
     } catch (error) {
       const stderr = String(error?.stderr ?? '');
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
       if (!stderr.includes('audit endpoint returned an error') &&
-          !stderr.includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick')) {
+          !stderr.includes(`request to ${quick} failed, reason:`) &&
+          !stderr.includes(`400 Bad Request - POST ${quick}`)) {
         throw error;
       }
       process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);

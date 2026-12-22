@@ -12,7 +12,7 @@ const temporaryRoots: string[] = [];
 
 it('retries only audit endpoint failures with bounded backoff', async () => {
   const unavailable = Object.assign(new Error('npm failed'), {
-    stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: \n npm error audit endpoint returned an error'
+    stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
   });
   const delay = vi.fn(async () => {});
   const recovered = vi.fn(() => 'found 0 vulnerabilities')
@@ -27,8 +27,11 @@ it('retries only audit endpoint failures with bounded backoff', async () => {
   expect(delay.mock.calls).toEqual([[1000], [4000]]);
   delay.mockClear();
   const finding = new Error('1 high severity vulnerability');
-  const audit = vi.fn(() => { throw unavailable; });
-  await expect(auditProduction(audit, delay)).rejects.toBe(unavailable);
+  const endpointError = Object.assign(new Error('npm failed'), {
+    stderr: 'npm error audit endpoint returned an error'
+  });
+  const audit = vi.fn(() => { throw endpointError; });
+  await expect(auditProduction(audit, delay)).rejects.toBe(endpointError);
   expect(audit).toHaveBeenCalledTimes(4);
   expect(delay.mock.calls).toEqual([[1000], [4000], [16000]]);
   delay.mockClear();
