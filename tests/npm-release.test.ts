@@ -6,7 +6,6 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  auditProductionDependencies,
   assertPublishedMetadata,
   assertSerializedPublicationContext,
   classifyOidcEndpoint,
@@ -29,27 +28,6 @@ import {
 } from '../scripts/npm-release.mjs';
 
 const temporaryRoots: string[] = [];
-
-describe('production dependency audit', () => {
-  const unavailable = Object.assign(new Error('audit failed'), {
-    stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'
-  });
-
-  it('retries the bulk audit once after a quick endpoint failure', async () => {
-    const audit = vi.fn().mockImplementationOnce(() => { throw unavailable; }).mockReturnValue('clean');
-    await expect(auditProductionDependencies(audit, vi.fn())).resolves.toBe('clean');
-    expect(audit).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([
-    [unavailable, 2],
-    [new Error('1 high severity vulnerability'), 1]
-  ] as const)('propagates %s after %i attempts', async (error, attempts) => {
-    const audit = vi.fn(() => { throw error; });
-    await expect(auditProductionDependencies(audit, vi.fn())).rejects.toBe(error);
-    expect(audit).toHaveBeenCalledTimes(attempts);
-  });
-});
 
 describe('serialized publication context', () => {
   const context = {

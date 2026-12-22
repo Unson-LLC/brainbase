@@ -832,7 +832,11 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
     PATH: [path.join(consumerRoot, 'node_modules', '.bin'), ...systemPaths].join(path.delimiter),
     NPM_CONFIG_USERCONFIG: path.join(consumerRoot, 'user-npmrc'),
     NPM_CONFIG_GLOBALCONFIG: path.join(consumerRoot, 'global-npmrc'),
-    NPM_CONFIG_CACHE: path.join(consumerRoot, 'npm-cache'),
+    // Share downloads only within one Vitest run. Standalone smoke stays isolated.
+    NPM_CONFIG_CACHE: path.join(environment.BRAINBASE_TEST_FIXTURE_ROOT || consumerRoot, 'npm-cache'),
+    // Keep both retries inside the consumer test deadline during registry stalls.
+    NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '1000',
+    NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '5000',
     NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
   };
 }
@@ -868,10 +872,7 @@ function installTarball(tarballPath, consumerRoot, environment) {
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
-    'install', '--ignore-scripts', '--no-audit', '--no-fund',
-    // Keep registry retries within the fresh-install smoke test budget.
-    '--fetch-timeout=30000', '--fetch-retry-mintimeout=1000', '--fetch-retry-maxtimeout=5000',
-    tarballPath
+    'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
   ], consumerRoot, environment);
 }
 
