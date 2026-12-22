@@ -1,0 +1,138 @@
+{
+  "cases": [
+    {
+      "event_id": "golden_20261213_g2_31095_sender_swap_misattribution",
+      "input": {
+        "schema_version": "factory.stall.measure_classify_input.v1",
+        "factory_snapshot": {
+          "schema_version": "factory.stall.raw_snapshot.v1",
+          "observed_at": "2026-12-13T07:52:55.000Z",
+          "observed_at_epoch": 1797148375,
+          "factory_metrics": {},
+          "entities": [],
+          "source_errors": []
+        },
+        "stall_sensor": {
+          "schema_version": "factory.stall.factory_observation.v1",
+          "producer": "harness/scripts/stall-sensor (reconstructed for 2026-12-13 golden set)",
+          "collected_at_epoch": 1797148315,
+          "errors": [],
+          "stage_metrics": [
+            {
+              "stage": "flowmap_pr_delivery",
+              "count": 1,
+              "oldest_wait_sec": 1375,
+              "throughput_1h": 0,
+              "observed_at": 1797148315
+            }
+          ],
+          "breaches": [],
+          "snapshot_artifact_id": "sha256:407421458c6ffcc79489bfa78fd5d5fad0008425be99110100aebd148ab803ad"
+        },
+        "stage_bindings": [],
+        "incoming_notification": {
+          "blocker_code": "FLOWMAP_PR_DELIVERY_GAP",
+          "stage": "flowmap_pr_delivery",
+          "interrupt_reason": null
+        }
+      }
+    },
+    {
+      "event_id": "golden_20261213_g4_manual_urgent_uns15692",
+      "input": {
+        "schema_version": "factory.stall.measure_classify_input.v1",
+        "factory_snapshot": {
+          "schema_version": "factory.stall.raw_snapshot.v1",
+          "observed_at": "2026-12-13T08:25:47.000Z",
+          "observed_at_epoch": 1797150347,
+          "factory_metrics": {},
+          "entities": [],
+          "source_errors": []
+        },
+        "stall_sensor": {
+          "schema_version": "factory.stall.factory_observation.v1",
+          "producer": "harness/scripts/stall-sensor (reconstructed for 2026-12-13 golden set)",
+          "collected_at_epoch": 1797150287,
+          "errors": [],
+          "stage_metrics": [
+            {
+              "stage": "cross_model_review",
+              "count": 1,
+              "oldest_wait_sec": 5439,
+              "throughput_1h": 0,
+              "observed_at": 1797150287
+            },
+            {
+              "stage": "ci_verify",
+              "count": 22,
+              "oldest_wait_sec": 3120,
+              "throughput_1h": 0,
+              "observed_at": 1797149580
+            }
+          ],
+          "breaches": [
+            {
+              "stage": "cross_model_review",
+              "metric": "oldest_wait_sec",
+              "value": 5439,
+              "threshold": 1800
+            },
+            {
+              "stage": "ci_verify",
+              "metric": "oldest_wait_sec",
+              "value": 3120,
+              "threshold": 1800
+            }
+          ],
+          "snapshot_artifact_id": "sha256:23d57a830c1fc211ca846229bb650bd236c6f0cc32ba4131c05728c60b1e7057"
+        },
+        "stage_bindings": [],
+        "incoming_notification": {
+          "blocker_code": "CROSS_MODEL_REVIEW_PENDING",
+          "stage": "cross_model_review",
+          "interrupt_reason": null
+        }
+      }
+    },
+    {
+      "event_id": "golden_20261213_g9_owner_found_verify_2h_invisible",
+      "input": {
+        "schema_version": "factory.stall.measure_classify_input.v1",
+        "factory_snapshot": {
+          "schema_version": "factory.stall.raw_snapshot.v1",
+          "observed_at": "2026-12-13T01:08:35.000Z",
+          "observed_at_epoch": 1797124115,
+          "factory_metrics": {},
+          "entities": [],
+          "source_errors": []
+        },
+        "stall_sensor": {
+          "schema_version": "factory.stall.factory_observation.v1",
+          "producer": "harness/scripts/stall-sensor (reconstructed for 2026-12-13 golden set)",
+          "collected_at_epoch": 1797124055,
+          "errors": [],
+          "stage_metrics": [
+            {
+              "stage": "verify",
+              "count": 1,
+              "oldest_wait_sec": 7200,
+              "throughput_1h": 0,
+              "observed_at": 1797124055
+            }
+          ],
+          "breaches": [
+            {
+              "stage": "verify",
+              "metric": "oldest_wait_sec",
+              "value": 7200,
+              "threshold": 1800
+            }
+          ],
+          "snapshot_artifact_id": "sha256:ffa4b2a524efafcaaf40ae3b62f2cb49f71ca5b45e44ec4af7030d07c7a1bdc1"
+        },
+        "stage_bindings": [],
+        "incoming_notification": null
+      }
+    }
+  ]
+}
