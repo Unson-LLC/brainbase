@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.50.1",
+  "version": "0.52.47",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -83,6 +83,10 @@
       "types": "./dist/judgment-history.d.ts",
       "import": "./dist/judgment-history.js"
     },
+    "./judgment-turn-state-store": {
+      "types": "./dist/judgment-turn-state-store.d.ts",
+      "import": "./dist/judgment-turn-state-store.js"
+    },
     "./judgment-journal-turn-publisher": {
       "types": "./dist/judgment-journal-turn-publisher.d.ts",
       "import": "./dist/judgment-journal-turn-publisher.js"
@@ -127,17 +131,29 @@
       "types": "./dist/judgment-audit-tools.d.ts",
       "import": "./dist/judgment-audit-tools.js"
     },
+    "./judgment-host-oss-adapter": {
+      "types": "./dist/judgment-host-oss-adapter.d.ts",
+      "import": "./dist/judgment-host-oss-adapter.js"
+    },
+    "./judgment-event-outbox-oss-adapter": {
+      "types": "./dist/judgment-event-outbox-oss-adapter.d.ts",
+      "import": "./dist/judgment-event-outbox-oss-adapter.js"
+    },
+    "./judgment-resolution-service": {
+      "types": "./dist/judgment-resolution-service.d.ts",
+      "import": "./dist/judgment-resolution-service.js"
+    },
     "./judgment-host": {
       "types": "./dist/judgment-host.d.ts",
       "import": "./dist/judgment-host.js"
     },
-    "./judgment-host-remote-resolver": {
-      "types": "./dist/judgment-host-remote-resolver.d.ts",
-      "import": "./dist/judgment-host-remote-resolver.js"
+    "./judgment-host-compat": {
+      "types": "./dist/judgment-host-compat.d.ts",
+      "import": "./dist/judgment-host-compat.js"
     },
-    "./judgment-runtime-config": {
-      "types": "./dist/judgment-runtime-config.d.ts",
-      "import": "./dist/judgment-runtime-config.js"
+    "./judgment-turn-input": {
+      "types": "./dist/judgment-turn-input.d.ts",
+      "import": "./dist/judgment-turn-input.js"
     },
     "./judgment-lifecycle-core": {
       "types": "./dist/judgment-lifecycle-core.d.ts",
@@ -170,6 +186,14 @@
     "./judgment-event-outbox": {
       "types": "./dist/judgment-event-outbox.d.ts",
       "import": "./dist/judgment-event-outbox.js"
+    },
+    "./judgment-event-outbox-compat": {
+      "types": "./dist/judgment-event-outbox-compat.d.ts",
+      "import": "./dist/judgment-event-outbox-compat.js"
+    },
+    "./judgment-verified-module-loader": {
+      "types": "./dist/judgment-verified-module-loader.d.ts",
+      "import": "./dist/judgment-verified-module-loader.js"
     },
     "./judgment-value-proof-review": {
       "types": "./dist/judgment-value-proof-review.d.ts",
@@ -223,6 +247,10 @@
       "types": "./dist/canonical-task-contract.d.ts",
       "import": "./dist/canonical-task-contract.js"
     },
+    "./canonical-task-project-service": {
+      "types": "./dist/canonical-task-project-service.d.ts",
+      "import": "./dist/canonical-task-project-service.js"
+    },
     "./canonical-task-service": {
       "types": "./dist/canonical-task-service.d.ts",
       "import": "./dist/canonical-task-service.js"
@@ -259,6 +287,8 @@
       "types": "./dist/canonical-task-unavailable-repository.d.ts",
       "import": "./dist/canonical-task-unavailable-repository.js"
     },
+    "./canonical-task-store-schema.sql": "./contracts/canonical-task/store-schema.sql",
+    "./canonical-task-tenant-schema.sql": "./contracts/canonical-task/tenant-schema.sql",
     "./canonical-task-sql": {
       "types": "./dist/canonical-task-sql.d.ts",
       "import": "./dist/canonical-task-sql.js"
@@ -479,6 +509,10 @@
       "types": "./dist/personal-knowledge-client.d.ts",
       "import": "./dist/personal-knowledge-client.js"
     },
+    "./personal-kg-search": {
+      "types": "./dist/personal-kg-search.d.ts",
+      "import": "./dist/personal-kg-search.js"
+    },
     "./personal-kg-identity": {
       "types": "./dist/personal-kg-identity.d.ts",
       "import": "./dist/personal-kg-identity.js"
@@ -583,6 +617,10 @@
       "types": "./dist/meeting-task-owner-resolver.d.ts",
       "import": "./dist/meeting-task-owner-resolver.js"
     },
+    "./meeting-review-contract": {
+      "types": "./dist/meeting-review-contract.d.ts",
+      "import": "./dist/meeting-review-contract.js"
+    },
     "./meeting-review-context": {
       "types": "./dist/meeting-review-context.d.ts",
       "import": "./dist/meeting-review-context.js"
@@ -606,6 +644,14 @@
     "./google-calendar-utils": {
       "types": "./dist/google-calendar-utils.d.ts",
       "import": "./dist/google-calendar-utils.js"
+    },
+    "./meeting-automation-common-adapter": {
+      "types": "./dist/meeting-automation-common-adapter.d.ts",
+      "import": "./dist/meeting-automation-common-adapter.js"
+    },
+    "./meeting-automation-service": {
+      "types": "./dist/meeting-automation-service.d.ts",
+      "import": "./dist/meeting-automation-service.js"
     },
     "./meeting-automation-runtime": {
       "types": "./dist/meeting-automation-runtime.d.ts",
@@ -761,6 +807,14 @@
       "types": "./dist/philosophy-revision-reader.d.ts",
       "import": "./dist/philosophy-revision-reader.js"
     },
+    "./local-mcp-runtime": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js"
+    },
+    "./mcp-protected-resource": {
+      "types": "./dist/mcp-protected-resource.d.ts",
+      "import": "./dist/mcp-protected-resource.js"
+    },
     "./server": {
       "types": "./dist/server.d.ts",
       "import": "./dist/server.js"
@@ -785,6 +839,8 @@
     },
     "./ui/native-scrollbars": "./ui/native-scrollbars.js",
     "./ui/native-scrollbars.css": "./ui/native-scrollbars.css",
+    "./ui/surface-cache": "./ui/surface-cache.js",
+    "./ui/optimistic-action": "./ui/optimistic-action.js",
     "./queue-task-tools": {
       "types": "./dist/queue-task-tools.d.ts",
       "import": "./dist/queue-task-tools.js"
@@ -843,6 +899,38 @@
       "types": "./dist/learning-service.d.ts",
       "import": "./dist/learning-service.js"
     },
+    "./pg-knowledge-event-repository": {
+      "types": "./dist/pg-knowledge-event-repository.d.ts",
+      "import": "./dist/pg-knowledge-event-repository.js"
+    },
+    "./info-ssot-knowledge-graph-repository": {
+      "types": "./dist/info-ssot-knowledge-graph-repository.d.ts",
+      "import": "./dist/info-ssot-knowledge-graph-repository.js"
+    },
+    "./knowledge-feedback-service": {
+      "types": "./dist/knowledge-feedback-service.d.ts",
+      "import": "./dist/knowledge-feedback-service.js"
+    },
+    "./knowledge-event-ingestion-service": {
+      "types": "./dist/knowledge-event-ingestion-service.d.ts",
+      "import": "./dist/knowledge-event-ingestion-service.js"
+    },
+    "./repository-knowledge-cycle-query-service": {
+      "types": "./dist/repository-knowledge-cycle-query-service.d.ts",
+      "import": "./dist/repository-knowledge-cycle-query-service.js"
+    },
+    "./promotion-gate-service": {
+      "types": "./dist/promotion-gate-service.d.ts",
+      "import": "./dist/promotion-gate-service.js"
+    },
+    "./learning-promotion-service": {
+      "types": "./dist/learning-promotion-service.d.ts",
+      "import": "./dist/learning-promotion-service.js"
+    },
+    "./knowledge-resolution-tools": {
+      "types": "./dist/knowledge-resolution-tools.d.ts",
+      "import": "./dist/knowledge-resolution-tools.js"
+    },
     "./knowledge-event-service": {
       "types": "./dist/knowledge-event-service.d.ts",
       "import": "./dist/knowledge-event-service.js"
@@ -867,6 +955,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-judgment-runtime-resolution-public-types.mjs && tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false && node scripts/build-stage3b-candidate-bundle.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
     "typecheck:config-parser": "tsc -p tsconfig.config-parser-types.json --pretty false",
     "typecheck:judgment-runtime-resolution": "tsc -p tsconfig.judgment-runtime-resolution-types.json --pretty false",
     "test": "vitest run --exclude tests/npm-prepublication-evidence.integration.test.ts",
@@ -901,10 +990,10 @@
     "build:world": "node scripts/build-world-vendor.mjs"
   },
   "dependencies": {
-    "@aws-sdk/client-bedrock-runtime": "3.1188.0",
+    "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
-    "js-yaml": "^5.5.0",
+    "js-yaml": "^4.1.1",
     "sigma": "3.0.3",
     "zod": "^4.6.7"
   },
@@ -923,13 +1012,13 @@
     }
   },
   "devDependencies": {
-    "@electric-sql/pglite": "^0.6.1",
+    "@electric-sql/pglite": "^0.5.8",
     "@types/node": "^22.15.29",
     "@types/pg": "^8.23.1",
     "esbuild": "0.28.2",
-    "modern-web-guidance": "1.0.4",
+    "modern-web-guidance": "1.0.0",
     "pg": "^8.23.1",
-    "three": "0.187.0",
+    "three": "0.186.1",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vitepress": "^1.6.4",

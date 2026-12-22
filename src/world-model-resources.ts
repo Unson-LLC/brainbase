@@ -643,6 +643,7 @@ export type CognitiveLoadUnconfirmedReason =
   | 'invalid_timestamp'
   | 'stale'
   | 'subject_granularity_mismatch'
+  | 'subject_not_allowed'
   | 'granularity_field_crossover'
   | 'insufficient_activity'
   | 'missing_metric'
@@ -687,6 +688,9 @@ export function evaluateCognitiveLoadState(input: CognitiveLoadInput): Cognitive
   if (raw.readStatus !== 'ok') return unconfirmed('missing', 'Upstream data is missing.');
   if (!subjectId.startsWith(`${granularity}:`) || subjectId.length <= granularity.length + 1) {
     return unconfirmed('subject_granularity_mismatch', `subjectId ${subjectId} does not match granularity ${granularity}.`);
+  }
+  if (!isSubjectAllowedForResourceVariable('var.resource.human.cognitive_load_state', subjectId)) {
+    return unconfirmed('subject_not_allowed', `subjectId ${subjectId} is not allowed by the standard catalog.`);
   }
   const crossover = (granularity === 'person' ? AGGREGATE_ONLY_FIELDS : PERSON_ONLY_FIELDS)
     .filter((field) => raw[field] !== undefined);
@@ -856,6 +860,7 @@ export type AiWasteRatioStatus = 'complete' | 'partial' | 'unconfirmed';
 
 export type AiWasteUnconfirmedReason =
   | 'invalid_input'
+  | 'subject_not_allowed'
   | 'tau_total_missing'
   | 'tau_total_non_positive'
   | 'attribution_missing'
@@ -912,6 +917,9 @@ export function evaluateAiWasteRatio(input: AiWasteRatioInput): AiWasteRatioEval
     epistemicState: 'hypothesis'
   });
   if (!isRecord(input) || subjectId === null) return unconfirmed('invalid_input');
+  if (!isSubjectAllowedForResourceVariable('var.resource.ai.waste_ratio', subjectId)) {
+    return unconfirmed('subject_not_allowed');
+  }
 
   if (input.tauTotal === null || input.tauTotal === undefined) return unconfirmed('tau_total_missing');
   if (!isFiniteNumber(input.tauTotal) || input.tauTotal <= 0) return unconfirmed('tau_total_non_positive');

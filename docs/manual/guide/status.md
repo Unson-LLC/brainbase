@@ -4,6 +4,343 @@
 
 配信中の正確なcommitは、各ページ下部の`Build <SHA>`で確認できます。
 
+## 次期版（未公開）の破壊的変更
+
+次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
+
+## Candidate — v0.52.47（npm公開前）
+
+ワークスペースの共通スタイル（`ui/workspace-kit.css`）に、2 段の同意画面で使う `.bb-ws-consent*` 系の CSS クラスを追加しました。必須・任意の区画とバッジ、チェック行、アクション行、狭い画面での表示に対応します。既存のクラスは変更していません。同意の保存や判定は含まず、利用側が実装します。
+
+## Candidate — v0.52.46（npm公開前）
+
+人と会社の共通 UI（`ui/people-and-companies-view.js`）で、プロジェクト所属行（`kind === 'project_membership'`）に「役割: 未登録」「責任範囲: 未登録」を表示しないようにし、同じプロジェクトに有効な RACI 割当（`raci_assignment`）が 0 件のときだけ補助注記として「RACI役割: 未割当」を表示します（会社所属の「所属（会社）」ブロックは従来どおりです）。あわせて、Graph 取得（`src/sources/graph-project-roles.ts`）でプロジェクト所属の `project_memberships` から `member_of.payload.role_code` の読み取り・設定を除外し、役割・責任範囲の正本を `raci_assignment` にそろえました。
+
+## Candidate — v0.52.45（npm公開前）
+
+議事録に文字起こしがある場合、詳細で「文字起こし」を開くと全文を読めます。最初は閉じており、要約本文を編集しても文字起こしは本文に入りません。
+
+## Candidate — v0.52.44（npm公開前）
+
+画面幅が760px以下のとき、共通台帳を初めて横にスクロールすると列幅が縮み、続けて横に動かせなくなる不具合を修正しました（#1569）。画面独自のレイアウトを使う台帳の表示は変わりません。
+
+## Candidate — v0.52.43（npm公開前）
+
+0.52.42 の上に積む版です。
+
+議事録の共通 UI（`ui/meeting-minutes.js`・`ui/meeting-minutes-page.js`）で、確認・取り下げ・編集・作成・一覧/詳細取得のエラー表示を生の `HTTP 409` や英語ドメイン文・エラーコードのまま出さず、何が起きて次に何ができるかを日本語で案内します。確認・取り下げ・保存の実行中は同一文書の他操作を排他的に無効化し、確認ボタンは「確認しています…」、取り下げボタンは「取り下げています…」の進行表示（`aria-busy="true"`）と二重押し防止を行います。
+
+また、版の行の作成者・確認の段・取り下げ行の人物 ID を明示表示名・詳細応答の `actor_names`・`loadParticipantNames` から表示名へ解決し、解決できない人物 ID は「不明な人」とします。取り下げ済みの会議は一覧・件数から防御的に除外し、横一覧（`pagePresentation: 'table'`）の引き出しで唯一の議事録を取り下げた後は「会議詳細を読み込んでいます。」で止めずに引き出しを閉じて一覧へ戻します（複数議事録会議や 2 列表示では取り下げ readback を直接描画します）。既存の export・DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.42（npm公開前）
+
+0.52.41 の上に積む版です。
+
+判断の分類で、モデルの解釈に read domain（`judgment_history` または `personal_knowledge`）を1つでも含むクライアントには、もう一方の read domain も Host の語句で足せるようにしました（BB-130）。read domain を含まない旧クライアントの分類は変わりません。あわせて、ターンの状態をファイルまたは HTTP で共有する非同期ポートを main へ移植しています（#1384 の main 移植、#1530）。また、Slack の文字起こしファイルを処理する公開モジュール `@unson/brainbase-mcp/slack-channel-transcript-intake` を撤去しました（#1528。上の「次期版（未公開）の破壊的変更」を参照）。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.41（npm公開前）
+
+0.52.40 の上に積む版です。
+
+人と会社の共通 UI（`ui/people-and-companies-view.js`・`ui/people-and-companies-view.css`）で、人物の省略可 `title`（肩書）をディレクトリ行・ディレクトリ検索・台帳行・詳細ヘッダー・詳細項目に表示し、人物本体の省略可 `reason`（理由）と `provenance`（出典）を詳細項目に表示します（#1495 の main 移植）。`normalizePeopleAndCompanies` と `normalizeEntityDetail` で省略可フィールドの型を検証し、空・未設定・`sourceStatus: 'missing'` は `未登録` として扱い、旧ホストの未返却時は従来表示を保ちます。既存の export・DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.40（npm公開前）
+
+0.52.39 の上に積む版です。
+
+Claude Code 判断フック（`src/claude-code-judgment-hook.ts`）の `forwardedToolPayload` で、組織 MCP（`brainbase_organization`）の判断履歴参照ツール（`mcp__brainbase_organization__brainbase_get_judgment_history_record`・`mcp__brainbase_organization__brainbase_list_judgment_history`）を明示ホワイトリスト（`BRAINBASE_ORGANIZATION_FORWARDED_TOOLS`）で `mcp__brainbase__*` と同様にダイジェスト要約せず Host へ転送します。これにより、Claude Code が組織 MCP 経由で過去判断を読み出した際にも Host が `record_id` と応答メタデータを認識して `judgment_history_read` 事象を記録できます。未許可の `mcp__brainbase_organization__*` や外部 MCP ツール、一般ツールは従来どおり `{digest, bytes}` に要約します。既存の `mcp__brainbase__*` ツール動作・`PERSONAL_KG_ANSWER_RECORD_BLOCK`・DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.39（npm公開前）
+
+0.52.38 の上に積む版です。
+
+議事録の横一覧（`pagePresentation: 'table'`）の引き出し（詳細・作成・編集）を「1枚の紙」にそろえます。題名・状態・日時と参加した人・版の行・本文・決定と未決の順に読め、右上は鉛筆・⋯・×が同じ大きさで並びます。⋯から管理番号（会議・議事録・版のID）をまとめてコピーできます。古い版を見ているときは本文の上の版の行が知らせになります。作成が終わると、作った会議の詳細をそのまま開きます。引き出しでない2列表示は変わりません。
+
+共通部品に `workspaceInputMode(document)`（マウスやタッチで押したボタンに枠線を出さず、キー操作のときだけ出す）、`workspaceFormRow({ appearance: 'boxed' })`（入力欄とプルダウンを同じ枠にそろえる）、`workspaceInputFrame` の `setTools()` と `closeButton`、`workspaceActionIcon(doc, 'more')` を足します。既存のexportは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.38（npm公開前）
+
+0.52.37 の上に積む版です。
+
+共通 UI の `workspaceLedger` で、列が2〜6の台帳に `data-cols` を付け、`:where()` で行と同じ詳細度の等幅の列幅を当てます（#1225 の main 移植）。画面ごとの列幅の指定はこれまでどおり優先されます。画面のクラスを渡さない台帳だけ、760px 以下で列を縮めずに横スクロールにします。台帳・行・右レールの区画・通知カードの `className` は前後の空白を除いて付けます。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.37（npm公開前）
+
+0.52.36 の上に積む版です。
+
+判断履歴で、判断契約が確定しなかった通常の記録（`missing_fields` に `judgment.contract_unresolved` を含む記録）は、「判断の内容は記録されていません」ではなく「判断契約が確定しなかったため内容を表示できません」と表示します。詳細の判断の理由は「判断契約が確定しなかったため理由を表示できません。」とし、足りない項目には「判断契約の確定」を示します。要約や理由がある記録の表示は従来どおりです。
+
+## Candidate — v0.52.36（npm公開前）
+
+人と会社の共通 UI で、会社作成時に利用側が省略可の `companyHomeOptions` を渡したときだけ、初期値未選択の必須セレクト（`homeCompanyId`）を表示して保存先の基準組織を明示選択できるようにします（#1348）。未指定時は従来どおり表示せず、自動選択も行いません。
+
+議事録の共通 UI で、表形式の会議作成フォームにも `createBodyLabel` を反映します（#1356）。また、`summarizeTranscript` を渡したときだけ文字起こし欄と要約生成ボタンを表示し、明示操作で要約を生成・確認後に本文へ反映し、保存時は本文（`initial_body`）と原文（`transcript`）を分けて渡せるようにします（#1357）。
+
+世界ビューの共通 UI で、AI エージェントを丸型アバターピンとして表示し、鮮度（TTL）付きの右レール詳細と下部の集約ボタンによる一覧・要対応導線を追加します（#1364）。`WorldAgent` に省略可の `avatar_url` を追加して許可 URL の画像表示と役割色イニシャルへのフォールバックに対応し、通常ピンの名称はズーム 1.35 以上、選択中・要対応ピンは常時表示します。稼働中ピンの鮮度期限超過時は再読込なしで期限切れ表示へ遷移し、集約ボタン位置は `--bb-world-agent-cluster-bottom` で操作パネルと重ならないよう調整します。既存の export・エラーコード・DB・認証・権限ポリシーの変更はありません。
+
+
+## Released — v0.52.35（npm公開済み）
+
+判断ルール（`constraint`）は、下書き除外設定にかかわらず、採用状態（`adoptionState`）が `approved` または `active` のものだけを一覧と本文読取の対象にします。`foundation` 形式と直下の形式のどちらでも、未採用のルールは件数やカタログのダイジェストに影響しません。哲学・目的・世界モデルの扱いは従来どおりです。
+
+## Released — v0.52.34（npm公開済み）
+
+Slack に投稿された文字起こしファイルを処理する公開モジュール `@unson/brainbase-mcp/slack-channel-transcript-intake` を追加します。`.txt`、`.vtt`、`.srt`、`.docx` に対応し、入力と DOCX の本文 XML はそれぞれ 2,000,000 バイトまでです。
+
+`prepareSlackChannelTranscript` にファイル名、データ、投稿日時、プロジェクトコードを渡すと、会議名、会議日（日本時間）、正規化した本文とその SHA-256 を取得できます。Slack からのダウンロード、会議の保存、返信の送信は呼び出し側で行います。
+
+## Released — v0.52.33（npm公開済み）
+
+判断カタログと本文読取で、哲学・目的・世界モデルに加えて判断ルール（`constraint`）を扱います。Graph の `foundation.condition` と直下の `condition` の両方に対応します。下書きを除く設定では採用状態が `approved` または `active` のルールだけを対象とし、退役・置換済み・却下・無効のルールは除外します。
+
+`judgment.frame` に加えて `judgment.frame.constraint` を宣言したクライアントには4種を通知します。従来のクライアントには引き続き3種を通知し、既存の受領記録も検証できます。独自ホストでは `loadRecords` で `constraint` を取得できるようにしてください。
+
+## Released — v0.52.32（npm公開済み）
+
+0.52.31 の上に積む版です。0.52.23 で出す予定だった候補（#1324）を、main に先に入った 0.52.31 の次の番号で出し直します。
+
+人と会社の人物詳細で、組織版ホストが閲覧者の権限で絞り込んで返す省略可の情報を描けるようになります。人物の `member_of` を相手の種類で分け、会社への所属だけを「所属（会社）」と「所属を終える」の対象にし、プロジェクト宛ては「関わるプロジェクト」に出します。省略可の `projectRoles` / `projectRolesStatus` で、閲覧できる案件の役割（RACI）・責任範囲・理由・出典を出し、記録の無い項目は「未登録」、一部を読み取れなかったときは 0 件に見せずにその旨を出します。省略可の `viewerRelation` で、閲覧者と対象の人が共有する閲覧可能な案件と両名の役割を 5 つの状態に分けて出し、人と人の直接の関係は出しません。辺の `reason` と出典の `sourceStatus` も出し、出典は許可したキーだけを文字として出します（URL は `http:` / `https:` のみで、リンクにはしません）。部品は認可を行わず、受け取った結果だけを描きます。これらの項目が無い旧応答では従来どおりに描きます。一覧の列、書き込みの操作、CSS は変わりません。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.31（npm公開前）
+
+0.52.29 の上に積む版です。0.52.30 は別の候補（#1344）に予約されています。
+
+onboarding で承認して Graph に登録した事実は、本文を `fact` 欄に持ちます。これまで `get_entity` の監査・`search`・所属の根拠は `fact` を本文として読まず、空でない事実でも `evidence_status: missing` を返していました（BB-241、develop #1345 の main 移植）。本文として読む欄（`BODY_EVIDENCE_FIELDS`）の最後に `fact` を足し、空でない文字列の `fact` を本文と見なします。空欄・空白だけ・文字列以外の `fact` は従来どおり missing です。根拠の判定（`source_status`）は変えません。`fact` は根拠に数えず、onboarding の `evidence_ids`・`evidence_ref`・`source_event_ids` も根拠の欄ではないので、onboarding の事実の `source_status` は missing のままです（出典は UNS-17634 で別に扱います）。既存の `content`・`statement` などの読み方と、`onb_onb_cand_` で始まる ID は変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.29（npm公開前）
+
+0.52.28 の上に積む版です。0.52.25 で出す予定だった候補（#1327）を、main に先に入った 0.52.28 の次の番号で出し直します。
+
+ADR-003 D1 の旧 Host 撤去に向けて、MCP サーバーの組み立てと HTTP 起動に注入口を足します（develop #1301 の main 移植）。`createServer` は `auth`（認証済みの呼び出し元）、`organizationTools`（組織側のツールの一覧と呼び出し）、`graphScope`（Graph の読み取り範囲の解決）を受けます。`startMcpHttpServer` は、リクエストごとに `createServer` か `serverOptions` を受け、認証済みの呼び出し元を `auth.principal` として渡します。型と既定値は `@unson/brainbase-mcp/server` の `BrainbaseHostInjection`・`BrainbaseServerAuth`・`BrainbaseOrganizationTools`・`BrainbaseGraphScopeResolver`・`LOCAL_GRAPH_SCOPE` として使えます。ステートレスの `statelessSessionId` は、MCP の `initialize` リクエストのときだけ呼ばれ、返した ID を `Mcp-Session-Id` として発行します。後続の POST は、クライアントがその ID を送り返してもステートレスに処理し、400「Server not initialized」にはしません。注入しなければ、これまでと同じローカル単一所有者の動きのままです。既存の export・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.28（npm公開前）
+
+0.52.22 の上に積む版です。0.52.23〜0.52.27 は別の候補（#1324・#1325・#1327・#1331・#1337）に予約されています。
+
+MCP の共通ローダー（`createLocalMcpServer`）に、任意の `toolIntent` を足します（#1341 の main 移植）。設定したホストだけ、`tools/list` の全道具に任意の引数 `intent`（道具を呼んだ目的を1文で）を足し、handler の前に外して、鍵・メール・電話番号・12桁以上の数字・URL の query を伏せた文を `record` へ渡します。記録は待たず、失敗しても呼び出しの結果は変わりません。設定しないホストの `tools/list` と呼び出しは従来と同じです。使いにくさを報告する `send_feedback` の共通部品（`createMcpSendFeedbackRuntimeTool`、`SEND_FEEDBACK_TOOL`、入力の検査と整形）も足します。保存はホストが行い、書き込みを許す面にだけ出す想定です。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.23（npm公開前）
+
+0.52.22（#1299）の公開後に出す版です。議事録の一覧・詳細・作成画面で、参加者の ID（`per_xxx`）を人物名で表示します。人物名を確認できないときは「名前未確認」と ID を補助として表示します。人物名は画面ごとに 1 回の Graph 読み取りで一括取得し、参加者ごとの問い合わせを行いません。共通 UI の `createMeetingMinutesUI` はホストから `loadParticipantNames` と `participantDisplay` を受け取れます。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.22（npm公開前）
+
+0.52.21（#1322）の公開後に出す版です。#1322 が先に公開される前提です。
+
+議事録の画面で、会議作成フォームの本文欄の見出しと入力案内を、利用側が `createBodyLabel` と `createBodyPlaceholder` で渡せるようにします。未指定または空白だけなら従来の「本文（任意）」「会議の本文を入力」のままで、送信する項目（`initial_body`）は変わりません。表形式の議事録画面（`pagePresentation: 'table'`）では、利用側が `recommendGrouping: 'project'` を渡したときだけ、おすすめタブの会議をプロジェクトごとの見出し（件数バッジつき）で括り、プロジェクトの無い会議は「未分類」として末尾にまとめます。他のタブと、指定しない利用側の表示は変わりません。共通部品 `workspaceSettingsSection` に、件数をバッジで出す `countAppearance: 'badge'` を足しました（未指定は従来の「n件」）。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.21（npm公開前）
+
+#1274 の世界モデル標準資源契約 `brainbase.world-model-resources.v1` を `@unson/brainbase-mcp/world-model-resources` から利用できるようになります。標準の変数・モデル・制約の定義、認知負荷と AI 作業の無駄の割合を評価する関数、業務資源の観測値を正規化する関数を提供します。欠測や期限切れの観測値は評価不能として扱います。
+
+## Candidate — v0.52.20（npm公開前）
+
+0.52.19（#1318）の上に積む版です。#1318 が先に合流する前提です。
+
+判断履歴のツール（組織版の一覧・詳細）が、組織 API の応答に入っている入口 `antigravity`（Antigravity の IDE / CLI）を受け付けるようになります。これまで `JUDGMENT_HISTORY_ENTRYPOINTS` に `antigravity` が無く、組織 API が `coverage.sources` に必ず含める `antigravity` のせいで、一覧も詳細もすべて `judgment_history_invalid_response` になっていました。契約に無いほかの入口は従来どおり `judgment_history_invalid_response` で拒否します。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Candidate — v0.52.19（npm公開前）
+
+ADR-003 D1 の残り 2 本（組織版の MCP 起動部と判断 Host）を公開版へ寄せるための 4 点を足します。`startMcpHttpServer` / `runServer` の HTTP 起動で、`protectedResource`（`createMcpProtectedResourceConfig`、または `MCP_HTTP_OAUTH_RESOURCE`・`MCP_HTTP_OAUTH_ISSUER` などの環境変数）を渡すと、OAuth の保護リソース情報（RFC 9728、`/.well-known/oauth-protected-resource`）を認証前に 200 で返し、未認証の 401 に `resource_metadata` 付きの `WWW-Authenticate` を付けます。設定がなければ従来どおり何も返さず、既定の値は持ちません。`startLocalKnowledgeDeliveryRecovery` は、Host の送信器へ任せる入力（`host`・`port`・`authMode`・`loadHost`）も受け、本人用ブリッジの判定（ポートなどの値は利用側が `ownerBridge` で渡す）に合うときだけ送信器を起動します。キューを自分で配る入力では `paths` を省いて `outboxDir` / `varDir` から送信ロックを導き、初回の配送失敗では起動を止めません。同梱の stdio MCP が `brainbase_resolve_turn` を一覧に出し、Host の解決接続（`judgmentResolution`）がなければ `judgment_resolution_unavailable` を返します。判断 CLI（`brainbase judgment:hook`）は、採用したターン入力を journal に `<turnRef>.turn-input.json` として保存し、Stop で消えていれば戻します。読み書きは `@unson/brainbase-mcp/judgment-turn-input` から使えます。既存のexport・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.18（npm公開済み）
+
+退役 API が、型ごとの項目をまだ埋めていない Foundation Draft（目的・世界モデルなど）も退役できるようになります。Graph の履歴トリガー（`contracts/foundation/graph-history.sql` の `foundation-graph-history.v1`）は、これまで型ごとの項目の省略を `adoptionState` が `draft` の行にしか許さず、退役の書き込み（保管先 `candidate`、`authorizedUses` を `["draft"]` に絞る）で共通項目だけの Draft を SQLSTATE 23514 で拒否していました（Host では 503）。退役した行も、保管先 `candidate` かつ `authorizedUses` が `["draft"]` のときに限り Draft と同じ扱いにします。提案中・承認済みの行、判断に使う許可を持つ行、オントロジー側に保管された退役行は従来どおり厳格で、書かれている項目の型検査も変わりません。既存のexport・エラーコードは変わりません。認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.17（npm公開済み）
+
+判断の古い送信キューを、新しい送信キューへ記録を消さずに引き継げるようになります。`@unson/brainbase-mcp/judgment-event-outbox-compat` は、版名（`schema_version`）のない旧形式のキューファイルを読み、配送状態が正しいものだけを正規形式へ書き換えて、既存の `judgment-event-outbox` の配送規則に渡します。送信済みかどうかを確かめられない旧記録は、ネットワークに送らずバイト単位でそのまま dead-letter へ移します。`@unson/brainbase-mcp/judgment-host-compat` は、Host の `--read-audit` / `--read-repair` / `--deliver-knowledge-events` の呼び出し形を保つ互換ポートです。あわせて、同梱の stdio CLI が `brainbase_knowledge_event_record`・`brainbase_knowledge_retrieve`・`list_my_tasks` を公開し、接続がないときは `unavailable` を返します。`@unson/brainbase-mcp/local-mcp-runtime` から `runServer`・`toolsForMcpHttpAuth`・`startLocalKnowledgeDeliveryRecovery` を使えます。既存のexport・既定の動作・エラーコードは変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.16（npm公開済み）
+
+判断フックで、Personal KG を `search_personal_kg` で読んだのに、読んだ記録が質問に答えているかの判定（`brainbase_personal_kg_answer_record`）を記録せずに終わるターンを、Stop で 1 回だけモデルへ差し戻して記録させます。Host は `block_kind: 'personal_kg_answer_record'` の block を返し、同じターンでは 2 回目を返しません。Claude Code のアダプターはこの block だけをモデルへの差し戻し（`decision: 'block'`）にし、ほかの block は従来どおり通知のままです。answer_record は知識イベントとは別に記録するので、監査行と `event_set_digest` は変わりません。Personal KG を読まないターンと、記録があるターンの Stop は変わりません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.15（npm公開済み）
+
+議事録の画面で、利用側が書き込み関数（`runMinutesWrite`）を渡したときだけ、会議の作成と新しい版の保存の間に「保存しています。」の仮表示を出し、保存先で確定した結果を読み直してから詳細を表示します。結果を確かめられないときは「保存結果を確認できませんでした。」と出し、利用側が確認の手段を渡していれば「保存結果を確認」で読み直せます。会議の作成は、利用側の作成範囲（`createWriteScope`）で前の作成結果が確かめられるまで次の作成を受け付けません。渡さない利用側の動作は変わりません。判断の履歴では、管理ターンの中で読んだ過去判断（`judgment_history_read` の事象で `status=found` の記録）を、判断記録の参照に `kind=judgment_history`・`usage=consulted` として載せ、画面の「判断の根拠」に「読んだ過去判断」として件数だけを出します。読んだことを「活かした」とは扱いません。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.13（npm公開済み）
+
+組織版の人物・会社・案件を読むとき、組織版Webと同じ有効性にそろえます。開始前・終了済みの所属や、見えない会社は所属に含めず、会社一覧が上限の500件に達したときは所属を「確認できない」（`unavailable`）と返します。`search` は RACI の型を保存名（`raci_assignment`）で問い合わせ、依頼していない型が返ったときは `graph_retrieval_response_invalid` で止めます。`get_entity` と `resolve_entity` は、出典（`source_reference` / `source_status`）と所属の根拠（`member_of_evidence`）を返します。RACI割当は役割・担当者・権限範囲を、人物は現役で見える案件の役割（`project_memberships` / `raci_roles` / `project_membership_status`）を返します。案件一覧が上限に達したときや 403・404 のときは `unavailable` と空の根拠を返します。DB・認証・権限ポリシーの変更はありません。
+
+## Released — v0.52.12（npm公開済み）
+
+議事録の表形式の一覧で、まだ読み込んでいない古い会議があるあいだは、タブの件数を「50+」のように表示し、読み上げでも「50件以上」と伝えます。最初のページに確認待ちの会議がなくても、続きがあれば「確認待ち 0+」を選んだまま続きを読み込めます。すべて読み込むと、正確な件数に切り替わります。DB・認証・権限の変更はありません。
+
+## Released — v0.52.11（npm公開済み）
+
+目的と世界モデルを、記録を消さずに退役できるようになります。`@unson/brainbase-mcp/foundation-graph-write` の `validateFoundationGraphRetirement` は、版の食い違い・退役済み・別案件・権限根拠なしを止め、退役後の記録を下書き扱い（`authorizedUses: ['draft']`）に固定します。判断の目録は退役した記録を外し、`BRAINBASE_CATALOG_EXCLUDE_DRAFT=true` のときだけ下書きも外します（既定は外さない）。`createGraphFoundationReaders` には、認証済みの組織版読み取り専用の `trustedRlsVisibility`（既定 `false`）が加わります。共通の目的一覧・世界モデル画面は、利用側が退役の操作を渡したときだけ退役ボタンを表示します。DBの変更はありません。
+
+## Released — v0.52.10（npm公開済み）
+
+判断ハーネスの利用側が、SHA-256 で固定した `npm pack` の成果物から必要なモジュールだけを確認して読み込めるようになります（`@unson/brainbase-mcp/judgment-verified-module-loader`）。判断イベントの受け取り側は、状態ディレクトリを渡すだけで作れるようになり、呼び出し側が明示した `varDir` / `root` が環境変数より優先されます。既存の公開関数と既定の保存先は変わりません。
+
+## Released — v0.52.9（npm公開済み）
+
+テスト用の `@unson/brainbase-mcp/testing/digital-twin` が、WorkOS の認証（ログイン、トークン更新、Device Code）と、3つの組織×4つの役割の組み合わせを手元で再現できるようになります。本番の動作は変わりません。
+
+## Released — v0.52.8（npm公開済み）
+
+CLIは、コマンドを選んだ後に、その処理に必要なモジュールを読み込むようになります。
+
+## Released — v0.52.7（npm公開済み）
+
+MCP ホストが、認証済みの利用者に用途ごとのツール一覧を提示できる独立プロファイルを `@unson/brainbase-mcp/mcp-runtime` から登録できるようにします。
+
+## Released — v0.52.6（npm公開済み）
+
+Graph MCP の ID 指定による人物取得で、会社一覧が上限に達した場合も、取得済みの人物と記録上の所属を返します。
+
+## Released — v0.52.5（npm公開済み）
+
+Graph MCP のホスト向けに、ID 指定で取得した人物の会社所属を有効な `member_of` から解決し、肩書を明示する公開関数を追加します。
+
+## Released — v0.52.4（npm公開済み）
+
+## Released — v0.52.3（npm公開済み）
+
+目的エディター、成果ナレッジ、プロジェクトワークスペースで共通の読み込み表示を取り込む URL に capability を付け、古いタブに残った互換性のないモジュールが再利用される問題を修正します。詳細は `docs/releases/0.52.3.md` を参照してください。
+
+## Released — v0.52.2（npm公開済み）
+
+判断履歴・成果ナレッジ・プロジェクトワークスペース・目的エディターで、読み込み中に共通のスケルトンを表示します。詳細は `docs/releases/0.52.2.md` を参照してください。
+
+## Released — v0.52.1（npm公開済み）
+
+Canonical Task をホストに組み込むための公開サブパスと SQL スキーマを追加します。詳細は `docs/releases/0.52.1.md` を参照してください。
+
+## Released — v0.52.0（npm公開済み）
+
+判断フレームに公開用の要約と理由を必須とし、組織の判断履歴を読むホスト向け MCP ツールと、ターン解決の読み取りドメインを追加しました。詳細は `docs/releases/0.52.0.md` を参照してください。
+
+## Released — v0.51.16（npm公開済み）
+
+`0.51.15` に RFC-004 の #1138・#1139・#1159・#1160 を取り込んだパッチです。判断ゲート v3.2 は明示的に選択した場合に有効になります。判断ノードの根拠評価にホスト向けのモード選択を追加し、リモート HTTP フックから v3.2 のテレメトリーを受け取れます。詳細は `docs/releases/0.51.16.md` を参照してください。
+
+## Released — v0.51.15（npm公開済み）
+
+`0.51.14`（`main` / `d545e9ce1`）に #1146（`c9f9d9b45`）・#1140（`76031e0ae`）・#1153（`f6af2dcf5`）と、`develop` `b57ef77eb` までの ADR-003 OSS 部品11件（#1147・#1152・#1142・#1143・#1144・#1151・#1141・#1148・#1149・#1157・#1145）を順に cherry-pick したパッチ候補です。会議の議事録 context の受領・MCP 部品、fetch を差し込む Honcho client、Canonical Task、MCP ツール、判断 MCP 契約、会議自動化、Graph MCP、知識イベントと学習の追加 subpath を公開します。RFC-004 の #1138・#1139 は 0.51.16 で扱い、ほかの未公開の `develop` コミットも含みません。詳細は `docs/releases/0.51.15.md` を参照してください。
+
+## Candidate — v0.51.14（npm公開前）
+
+`0.51.13` の `main` に #1150 の実行レシート送達スケジューラを移植したパッチ候補です。`@unson/brainbase-mcp/run-receipt-scheduler` はグループごとに最新の実行レシートを優先し、1回に送る件数と時間を制限します。通信に失敗した場合は再試行まで待ちます。キュー、排他制御、状態の保存、通信は利用側が用意します。詳細は `docs/releases/0.51.14.md` を参照してください。
+
+## Candidate — v0.51.13（npm公開前）
+
+`0.51.12`（`main` / `6e99b4eac`）に #1154（`cab43c808`）を取り込んだパッチ候補です。判断ランタイムで、対応する manifest を使うホストは過去の判断と本人の知識を参照する分類を選べます。詳細は `docs/releases/0.51.13.md` を参照してください。
+
+## Candidate — v0.51.9（npm公開前）
+
+`0.51.8`（`main` / `db93501fc`）に #1123（`821df897ced4`、Item #561 / #172）を単独で cherry-pick したパッチ候補です。Antigravity CLI 判断フックは、転送開始が失敗した場合に `last_start_error` に分類コードを記録し、後続ターンの開始が成功したらそのコードを消去します。npm 公開と利用ホストへの配備は別途確認します。詳細は `docs/releases/0.51.9.md` を参照してください。
+
+## Candidate — v0.51.8（npm公開前）
+
+`0.51.7`（`main` / `e15a6fd96`）に #1111（`9ef785cec`、Item #305 PR-1A）を cherry-pick したパッチ候補です。公開 subpath `@unson/brainbase-mcp/run-receipt` で、Orca の5分スナップショットと任意のコスト・鮮度・停滞情報を検証できます。npm 公開と利用ホストへの配備は別途確認します。詳細は `docs/releases/0.51.8.md` を参照してください。
+
+## Candidate — v0.51.7（npm公開前）
+
+`0.51.6`（`e249e7f92`）以降 `main` に既収録の `#1068`（`29973bff0`、`UNS-4244`：端末ログイン応答途切れ時の期限内再試行・Claude Code 判断フック再登録時の進行中ターン後続送信停止）を含む `main`（`29973bff0`）へ、`#1109`（`7d633cb45`、Item #172 / #330）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。Antigravity CLI 判断フックの `stripOrcaInjectedPreambles` に線形時間の厳密な ISO-8601 暦・時刻・閏年・タイムゾーン検証と 0 件剥離 no-op 時の先頭・末尾空白無改変保持を導入し（Fix 2 / `UNS-7129` 修正）、あわせて `splitConcatenatedJsonTextBlocks` で Antigravity 連結テキスト末尾の既知 MCP トレーラー最大 2 行（`connection_scope`・`brainbase-knowledge-owner-audit`）を偽装拒否付きで決定的に分離・復元します（Bug B Trap 2）。破壊的変更はありません（詳細は `docs/releases/0.51.7.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.6（npm公開前）
+
+0.51.5（`main` / `efabe4cce`）に `#1107`（`e4fd852b0`、Item #266 / #267）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。`src/judgment-task-progress.ts` から `zod` 依存を除去してゼロ外部依存の厳格バリデータへ置き換え、`dist/judgment-host.js` の外部依存ゼロ不変条件と `node_modules` 非存在の隔離 tarball 環境でのロード互換を回復しました。あわせて `tests/judgment-task-progress.test.ts` と `tests/judgment-host-zero-external-deps.test.ts` に Zod 4 `strict()` 互換および隔離ロード回帰テストを追加します。破壊的変更はありません（詳細は `docs/releases/0.51.6.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.5（npm公開前）
+
+0.51.4（`main` / `e743dbcbc`）に `#1105`（`8a6ae6b38`、URS-048 v4 案 C＋A / Item #220 `e4388`・Item #221）のみを単独 cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。`@unson/brainbase-mcp/knowledge-promotion` の `buildOrganizationKnowledgeEvent` で `personal_share` かつ `kind: 'decision'` の組織グラフ登録時の `decision_authority.decider_id` を申請者 `owner_person_id` から組織審査承認者 `approverPersonId` へ統一し、下流の `buildNormalizedGraphMutation` および `reconcileGraphProjection`（`decision_owner_person_id`）まで承認者へ整合させます。申請者・所有者の来歴（`owner_person_id`・`owner_consent_receipt_id`・`lineage`）および `withdrawPersonalShares` による本人撤回権限はそのまま維持します。破壊的変更はありません（詳細は `docs/releases/0.51.5.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.4（npm公開前）
+
+0.51.3（`main` / `862b25ea7`）に `#1094`（`5e902a369`、Item #184）・`#1095`（`ffa57f8c5`、Item #236）・`#1103`（`e67b2d2dc`、Item #172 / PR-A1）の 3 件のみを順番に cherry-pick したpatch更新候補です（他の未リリース `develop` コミットは含みません）。Antigravity CLI判断フックで `mcp__brainbase__*` ツール入力から Antigravity 合成 UI キー `toolSummary` をストリップし、MCP ツールスキーマの Gemini プロファイル（`BRAINBASE_MCP_SCHEMA_PROFILE=gemini`）で `nullable: true` なプロパティを `required` から除外して省略可能注記を付与します（`standard` プロファイルは無変更）。あわせて `judgment-node-evidence` で `previous_result_tool_use_id` の空文字・省略・`undefined` を `null` へ正規化し、世界モデル再検証キューの公開 subpath `world-model-revalidation-queue` と読み取り専用 CLI `brainbase world-model:revalidation-queue` を追加します。破壊的変更はありません（詳細は `docs/releases/0.51.4.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.3（npm公開前）
+
+0.51.2（`main` / `4a7abf68a`）に `#1092`（`c8374b248`、Item #165）のみを単独 cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで `buildSystemMessageStep()` から `metadata.user_markdown` を削除して `hookcaller.go:56` の protojson panic を解消し、`systemMessage`（監査サマリ行）と `additionalContext` をモデル文脈へ統合します。あわせて `PostToolUse` 発火時に `transcript.jsonl` が未 flush でも `transcript_full.jsonl` および `steps/<stepIdx>/output.txt` から既存の安全境界（`openat2`・no-symlink・512 KiB 上限・`[stepIdx]` 厳密限定・非 `ENOENT` 即 `null`・`toolUseId` 整合）を通して fail-closed にツール結果を回収し、並列ツール実行時の隣接ステップ誤回収を防止します。破壊的変更はありません（詳細は `docs/releases/0.51.3.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.2（npm公開前）
+
+0.51.1（`main` / `1a653d52`）に `#1090`（`543991814`、Item #165）およびテスト専用の実行時間閾値安定化（`6580029ef`）のみを cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで複数 JSON ブロックが連結された MCP ツール応答を O(n) で分割して `isTruncatedToolResult`・`extractToolResultTextBlocksFromTranscript`・`handlePostToolUse` で複数 text block として復元し、JSON 文字列値内の `<truncated N bytes>` による誤判定を防ぎます。あわせて 500k+ 文字線形時間テストの上限を 5,000ms に調整し、共有 CI ランナー負荷時のフレークを防止します。破壊的変更はありません（詳細は `docs/releases/0.51.2.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.1（npm公開前）
+
+0.51.0（`8b9acad36`）に `#1088`（`8796d79e7`、Item #165）のみを cherry-pick したpatch更新候補です（他の `develop` コミットは含みません）。Antigravity CLI判断フックで切り詰められたツール結果を `transcript_full.jsonl` および `.system_generated/steps/<n>/output.txt` から復元する処理を追加し、`systemMessage` のみ返却時の `buildSystemMessageStep` 空文字不具合を修正し、切り詰めマーカー・バナーURLパースの正規表現ReDoS要因を解消します。破壊的変更はありません（詳細は `docs/releases/0.51.1.md` を参照）。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.51.0（npm公開前）
+
+0.50.31に `develop`（`8271da54`）を統合するminor更新候補です。`main` に先行出荷済みの `0.50.25`〜`0.50.31` の全機能・セキュリティ修正を保持しつつ、組織固有機能3件をOSSから削除します：予約（`./resource-reservations`・`./resource-reservation-http`、#1027、移設先 `brainbase-organization#1428`）、メンバー招待（`./organization-member-invite`・`./organization-member-invite-http`、#1037、移設先 `brainbase-organization#1473`）、実行の意図（`./execution-authority`・`./execution-authority-http`、#1040、移設先 `brainbase-organization#1476`）。併せて `judgment-event-outbox`（#1084、RFC-002 PR-3b）で `JudgmentOutboxPostAck['candidate_id']` / `JudgmentOutboxReadback['candidate_id']` を `string | null` へ拡張し、`episode` イベントに限り整合した `candidate_id: null` を受理します（非 `episode` は従来どおり非空文字列必須で fail-closed）。新規公開subpathとして世界モデルの逆引き影響インデックス `world-model-impact-index`（#1044）を追加し、Canonical Task の nullable `start_at`（#1010）、MCPツール定義のポータビリティ適用（#1046・#1063）、`judgment-host` の有効Git作業ツリー探索と再計画ゲート（#970・#973・#976）、状態遷移整合・UI通知改善（#960・#961・#996・#1015・#1034・#1035・#1036）を含みます。破壊的変更の移行手順は `docs/releases/0.51.0.md` を参照してください。npm公開と利用ホストへの配備は別途確認します。
+
+## Released — v0.50.31
+
+0.50.30に、持ち込んだ記録の一覧をホストが組み立てる場合に、共通の右詳細だけを開ける明示選択を追加したpatch更新です（#1081、#1082）。手順の帯と押して選ぶ候補を共通部品に加え、同じ取り込みのID・照合用コードを確認して詳細を表示します。古い応答や閲覧できなくなった記録が詳細に残ることを防ぎます。個人版の既定の一覧・詳細と取得・認可・保存の契約は維持し、持込記録に関する表示語をそろえます。npmには2026-11-25 08:20:16 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.30
+
+0.50.29に、Antigravity CLIの判断フック対応（公開subpath `antigravity-judgment-hook`・CLI `judgment:antigravity-hook` / `judgment:install --target antigravity`・`'antigravity'` ホスト対応、#1077）と本人JWTのホスト側project解決（#1032）、`judgment-event-adapter` の `project_code` ハードコード解消と outbox の `projectCodes` スコーピング整合（RFC-002 PR-1、#1070）、および RFC-001 v2.0 の推論品質基盤（既定OFFのライブ推論ゲート v3.1・セッション内ミニ世界モデル v2 と非digestテレメトリ・公開subpath `judgment-reasoning-audit` とオフライン7項目二値監査 / PoLL 2-of-3 審査、#1045・#1047・#1061・#1062・#1069）を加えたpatch更新です（#1083）。TypeScriptの公開型で `JudgmentKnowledgeEvent['applicability_scope']['project_code']` を `'brainbase'` から `string` へ拡張し、`RemoteJudgmentHookHost`・`JudgmentExecutionHostType`・`JudgmentRuntimeRuntimeContext['host']`・`JudgmentRuntimeRuntimeContext['entrypoint']` に `'antigravity'` を追加するため、厳格な型検査を使う呼び出し側は移行が必要です（詳細は `docs/releases/0.50.30.md` を参照）。また、本人JWT認証の `claude-code` 呼び出しで `project` を省略した場合の挙動は、従来の `invalid_project_code` からHost側での自動解決（`resolveProjectCode` または本人の単一project）または新規エラー（`judgment_project_unresolved` / `judgment_project_lookup_failed`）へ変わります（#1032）。Antigravity CLI判断フックの `transcriptPath` 読み取り（`last_assistant_message` / 非システム `USER_INPUT` 補完）は、カーネル強制のルート境界・シンボリックリンク禁止保証のため Linux 5.6+（`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)`・対応アーキテクチャ `platform.machine()` 許可リスト: `x86_64` / `amd64` / `aarch64` / `arm64` / `i386` / `i686` / `armv7l` / `armv6l` / `riscv64` / `s390x` / `ppc64le` / `ppc64` / `loongarch64`・`/proc/self/fd`・固定パス `python3`）および OS `flock` 環境を対象とし、macOS / Windows や未対応アーキテクチャ等の非対応環境（または `openat2` が制限されたコンテナ環境）ではフォールバックせず安全側（fail-closed）で transcript 読み取りを拒否（空扱い）し、フック本体は fail-open 応答（`{}` / `{"decision":""}`）を維持します。それ以外の既存のランタイム既定動作・MCPツール・認証・権限の境界は維持します。npmには2026-11-25 07:25:23 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.29
+
+0.50.28に、Gemini / OpenAI / Claude / Codex 間でMCPツールの `inputSchema` を正規化・検証する公開subpath `mcp-tool-schema-portability`（#1046、#1063）を最小差分で加えたpatch更新です（#1076）。既存の公開API、MCPツール、既定の振る舞い、認証・権限の契約は変更しません。npmには2026-11-25 03:48:12 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.28
+
+議事録の共通UIが、対象の会議・文書ごとの編集可否と、編集できない理由をホストから受け取れるようにしたpatch更新です（#1073）。プロジェクトを1つ選ぶ必要がある場合と権限不足の案内を分けます。従来のbooleanを返す呼び出しとの互換性を保ち、認証・権限の判定は変更しません。npmには2026-11-24 23:45:53 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.27
+
+プロジェクト詳細をホスト追加タブ・概要・記録探索・その場の設定編集で組み立てる共通UIを加えたpatch更新です（#1071、#1072）。ID未取得の資料と未確認・部分取得・失敗の区別を保ち、背景更新中のfocusや保存結果の確認を維持します。個人版の既定2タブと取得・認可経路は変えません。編集操作は「編集」「キャンセル」「変更履歴」にそろえます。判断そのものの訂正・取り消しは変更しません。npmには2026-11-24 16:23:45 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.26
+
+0.50.25のClaude Codeの判断フックで、`brainbase_resolve_turn`が通ったターンの記録を、組織版の判断の履歴に出せるようにしたpatch更新です（#1065）。これまでは、ターンの記録に最初の受け取りを付けて送っていたため、履歴の読み口が受け取りの食い違いとして捨てていました。最後に成功したresolve_turnの契約を付けて送り、別の人・別のテナントの契約には付けません。既存の公開API、MCPツール、認証・権限の契約は変更しません。npmには2026-11-24 12:56:28 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.25
+
+0.50.24に、本人が端末から `brainbase login` でログインし、tokenを手元に保存して自動で更新する公開subpath `brainbase-login`（#1041）と、Claude Codeの判断フックを公開パッケージに入れて `judgment:install --target claude-code` で登録する公開subpath `claude-code-judgment-hook`（#1042）を加えるpatch更新候補です。既存の公開API、MCPツール、認証・権限の契約は変更しません。npmには2026-11-24 02:40:55 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Released — v0.50.24
+
+0.50.20のあとに公開した0.50.21〜0.50.23の共通UIの追加に、判断の依頼のプロジェクトを決める順序を公開subpath `judgment-project-binding` として加えたpatch更新です（#1048）。Claude Codeのターンで明示したプロジェクトを、公開relayのrepoの紐づけより優先します。0.50.21では、共通ヘッダーにタブを渡したときもページ名を1行目に残します（#1026）。0.50.22と0.50.23では、行の小さな操作・選択の帯・状態の札・空の一覧の案内などを、明示して選ぶ共通部品として加えます（#1028、#1029）。既存の既定の見た目、公開API、MCPツール、認証・権限の契約は変更しません。npmには2026-11-23 08:44:58 JSTに公開しました。利用ホストへの配備は、この記録だけでは確認できません。
+
+## Candidate — v0.50.20（npm公開前）
+
+0.50.19に、判断の履歴の絞り込み（検索・期間・プロジェクト・判断したAI）を小窓から出して一覧の直上に常に並べ、件数行を仕事ページと同じ「取得済み・条件一致・表示・総数」の形にそろえる（#963）patch更新候補です。`memory:list` が失敗したときに正本のロックを残さないよう直します（#1024）。正本ロックを同じプロセス内では来た順に待ち、正本ファイルを同時に読むようにします（#1023、待ち時間の上限は既定5秒のまま）。公開API、MCPツール、認証・権限の契約は変更しません。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.19（npm公開前）
+
+0.50.18に、hosted MCP で Claude Code の判断hookを受け取るHTTPの受け口（公開subpath `remote-judgment-hook-http`）と、受け付けたやりとりを組織APIへ送る `judgment-journal-turn-publisher` を加える（#990）patch更新候補です。認証はホストが先に確かめ、共有bearerや会社権限の認証では remote の Claude Code 宣言を受け付けません。既存の公開API、MCPツールの動きは変更しません。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.16（npm公開前）
+
+議事録の横一覧・見方タブ・条件小窓・右詳細を明示選択できるpatch更新候補です。一覧へ現行版の最小確認状態を投影し、本文の新版保存と旧版保持、未保存保護、既存の操作を維持します。取得・認可経路や配色の値は変更しません。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.15（npm公開前）
+
+0.50.14に、世界の配置moduleから外した2つの書き出し名（`districtStreetLots`・`districtGroundPlan`）を互換用に戻す（#1002）patch更新候補です。配備前に開いたタブが新しいファイルに古い名前を求めても読み込みが失敗しないようにします。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.14（npm公開前）
+
+0.50.13に、世界タブの3つの縮尺（世界・事業・仕事の集まり）と、縮尺ごとの「いまの動き」、庁舎を中心に輪で広がる事業の区画を加える（#998）patch更新候補です。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.13（npm公開前）
+
+0.50.12に、判断の枠組みの証拠判定を公開subpath `@unson/brainbase-mcp/judgment-frame-evidence` として加える（#995）patch更新候補です。同じ会話で読んだ一覧のdigestを渡すと、一覧を読み直していない依頼も完結と判定できます。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.12（npm公開前）
+
+共通ヘッダーを52px・下線付きへそろえ、タブと右の道具を渡すslotを追加するpatch更新候補です。見方タブ、コンパクト検索・候補選択、条件チップ、丸い選択肢、2列の操作小窓、右から開く入力枠、色帯付きの札行と並び替えの動きを共通部品へ追加します。既存の公開APIと既定の見た目を保持し、新しい見た目は明示選択で使います。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.11（npm公開前）
+
+0.50.10に、共通部品のdialogの背景クリックを`closedby="any"`でブラウザに任せる変更（#992）を加えるpatch更新候補です。未対応のブラウザでは、これまでの判定を代替として残します。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.10（npm公開前）
+
+0.50.9にUNS-363 / #989のpersonal_knowledge_rejectを追加するpatch更新候補です。ローカルモードでは「local retraction is not supported」エラーで失敗し、ネットワークI/Oやファイルへの書き込みは行いません。npm公開と利用ホストへの配備は別途確認します。
+
+## Candidate — v0.50.2（npm公開前）
+
+`develop` cba9d949 までをまとめるpatch更新候補です。共通の議事録画面が全ページを辿るのをやめ、新しい順の最初の50件だけを表示して、続きは「もっと見る」で読みます（#946）。task-save の基準比較ツールを追加します（#945、package外）。npm公開と利用ホストへの反映は、この候補記録だけでは確認できません。
+
 ## Candidate — v0.50.1（npm公開前）
 
 `develop` bb2a2fa4 までをまとめるpatch更新候補です。議事録一覧（`list_meetings` と `GET /api/meeting-minutes`）に件数の上限（既定100、最大500）と `next_cursor` によるページ分けを足し、共通の議事録画面が続きのページを辿って全件を表示します（#939）。引数なしの `list_meetings(context)` は今までどおり配列を返し、options を渡したときだけページで返します（#943）。judgment DAG を外部レビューagentに合わせ、契約のハッシュを更新します（#940, #944）。VibePro producer の公開契約テストをCIで実行します（#937）。npm公開と利用ホストへの反映は、この候補記録だけでは確認できません。
@@ -193,7 +530,7 @@ npm公開済みです。npmの`latest`は`0.48.4`を指し、registryの`gitHead
 
 ## Candidate — v0.42.0（npm公開前）
 
-情報と関係に、本人だけが見られる画面「マイメモリ」を足します。Brainbaseが自分について覚えていること（個人KG）を一覧で確かめ、1件を開くと、本文・状態・出どころ・AIが使う範囲・その記憶を使った判断を出します。判断の履歴の「本人の考え」からも、本人にだけ記憶を開けます。初版は読むだけで、訂正・取り消し・書き出しはできません。記録の型と認証・権限の契約は変更しません。組織版の画面への取り込みは別途行います。
+情報と関係に、本人だけが見られる画面「あなたの記憶」を足します。Brainbaseが自分について覚えていること（個人KG）を一覧で確かめ、1件を開くと、本文・状態・出どころ・AIが使う範囲・その記憶を使った判断を出します。判断の履歴の「本人の考え」からも、本人にだけ記憶を開けます。初版は読むだけで、訂正・取り消し・書き出しはできません。記録の型と認証・権限の契約は変更しません。組織版の画面への取り込みは別途行います。
 
 ## Candidate — v0.41.13（npm公開前）
 
@@ -509,7 +846,6 @@ Foundationの草案を、判断と評価に使える版にする「採用」の�
 
 `develop`には存在するが、v0.10.0の公開範囲に含めていない範囲です。公開サイトの説明更新はpackageの機能追加とは別に配信されます。
 
-- 実行記録の送達順・件数・時間と再試行を制御する `./run-receipt-scheduler` の公開候補。利用側はキューと通信を用意する。
 - 密集したグラフのラベル重なりを抑制し、近傍を複数の輪に分散
 - 関係探索で取得した別プロジェクトの記録を概要へ混入させない
 - このページを含む公開サイトの現行化と、公開OSS版・組織版・未完成範囲の表示整理
