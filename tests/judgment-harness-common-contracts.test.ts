@@ -402,6 +402,7 @@ describe('portable judgment harness common contracts', () => {
       './judgment-project-binding',
       './judgment-event-adapter',
       './judgment-event-outbox',
+      './judgment-verified-module-loader',
       './judgment-reasoning-audit'
     ]) {
       expect(packageJson.exports[name]).toEqual({
