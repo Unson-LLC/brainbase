@@ -50,6 +50,10 @@ describe('production audit retries', () => {
       .mockImplementationOnce(() => { throw unavailable; })
       .mockImplementationOnce(() => { throw disconnected; });
     await expect(auditProductionDependencies(audit, wait)).resolves.toBe('found 0 vulnerabilities');
+    expect(audit).toHaveBeenNthCalledWith(1, {});
+    const retryOptions = { NODE_OPTIONS: expect.stringMatching(/--dns-result-order=ipv4first$/u) };
+    expect(audit).toHaveBeenNthCalledWith(2, retryOptions);
+    expect(audit).toHaveBeenNthCalledWith(3, retryOptions);
     expect(wait.mock.calls).toEqual([[1000], [4000]]);
   });
 
@@ -93,13 +97,15 @@ describe('npm release validation evidence', () => {
       NPM_CONFIG_GLOBALCONFIG: npmGlobalConfig,
       NPM_CONFIG_CACHE: npmCache
     };
-    const execute = (command: string, args: string[], cwd = root): string => execFileSync(command, args, {
+    const execute = (command: string, args: string[], cwd = root, overrides: NodeJS.ProcessEnv = {}): string => execFileSync(command, args, {
       cwd,
       encoding: 'utf8',
-      env: environment
+      env: { ...environment, ...overrides }
     });
 
-    const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000']));
+    const audit = await auditProductionDependencies((overrides: NodeJS.ProcessEnv) =>
+      execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000'], root, overrides)
+    );
     expect(audit).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;

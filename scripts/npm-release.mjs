@@ -90,9 +90,10 @@ export async function isVersionPublishedAtSha(
   return Boolean(published && published.gitHead === expectedSha);
 }
 
-function run(command, args, cwd = rootDefault) {
+function run(command, args, cwd = rootDefault, envOverrides = {}) {
   const result = spawnSync(command, args, {
     cwd,
+    env: { ...process.env, ...envOverrides },
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -385,9 +386,10 @@ const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick
 export async function auditProductionDependencies(runAudit, wait = delay) {
   // npm falls back to the retired quick endpoint when the bulk request fails.
   // Only retry that fallback failure, never a vulnerability report.
+  let overrides = {};
   for (const backoff of [1000, 4000]) {
     try {
-      return runAudit();
+      return runAudit(overrides);
     } catch (error) {
       const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
       if (!(
@@ -396,10 +398,15 @@ export async function auditProductionDependencies(runAudit, wait = delay) {
       )) {
         throw error;
       }
+      // Try IPv4 first on dual-stack runners without changing the parent
+      // process or passing registry credentials into isolated tests.
+      overrides = {
+        NODE_OPTIONS: [process.env.NODE_OPTIONS, '--dns-result-order=ipv4first'].filter(Boolean).join(' ')
+      };
       await wait(backoff);
     }
   }
-  return runAudit();
+  return runAudit(overrides);
 }
 
 export async function validateRelease(
@@ -426,7 +433,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev'], root));
+  await auditProductionDependencies((overrides) => execute('npm', ['audit', '--omit=dev'], root, overrides));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
