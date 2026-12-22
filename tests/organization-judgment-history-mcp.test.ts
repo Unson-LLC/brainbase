@@ -160,6 +160,7 @@ it.each([
   [404, { private: 'secret' }, 'judgment_history_record_not_found'],
   [200, { private: 'secret' }, 'judgment_history_invalid_response'],
   [200, { ...envelope, scope: { ...envelope.scope, organization_id: 'other' }, record }, 'judgment_history_invalid_response'],
+  [200, { ...envelope, scope: { ...envelope.scope, tenant_id: 'other' }, record }, 'judgment_history_invalid_response'],
   [200, { ...envelope, scope: { ...envelope.scope, person_id: 'per_other' }, record }, 'judgment_history_invalid_response'],
   [200, { ...envelope, record: { ...record, project_code: 'other' } }, 'judgment_history_invalid_response'],
   [200, { ...envelope, record: { ...record, record_id: 'b'.repeat(64) } }, 'judgment_history_invalid_response'],
