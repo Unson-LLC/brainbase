@@ -89,7 +89,6 @@ export const JUDGMENT_DAG_ALLOWED_KEYS = Object.freeze({
     'input_contract',
     'output_contract',
     'runner_type',
-    'params',
     'authority',
     'confidence',
     'valid_from',
@@ -125,7 +124,6 @@ export interface JudgmentDAGNode {
   readonly input_contract: string;
   readonly output_contract: string;
   readonly runner_type: JudgmentDAGRunnerType;
-  readonly params?: JudgmentDAGMetadata;
   readonly authority?: JudgmentDAGMetadata;
   readonly confidence?: number;
   readonly valid_from?: string | null;
@@ -364,9 +362,6 @@ function validateNode(value: unknown, index: number): JudgmentDAGNode {
   }
   if (node.provenance !== undefined && !Array.isArray(node.provenance)) {
     invalidContract(`${path}.provenance must be an array`);
-  }
-  if ('params' in node) {
-    validateMetadata(node.params, `${path}.params`);
   }
   if (node.authority !== undefined) {
     validateMetadata(node.authority, `${path}.authority`);
