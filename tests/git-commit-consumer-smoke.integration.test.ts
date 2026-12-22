@@ -75,7 +75,13 @@ describe('exact git commit consumer contract', () => {
       install();
     } catch (error) {
       const stderr = (error as { stderr?: string }).stderr ?? '';
-      if (!/spawnSync .*\/esbuild\/bin\/esbuild ETXTBSY/.test(stderr)) throw error;
+      if (isolatedCache && stderr.includes('git dep preparation failed') && stderr.includes('Exit handler never called!')) {
+        // npm aborted while preparing the dependency with an empty cache.
+        // Retry once with the runner cache populated by npm ci.
+        isolatedCache = undefined;
+      } else if (!/spawnSync .*\/esbuild\/bin\/esbuild ETXTBSY/.test(stderr)) {
+        throw error;
+      }
       await delay(250);
       install();
     }
