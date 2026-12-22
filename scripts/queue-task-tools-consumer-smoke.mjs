@@ -46,18 +46,22 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
     PATH: [path.join(consumerRoot, 'node_modules', '.bin'), ...systemPaths].join(path.delimiter),
     NPM_CONFIG_USERCONFIG: path.join(consumerRoot, 'user-npmrc'),
     NPM_CONFIG_GLOBALCONFIG: path.join(consumerRoot, 'global-npmrc'),
-    NPM_CONFIG_CACHE: path.join(consumerRoot, 'npm-cache'),
+    // Share downloads only within one Vitest run. Standalone smoke stays isolated.
+    NPM_CONFIG_CACHE: path.join(environment.BRAINBASE_TEST_FIXTURE_ROOT || consumerRoot, 'npm-cache'),
+    // Keep both retries inside the consumer test deadline during registry stalls.
+    NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '1000',
+    NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '5000',
   };
 }
 
 function installTarball(tarballPath, consumerRoot, environment) {
   const cache = process.env.BRAINBASE_TEST_INSTALL_CACHE;
-  const cacheArgs = cache && path.isAbsolute(cache) ? ['--cache', cache, '--prefer-offline'] : [];
+  const cacheArgs = cache && path.isAbsolute(cache) ? ['--cache', cache] : [];
   const installEnvironment = {
     ...environment,
     PATH: [process.env.PATH, environment.PATH].filter(Boolean).join(path.delimiter)
   };
-  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...cacheArgs, tarballPath], consumerRoot, installEnvironment);
+  run('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', ...cacheArgs, tarballPath], consumerRoot, installEnvironment);
 }
 
 // The consumer adapter is intentionally independent (overlay-style).
