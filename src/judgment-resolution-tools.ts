@@ -1,3 +1,4 @@
+import { JudgmentTurnStateError, type JudgmentTurnStateStore } from './judgment-turn-state-store.js';
 import { createHash, createHmac } from 'node:crypto';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { CONSTRAINT_FRAME_CAPABILITY, JUDGMENT_FRAME_KINDS, LEGACY_JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
@@ -20,6 +21,7 @@ export type JudgmentResolutionDependencies = {
   /** Send the bound request through the host's authenticated resolution boundary. */
   resolve: (args: Record<string, unknown>, headers: Record<string, string>) => Promise<JudgmentResolutionToolResult>;
   /** Resolve a host-owned turn reference within the current caller's scope. */
+  turnStateStore?: JudgmentTurnStateStore;
   readTurnInput?: (turnRef: string) => Promise<unknown>;
   /** Optional compatibility port for hosts that still accept a journal path. */
   readLegacyTurnInput?: (path: string) => Promise<unknown>;
@@ -435,16 +437,24 @@ export async function handleJudgmentResolutionToolCall(
     let turnInput: unknown;
     try {
       if (ref) {
-        turnInput = await dependencies.readTurnInput?.(ref);
+        const store = dependencies.turnStateStore;
+        if (store && args.project_code !== undefined && args.project_code !== store.projectCode) {
+          throw new JudgmentTurnStateError(403, 'judgment_journal_forbidden');
+        }
+        turnInput = store ? await store.readTurnInput(ref) : await dependencies.readTurnInput?.(ref);
       } else if (isRecord(args.turn_input) && hasOnlyKeys(args.turn_input, ['turn_input_path'])) {
         const path = args.turn_input.turn_input_path;
-        if (typeof path === 'string' && path.trim()) {
+        if (dependencies.turnStateStore?.mode !== 'api' && typeof path === 'string' && path.trim()) {
           turnInput = await dependencies.readLegacyTurnInput?.(path);
         }
       } else {
         turnInput = args.turn_input;
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof JudgmentTurnStateError) {
+        return { status: error.status >= 500 ? 'unavailable' : 'error', scope: { project_codes: [] },
+          error: { code: error.code, http_status: error.status, message: 'Host could not read turn_input' } };
+      }
       return toolError('error', 'judgment_resolution_input_invalid', 'Host could not read turn_input', []);
     }
     if (!isRecord(turnInput)) {
@@ -500,8 +510,8 @@ function validData(value: unknown, turnRef: string, repairId: string): value is 
 export async function handleJudgmentRepairToolCall(
   name: string,
   args: Record<string, unknown>,
-  dependencies: { readRepair: (turnRef: string, repairId: string) => Promise<unknown> },
-): Promise<{ status: 'ok'; data: RepairData } | { status: 'error'; error: { code: string; message: string } } | null> {
+  dependencies: { turnStateStore?: JudgmentTurnStateStore; readRepair?: (turnRef: string, repairId: string) => Promise<unknown> },
+): Promise<{ status: 'ok'; data: RepairData } | { status: 'error'; error: { code: string; message: string; http_status?: number } } | null> {
   if (name !== TOOL_NAME) return null;
   if (!args || typeof args !== 'object' || Array.isArray(args)
     || Object.keys(args).length !== 2
@@ -510,12 +520,17 @@ export async function handleJudgmentRepairToolCall(
     return { status: 'error', error: { code: 'judgment_repair_input_invalid', message: 'Valid turn_ref and repair_id are required' } };
   }
   try {
-    const parsed = await dependencies.readRepair(args.turn_ref, args.repair_id);
+    const parsed = dependencies.turnStateStore
+      ? (await dependencies.turnStateStore.read(args.turn_ref)).aux_state.repair
+      : await dependencies.readRepair?.(args.turn_ref, args.repair_id);
     if (!validData(parsed, args.turn_ref, args.repair_id)) {
       return { status: 'error', error: { code: 'judgment_repair_response_invalid', message: 'Host returned an invalid repair instruction' } };
     }
     return { status: 'ok', data: parsed };
-  } catch {
+  } catch (error) {
+    if (error instanceof JudgmentTurnStateError) {
+      return { status: 'error', error: { code: error.code, http_status: error.status, message: 'Host could not read repair' } };
+    }
     return { status: 'error', error: { code: 'judgment_repair_unavailable', message: 'Current Host repair instruction could not be read' } };
   }
 }
