@@ -201,7 +201,6 @@ const BLUE_ALPHA_MEMBERSHIP = {
   project_code: 'alpha',
   project_name: 'Alpha Project',
   edge_id: 'edg_blue_alpha',
-  role_code: 'R',
   updated_at: '2026-12-01T00:00:00Z',
   source_status: 'missing',
   evidence: {},
@@ -302,18 +301,19 @@ describe('MCP person project roles (Graph source)', () => {
       expect(person.project_membership_status).toBe('resolved');
     }
     expect(blue.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+    expect(blue.project_memberships[0]).not.toHaveProperty('role_code');
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
     expect(green.project_memberships).toEqual([{
       project_id: 'prj_alpha',
       project_code: 'alpha',
       project_name: 'Alpha Project',
       edge_id: 'edg_green_alpha',
-      role_code: 'A',
       source: 'fixture-kickoff',
       source_status: 'present',
       evidence: { description: 'Synthetic kickoff note names green as approver.' },
       evidence_status: 'present',
     }]);
+    expect(green.project_memberships[0]).not.toHaveProperty('role_code');
     expect(green.raci_roles).toEqual([{
       raci_id: 'rac_green_a',
       project_id: 'prj_alpha',
@@ -401,9 +401,11 @@ describe('MCP person project roles (Graph source)', () => {
       await call('get_entity', { type: 'person', id: 'per_none' }),
       await call('get_entity', { type: 'person', id: 'per_left' }),
     ]);
-    expect(multi.project_memberships.map((m: { project_code: string; role_code?: string }) => [m.project_code, m.role_code ?? null]))
-      .toEqual([['alpha', 'I'], ['beta', null]]);
-    expect(multi.project_memberships[1]).not.toHaveProperty('role_code');
+    expect(multi.project_memberships.map((m: { project_code: string }) => m.project_code))
+      .toEqual(['alpha', 'beta']);
+    for (const membership of multi.project_memberships) {
+      expect(membership).not.toHaveProperty('role_code');
+    }
     expect(multi).not.toHaveProperty('raci_roles');
     expect(none.project_membership_status).toBe('none');
     expect(none).not.toHaveProperty('project_memberships');
@@ -421,8 +423,10 @@ describe('MCP person project roles (Graph source)', () => {
     const [blue, green] = result.candidates;
     expect(blue.project_membership_status).toBe('resolved');
     expect(blue.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+    expect(blue.project_memberships[0]).not.toHaveProperty('role_code');
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
-    expect(green.project_memberships.map((m: { role_code: string }) => m.role_code)).toEqual(['A']);
+    expect(green.project_memberships.map((m: { project_code: string }) => m.project_code)).toEqual(['alpha']);
+    expect(green.project_memberships[0]).not.toHaveProperty('role_code');
     expect(green.raci_roles.map((r: { raci_id: string }) => r.raci_id)).toEqual(['rac_green_a']);
   });
 
@@ -437,7 +441,6 @@ describe('MCP person project roles (Graph source)', () => {
     expect(json.project_memberships[0]).toMatchObject({
       project_id: 'prj_beta',
       edge_id: 'edg_json_ref_beta',
-      role_code: 'C',
       source_status: 'present',
       evidence: {
         description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
@@ -446,6 +449,7 @@ describe('MCP person project roles (Graph source)', () => {
       },
       evidence_status: 'present',
     });
+    expect(json.project_memberships[0]).not.toHaveProperty('role_code');
     expect(json.project_memberships[0]).not.toHaveProperty('source');
     expect(numeric.project_memberships[0]).toMatchObject({ source_status: 'present', evidence_status: 'missing' });
     expect(empty.project_memberships[0]).toMatchObject({ source_status: 'missing', evidence_status: 'missing' });
