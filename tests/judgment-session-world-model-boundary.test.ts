@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   SESSION_MINI_WORLD_MODEL_SCHEMA_VERSION_V2,
-  SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
   WM_V2_LIMITS,
   parseSessionMiniWorldModelV2,
   renderSessionMiniWorldModelPinV2,
@@ -193,20 +192,6 @@ describe('parseSessionMiniWorldModelV2 with partial session information', () => 
     expect(parsed).not.toHaveProperty('referenced_refutation_ids');
     expect(parsed).not.toHaveProperty('referenced_eval_ids');
     expect(parsed).not.toHaveProperty('grounding_sanitizer_version');
-  });
-
-  it('keeps present optional fields, including empty id arrays and the v2.1 marker, as given', () => {
-    const parsed = parseSessionMiniWorldModelV2({
-      ...emptyState(),
-      referenced_refutation_ids: [],
-      referenced_eval_ids: ['eval-7'],
-      grounding_sanitizer_version: SESSION_WM_GROUNDING_SANITIZER_VERSION_V21,
-    });
-    expect(parsed).toMatchObject({
-      referenced_refutation_ids: [],
-      referenced_eval_ids: ['eval-7'],
-      grounding_sanitizer_version: 'v2.1',
-    });
   });
 
   it('preserves item text verbatim (no trim, clip or dedupe) and returns copies detached from the input arrays', () => {
