@@ -14,16 +14,13 @@ export function sharedRunnerTimeouts(env) {
 // and run significantly faster with isolate: false by reusing imported modules.
 const ISOLATED_TEST_PATTERNS = [
   'tests/ui/world-*.test.mjs',
+  'tests/ui/meeting-minutes-page.test.mjs',
   'tests/judgment-history-scan-cache.test.ts',
   'tests/judgment-value-proof-journal-cache.test.ts',
   'tests/build-stage3b-candidate-bundle.test.ts',
   // These vi.mock() node:fs/promises to step in while judgment:install writes.
   'tests/claude-code-judgment-hook-round13.test.ts',
   'tests/claude-code-judgment-hook-round14.test.ts',
-  // vi.mock()s node:fs/promises to make chosen outbox unlinks fail.
-  'tests/judgment-journal-turn-outbox-decision.test.ts',
-  // vi.mock()s node:fs to make the lock owner write fail.
-  'tests/judgment-journal-lock.test.ts',
 ];
 
 // Tests that change the working directory need their own process: worker threads

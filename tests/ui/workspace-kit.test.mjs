@@ -2,6 +2,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   workspaceButton,
+  workspaceCandidateChoices,
+  workspaceStepBand,
+  workspaceSummaryCard,
+  workspaceIdentityChip,
+  workspaceViewMotion,
+  workspaceStatusPill,
+  workspaceProgressBar,
+  workspaceEmptyState,
+  workspaceActionIcon,
   workspaceFilterOption,
   workspaceCloseDrawer,
   workspaceDismissNotification,
@@ -44,6 +53,81 @@ const findAll = (node, predicate, found = []) => {
   return found;
 };
 const byClass = (node, className) => findAll(node, (item) => String(item.className).split(' ').includes(className));
+
+describe('controlled workflow presentation', () => {
+  it('shows only supplied choices and waits for the host to accept a selection', () => {
+    const change = vi.fn();
+    const root = workspaceCandidateChoices(doc, { label: 'Record choices', value: 'a', items: [{ value: 'a', label: 'Alpha', reason: 'Same alias' }, { value: 'b', label: 'Beta' }, { value: 'c', label: 'Unavailable', disabled: true }], onChange: change });
+    expect(root.children).toHaveLength(3);
+    root.children[1].listeners.get('click')();
+    expect(change).toHaveBeenCalledWith('b', expect.objectContaining({ label: 'Beta' }));
+    expect(root.children[0].attributes['aria-pressed']).toBe('true');
+    root.update('b');
+    expect(root.children.map(button => button.attributes['aria-pressed'])).toEqual(['false', 'true', 'false']);
+    root.children[2].listeners.get('click')();
+    expect(change).toHaveBeenCalledTimes(1);
+    root.update('b', { disabled: true }); root.children[0].listeners.get('click')();
+    expect(change).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps step completion separate from selection and preserves unknown status text', () => {
+    const change = vi.fn();
+    const root = workspaceStepBand(doc, { label: 'Steps', value: 'one', steps: [{ id: 'one', label: 'Inspect', status: 'Not confirmed' }, { id: 'two', label: 'Apply', status: 'Complete', complete: true }, { id: 'three', label: 'Locked', disabled: true }], onChange: change });
+    const controls = byClass(root, 'bb-ws-step');
+    expect(text(root)).toContain('Not confirmed');
+    expect(controls[0].className).not.toContain('is-complete');
+    expect(controls[1].className).toContain('is-complete');
+    controls[1].listeners.get('click')();
+    expect(change).toHaveBeenCalledWith('two', expect.objectContaining({ label: 'Apply' }));
+    expect(controls[0].attributes['aria-current']).toBe('step');
+    root.update('two'); expect(controls[1].attributes['aria-current']).toBe('step');
+    controls[2].listeners.get('click')(); expect(change).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('compact list presentation primitives', () => {
+  it('keeps confirmed segment proportions and puts review last without changing caller data', () => {
+    const segments = [{ value: 2, tone: 'review' }, { value: 3, tone: 'done' }, { value: 5, tone: 'remaining' }];
+    const bar = workspaceProgressBar(doc, { segments, label: '3 of 10 complete, 2 awaiting review' });
+    expect(bar.attributes.role).toBe('img');
+    expect(bar.attributes['aria-label']).toBe('3 of 10 complete, 2 awaiting review');
+    expect(bar.children.map(segment => segment.attributes.class)).toEqual([
+      'bb-ws-progress-segment is-done', 'bb-ws-progress-segment is-remaining', 'bb-ws-progress-segment is-review',
+    ]);
+    expect(bar.children.map(segment => [segment.attributes.x, segment.attributes.width])).toEqual([['0', '30'], ['30', '50'], ['80', '20']]);
+    expect(segments[0].tone).toBe('review');
+  });
+
+  it('rejects unknown or invalid quantities instead of painting a false empty bar', () => {
+    for (const value of [null, undefined, '3', NaN, Infinity, -1]) {
+      expect(() => workspaceProgressBar(doc, { segments: [{ value, tone: 'done' }] })).toThrow('workspace_progress_segments_required');
+    }
+    expect(() => workspaceProgressBar(doc)).toThrow('workspace_progress_segments_required');
+    expect(() => workspaceProgressBar(doc, { segments: [{ value: 1, tone: 'unknown' }] })).toThrow('workspace_progress_segments_required');
+    expect(() => workspaceProgressBar(doc, { segments: [{ value: 0, tone: 'done' }] })).toThrow('workspace_progress_total_must_be_positive');
+    expect(() => workspaceProgressBar(doc, { segments: [{ value: Number.MAX_VALUE, tone: 'done' }, { value: Number.MAX_VALUE, tone: 'review' }] })).toThrow('workspace_progress_total_must_be_positive');
+    const bar = workspaceProgressBar(doc, { segments: [{ value: 0, tone: 'review' }, { value: 4, tone: 'done' }] });
+    expect(bar.attributes['aria-hidden']).toBe('true');
+    expect(bar.children).toHaveLength(1);
+    expect(bar.children[0].attributes.width).toBe('100');
+  });
+
+  it('keeps the default pill unchanged and offers a compact opt-in', () => {
+    expect(workspaceStatusPill(doc, { label: 'Pending' }).className).toBe('bb-ws-status-pill is-neutral');
+    expect(workspaceStatusPill(doc, { label: 'Review', tone: 'warning', appearance: 'compact' }).className).toBe('bb-ws-status-pill is-warning bb-ws-status-pill--compact');
+  });
+
+  it('keeps empty-list copy and an actionable node owned by the caller', () => {
+    let clicked = 0;
+    const action = workspaceButton(doc, { text: 'Create', onClick: () => clicked++ });
+    const empty = workspaceEmptyState(doc, { text: 'No records', action });
+    expect(text(empty)).toBe('No recordsCreate');
+    expect(byClass(empty, 'bb-ws-empty-state-mark')[0].attributes['aria-hidden']).toBe('true');
+    expect(byClass(empty, 'bb-ws-empty-state-action')[0].children[0]).toBe(action);
+    action.listeners.get('click')();
+    expect(clicked).toBe(1);
+  });
+});
 
 describe('workspace kit (the organization edition screen pattern)', () => {
   it('builds the page head with breadcrumb, title, lead and the source label', () => {
@@ -188,6 +272,34 @@ describe('workspace kit (the organization edition screen pattern)', () => {
     button.listeners.get('click')();
     expect(clicked).toBe(1);
   });
+
+  it('opts a row button into compact dimensions without changing default button markup', () => {
+    const button = workspaceButton(doc, { text: '保存', variant: 'primary', size: 'compact', disabled: true });
+    expect(button.className).toBe('bb-ws-button is-primary bb-ws-button--compact');
+    expect(button.attributes.disabled).toBe('');
+  });
+
+  it('offers an accent visual variant without adding success or pressed semantics', () => {
+    const accent = workspaceButton(doc, { text: '提案しました', variant: 'accent', size: 'compact', disabled: true });
+    expect(accent.className).toBe('bb-ws-button is-accent bb-ws-button--compact');
+    expect(accent.attributes['aria-pressed']).toBeUndefined();
+    expect(workspaceButton(doc, { text: 'Default' }).className).toBe('bb-ws-button');
+  });
+
+  it('renders the generic lock action icon as a decorative shared glyph', () => {
+    const icon = workspaceActionIcon(doc, 'lock');
+    expect(icon.attributes.class).toBe('bb-ws-action-icon');
+    expect(icon.attributes['aria-hidden']).toBe('true');
+    expect(findAll(icon, (node) => node.tagName === 'PATH')[0].attributes.d).toMatch(/V7a4 4 0 1 1 8 0v3/);
+  });
+
+  it('renders the copy glyph without introducing its own control semantics', () => {
+    const icon = workspaceActionIcon(doc, 'copy');
+    expect(icon.attributes.class).toBe('bb-ws-action-icon');
+    expect(icon.attributes['aria-hidden']).toBe('true');
+    expect(icon.attributes.role).toBeUndefined();
+    expect(findAll(icon, (node) => node.tagName === 'PATH')[0].attributes.d).toBe('M9 9h12v12H9z M5 15H3V3h12v2');
+  });
 });
 
 
@@ -232,11 +344,58 @@ describe('readable colors', () => {
     expect(readFileSync(new URL('../../ui/people-and-companies-view.css', import.meta.url), 'utf8')).not.toContain('.bb-ws-button.is-primary');
   });
 
+  it('limits compact button, confirmation action and borderless trigger styles to explicit opt-ins', () => {
+    const compactButton = rule('workspace-kit.css', '.bb-ws-button.bb-ws-button--compact');
+    expect(compactButton).toMatch(/height:\s*32px/);
+    expect(compactButton).toMatch(/padding:\s*0 12px/);
+    expect(compactButton).toMatch(/justify-content:\s*center/);
+    expect(compactButton).toMatch(/font-size:\s*12\.5px/);
+    const disabledPrimary = rule('workspace-kit.css', '.bb-ws-button.bb-ws-button--compact.is-primary:disabled');
+    expect(disabledPrimary).toMatch(/background:\s*var\(--bb-color-canvas\)/);
+    expect(disabledPrimary).toMatch(/opacity:\s*1/);
+    const compactDisabled = rule('workspace-kit.css', '.bb-ws-button.bb-ws-button--compact:disabled');
+    expect(compactDisabled).toMatch(/background:\s*var\(--bb-color-canvas\)/);
+    expect(compactDisabled).toMatch(/color:\s*var\(--bb-color-muted\)/);
+    expect(compactDisabled).toMatch(/opacity:\s*1/);
+    const accent = rule('workspace-kit.css', '.bb-ws-button.is-accent');
+    expect(accent).toMatch(/background:\s*var\(--bb-color-accent-soft\)/);
+    expect(accent).toMatch(/color:\s*var\(--bb-color-action\)/);
+    expect(accent).toMatch(/border:\s*0/);
+    expect(rule('workspace-kit.css', '.bb-ws-button.is-accent:hover:not(:disabled)')).toMatch(/background:\s*var\(--bb-color-accent-soft\)/);
+    const confirmationActions = rule('workspace-kit.css', '.bb-ws-dialog--confirmation .bb-ws-actions > .bb-ws-button');
+    expect(confirmationActions).toMatch(/height:\s*36px/);
+    expect(confirmationActions).toMatch(/padding:\s*0 16px/);
+    const borderless = rule('workspace-kit.css', '.bb-ws-combobox--compact.bb-ws-combobox--borderless .bb-ws-combobox-trigger');
+    expect(borderless).toMatch(/font-weight:\s*500/);
+    const selectionActionCombo = rule('workspace-kit.css', '.bb-ws-selection-bar .bb-ws-selection-bar-actions > .bb-ws-combobox .bb-ws-combobox-trigger');
+    expect(selectionActionCombo).toMatch(/background:color-mix\(in srgb,var\(--bb-color-action-text\) 12%,transparent\)/);
+    expect(selectionActionCombo).toMatch(/color:var\(--bb-color-action-text\)/);
+    expect(rule('workspace-kit.css', '.bb-ws-selection-bar .bb-ws-selection-bar-actions > .bb-ws-combobox .bb-ws-combobox-trigger[data-empty="true"] .bb-ws-combobox-value')).toMatch(/color:inherit/);
+    const compactPanel = rule('workspace-kit.css', '.bb-ws-card-row.bb-ws-card-row--compact-panel');
+    expect(compactPanel).toMatch(/min-height:0/);
+    expect(compactPanel).toMatch(/margin-bottom:6px/);
+    expect(compactPanel).toMatch(/padding:12px 14px 12px 19px/);
+    expect(compactPanel).toMatch(/background:var\(--bb-color-canvas\)/);
+    expect(rule('workspace-kit.css', '.bb-ws-combobox-portal')).toMatch(/display:\s*contents/);
+    expect(rule('workspace-kit.css', '.bb-ws-combobox-popup--viewport')).toMatch(/position:\s*fixed/);
+    expect(rule('workspace-kit.css', '.bb-ws-combobox-portal .bb-ws-combobox-popup--viewport > .bb-ws-combobox-list')).toMatch(/overflow-y:\s*auto/);
+  });
+
   it('keeps [hidden] shared buttons and dialog contents hidden despite shared display rules', () => {
     const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
     const block = css.match(/\.bb-ws-button\[hidden\],\s*\.bb-ws-dialog \[hidden\]\s*\{([^}]*)\}/u);
     expect(block).not.toBeNull();
     expect(block[1]).toMatch(/display:\s*none/);
+  });
+
+  it('limits content-aligned topbar gutters to an explicit desktop opt-in', () => {
+    const css = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+    const desktop = css.match(/@media \(min-width: 761px\) \{[\s\S]*?\n\}/u)[0];
+    expect(desktop).toContain('.bb-ws-topbar.bb-ws-topbar--content-aligned { padding-inline: var(--bb-space-5); }');
+    expect(desktop).toContain('.bb-ws-topbar.bb-ws-topbar--content-aligned > h1 { padding-inline-start: calc(var(--bb-space-6) - var(--bb-space-5)); }');
+    expect(desktop).not.toMatch(/height\s*:/);
+    expect(desktop).not.toMatch(/font(?:-size)?\s*:/);
+    expect(css).not.toContain('.bb-ws-topbar--content-aligned.has-tabs > h1 { position:');
   });
 
   it('keeps small breadcrumb and expired-due text at 4.5:1 or more by choosing darker existing tokens', () => {
@@ -594,6 +753,31 @@ describe('shared dismissal motion', () => {
    expect(text(workspaceFilterOption(doc, { label: 'すべて', count: 0 }))).toBe('すべて 0');
  });
 
+
+describe('summary and identity composition', () => {
+  it('keeps supplied text inert and identity activation host-owned', () => {
+    const doc = { createElement: tag => new FakeElement(tag) };
+    const click = vi.fn();
+    const chip = workspaceIdentityChip(doc, { name: '<Sample>', detail: 'Owner', onClick: click, label: 'Open Sample' });
+    const card = workspaceSummaryCard(doc, { content: chip, label: 'Summary' });
+    expect(card.children[0].children[0]).toBe(chip);
+    expect(chip.attributes['aria-label']).toBe('Open Sample');
+    expect(chip.children[1].textContent).toBe('<Sample>');
+    chip.listeners.get('click')();
+    expect(click).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not animate when reduced motion is requested', () => {
+    const animate = vi.fn();
+    const root = { animate, ownerDocument: { defaultView: { matchMedia: () => ({ matches: true }) } } };
+    expect(workspaceViewMotion(root, { direction: 'back' })).toBeNull();
+    expect(animate).not.toHaveBeenCalled();
+    root.ownerDocument.defaultView.matchMedia = () => ({ matches: false });
+    workspaceViewMotion(root, { direction: 'back' });
+    expect(animate).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ transform: 'translateX(-24px)' })]), expect.objectContaining({ duration: 240 }));
+  });
+});
+
 describe('workspace skeleton', () => {
   it.each([
     ['rows', 3],
@@ -628,5 +812,135 @@ describe('workspace skeleton', () => {
       const source = readFileSync(new URL(`../../ui/${screen}.${extension}`, import.meta.url), 'utf8');
       expect(source).not.toContain(legacyPrefix);
     }
+  });
+});
+
+describe('shared two-stage consent UI primitives', () => {
+  const fullCss = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+  const tokensCss = readFileSync(new URL('../../ui/brainbase-tokens.css', import.meta.url), 'utf8');
+  const consentStart = fullCss.indexOf('/* Shared two-stage consent blocks:');
+  const consentSection = consentStart >= 0 ? fullCss.slice(consentStart) : '';
+  const consentBody = consentSection.replace(/\/\*[\s\S]*?\*\//gu, '');
+  const definedTokens = new Set(
+    [...tokensCss.matchAll(/(--bb-[a-z0-9-]+)\s*:/gu)].map((match) => match[1]),
+  );
+  const consentRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const match = consentBody.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'u'));
+    expect(match, `missing consent rule: ${selector}`).not.toBeNull();
+    return match[1];
+  };
+
+  it('defines the generic consent block, summary list, required/optional stages, badges, and action classes', () => {
+    expect(consentStart).toBeGreaterThan(0);
+    for (const className of [
+      '.bb-ws-consent',
+      '.bb-ws-consent-head',
+      '.bb-ws-consent-lead',
+      '.bb-ws-consent-summary',
+      '.bb-ws-consent-summary-item',
+      '.bb-ws-consent-summary-icon',
+      '.bb-ws-consent-summary-text',
+      '.bb-ws-consent-section',
+      '.bb-ws-consent-section.is-required',
+      '.bb-ws-consent-section.is-optional',
+      '.bb-ws-consent-section-head',
+      '.bb-ws-consent-section-title',
+      '.bb-ws-consent-badge',
+      '.bb-ws-consent-badge.is-required',
+      '.bb-ws-consent-badge.is-optional',
+      '.bb-ws-consent-check',
+      '.bb-ws-consent-checkbox',
+      '.bb-ws-consent-check-label',
+      '.bb-ws-consent-link',
+      '.bb-ws-consent-note',
+      '.bb-ws-consent-docs',
+      '.bb-ws-consent-doc-item',
+      '.bb-ws-consent-doc-meta',
+      '.bb-ws-consent-addendum',
+      '.bb-ws-consent-actions',
+      '.bb-ws-consent-secondary-action',
+    ]) {
+      expect(consentBody, className).toContain(className);
+    }
+
+    const container = consentRule('.bb-ws-consent');
+    expect(container).toMatch(/max-width:\s*520px/);
+    expect(container).toMatch(/font-family:\s*var\(--bb-font-sans\)/);
+    expect(container).toMatch(/font-weight:\s*var\(--bb-font-weight-body\)/);
+  });
+
+  it('visually separates required and optional stages and badges with distinct shared tokens', () => {
+    const requiredSection = consentRule('.bb-ws-consent-section.is-required');
+    expect(requiredSection).toMatch(/border-left:\s*3px solid var\(--bb-color-action\)/);
+    expect(requiredSection).toMatch(/background:\s*var\(--bb-color-paper\)/);
+
+    const optionalSection = consentRule('.bb-ws-consent-section.is-optional');
+    expect(optionalSection).toMatch(/background:\s*var\(--bb-color-canvas\)/);
+    expect(optionalSection).toMatch(/border-color:\s*var\(--bb-color-border\)/);
+    expect(optionalSection).not.toMatch(/--bb-color-action/);
+
+    const requiredBadge = consentRule('.bb-ws-consent-badge.is-required');
+    expect(requiredBadge).toMatch(/background:\s*var\(--bb-color-accent-soft\)/);
+    expect(requiredBadge).toMatch(/color:\s*var\(--bb-color-action\)/);
+
+    const optionalBadge = consentRule('.bb-ws-consent-badge.is-optional');
+    expect(optionalBadge).toMatch(/background:\s*var\(--bb-color-surface\)/);
+    expect(optionalBadge).toMatch(/color:\s*var\(--bb-color-muted-on-surface\)/);
+    expect(optionalBadge).not.toMatch(/--bb-color-action/);
+
+    expect(consentBody).toMatch(/\.bb-ws-consent-section\[hidden\],\s*\.bb-ws-consent-addendum\[hidden\]\s*\{\s*display:\s*none;\s*\}/u);
+  });
+
+  it('preserves accessible focus indicators, native checkbox tinting, and narrow-viewport layout', () => {
+    expect(consentBody).toMatch(/accent-color:\s*var\(--bb-color-action\)/);
+    expect(consentBody).toMatch(/\.bb-ws-consent-checkbox:focus-visible,\s*\.bb-ws-consent-check > input\[type="checkbox"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--bb-color-focus\)/u);
+    expect(consentRule('.bb-ws-consent-link:focus-visible')).toMatch(/outline:\s*2px solid var\(--bb-color-focus\)/);
+    expect(consentRule('.bb-ws-consent-secondary-action:focus-visible')).toMatch(/outline:\s*2px solid var\(--bb-color-focus\)/);
+    expect(consentBody).not.toMatch(/outline:\s*(?:none|0)\b/i);
+
+    const mobileStart = consentBody.indexOf('@media (max-width: 600px)');
+    expect(mobileStart).toBeGreaterThan(0);
+    const mobileBlock = consentBody.slice(mobileStart);
+    expect(mobileBlock).toContain('.bb-ws-consent-actions');
+    expect(mobileBlock).toMatch(/flex-direction:\s*column/);
+  });
+
+  it('uses only existing brainbase-tokens variables with zero hardcoded colors, zero !important, zero unapproved fonts, and zero legal or PII copy', () => {
+    // Zero hardcoded color literals or color functions.
+    expect(consentBody).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(consentBody).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|light-dark)\s*\(/i);
+    for (const colorName of ['white', 'black', 'red', 'blue', 'green', 'gray', 'grey', 'navy', 'orange', 'yellow', 'purple']) {
+      expect(consentBody, `hardcoded color keyword: ${colorName}`).not.toMatch(new RegExp(`:\\s*[^;]*\\b${colorName}\\b`, 'i'));
+    }
+
+    // Zero !important overrides.
+    expect(consentBody).not.toMatch(/!\s*important/i);
+
+    // Zero custom property overrides (read-only consumption of brainbase-tokens.css).
+    expect(consentBody).not.toMatch(/(?:^|[;{\s])--(?:bb|sidebar)-[a-z0-9-]+\s*:/iu);
+
+    // Every var(--bb-*) token exists in ui/brainbase-tokens.css with no literal fallback.
+    const varRefs = [...consentBody.matchAll(/var\(([^)]+)\)/gu)];
+    expect(varRefs.length).toBeGreaterThan(0);
+    for (const [, inner] of varRefs) {
+      expect(inner, `unexpected var() fallback: var(${inner})`).not.toContain(',');
+      const tokenName = inner.trim();
+      expect(definedTokens.has(tokenName), `undefined token: ${tokenName}`).toBe(true);
+    }
+
+    // Only approved font declarations (var(--bb-font-sans) or inherit).
+    for (const [, prop, value] of consentBody.matchAll(/\b(font-family|font)\s*:\s*([^;]+);/giu)) {
+      const normalized = value.trim();
+      if (prop.toLowerCase() === 'font-family') {
+        expect(normalized).toBe('var(--bb-font-sans)');
+      } else {
+        expect(normalized).toBe('inherit');
+      }
+    }
+
+    // Pure generic CSS: no legal text, privacy copy, company names, or Japanese domain copy.
+    expect(consentSection).not.toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/u);
+    expect(consentSection).not.toMatch(/\b(?:unson|growin|hubspot|terms of service|privacy policy|gdpr)\b/i);
   });
 });

@@ -151,22 +151,103 @@ export function createDurableMeetingClaimLedger({ repository, namespace = 'meeti
 }
 
 type EffectEntry = {
-  status: 'pending' | 'succeeded' | 'failed';
+  /**
+   * `pending` + `stage: 'claimed'`: a worker owns the key but has not started the effect.
+   * `pending` + `stage: 'started'`: the effect may have run; only its owner may commit the result.
+   * `unknown`: a started effect lost its owner before the result was committed.
+   */
+  status: 'pending' | 'succeeded' | 'failed' | 'unknown';
+  stage?: 'claimed' | 'started';
   worker_id: string;
+  claim_id?: string;
+  attempt?: number;
   claimed_at?: string;
+  started_at?: string;
+  lease_expires_at?: string;
   completed_at?: string;
   failed_at?: string;
   value?: unknown;
   error?: { name: string; message: string };
 };
 
+/** What the host found when it checked whether an effect whose outcome is unknown actually happened. */
+export type DurableMeetingEffectReconciliation<T = unknown> =
+  | { executed: false }
+  | { executed: true; value: T };
+
+export interface DurableMeetingRunOnceOptions extends Options {
+  /** How long a caller waits for another live worker before `outbox_effect_pending`. */
+  waitMs?: number;
+  /**
+   * How long a claim or a started effect stays owned without a result. Set it above the
+   * longest effect duration. After a claim lease expires another worker may take the key
+   * over, because the effect never started. After a started lease expires the outcome is
+   * unknown and the effect is never re-run without `reconcile`.
+   */
+  leaseMs?: number;
+  /**
+   * Optional host check for an effect whose outcome is unknown. Return `executed: true`
+   * with the stored value when the external effect already happened, or `executed: false`
+   * when it surely did not, which allows one new attempt. Without it, such keys fail with
+   * `outbox_effect_outcome_unknown` until the host resolves them.
+   */
+  reconcile?: (effectKey: string) => Promise<DurableMeetingEffectReconciliation> | DurableMeetingEffectReconciliation;
+}
+
+type Decision =
+  | { kind: 'run'; claimId: string }
+  | { kind: 'done'; value: unknown }
+  | { kind: 'wait' }
+  | { kind: 'unknown'; claimId: string | undefined };
+
+function outboxError(message: string, code: string, key: string): Error {
+  return Object.assign(new Error(message), { code, effect_key: key });
+}
+
 export function createDurableMeetingRunOnce({
-  repository, namespace = 'meeting_common_outbox', waitMs = 5000,
-}: Options & { waitMs?: number }) {
+  repository, namespace = 'meeting_common_outbox', waitMs = 5000, leaseMs = 60_000, reconcile,
+}: DurableMeetingRunOnceOptions) {
+  if (!Number.isFinite(leaseMs) || leaseMs < 0) throw new TypeError('meeting outbox leaseMs must be a non-negative number');
+  if (reconcile !== undefined && typeof reconcile !== 'function') throw new TypeError('meeting outbox reconcile must be a function');
   const workerId = `${process.pid}:${randomUUID()}`;
+  const entries = () => bucket<EffectEntry>(repository, namespace);
   function write(key: string, entry: EffectEntry) {
-    store(bucket<EffectEntry>(repository, namespace), key, entry);
+    store(entries(), key, entry);
     repository._persist?.();
+  }
+  const leaseUntil = (now: number) => new Date(now + leaseMs).toISOString();
+  const leaseExpired = (entry: EffectEntry, now: number) => {
+    const until = entry.lease_expires_at ? Date.parse(entry.lease_expires_at) : Number.NaN;
+    // A pending entry without a lease predates leases; treat it as expired.
+    return !Number.isFinite(until) || until <= now;
+  };
+  function claim(key: string, previous: EffectEntry | undefined, now: number): Decision {
+    const claimId = randomUUID();
+    write(key, {
+      status: 'pending',
+      stage: 'claimed',
+      worker_id: workerId,
+      claim_id: claimId,
+      attempt: (previous?.attempt ?? 0) + 1,
+      claimed_at: new Date(now).toISOString(),
+      lease_expires_at: leaseUntil(now),
+    });
+    return { kind: 'run', claimId };
+  }
+  const ownedBy = (entry: EffectEntry | undefined, claimId: string) =>
+    entry !== undefined && entry.claim_id === claimId && (entry.status === 'pending' || entry.status === 'unknown');
+
+  // Record that the effect is about to start. A stop before this point leaves a claim
+  // that another worker can take over; a stop after it leaves an unknown outcome.
+  // Returns false when another worker took the claim over first.
+  function markStarted(key: string, claimId: string): Promise<boolean> {
+    return repository.transaction(async () => {
+      const current = lookup(entries(), key);
+      if (!ownedBy(current, claimId) || current?.status !== 'pending' || current.stage !== 'claimed') return false;
+      const now = Date.now();
+      write(key, { ...current, stage: 'started', started_at: new Date(now).toISOString(), lease_expires_at: leaseUntil(now) });
+      return true;
+    });
   }
 
   return async function runOnce<T>(effectKey: string, effect: () => T | Promise<T>): Promise<T> {
@@ -174,40 +255,99 @@ export function createDurableMeetingRunOnce({
     if (!key) throw new Error('meeting outbox effect key is required');
     if (typeof effect !== 'function') throw new TypeError('meeting outbox effect is required');
     const deadline = Date.now() + waitMs;
-    const existing = await repository.transaction(async () => {
-      const current = lookup(bucket<EffectEntry>(repository, namespace), key);
-      if (current?.status === 'pending' || current?.status === 'succeeded') return structuredClone(current);
-      write(key, { status: 'pending', worker_id: workerId, claimed_at: new Date().toISOString() });
-      return null;
-    });
 
-    if (existing) {
-      let state: EffectEntry | undefined = existing;
-      while (state?.status === 'pending' && Date.now() < deadline) {
-        await setTimeout(20);
-        state = await repository.transaction(async () => structuredClone(lookup(bucket<EffectEntry>(repository, namespace), key)));
-      }
-      if (state?.status === 'succeeded') return state.value as T;
-      throw Object.assign(new Error('meeting outbox effect has no successful result'), {
-        code: 'outbox_effect_pending', effect_key: key,
+    let decision: Decision;
+    for (;;) {
+      decision = await repository.transaction(async () => {
+        const current = lookup(entries(), key);
+        const now = Date.now();
+        if (!current || current.status === 'failed') return claim(key, current, now);
+        if (current.status === 'succeeded') return { kind: 'done', value: structuredClone(current.value) };
+        if (current.status === 'unknown') return { kind: 'unknown', claimId: current.claim_id };
+        if (!leaseExpired(current, now)) return { kind: 'wait' };
+        // The owner stopped before committing. A claim that never started is safe to take
+        // over; a started (or legacy, stage-less) effect may already have happened.
+        if (current.stage === 'claimed') return claim(key, current, now);
+        write(key, { ...current, status: 'unknown' });
+        return { kind: 'unknown', claimId: current.claim_id };
       });
+      if (decision.kind === 'done') return decision.value as T;
+      if (decision.kind === 'run') {
+        if (await markStarted(key, decision.claimId)) break;
+        continue;
+      }
+      if (decision.kind === 'unknown') {
+        if (!reconcile) {
+          throw outboxError(
+            'meeting outbox effect may have run, but its result was not committed; reconcile it before retrying',
+            'outbox_effect_outcome_unknown', key,
+          );
+        }
+        const found = await reconcile(key);
+        const unknownClaimId = decision.claimId;
+        const resolved: Decision = await repository.transaction(async () => {
+          const current = lookup(entries(), key);
+          // Someone else resolved or re-claimed the key meanwhile; evaluate again.
+          if (current?.status !== 'unknown' || current.claim_id !== unknownClaimId) return { kind: 'wait' };
+          const now = Date.now();
+          if (found?.executed === true) {
+            write(key, {
+              ...current,
+              status: 'succeeded',
+              stage: undefined,
+              lease_expires_at: undefined,
+              completed_at: new Date(now).toISOString(),
+              value: structuredClone(found.value),
+            });
+            return { kind: 'done', value: structuredClone(found.value) };
+          }
+          if (found?.executed === false) return claim(key, current, now);
+          throw new TypeError('meeting outbox reconcile must return { executed: boolean }');
+        });
+        if (resolved.kind === 'done') return resolved.value as T;
+        if (resolved.kind === 'run') {
+          decision = resolved;
+          if (await markStarted(key, resolved.claimId)) break;
+        }
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw outboxError('meeting outbox effect has no successful result', 'outbox_effect_pending', key);
+      }
+      await setTimeout(20);
     }
 
+    const { claimId } = decision;
     let value: T;
     try {
       value = await effect();
     } catch (error) {
-      await repository.transaction(async () => write(key, {
-        status: 'failed',
-        worker_id: workerId,
-        failed_at: new Date().toISOString(),
-        error: error instanceof Error ? { name: error.name, message: error.message } : { name: 'Error', message: String(error) },
-      }));
+      await repository.transaction(async () => {
+        // Keep whatever a reconciler already decided for this key.
+        if (!ownedBy(lookup(entries(), key), claimId)) return;
+        write(key, {
+          status: 'failed',
+          worker_id: workerId,
+          claim_id: claimId,
+          attempt: lookup(entries(), key)?.attempt,
+          failed_at: new Date().toISOString(),
+          error: error instanceof Error ? { name: error.name, message: error.message } : { name: 'Error', message: String(error) },
+        });
+      });
       throw error;
     }
-    await repository.transaction(async () => write(key, {
-      status: 'succeeded', worker_id: workerId, completed_at: new Date().toISOString(), value: structuredClone(value),
-    }));
+    await repository.transaction(async () => {
+      const current = lookup(entries(), key);
+      if (!ownedBy(current, claimId)) return;
+      write(key, {
+        status: 'succeeded',
+        worker_id: workerId,
+        claim_id: claimId,
+        attempt: current?.attempt,
+        completed_at: new Date().toISOString(),
+        value: structuredClone(value),
+      });
+    });
     return value;
   };
 }

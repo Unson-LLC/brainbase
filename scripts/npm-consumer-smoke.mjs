@@ -39,8 +39,9 @@ function assertIncludes(output, expected, command) {
   if (!output.includes(expected)) throw new Error(`${command} did not include ${JSON.stringify(expected)}`);
 }
 
-function consumerProbeSource() {
-  return `import { spawnSync } from 'node:child_process';
+function consumerProbeSource(hostToolContract) {
+  return `import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -65,6 +66,98 @@ import {
   JUDGMENT_FOUNDATION_CONTRACT_VERSION,
   judgmentFoundationContract
 } from '@unson/brainbase-mcp/ontology-foundation';
+
+import { createMcpProtectedResourceConfig, runServer, toolsForMcpHttpAuth } from '@unson/brainbase-mcp/local-mcp-runtime';
+import { toolInMcpToolProfile } from '@unson/brainbase-mcp/mcp-tool-profile';
+
+const httpServer = await runServer({
+  transport: 'http',
+  port: 0,
+  authenticate: () => null,
+  createServer: () => { throw new Error('unauthenticated request reached the host server factory'); }
+});
+try {
+  const { port } = httpServer.address();
+  const denied = await fetch('http://127.0.0.1:' + port + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  });
+  assert.equal(denied.status, 401);
+  await denied.text();
+} finally {
+  await new Promise((resolve, reject) => httpServer.close(error => error ? reject(error) : resolve()));
+}
+
+// RFC 9728 discovery: metadata before authentication, and a 401 that points at it.
+const protectedResource = createMcpProtectedResourceConfig({
+  resource: 'https://mcp.example.test/runtime/mcp',
+  authorizationServers: ['https://auth.example.test'],
+  scopesSupported: ['brainbase.read']
+});
+const oauthServer = await runServer({
+  transport: 'http',
+  port: 0,
+  protectedResource,
+  authenticate: () => null,
+  createServer: () => { throw new Error('unauthenticated request reached the host server factory'); }
+});
+try {
+  const { port } = oauthServer.address();
+  const metadata = await fetch('http://127.0.0.1:' + port + '/.well-known/oauth-protected-resource/runtime/mcp');
+  assert.equal(metadata.status, 200);
+  assert.deepEqual(await metadata.json(), {
+    resource: 'https://mcp.example.test/runtime/mcp',
+    authorization_servers: ['https://auth.example.test'],
+    scopes_supported: ['brainbase.read'],
+    bearer_methods_supported: ['header']
+  });
+  const challenged = await fetch('http://127.0.0.1:' + port + '/mcp', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+  });
+  assert.equal(challenged.status, 401);
+  assert.equal(challenged.headers.get('www-authenticate'),
+    'Bearer resource_metadata="https://mcp.example.test/.well-known/oauth-protected-resource/runtime/mcp"');
+  await challenged.text();
+} finally {
+  await new Promise((resolve, reject) => oauthServer.close(error => error ? reject(error) : resolve()));
+}
+const hostContract = ${JSON.stringify(hostToolContract)};
+const definitions = (names) => names.map(name => ({
+  name,
+  inputSchema: { type: 'object', properties: {} }
+}));
+const { catalog, cases } = hostContract;
+const botAllowed = new Set(catalog.botAllowed);
+const hostCatalog = {
+  publishedTools: definitions(catalog.published),
+  oauthAdditionalTools: definitions(catalog.oauthAdditional),
+  botAdditionalTools: definitions(catalog.botAdditional),
+  oauthToolNames(scopes, contract) {
+    const input = cases.find(entry => entry.kind === 'oauth' &&
+      isDeepStrictEqual(scopes, entry.scopes) && contract === entry.contract);
+    return new Set(input?.scopeNames);
+  },
+  toolInProfile(name, profile) {
+    if (name === catalog.botTranscript) return profile === null || profile.has(name);
+    return toolInMcpToolProfile(name, profile);
+  },
+  selectBotTools(tools, explicitlyIncluded) {
+    return [
+      ...tools,
+      ...definitions([catalog.botTranscript]).filter(explicitlyIncluded),
+      ...definitions(catalog.botComments)
+    ].filter(tool => botAllowed.has(tool.name));
+  }
+};
+for (const test of cases) {
+  const profile = test.profile === null ? null : new Set(test.profile);
+  const actual = toolsForMcpHttpAuth(hostCatalog, test.kind, test.scopes, 'standard', profile, test.contract);
+  const expected = test.expected === 'published' ? catalog.published : test.expected;
+  assert.deepEqual(actual.map(tool => tool.name).sort(), expected, JSON.stringify(test));
+}
 
 const legacyOntology = await import('@unson/brainbase-mcp/dist/ontology.js');
 if (Object.keys(legacyOntology).length === 0) {
@@ -647,6 +740,13 @@ try {
   if (!Array.isArray(result.tools) || result.tools.length === 0) {
     throw new Error('tools/list returned no tools');
   }
+  const toolNames = new Set(result.tools.map(tool => tool.name));
+  for (const name of ['brainbase_knowledge_event_record', 'brainbase_knowledge_retrieve', 'list_my_tasks']) {
+    assert.ok(toolNames.has(name), 'brainbase-mcp tools/list omitted ' + name);
+    const call = await client.callTool({ name, arguments: {} });
+    assert.ok(!call.isError);
+    assert.equal(JSON.parse(call.content[0].text).status, 'unavailable');
+  }
   const contextResult = await client.callTool({ name: 'get_context', arguments: { dataDir } });
   if (contextResult.isError) throw new Error('get_context returned an MCP tool error');
   const contextText = contextResult.content
@@ -661,6 +761,7 @@ try {
     throw new Error('get_context did not read back the seeded Atlas, 田中, and decision principle facts');
   }
   process.stdout.write(JSON.stringify({
+    authToolCases: cases.length,
     toolCount: result.tools.length,
     toolNames: result.tools.map((tool) => tool.name),
     contextReadback: { project: 'Atlas', relationship: '田中', decisionPrinciple: '正規エンティティ同士をIDで接続する' },
@@ -823,7 +924,10 @@ export async function runConsumerSmoke(tarballPath, options = {}) {
     }
 
     const probePath = path.join(consumerRoot, 'mcp-tools-list.mjs');
-    await writeFile(probePath, consumerProbeSource());
+    const hostToolContract = JSON.parse(await readFile(
+      new URL('../tests/fixtures/brainbase-unson-http-tool-contract.json', import.meta.url), 'utf8'
+    ));
+    await writeFile(probePath, consumerProbeSource(hostToolContract));
     const mcp = JSON.parse(run(process.execPath, [probePath, brainbaseMcp.resolved, dataDir], consumerRoot, environment));
     if (!mcp.toolNames.includes('get_context')) throw new Error('brainbase-mcp tools/list omitted get_context');
     if (!mcp.contextReadback) throw new Error('brainbase-mcp get_context readback was not verified');
@@ -837,7 +941,7 @@ export async function runConsumerSmoke(tarballPath, options = {}) {
       version: manifest.version,
       consumerRoot,
       cli: { help: 'passed', start: 'passed', seed: 'passed', doctor: 'passed' },
-      mcp: { toolsList: 'passed', contextReadback: 'passed', toolCount: mcp.toolCount },
+      mcp: { toolsList: 'passed', contextReadback: 'passed', toolCount: mcp.toolCount, authToolCases: mcp.authToolCases },
       ontologyFoundation: mcp.ontologyFoundation,
       judgmentDag: {
         canonicalTask: mcp.judgmentDag.canonicalTask,

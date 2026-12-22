@@ -44,6 +44,8 @@ const UI_FILES: Readonly<Record<string, { readonly file: string; readonly type: 
   '/ui/workspace-kit.css': { file: 'workspace-kit.css', type: 'text/css; charset=utf-8' },
   '/ui/judgment-history.js': { file: 'judgment-history.js', type: 'text/javascript; charset=utf-8' },
   '/ui/judgment-history.css': { file: 'judgment-history.css', type: 'text/css; charset=utf-8' },
+  '/ui/surface-cache.js': { file: 'surface-cache.js', type: 'text/javascript; charset=utf-8' },
+  '/ui/optimistic-action.js': { file: 'optimistic-action.js', type: 'text/javascript; charset=utf-8' },
   '/ui/value-proof-review.js': { file: 'value-proof-review.js', type: 'text/javascript; charset=utf-8' },
   '/ui/value-proof-review.css': { file: 'value-proof-review.css', type: 'text/css; charset=utf-8' }
 });

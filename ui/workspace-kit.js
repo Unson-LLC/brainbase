@@ -93,26 +93,52 @@ export function workspacePageHeader(doc, { crumbs = [], title, lead, help, prese
 }
 
 /** Shared search presentation. The caller keeps the input, value and handlers. */
-export function workspaceSearchControl(doc, { input } = {}) {
+export function workspaceSearchControl(doc, { input, appearance, width } = {}) {
   if (!input || typeof input.tagName !== 'string') throw new TypeError('search_input_required');
   const search = el(doc, 'label', { className: 'bb-ws-search-control' });
+  if (appearance === 'compact') toggleWorkspaceClass(search, 'bb-ws-search-control--compact', true);
+  if (Number.isFinite(width) && width > 0) search.style?.setProperty('--bb-search-control-width', `${width}px`);
   search.append(workspaceActionIcon(doc, 'search'), input);
   return search;
 }
 
 /** A shared title bar, with an optional search input owned by the caller. */
-export function workspaceTopbar(doc, { title = '', query } = {}) {
-  const header = el(doc, 'header', { className: 'bb-ws-topbar' });
+export function workspaceTopbar(doc, { title = '', query, tabs, tools, wrap = false, alignment } = {}) {
+  const header = el(doc, 'header', { className: `bb-ws-topbar${wrap ? ' bb-ws-topbar--wrap' : ''}` });
   header.append(el(doc, 'h1', { text: title }));
   let search;
   let currentQuery;
+  let tabsSlot;
+  let toolsSlot;
+  header.setTabs = content => {
+    if (Array.isArray(content) && !content.some(Boolean)) content = null;
+    tabsSlot?.remove(); tabsSlot = null;
+    if (content) {
+      tabsSlot = el(doc, 'div', { className: 'bb-ws-topbar-tabs' });
+      appendContent(tabsSlot, doc, content); header.append(tabsSlot);
+      if (search) header.append(search);
+      if (toolsSlot) header.append(toolsSlot);
+    }
+    toggleWorkspaceClass(header, 'has-tabs', Boolean(content));
+  };
+  header.setTools = content => {
+    if (Array.isArray(content) && !content.some(Boolean)) content = null;
+    toolsSlot?.remove(); toolsSlot = null;
+    if (content) { toolsSlot = el(doc, 'div', { className: 'bb-ws-topbar-tools' }); appendContent(toolsSlot, doc, content); header.append(toolsSlot); }
+    toggleWorkspaceClass(header, 'has-tools', Boolean(content));
+  };
   header.setQuery = input => {
     if (input === currentQuery) return;
     search?.remove(); search = null; currentQuery = input;
-    if (input) { search = workspaceSearchControl(doc, { input }); header.append(search); }
+    if (input) { search = workspaceSearchControl(doc, { input }); header.append(search); if (toolsSlot) header.append(toolsSlot); }
     toggleWorkspaceClass(header, 'has-query', Boolean(input));
   };
-  header.setQuery(query);
+  header.setAlignment = value => {
+    toggleWorkspaceClass(header, 'bb-ws-topbar--content-aligned', value === 'content');
+    return header;
+  };
+  header.setAlignment(alignment);
+  header.setTabs(tabs); header.setQuery(query); header.setTools(tools);
   return header;
 }
 
@@ -132,7 +158,7 @@ function workspaceLightDismiss(doc, dialog, close) {
 }
 
 /** A reusable right inspector whose content can refresh without replacing the modal. */
-export function workspaceDetailDrawer(doc, { title = '詳細', opener, onClose } = {}) {
+export function workspaceDetailDrawer(doc, { title = '詳細', opener, onClose, beforeClose } = {}) {
   const dialog = workspaceApplyDrawer(el(doc, 'dialog', { className: 'bb-ws-dialog bb-ws-detail-drawer' }));
   const titleId = `bb-ws-inspector-${nextWorkspaceSequence()}`;
   dialog.setAttribute('aria-labelledby', titleId);
@@ -150,6 +176,7 @@ export function workspaceDetailDrawer(doc, { title = '詳細', opener, onClose }
   };
   const close = ({ restoreFocus = true, immediate = false } = {}) => {
     if (!dialog.open) return;
+    if (!immediate && beforeClose?.() === false) return;
     // Clear the caller's open state before an asynchronous content update arrives.
     if (cancelClosing && !immediate) return;
     if (!cancelClosing) onClose?.();
@@ -162,6 +189,7 @@ export function workspaceDetailDrawer(doc, { title = '詳細', opener, onClose }
   workspaceLightDismiss(doc, dialog, () => close());
   return {
     dialog,
+    closeButton: button,
     setContent(...content) { if (!disposed) body.replaceChildren(...content); },
     setTitle(title) { if (!disposed) label.textContent = String(title); },
     open(target) {
@@ -185,6 +213,33 @@ export function workspaceNotice(doc, { label, text, tone = 'info', role } = {}) 
   return notice;
 }
 
+/** One-line status/alert surface with optional icon, action and dismissal. */
+export function workspaceInlineNotice(doc, { text, tone = 'success', icon, action, onDismiss, role } = {}) {
+  const appearance = tone === 'danger' ? 'danger' : 'success';
+  const notice = el(doc, 'div', { className: `bb-ws-inline-notice is-${appearance}`, attrs: {
+    role: role || (appearance === 'danger' ? 'alert' : 'status'),
+    'aria-live': appearance === 'danger' ? 'assertive' : 'polite',
+    'aria-atomic': 'true',
+  } });
+  if (icon) {
+    const mark = el(doc, 'span', { className: 'bb-ws-inline-notice-icon', attrs: { 'aria-hidden': 'true' } });
+    appendContent(mark, doc, icon); notice.append(mark);
+  }
+  const message = el(doc, 'span', { className: 'bb-ws-inline-notice-text' });
+  appendContent(message, doc, text); notice.append(message);
+  if (action || onDismiss) {
+    const actions = el(doc, 'span', { className: 'bb-ws-inline-notice-actions' });
+    if (action) actions.append(typeof action.tagName === 'string' ? action : workspaceButton(doc, action));
+    if (onDismiss) {
+      const dismiss = workspaceButton(doc, { variant: 'quiet', attrs: { 'aria-label': 'お知らせを閉じる' }, onClick: onDismiss });
+      dismiss.classList?.add('bb-ws-inline-notice-dismiss'); actions.append(dismiss);
+      dismiss.append(workspaceActionIcon(doc, 'close'));
+    }
+    notice.append(actions);
+  }
+  return notice;
+}
+
 /**
  * The notice a host passes to a part in place of (or in addition to) the
  * part's own: `{ label, text, tone? }`, where `text` is a string or an element.  Null
@@ -204,9 +259,16 @@ export function workspaceHostActions(actions) {
     .map(({ text, variant, onClick, disabled }) => ({ text, variant, onClick, disabled: disabled === true }));
 }
 
-export function workspaceButton(doc, { text, variant = 'default', onClick, disabled = false, attrs = {} } = {}) {
+export function workspaceButton(doc, { text, variant = 'default', size, onClick, disabled = false, attrs = {} } = {}) {
+  const classes = ['bb-ws-button'];
+  if (variant === 'primary') classes.push('is-primary');
+  else if (variant === 'danger') classes.push('is-danger');
+  else if (variant === 'accent') classes.push('is-accent');
+  else if (variant === 'quiet') classes.push('is-quiet');
+  else if (variant === 'icon') classes.push('is-icon');
+  if (size === 'compact') classes.push('bb-ws-button--compact');
   const button = el(doc, 'button', {
-    className: `bb-ws-button${variant === 'primary' ? ' is-primary' : variant === 'danger' ? ' is-danger' : variant === 'quiet' ? ' is-quiet' : ''}`,
+    className: classes.join(' '),
     text,
     attrs: { type: 'button', disabled, ...attrs },
   });
@@ -220,6 +282,87 @@ export function workspaceActions(doc, buttons = []) {
     if (button) actions.append(typeof button.tagName === 'string' ? button : workspaceButton(doc, button));
   }
   return actions;
+}
+
+/** A business-neutral status label. The host supplies its text and meaning. */
+export function workspaceStatusPill(doc, { label, tone = 'neutral', width, appearance, attrs = {} } = {}) {
+  const tones = new Set(['neutral', 'success', 'warning', 'danger']);
+  const pill = el(doc, 'span', { className: `bb-ws-status-pill is-${tones.has(tone) ? tone : 'neutral'}${appearance === 'compact' ? ' bb-ws-status-pill--compact' : ''}`, text: label, attrs });
+  if (Number.isFinite(width) && width > 0) pill.style?.setProperty('--bb-status-pill-width', `${width}px`);
+  return pill;
+}
+
+/** A segmented visual proportion. Hosts supply confirmed quantities and meaning. */
+export function workspaceProgressBar(doc, { segments = [], label } = {}) {
+  const tones = new Set(['done', 'remaining', 'review']);
+  if (!Array.isArray(segments) || !segments.length || segments.some(segment =>
+    !segment || !Number.isFinite(segment.value) || segment.value < 0 || !tones.has(segment.tone))) {
+    throw new TypeError('workspace_progress_segments_required');
+  }
+  const total = segments.reduce((sum, segment) => sum + segment.value, 0);
+  if (!Number.isFinite(total) || total <= 0) throw new RangeError('workspace_progress_total_must_be_positive');
+  const svgElement = (name, attrs) => {
+    const node = typeof doc.createElementNS === 'function'
+      ? doc.createElementNS('http://www.w3.org/2000/svg', name) : doc.createElement(name);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    return node;
+  };
+  const root = svgElement('svg', { class: 'bb-ws-progress-bar', viewBox: '0 0 100 6', preserveAspectRatio: 'none',
+    ...(label ? { role: 'img', 'aria-label': label } : { 'aria-hidden': 'true' }) });
+  let offset = 0;
+  // Review is always the final portion; the caller's array is never mutated.
+  const ordered = [...segments.filter(segment => segment.tone !== 'review'), ...segments.filter(segment => segment.tone === 'review')];
+  for (const segment of ordered) {
+    if (segment.value === 0) continue;
+    const width = segment.value / total * 100;
+    root.append(svgElement('rect', { class: `bb-ws-progress-segment is-${segment.tone}`, x: offset, y: 0, width, height: 6 }));
+    offset += width;
+  }
+  return root;
+}
+
+/** An empty list invitation. Copy and action remain owned by the host. */
+export function workspaceEmptyState(doc, { text, icon = 'folder', action } = {}) {
+  const root = el(doc, 'div', { className: 'bb-ws-empty-state' });
+  const mark = el(doc, 'span', { className: 'bb-ws-empty-state-mark', attrs: { 'aria-hidden': 'true' } });
+  mark.append(workspaceActionIcon(doc, icon));
+  root.append(mark, el(doc, 'p', { text }));
+  if (action) {
+    const actions = el(doc, 'div', { className: 'bb-ws-empty-state-action' });
+    appendContent(actions, doc, action);
+    root.append(actions);
+  }
+  return root;
+}
+
+/** Native checkbox with the shared compact mark and caller-owned selection. */
+export function workspaceCheckbox(doc, { label, checked = false, indeterminate = false, disabled = false, onChange, attrs = {} } = {}) {
+  const checkbox = el(doc, 'input', { className: 'bb-ws-checkbox', attrs: {
+    ...attrs, type: 'checkbox', 'aria-label': attrs['aria-label'] ?? label, checked: Boolean(checked), disabled: Boolean(disabled),
+  } });
+  checkbox.checked = Boolean(checked);
+  checkbox.indeterminate = Boolean(indeterminate);
+  checkbox.addEventListener('change', () => onChange?.(checkbox.checked, checkbox.indeterminate, checkbox));
+  return checkbox;
+}
+
+/** Shared selection bar; the host owns its placement and action callbacks. */
+export function workspaceSelectionBar(doc, { count = 0, actions = [], onDismiss, label = '選択中の項目', announce = false } = {}) {
+  const root = el(doc, 'div', { className: `bb-ws-selection-bar${onDismiss ? ' has-dismiss' : ''}`, attrs: { role: 'region', 'aria-label': label } });
+  if (onDismiss) {
+    const dismiss = workspaceButton(doc, { variant: 'quiet', attrs: { 'aria-label': '選択を解除' }, onClick: onDismiss });
+    dismiss.classList?.add('bb-ws-selection-bar-dismiss');
+    dismiss.append(workspaceActionIcon(doc, 'close'));
+    root.append(dismiss);
+  }
+  const countLabel = typeof count === 'number' && Number.isFinite(count) ? `${count}件を選択中` : String(count ?? '');
+  root.append(el(doc, 'span', { className: 'bb-ws-selection-bar-count', text: countLabel, attrs: { 'aria-live': announce ? 'polite' : undefined } }));
+  const actionSlot = el(doc, 'div', { className: 'bb-ws-selection-bar-actions' });
+  for (const action of actions) {
+    if (action) actionSlot.append(typeof action.tagName === 'string' ? action : workspaceButton(doc, action));
+  }
+  root.append(actionSlot);
+  return root;
 }
 
 /** Summary metrics in one ruled row. `value` null means 未確認, never zero. */
@@ -371,12 +514,17 @@ function nextWorkspaceSequence() {
   const next = ++workspaceSequence;
   return workspaceIdScope ? `${encodeURIComponent(workspaceIdScope)}-${next}` : next;
 }
+const workspaceHelpDismissers = new WeakMap();
+
 /** Shared explanatory help: hover/focus above the control, click for touch. */
-export function workspaceHelp(doc, { text, label } = {}) {
-  const wrap = el(doc, 'span', { className: 'bb-ws-help' });
-  const control = workspaceButton(doc, { text: 'i', attrs: { 'aria-label': `${label}の説明`, 'aria-expanded': 'false' } });
+export function workspaceHelp(doc, { text, label, content, icon = 'i', placement, appearance } = {}) {
+  const wrap = el(doc, content === undefined ? 'span' : 'div', { className: 'bb-ws-help' });
+  const control = workspaceButton(doc, { text: icon, attrs: { 'aria-label': `${label}の説明`, 'aria-expanded': 'false' } });
   control.className = 'bb-ws-help-button';
-  const bubble = el(doc, 'span', { className: 'bb-ws-help-bubble', text, attrs: { id: `bb-ws-help-${nextWorkspaceSequence()}`, role: 'tooltip' } });
+  if (appearance === 'toolbar') { toggleWorkspaceClass(wrap, 'bb-ws-help--toolbar', true); control.textContent = ''; control.append(workspaceActionIcon(doc, 'help')); }
+  const bubble = el(doc, content === undefined ? 'span' : 'div', { className: 'bb-ws-help-bubble', text, attrs: { id: `bb-ws-help-${nextWorkspaceSequence()}`, role: 'tooltip' } });
+  if (content !== undefined) { bubble.textContent = ''; appendContent(bubble, doc, content); }
+  if (placement === 'bottom-end') toggleWorkspaceClass(wrap, 'bb-ws-help--bottom-end', true);
   control.setAttribute('aria-describedby', bubble.id || bubble.getAttribute?.('id') || bubble.attributes?.id);
   control.addEventListener('click', event => {
     event.stopPropagation(); event.preventDefault();
@@ -384,13 +532,26 @@ export function workspaceHelp(doc, { text, label } = {}) {
     wrap.classList.remove('is-dismissed');
     control.setAttribute('aria-expanded', String(opened));
   });
-  wrap.addEventListener('mouseleave', () => wrap.classList.remove('is-dismissed'));
-  control.addEventListener('blur', () => { wrap.classList.remove('is-open', 'is-dismissed'); control.setAttribute('aria-expanded', 'false'); });
-  control.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return;
-    wrap.classList.remove('is-open'); wrap.classList.add('is-dismissed');
-    control.setAttribute('aria-expanded', 'false'); event.stopPropagation();
+  let hovered = false;
+  wrap.addEventListener('mouseenter', () => { hovered = true; });
+  wrap.addEventListener('mouseleave', () => {
+    hovered = false;
+    if (!wrap.contains?.(doc.activeElement)) wrap.classList.remove('is-dismissed');
   });
+  wrap.addEventListener('focusout', event => {
+    if (wrap.contains?.(event.relatedTarget)) return;
+    wrap.classList.remove('is-open'); control.setAttribute('aria-expanded', 'false');
+    if (!hovered) wrap.classList.remove('is-dismissed');
+  });
+  const dismissExplanation = event => {
+    if (event.key !== 'Escape' || event.defaultPrevented || wrap.classList.contains('is-dismissed')) return false;
+    if (!wrap.classList.contains('is-open') && !hovered && !wrap.contains?.(doc.activeElement)) return false;
+    event.preventDefault(); event.stopPropagation(); event.stopImmediatePropagation?.();
+    wrap.classList.remove('is-open'); wrap.classList.add('is-dismissed');
+    control.setAttribute('aria-expanded', 'false'); return true;
+  };
+  workspaceHelpDismissers.set(wrap, dismissExplanation);
+  control.addEventListener('keydown', dismissExplanation);
   wrap.append(control, bubble); return wrap;
 }
 
@@ -429,7 +590,7 @@ export function workspaceCloseDrawer(dialog, finish) {
   };
   const complete = () => { if (!active) return; cancel(); finish(); };
   const ended = event => {
-    if (event.target === dialog && event.animationName === 'bb-ws-drawer-out') complete();
+    if (event.target === dialog && ['bb-ws-drawer-out', 'bb-ws-input-frame-out'].includes(event.animationName)) complete();
   };
   drawerClosings.set(dialog, cancel);
   dialog.addEventListener('animationend', ended);
@@ -440,17 +601,26 @@ export function workspaceCloseDrawer(dialog, finish) {
 }
 
 /** Native modal, optionally a right drawer. close() animates; dispose() tears down immediately. */
-export function workspaceDialog(doc, { title, content, opener, presentation = 'center', onClose } = {}) {
+export function workspaceDialog(doc, { title, content, opener, presentation = 'center', onClose, appearance, headerTools, compactWidth } = {}) {
   const dialog = el(doc, 'dialog', { className: 'bb-ws-dialog' });
+  workspaceDialogAppearance(dialog, { appearance, compactWidth });
   if (presentation === 'drawer') workspaceApplyDrawer(dialog);
   const headingId = `bb-ws-dialog-${nextWorkspaceSequence()}`;
   dialog.setAttribute('aria-labelledby', headingId);
   const head = el(doc, 'header', { className: 'bb-ws-dialog-head' });
   const nativeClose = dialog.close.bind(dialog);
   let disposed = false;
+  const dismissVisibleHelp = event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    for (const help of dialog.querySelectorAll?.('.bb-ws-help') ?? []) {
+      if (workspaceHelpDismissers.get(help)?.(event)) return;
+    }
+  };
+  dialog.addEventListener('keydown', dismissVisibleHelp, true);
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    dialog.removeEventListener('keydown', dismissVisibleHelp, true);
     drawerClosings.get(dialog)?.();
     dialog.remove();
     try { onClose?.(); } finally {
@@ -470,7 +640,11 @@ export function workspaceDialog(doc, { title, content, opener, presentation = 'c
     nativeClose(); cleanup();
   };
   const close = workspaceButton(doc, { text: '×', attrs: { 'aria-label': '閉じる' }, onClick: () => dialog.close() });
-  head.append(el(doc, 'h2', { text: title, attrs: { id: headingId } }), close);
+  head.append(el(doc, 'h2', { text: title, attrs: { id: headingId } }));
+  if (headerTools) {
+    const tools = el(doc, 'div', { className: 'bb-ws-dialog-tools' }); appendContent(tools, doc, headerTools); head.append(tools);
+  }
+  head.append(close);
   const body = el(doc, 'div', { className: 'bb-ws-dialog-body' }); appendContent(body, doc, content);
   dialog.append(head, body); doc.body.append(dialog);
   dialog.addEventListener('cancel', event => { event.preventDefault(); dialog.close(); });
@@ -480,11 +654,201 @@ export function workspaceDialog(doc, { title, content, opener, presentation = 'c
   return dialog;
 }
 
+/** Apply shared dialog appearance to a host-owned native dialog without owning its lifecycle. */
+export function workspaceDialogAppearance(dialog, { appearance, compactWidth } = {}) {
+  if (!dialog || typeof dialog.setAttribute !== 'function') throw new TypeError('dialog_element_required');
+  const isConfirmation = appearance === 'confirmation';
+  const isCompact = appearance === 'compact' || isConfirmation;
+  toggleWorkspaceClass(dialog, 'bb-ws-dialog', true);
+  toggleWorkspaceClass(dialog, 'bb-ws-dialog--compact', isCompact);
+  toggleWorkspaceClass(dialog, 'bb-ws-dialog--confirmation', isConfirmation);
+  if (isCompact && Number.isFinite(compactWidth) && compactWidth > 0) dialog.style?.setProperty('--bb-dialog-compact-width', `${compactWidth}px`);
+  else dialog.style?.removeProperty?.('--bb-dialog-compact-width');
+  return dialog;
+}
+
 /** Applied condition with an explicit, individually removable value. */
 export function workspaceFilterChip(doc, { label, onRemove, attrs = {} } = {}) {
   const chip = workspaceButton(doc, { text: `${label} ×`, attrs: { 'aria-label': `${label}を解除`, ...attrs }, onClick: onRemove });
   chip.className += ' bb-ws-filter-chip';
   return chip;
+}
+
+const anchoredPopoverBindings = new WeakMap();
+
+function workspacePositionAnchoredElement(element, positionAnchor, {
+  align = 'start', placement = 'bottom', gap = 4, inset = 8, view, doc, flip = false, clampHeight = false, clampOverflow = 'auto', preciseWidth = false, bounds,
+} = {}) {
+  const at = positionAnchor.getBoundingClientRect();
+  const box = element.getBoundingClientRect();
+  const viewportWidth = view?.innerWidth || doc?.documentElement?.clientWidth || 1024;
+  const viewportHeight = view?.innerHeight || doc?.documentElement?.clientHeight || 768;
+  const boundary = bounds?.getBoundingClientRect?.() ?? bounds;
+  const leftInset = Math.max(inset, boundary?.left + inset || inset);
+  const topInset = Math.max(inset, boundary?.top + inset || inset);
+  const rightEdge = Math.min(viewportWidth - inset, boundary?.right - inset || viewportWidth - inset);
+  const bottomEdge = Math.min(viewportHeight - inset, boundary?.bottom - inset || viewportHeight - inset);
+  const computedWidth = preciseWidth ? Number.parseFloat(view?.getComputedStyle?.(element)?.width) : NaN;
+  const panelWidth = (Number.isFinite(computedWidth) && computedWidth > 0 ? computedWidth : 0) || element.offsetWidth || box.width || box.right - box.left;
+  let panelHeight = element.offsetHeight || box.height || box.bottom - box.top;
+  const anchorLeft = at.left ?? at.x ?? 0;
+  const anchorRight = at.right ?? anchorLeft + (at.width ?? 0);
+  const anchorTop = at.top ?? at.y ?? 0;
+  const anchorBottom = at.bottom ?? anchorTop + (at.height ?? 0);
+  const anchorWidth = at.width ?? anchorRight - anchorLeft;
+  const x = align === 'end' ? anchorRight - panelWidth : align === 'center' ? anchorLeft + (anchorWidth - panelWidth) / 2 : anchorLeft;
+  let y;
+  let side = placement;
+  if (flip) {
+    const availableBelow = Math.max(0, bottomEdge - anchorBottom - gap);
+    const availableAbove = Math.max(0, anchorTop - topInset - gap);
+    side = placement === 'top' ? 'top' : 'bottom';
+    if (side !== 'top' && panelHeight > availableBelow && availableAbove > availableBelow) side = 'top';
+    const available = side === 'top' ? availableAbove : availableBelow;
+    if (clampHeight && panelHeight > available) {
+      element.style?.setProperty('max-height', `${available}px`);
+      element.style?.setProperty('overflow-y', clampOverflow);
+      panelHeight = element.offsetHeight || Math.min(panelHeight, available);
+    } else if (clampHeight) {
+      element.style?.removeProperty?.('max-height');
+      element.style?.removeProperty?.('overflow-y');
+    }
+    y = side === 'top' ? anchorTop - gap - panelHeight : anchorBottom + gap;
+  } else y = placement === 'overlap' ? anchorTop - 10 : anchorBottom + gap;
+  return {
+    left: Math.max(leftInset, Math.min(x, rightEdge - panelWidth)),
+    top: Math.max(topInset, Math.min(y, bottomEdge - panelHeight)),
+    width: panelWidth, height: panelHeight, side, viewportWidth, viewportHeight,
+  };
+}
+
+/** Non-modal anchored surface. Content and visibility have independent lifecycles. */
+export function workspaceAnchoredPopover(doc, {
+  anchor, positionAnchor = anchor, content, label, surface = 'default', width = 276, placement = 'bottom', align = 'start', padding, onClose,
+} = {}) {
+  if (!anchor || typeof anchor.getBoundingClientRect !== 'function') throw new TypeError('popover_anchor_required');
+  if (!positionAnchor || typeof positionAnchor.getBoundingClientRect !== 'function') throw new TypeError('popover_position_anchor_required');
+  const element = el(doc, 'div', { className: `bb-ws-anchored-popover${surface === 'muted' ? ' bb-ws-anchored-popover--muted' : ''}`, attrs: {
+    role: 'dialog', 'aria-label': label || '詳細', tabindex: '-1', id: `bb-ws-popover-${nextWorkspaceSequence()}`,
+  } });
+  if (padding === 'none') toggleWorkspaceClass(element, 'bb-ws-anchored-popover--flush', true);
+  const binding = anchoredPopoverBindings.get(anchor) || { original: new Map(['aria-controls', 'aria-expanded', 'aria-haspopup'].map(name => [name, anchor.getAttribute?.(name)])) };
+  const displaced = binding.owner;
+  const owner = {};
+  binding.owner = owner; anchoredPopoverBindings.set(anchor, binding);
+  displaced?.revoke?.();
+  const ownsAnchor = () => anchoredPopoverBindings.get(anchor)?.owner === owner;
+  const panelId = element.getAttribute('id');
+  anchor.setAttribute('aria-controls', panelId); anchor.setAttribute('aria-haspopup', 'dialog'); anchor.setAttribute('aria-expanded', 'false');
+  if (Number.isFinite(width) && width > 0) element.style?.setProperty('--bb-anchored-width', `${width}px`);
+  let opened = false;
+  let destroyed = false;
+  let modalHost;
+  const view = doc.defaultView;
+  const setContent = next => {
+    if (destroyed) return;
+    element.replaceChildren(); appendContent(element, doc, next);
+    if (opened) reposition();
+  };
+  const reposition = () => {
+    if (!opened || destroyed) return;
+    if (anchor.isConnected === false || positionAnchor.isConnected === false) { close({ restoreFocus: false }); return; }
+    const point = workspacePositionAnchoredElement(element, positionAnchor, { align, placement, gap: 4, inset: 8, view, doc });
+    element.style?.setProperty('left', `${point.left}px`);
+    element.style?.setProperty('top', `${point.top}px`);
+  };
+  const removeListeners = () => {
+    doc.removeEventListener?.('pointerdown', outside); doc.removeEventListener?.('keydown', escape);
+    doc.removeEventListener?.('scroll', reposition, true); view?.removeEventListener?.('resize', reposition);
+    modalHost?.removeEventListener?.('close', modalClosed); modalHost = undefined;
+  };
+  const close = ({ restoreFocus = true } = {}) => {
+    if (!opened) return;
+    opened = false; removeListeners(); element.hidden = true; element.inert = true;
+    element.setAttribute('aria-hidden', 'true');
+    if (ownsAnchor()) anchor.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && anchor.isConnected) anchor.focus?.({ preventScroll: true });
+    onClose?.();
+  };
+  const modalClosed = () => close({ restoreFocus: false });
+  const outside = event => {
+    if (!element.contains?.(event.target) && !anchor.contains?.(event.target)) close({ restoreFocus: false });
+  };
+  const escape = event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault(); event.stopPropagation(); close();
+  };
+  const open = ({ focus = true } = {}) => {
+    if (destroyed || opened || !ownsAnchor() || anchor.isConnected === false || positionAnchor.isConnected === false || anchor.disabled || anchor.getAttribute?.('aria-disabled') === 'true') return;
+    // A surface opened inside a native modal must remain inside that top layer.
+    const modal = anchor.closest?.('dialog[open]');
+    (modal || doc.body).append(element); modalHost = modal;
+    modalHost?.addEventListener?.('close', modalClosed);
+    opened = true; element.hidden = false; element.inert = false; element.removeAttribute('aria-hidden');
+    anchor.setAttribute('aria-expanded', 'true'); reposition();
+    if (!opened) return;
+    doc.addEventListener?.('pointerdown', outside); doc.addEventListener?.('keydown', escape);
+    doc.addEventListener?.('scroll', reposition, true); view?.addEventListener?.('resize', reposition);
+    if (focus) (element.querySelector?.('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]') || element).focus?.({ preventScroll: true });
+  };
+  owner.revoke = () => close({ restoreFocus: false });
+  element.hidden = true; element.inert = true; element.setAttribute('aria-hidden', 'true');
+  setContent(content);
+  return { element, setContent, open, close, reposition, get isOpen() { return opened; }, destroy() {
+    if (destroyed) return;
+    destroyed = true; close({ restoreFocus: false }); removeListeners(); element.remove();
+    // Do not overwrite a newer surface bound to the same trigger.
+    if (ownsAnchor()) {
+      anchoredPopoverBindings.delete(anchor);
+      for (const [name, value] of binding.original) {
+        if (value === null || value === undefined) anchor.removeAttribute?.(name); else anchor.setAttribute(name, value);
+      }
+    }
+  } };
+}
+
+/** A checkable row with sibling status/actions, so retry buttons never nest in buttons. */
+export function workspaceSelectionRow(doc, { label, checked = false, disabled = false, leading, trailing, color, onChange } = {}) {
+  const root = el(doc, 'div', { className: 'bb-ws-selection-row' });
+  const control = workspaceButton(doc, { attrs: { role: 'checkbox', 'aria-label': label } });
+  control.className += ' bb-ws-selection-control';
+  const check = el(doc, 'span', { className: 'bb-ws-selection-check', attrs: { 'aria-hidden': 'true' } });
+  check.append(workspaceActionIcon(doc, 'check')); control.append(check);
+  if (leading) appendContent(control, doc, leading);
+  control.append(el(doc, 'span', { className: 'bb-ws-selection-label', text: label }));
+  root.append(control);
+  if (trailing) {
+    const slot = el(doc, 'span', { className: 'bb-ws-selection-trailing' }); appendContent(slot, doc, trailing); root.append(slot);
+  }
+  if (color) root.style?.setProperty('--bb-selection-color', color);
+  let selected = Boolean(checked), unavailable = Boolean(disabled), destroyed = false;
+  const update = ({ checked: nextChecked, disabled: nextDisabled } = {}) => {
+    if (destroyed) return;
+    if (nextChecked !== undefined) selected = Boolean(nextChecked);
+    if (nextDisabled !== undefined) unavailable = Boolean(nextDisabled);
+    control.setAttribute('aria-checked', String(selected)); control.disabled = unavailable;
+    toggleWorkspaceClass(root, 'is-disabled', unavailable);
+  };
+  const click = () => { if (!destroyed && !unavailable) { update({ checked: !selected }); onChange?.(selected); } };
+  control.addEventListener('click', click); update();
+  return { root, control, update, destroy() { destroyed = true; control.removeEventListener?.('click', click); } };
+}
+
+/** Native button keyboard activation with controlled switch state. */
+export function workspaceSwitch(doc, { label, checked = false, disabled = false, onChange } = {}) {
+  const control = workspaceButton(doc, { attrs: { role: 'switch', 'aria-label': label } });
+  control.className += ' bb-ws-switch';
+  control.append(el(doc, 'span', { className: 'bb-ws-switch-track', attrs: { 'aria-hidden': 'true' } }), el(doc, 'span', { text: label }));
+  let selected = Boolean(checked), unavailable = Boolean(disabled), destroyed = false;
+  const update = ({ checked: nextChecked, disabled: nextDisabled } = {}) => {
+    if (destroyed) return;
+    if (nextChecked !== undefined) selected = Boolean(nextChecked);
+    if (nextDisabled !== undefined) unavailable = Boolean(nextDisabled);
+    control.setAttribute('aria-checked', String(selected)); control.disabled = unavailable;
+  };
+  const click = () => { if (!destroyed && !unavailable) { update({ checked: !selected }); onChange?.(selected); } };
+  control.addEventListener('click', click); update();
+  return { root: control, control, update, destroy() { destroyed = true; control.removeEventListener?.('click', click); } };
 }
 
 /** One filter choice; callers retain selection and lifecycle ownership. */
@@ -503,6 +867,7 @@ export function workspaceFilterPopover(doc, { content, open = false, onToggle, t
   const panel = suppliedPanel || el(doc, 'div', { className: 'bb-ws-filter-popover', attrs: { id: `bb-ws-filter-${nextWorkspaceSequence()}`, role: 'region', 'aria-label': '詳細検索' } });
   if (!panel.id && !panel.getAttribute?.('id')) panel.setAttribute('id', `bb-ws-filter-${nextWorkspaceSequence()}`);
   panel.classList?.add('bb-ws-filter-popover');
+  if (appearance === 'panel') toggleWorkspaceClass(panel, 'bb-ws-filter-popover--panel', true);
   const control = trigger || workspaceButton(doc, { text: appearance === 'icon' ? undefined : '詳細検索', variant: 'quiet' });
   if (appearance === 'icon') {
     control.classList?.add('bb-ws-filter-icon-trigger');
@@ -543,7 +908,7 @@ export function workspaceFilterPopover(doc, { content, open = false, onToggle, t
       panel.setAttribute('inert', ''); panel.setAttribute('aria-hidden', 'true');
       if (wasOpen && panel.isConnected !== false && panel.classList && !reducedMotion(panel)) {
         panel.classList.add('is-closing'); panel.addEventListener('animationend', ended);
-        timer = setTimeout(finishExit, animationFallback(panel, 50, 230));
+        timer = setTimeout(finishExit, animationFallback(panel, 50, appearance === 'panel' ? 210 : 230));
       } else panel.hidden = true;
     }
     onToggle?.(next);
@@ -658,10 +1023,12 @@ export function workspaceErrorCard(doc, { title, message, tone = 'danger', onRet
   return card;
 }
 
-export function workspaceDisclosure(doc, { title, help, content, open = false, onToggle } = {}) {
-  const details = el(doc, 'details', { className: 'bb-ws-disclosure' }); details.open = open;
+export function workspaceDisclosure(doc, { title, help, content, open = false, onToggle, appearance, headingLevel = 2 } = {}) {
+  const compact = appearance === 'compact';
+  const level = [2, 3, 4, 5, 6].includes(headingLevel) ? headingLevel : 2;
+  const details = el(doc, 'details', { className: `bb-ws-disclosure${compact ? ' bb-ws-disclosure--compact' : ''}` }); details.open = open;
   const summary = el(doc, 'summary');
-  summary.append(el(doc, 'h2', { text: title }));
+  summary.append(el(doc, `h${level}`, { text: title }));
   if (help) summary.append(workspaceHelp(doc, { label: title, text: help }));
   details.append(summary, content);
   if (onToggle) details.addEventListener('toggle', () => onToggle(details.open));
@@ -683,17 +1050,34 @@ function comboboxText(value) {
  */
 export function workspaceCombobox(doc, {
   label, options = [], value = '', placeholder = '選択してください', searchLabel, searchPlaceholder = '絞り込む',
-  emptyText = '一致する候補はありません', limit = 100, searchable = 'auto', className, onChange,
-  multiple = false, values = [], renderIcon, showCount = true, showHints = true, align = 'start',
+  emptyText = '一致する候補はありません', limit = 100, searchable = 'auto', className, onChange, onSelect,
+  multiple = false, values = [], selectionLabel = '', renderIcon, renderValue, showCount = true, showHints = true, align = 'start', appearance, boxed = false, borderless = false, popupAppearance, suggested = false, matchTriggerWidth = false, triggerHeight, popupWidth, active = false,
+  popupPlacement,
 } = {}) {
   const sequence = nextWorkspaceSequence();
   const listId = `bb-ws-combobox-${sequence}-list`;
   const root = el(doc, 'span', { className: ['bb-ws-combobox', className].filter(Boolean).join(' ') });
+  const useViewportPopup = popupPlacement === 'viewport';
+  if (useViewportPopup) toggleWorkspaceClass(root, 'bb-ws-combobox--viewport-popup', true);
+  if (appearance === 'compact') toggleWorkspaceClass(root, 'bb-ws-combobox--compact', true);
+  if (boxed) { toggleWorkspaceClass(root, 'is-boxed', true); toggleWorkspaceClass(root, 'bb-ws-combobox--stable-box', true); }
+  if (borderless) toggleWorkspaceClass(root, 'bb-ws-combobox--borderless', true);
+  if (popupAppearance === 'control-panel') toggleWorkspaceClass(root, 'bb-ws-combobox--control-panel', true);
+  if (suggested) toggleWorkspaceClass(root, 'bb-ws-combobox--suggested', true);
+  if (active) toggleWorkspaceClass(root, 'is-active', true);
+  if (matchTriggerWidth) toggleWorkspaceClass(root, 'bb-ws-combobox--match-width', true);
+  if (triggerHeight === 32) toggleWorkspaceClass(root, 'bb-ws-combobox--tall', true);
+  if (Number.isFinite(popupWidth) && popupWidth > 0) {
+    toggleWorkspaceClass(root, 'bb-ws-combobox--fixed-width', true);
+    root.style?.setProperty('--bb-combobox-popup-width', `${popupWidth}px`);
+  }
   if (multiple) root.classList?.add('bb-ws-combobox-multiple');
   if (align === 'end') root.classList?.add('bb-ws-combobox-align-end');
   const trigger = el(doc, 'button', { className: 'bb-ws-combobox-trigger', attrs: { type: 'button', 'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-controls': listId } });
   const triggerText = el(doc, 'span', { className: 'bb-ws-combobox-value' });
-  trigger.append(triggerText, workspaceDropdownChevron(doc));
+  const chevron = workspaceDropdownChevron(doc);
+  let suggestionMark;
+  trigger.append(triggerText, chevron);
   const popup = el(doc, 'div', { className: 'bb-ws-combobox-popup' });
   popup.hidden = true;
   const search = el(doc, 'input', { className: 'bb-ws-combobox-search', attrs: {
@@ -706,31 +1090,164 @@ export function workspaceCombobox(doc, {
   popup.append(search, list, status);
   root.append(trigger, popup);
 
-  const state = { options: [], values: [...new Set((Array.isArray(values) ? values : []).map(String))].filter(Boolean), value: String(value ?? ''), query: '', active: -1, shown: [], open: false, disabled: false };
+  const state = { selectionLabel: String(selectionLabel ?? ''), options: [], values: [...new Set((Array.isArray(values) ? values : []).map(String))].filter(Boolean), value: String(value ?? ''), query: '', active: -1, shown: [], open: false, disabled: false, suggested: Boolean(suggested) };
+  let optionNodes = [];
+  let portal;
+  let modalHost;
+  let portalMotionPending = false;
+  let pendingPortalFocus = false;
+  let portalMotionTimer;
+  let destroyed = false;
+  let exitTimer;
+  const cancelExit = () => { clearTimeout(exitTimer); exitTimer = undefined; popup.removeEventListener?.('animationend', exitEnded); toggleWorkspaceClass(popup, 'is-closing', false); };
+  const finishExit = () => {
+    cancelExit();
+    if (!state.open) { popup.hidden = true; if (useViewportPopup) restoreViewportPopup(); }
+  };
+  const exitEnded = event => { if (event.target === popup && event.animationName === 'bb-ws-compact-dropdown-out') finishExit(); };
   const usesSearch = () => searchable === true || (searchable === 'auto' && state.options.length > 8);
   const focusTarget = () => (usesSearch() ? search : list);
   const chosen = () => state.options.find(option => option.value === state.value);
 
+  function syncPortalClasses() {
+    if (!portal) return;
+    portal.className = `${root.className} bb-ws-combobox-portal`;
+    if (Number.isFinite(popupWidth) && popupWidth > 0) portal.style?.setProperty('--bb-combobox-popup-width', `${popupWidth}px`);
+  }
+
+  function clearPortalMotionTimer() {
+    clearTimeout(portalMotionTimer); portalMotionTimer = undefined;
+  }
+
+  function dialogHasRunningTransform() {
+    if (!modalHost) return false;
+    const active = modalHost.getAnimations?.().some(animation => animation.effect?.target === modalHost && animation.playState === 'running') === true;
+    const transform = doc.defaultView?.getComputedStyle?.(modalHost)?.transform;
+    return active && transform !== 'none';
+  }
+
+  function repositionViewportPopup() {
+    if (!useViewportPopup || !state.open || !portal || portalMotionPending) return;
+    if (root.isConnected === false || trigger.isConnected === false || (modalHost && !modalHost.open)) { close(false, true); return; }
+    const triggerRect = trigger.getBoundingClientRect();
+    const viewportWidth = doc.defaultView?.innerWidth || doc.documentElement?.clientWidth || 1024;
+    const dialogRect = modalHost?.getBoundingClientRect?.();
+    const listScrollTop = list.scrollTop;
+    const maxWidth = Math.max(0, Math.min(viewportWidth - 16, dialogRect ? dialogRect.width - 16 : viewportWidth - 16));
+    popup.style?.setProperty('max-width', `${maxWidth}px`);
+    if (matchTriggerWidth) popup.style?.setProperty('width', `${Math.max(0, Math.min(triggerRect.width || 0, maxWidth))}px`);
+    else popup.style?.removeProperty?.('width');
+    popup.style?.removeProperty?.('max-height');
+    popup.style?.removeProperty?.('overflow-y');
+    const point = workspacePositionAnchoredElement(popup, trigger, {
+      align, placement: 'bottom', gap: 6, inset: 8, view: doc.defaultView, doc, flip: true, clampHeight: true, clampOverflow: 'hidden', preciseWidth: true, bounds: dialogRect,
+    });
+    popup.style?.setProperty('left', `${point.left}px`);
+    popup.style?.setProperty('top', `${point.top}px`);
+    if (Number.isFinite(listScrollTop)) list.scrollTop = listScrollTop;
+  }
+
+  function finishPortalMotion() {
+    if (!portalMotionPending || !state.open) return;
+    if (modalHost?.classList?.contains('is-closing')) { close(false, true); return; }
+    if (dialogHasRunningTransform()) return;
+    clearPortalMotionTimer(); portalMotionPending = false;
+    repositionViewportPopup();
+    popup.style?.removeProperty?.('visibility');
+    if (pendingPortalFocus) { pendingPortalFocus = false; focusTarget().focus?.({ preventScroll: true }); }
+  }
+
+  function portalDialogAnimationStart(event) {
+    if (event.target !== modalHost) return;
+    if (modalHost?.classList?.contains('is-closing')) { close(false, true); return; }
+    if (doc.defaultView?.getComputedStyle?.(modalHost)?.transform !== 'none') {
+      portalMotionPending = true; pendingPortalFocus = true;
+      popup.style?.setProperty('visibility', 'hidden');
+      clearPortalMotionTimer(); portalMotionTimer = setTimeout(finishPortalMotion, animationFallback(modalHost, 24, 240));
+    }
+  }
+
+  function portalDialogAnimationEnd(event) {
+    if (event.target !== modalHost) return;
+    if (modalHost?.classList?.contains('is-closing')) { close(false, true); return; }
+    finishPortalMotion();
+  }
+
+  function mountViewportPopup() {
+    if (!useViewportPopup) return;
+    modalHost = root.closest?.('dialog[open]') || null;
+    if (!portal) {
+      portal = el(doc, 'span', { className: `${root.className} bb-ws-combobox-portal` });
+      portal.style?.setProperty('display', 'contents');
+    }
+    syncPortalClasses();
+    toggleWorkspaceClass(popup, 'bb-ws-combobox-popup--viewport', true);
+    const portalParent = modalHost || doc.body;
+    if (portal.parentNode !== portalParent) portalParent.append(portal);
+    if (popup.parentNode !== portal) portal.append(popup);
+    doc.addEventListener?.('scroll', repositionViewportPopup, true);
+    doc.defaultView?.addEventListener?.('resize', repositionViewportPopup);
+    doc.defaultView?.visualViewport?.addEventListener?.('resize', repositionViewportPopup);
+    doc.defaultView?.visualViewport?.addEventListener?.('scroll', repositionViewportPopup);
+    if (modalHost) {
+      modalHost.addEventListener?.('close', closeForDialog);
+      modalHost.addEventListener?.('cancel', closeForDialog);
+      modalHost.addEventListener?.('animationstart', portalDialogAnimationStart);
+      modalHost.addEventListener?.('animationend', portalDialogAnimationEnd);
+      modalHost.addEventListener?.('transitionrun', portalDialogAnimationStart);
+      modalHost.addEventListener?.('transitionstart', portalDialogAnimationStart);
+      modalHost.addEventListener?.('transitionend', portalDialogAnimationEnd);
+    }
+    if (dialogHasRunningTransform()) {
+      portalMotionPending = true; pendingPortalFocus = true;
+      popup.style?.setProperty('visibility', 'hidden');
+      portalMotionTimer = setTimeout(finishPortalMotion, animationFallback(modalHost, 24, 240));
+    } else repositionViewportPopup();
+  }
+
+  function returnViewportPopupToRoot({ hide = true } = {}) {
+    if (!useViewportPopup) return;
+    if (hide) popup.hidden = true;
+    toggleWorkspaceClass(popup, 'bb-ws-combobox-popup--viewport', false);
+    for (const property of ['left', 'top', 'width', 'max-width', 'max-height', 'overflow-y', 'visibility']) popup.style?.removeProperty?.(property);
+    if (portal) { root.append(popup); portal.remove(); portal = undefined; }
+    modalHost = undefined; portalMotionPending = false; pendingPortalFocus = false; clearPortalMotionTimer();
+  }
+
+  function restoreViewportPopup() { returnViewportPopupToRoot({ hide: true }); }
+
   function setOptions(next) {
     state.options = (Array.isArray(next) ? next : []).map(option => ({
       ...option, value: String(option?.value ?? ''), label: String(option?.label ?? option?.value ?? ''),
-      hint: option?.hint ? String(option.hint) : '', keywords: option?.keywords ? String(option.keywords) : '',
+      hint: option?.hint ? String(option.hint) : '', keywords: option?.keywords ? String(option.keywords) : '', group: option?.group ? String(option.group) : '',
     }));
   }
 
   function renderTrigger() {
     const option = multiple ? (state.values.length === 1 ? state.options.find(option => option.value === state.values[0]) : state.options.find(option => !option.value)) : chosen();
     const summary = multiple && state.values.length > 1 ? `${state.values.length}件選択中` : null;
-    const text = summary || (option ? option.label : multiple ? state.values.join('、') || placeholder : state.value || placeholder);
+    const text = state.selectionLabel || summary || (option ? option.label : multiple ? state.values.join('、') || placeholder : state.value || placeholder);
+    if (state.suggested) {
+      if (!suggestionMark) {
+        suggestionMark = el(doc, 'span', { className: 'bb-ws-combobox-suggestion-mark', attrs: { 'aria-hidden': 'true' } });
+        suggestionMark.append(workspaceActionIcon(doc, 'sparkles'));
+      }
+      trigger.insertBefore(suggestionMark, triggerText);
+    } else suggestionMark?.remove();
     triggerText.textContent = text;
-    if (!summary && option && typeof renderIcon === 'function') {
+    if (!state.selectionLabel && !summary && option && typeof renderValue === 'function') {
+      triggerText.textContent = '';
+      appendContent(triggerText, doc, renderValue(option));
+    } else if (!state.selectionLabel && !summary && option && typeof renderIcon === 'function') {
       const icon = renderIcon(option);
       if (icon) { triggerText.textContent = ''; triggerText.append(icon, el(doc, 'span', { className: 'bb-ws-combobox-text', text })); }
     }
     toggleWorkspaceClass(root, 'is-multi-selected', Boolean(summary));
-    trigger.setAttribute('aria-label', `${label ? `${label}: ` : ''}${text}`);
+    const accessibleText = !state.selectionLabel && !summary && option?.group ? `${option.group}・${option.label}` : text;
+    trigger.setAttribute('aria-label', `${label ? `${label}: ` : ''}${accessibleText}`);
     trigger.setAttribute('data-empty', String(multiple ? !state.values.length : !option && !state.value));
     if (state.disabled) trigger.setAttribute('disabled', ''); else trigger.removeAttribute('disabled');
+    syncPortalClasses();
   }
 
   function activeDescendant(node) {
@@ -744,24 +1261,38 @@ export function workspaceCombobox(doc, {
     const scrollTop = list.scrollTop;
     const terms = comboboxText(state.query).split(/\s+/u).filter(Boolean);
     const matches = terms.length
-      ? state.options.filter(option => { const text = comboboxText(`${option.label}\n${option.hint}\n${option.keywords}`); return terms.every(term => text.includes(term)); })
+      ? state.options.filter(option => { const text = comboboxText(`${option.label}\n${option.hint}\n${option.keywords}\n${option.group}`); return terms.every(term => text.includes(term)); })
       : state.options;
     const max = Math.max(1, Number(limit) || 100);
     state.shown = matches.slice(0, max);
     if (state.active >= state.shown.length) state.active = state.shown.length - 1;
-    list.replaceChildren();
+    list.replaceChildren(); optionNodes = [];
+    let groupName = '';
+    let groupNode;
+    let groupOptions;
     state.shown.forEach((option, index) => {
+      if (option.group && option.group !== groupName) {
+        groupName = option.group;
+        groupNode = el(doc, 'li', { className: 'bb-ws-combobox-group', attrs: { role: 'group', 'aria-label': groupName } });
+        groupOptions = el(doc, 'ul', { className: 'bb-ws-combobox-group-options', attrs: { role: 'presentation' } });
+        groupNode.append(el(doc, 'span', { className: 'bb-ws-combobox-group-label', text: groupName, attrs: { 'aria-hidden': 'true' } }), groupOptions);
+        list.append(groupNode);
+      } else if (!option.group) { groupName = ''; groupNode = undefined; groupOptions = undefined; }
       const selected = multiple ? option.value ? state.values.includes(option.value) : state.values.length === 0 : option.value === state.value;
       const item = el(doc, 'li', { className: `bb-ws-combobox-option${index === state.active ? ' is-active' : ''}`, attrs: { id: `bb-ws-combobox-${sequence}-option-${index}`, role: 'option', 'aria-selected': String(selected), 'data-value': option.value } });
       const optionLabel = el(doc, 'span', { className: 'bb-ws-combobox-option-label', text: option.label });
       if (typeof renderIcon === 'function') { const icon = renderIcon(option); if (icon) { optionLabel.textContent = ''; optionLabel.append(icon, el(doc, 'span', { className: 'bb-ws-combobox-text', text: option.label })); } }
+      if (appearance === 'compact') {
+        const check = el(doc, 'span', { className: multiple ? 'bb-ws-combobox-check' : 'bb-ws-combobox-mark', attrs: { 'aria-hidden': 'true' } });
+        check.append(workspaceActionIcon(doc, 'check')); item.append(check);
+      }
       item.append(optionLabel);
       if (showHints && option.hint) item.append(el(doc, 'span', { className: 'bb-ws-combobox-option-hint', text: option.hint }));
       item.addEventListener('pointerdown', event => event.preventDefault?.());
       item.addEventListener('click', () => choose(option));
-      list.append(item);
+      (groupOptions || list).append(item); optionNodes.push(item);
     });
-    const active = list.children?.[state.active];
+    const active = optionNodes[state.active];
     activeDescendant(active);
     if (scrollTop !== undefined) list.scrollTop = scrollTop;
     if (reveal) {
@@ -776,6 +1307,7 @@ export function workspaceCombobox(doc, {
     const rest = matches.length - state.shown.length;
     status.hidden = !showCount && matches.length > 0 && rest === 0;
     status.textContent = !matches.length ? emptyText : rest > 0 ? `${matches.length}件中${state.shown.length}件を表示。ほか${rest}件は絞り込むと出ます` : `${matches.length}件`;
+    if (state.open && useViewportPopup) repositionViewportPopup();
   }
 
   function move(index) {
@@ -784,24 +1316,57 @@ export function workspaceCombobox(doc, {
     renderList({ reveal: true });
   }
 
-  function removeListeners() { doc.removeEventListener?.('pointerdown', outside); }
-  function outside(event) { if (!root.contains?.(event.target)) close(false); }
+  function closeForDialog() { close(false, true); }
+
+  function removeListeners() {
+    doc.removeEventListener?.('pointerdown', outside);
+    if (!useViewportPopup) return;
+    doc.removeEventListener?.('scroll', repositionViewportPopup, true);
+    doc.defaultView?.removeEventListener?.('resize', repositionViewportPopup);
+    doc.defaultView?.visualViewport?.removeEventListener?.('resize', repositionViewportPopup);
+    doc.defaultView?.visualViewport?.removeEventListener?.('scroll', repositionViewportPopup);
+    modalHost?.removeEventListener?.('close', closeForDialog);
+    modalHost?.removeEventListener?.('cancel', closeForDialog);
+    modalHost?.removeEventListener?.('animationstart', portalDialogAnimationStart);
+    modalHost?.removeEventListener?.('animationend', portalDialogAnimationEnd);
+    modalHost?.removeEventListener?.('transitionrun', portalDialogAnimationStart);
+    modalHost?.removeEventListener?.('transitionstart', portalDialogAnimationStart);
+    modalHost?.removeEventListener?.('transitionend', portalDialogAnimationEnd);
+    clearPortalMotionTimer(); portalMotionPending = false; pendingPortalFocus = false;
+    popup.style?.removeProperty?.('visibility');
+  }
+
+  function outside(event) {
+    if (!root.contains?.(event.target) && !popup.contains?.(event.target) && !portal?.contains?.(event.target)) close(false);
+  }
 
   function open(query = '') {
-    if (state.disabled) return;
+    if (state.disabled || (useViewportPopup && destroyed)) return;
+    cancelExit(); popup.inert = false; popup.removeAttribute?.('inert'); popup.removeAttribute?.('aria-hidden');
     if (!state.open) { state.open = true; doc.addEventListener?.('pointerdown', outside); }
     state.query = query; search.value = query; search.hidden = !usesSearch();
     const selectedIndex = state.options.findIndex(option => multiple ? state.values.includes(option.value) : option.value === state.value);
     state.active = query ? 0 : Math.max(0, selectedIndex);
     popup.hidden = false; trigger.setAttribute('aria-expanded', 'true');
+    if (useViewportPopup) mountViewportPopup();
     renderList({ reveal: true });
-    focusTarget().focus?.({ preventScroll: true });
+    if (useViewportPopup) repositionViewportPopup();
+    if (!portalMotionPending) focusTarget().focus?.({ preventScroll: true });
   }
 
-  function close(returnFocus = true) {
+  function close(returnFocus = true, immediate = false) {
     if (!state.open) return;
     state.open = false; removeListeners();
-    popup.hidden = true; trigger.setAttribute('aria-expanded', 'false'); activeDescendant(null);
+    if (useViewportPopup && !immediate) returnViewportPopupToRoot({ hide: false });
+    if (immediate) {
+      cancelExit(); popup.hidden = true;
+      if (useViewportPopup) restoreViewportPopup();
+    } else if (appearance === 'compact' && !reducedMotion(popup) && popup.isConnected !== false) {
+      popup.inert = true; popup.setAttribute('inert', ''); popup.setAttribute('aria-hidden', 'true');
+      toggleWorkspaceClass(popup, 'is-closing', true); popup.addEventListener?.('animationend', exitEnded);
+      exitTimer = setTimeout(finishExit, animationFallback(popup, 50, 190));
+    } else { popup.hidden = true; if (useViewportPopup) restoreViewportPopup(); }
+    trigger.setAttribute('aria-expanded', 'false'); activeDescendant(null);
     if (returnFocus) trigger.focus?.();
   }
 
@@ -814,6 +1379,26 @@ export function workspaceCombobox(doc, {
     const changed = option.value !== state.value;
     state.value = option.value; renderTrigger(); close(true);
     if (changed) onChange?.(option.value, option);
+    onSelect?.(option.value, option);
+  }
+
+  function viewportTabTarget(backward) {
+    const scope = modalHost?.open ? modalHost : doc;
+    const selector = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const candidates = Array.from(scope.querySelectorAll?.(selector) ?? []).filter(node => {
+      if (node === popup || popup.contains?.(node) || portal?.contains?.(node)) return false;
+      if (node.disabled || node.hidden || node.matches?.(':disabled') || node.getAttribute?.('aria-hidden') === 'true') return false;
+      const style = doc.defaultView?.getComputedStyle?.(node);
+      if (style?.display === 'none' || style?.visibility === 'hidden' || node.getClientRects?.().length === 0) return false;
+      return true;
+    });
+    const index = candidates.indexOf(trigger);
+    if (index < 0) return modalHost?.open ? trigger : null;
+    const direction = backward ? -1 : 1;
+    const adjacent = candidates[index + direction];
+    if (adjacent) return adjacent;
+    if (modalHost?.open && candidates.length > 1) return candidates[backward ? candidates.length - 1 : 0];
+    return null;
   }
 
   function keydown(event) {
@@ -826,7 +1411,15 @@ export function workspaceCombobox(doc, {
     };
     // Home and End move the caret while a search box is shown.
     if (!usesSearch()) Object.assign(keys, { Home: () => move(0), End: () => move(state.shown.length - 1) });
-    if (event.key === 'Tab') { close(false); return; }
+    if (event.key === 'Tab') {
+      if (useViewportPopup) {
+        const target = viewportTabTarget(Boolean(event.shiftKey));
+        close(false, true);
+        if (target) { event.preventDefault?.(); target.focus?.({ preventScroll: true }); }
+        return;
+      }
+      close(false); return;
+    }
     if (multiple && event.key === ' ' && !usesSearch()) keys[' '] = keys.Enter;
     const action = keys[event.key];
     if (!action) return;
@@ -851,17 +1444,33 @@ export function workspaceCombobox(doc, {
     get values() { return [...state.values]; },
     get isOpen() { return state.open; },
     open, close,
-    update({ options: nextOptions, value: nextValue, values: nextValues, disabled } = {}) {
-      const previous = JSON.stringify([state.options, state.value, state.values, state.disabled]);
+    update({ options: nextOptions, value: nextValue, values: nextValues, selectionLabel: nextSelectionLabel, disabled, active: nextActive, suggested: nextSuggested } = {}) {
+      if (nextActive !== undefined) toggleWorkspaceClass(root, 'is-active', Boolean(nextActive));
+      const previous = JSON.stringify([state.options, state.value, state.values, state.selectionLabel, state.disabled, state.suggested]);
+      if (nextSuggested !== undefined) {
+        state.suggested = Boolean(nextSuggested);
+        toggleWorkspaceClass(root, 'bb-ws-combobox--suggested', state.suggested);
+      }
+      syncPortalClasses();
       if (nextOptions !== undefined) setOptions(nextOptions);
+      if (nextSelectionLabel !== undefined) state.selectionLabel = String(nextSelectionLabel ?? '');
       if (nextValue !== undefined) state.value = String(nextValue ?? '');
       if (nextValues !== undefined) state.values = [...new Set((Array.isArray(nextValues) ? nextValues : []).map(String))].filter(Boolean);
       if (disabled !== undefined) { state.disabled = Boolean(disabled); if (state.disabled) close(false); }
-      if (previous === JSON.stringify([state.options, state.value, state.values, state.disabled])) return;
+      if (previous === JSON.stringify([state.options, state.value, state.values, state.selectionLabel, state.disabled, state.suggested])) return;
       renderTrigger();
       if (state.open) { search.hidden = !usesSearch(); renderList(); }
     },
-    destroy() { close(false); removeListeners(); },
+    destroy() {
+      if (useViewportPopup) {
+        if (destroyed) return;
+        destroyed = true;
+        if (state.open) close(false, true);
+        removeListeners(); cancelExit(); restoreViewportPopup();
+        return;
+      }
+      close(false); removeListeners(); cancelExit(); popup.hidden = true;
+    },
   };
 }
 
@@ -870,8 +1479,24 @@ export function workspaceActionIcon(doc, name) {
   const svg = typeof doc.createElementNS === 'function' ? doc.createElementNS('http://www.w3.org/2000/svg', 'svg') : doc.createElement('svg');
   for (const [key, value] of Object.entries({ class: 'bb-ws-action-icon', viewBox: '0 0 24 24', 'aria-hidden': 'true' })) svg.setAttribute(key, value);
   const path = typeof doc.createElementNS === 'function' ? doc.createElementNS('http://www.w3.org/2000/svg', 'path') : doc.createElement('path');
-  const paths = { plus: 'M12 5v14M5 12h14', search: 'M21 21l-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0', filter: 'M4 7h16M7 12h10M10 17h4', sort: 'M8 4v16m-3-3 3 3 3-3M16 20V4m-3 3 3-3 3 3' };
-  path.setAttribute('d', paths[name] || paths.filter); svg.append(path); return svg;
+  const paths = { edit: 'M4 20h4L19 9l-4-4L4 16z M13.5 6.5l4 4', undo: 'M4 5v5h5 M4.6 10A8 8 0 1 1 6.3 17.7', check: 'M5 12l5 5 9-10', sliders: 'M4 8h8M18 8h2M4 16h2M12 16h8 M17.4 8a2.4 2.4 0 1 1-4.8 0 2.4 2.4 0 0 1 4.8 0 M11.4 16a2.4 2.4 0 1 1-4.8 0 2.4 2.4 0 0 1 4.8 0', plus: 'M12 5v14M5 12h14', search: 'M21 21l-4.35-4.35M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0', filter: 'M4 7h16M7 12h10M10 17h4', sort: 'M8 4v16m-3-3 3 3 3-3M16 20V4m-3 3 3-3 3 3', close: 'M6 6l12 12M18 6L6 18', sparkles: 'M12 3l1.8 6.7 6.7 1.8-6.7 1.8L12 20l-1.8-6.7-6.7-1.8 6.7-1.8z M19 2v4 M17 4h4' };
+  Object.assign(paths, {
+    copy: 'M9 9h12v12H9z M5 15H3V3h12v2',
+    help: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M9.6 9.3a2.5 2.5 0 0 1 4.8.8c0 1.7-2.4 2.1-2.4 3.7 M12 17h.01',
+    'arrow-right': 'M5 12h14m-5-5 5 5-5 5',
+    star: 'M12 3.5l2.6 5.3 5.9.9-4.2 4.1 1 5.8-5.3-2.8-5.3 2.8 1-5.8-4.2-4.1 5.9-.9z',
+    lock: 'M6 10h12v11H6z M8 10V7a4 4 0 1 1 8 0v3',
+    clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 7v5l3 2',
+    users: 'M12.2 8a3.2 3.2 0 1 1-6.4 0 3.2 3.2 0 0 1 6.4 0 M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5 M16 5.2a3.2 3.2 0 0 1 0 5.6 M18 14.8c1.9.7 3 2.5 3 5.2',
+    calendar: 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M8 2v4 M16 2v4 M3 10h18',
+    share: 'M20.6 5a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M8.6 12a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M20.6 19a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M8.3 10.7l7.4-4.3 M8.3 13.3l7.4 4.3',
+    folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+    more: 'M5 12h.01M12 12h.01M19 12h.01',
+  });
+  path.setAttribute('d', paths[name] || paths.filter);
+  // The three dots are drawn with round caps; they need a heavier stroke than line icons.
+  if (name === 'more') path.setAttribute('stroke-width', '3.2');
+  svg.append(path); return svg;
 }
 
 /** One-row list actions. Reuses the caller's query, reset and combobox state/handlers. */
@@ -947,6 +1572,7 @@ export function workspaceTabStrip(root, { memoryKey, appearance } = {}) {
   workspaceTabList(root);
   if (appearance === 'prominent') toggleWorkspaceClass(root, 'bb-ws-tabs--prominent', true);
   if (appearance === 'segmented') toggleWorkspaceClass(root, 'bb-ws-tabs--segmented', true);
+  if (appearance === 'header') toggleWorkspaceClass(root, 'bb-ws-tabs--header', true);
   if (tabStrips.has(root)) return tabStrips.get(root);
   const doc = root.ownerDocument;
   const view = doc?.defaultView;
@@ -1081,4 +1707,297 @@ export function workspaceSearchBand(doc, { root, query, filters, sort, reset, on
     setSorted(active) { toggleWorkspaceClass(sort?.root, 'is-sorted', Boolean(active)); sortReset.hidden = !active; },
     destroy() { filter.destroy(); reset?.removeEventListener('click', clear); sortReset.removeEventListener('click', resetSort); sort?.trigger.removeEventListener('click', sortClick); sort?.trigger.removeEventListener('keydown', sortClick); },
   };
+}
+
+/** Business-neutral compositions. Labels, values and mutations belong to the host. */
+
+export function workspaceConditionChips(doc, { items = [], reset, resetLabel = '初めの状態に戻す' } = {}) {
+  const root = el(doc, 'div', { className: 'bb-ws-condition-chips' });
+  for (const { label, onRemove } of items) {
+    const chip = el(doc, 'span', { className: 'bb-ws-condition-chip' });
+    chip.append(el(doc, 'span', { text: label }));
+    const remove = workspaceButton(doc, { attrs: { 'aria-label': `${label}を解除` }, onClick: onRemove });
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M6 6l12 12M18 6L6 18'); svg.append(path); remove.append(svg);
+    chip.append(remove); root.append(chip);
+  }
+  if (reset) {
+    const button = workspaceButton(doc, { attrs: { 'aria-label': resetLabel, title: resetLabel }, onClick: reset });
+    button.className = 'bb-ws-condition-reset';
+    const svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true');
+    const path = doc.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M4 5v5h5 M4.6 10A8 8 0 1 1 6.3 17.7'); svg.append(path); button.append(svg); root.append(button);
+  }
+  return root;
+}
+
+export function workspacePills(doc, { label, items = [], value, onChange, appearance } = {}) {
+  const root = el(doc, 'div', { className: `bb-ws-pills${appearance === 'record-types' ? ' bb-ws-pills--record-types' : ''}`, attrs: { role: 'group', 'aria-label': label } });
+  const buttons = items.map(item => {
+    const button = workspaceButton(doc, { text: item.label, disabled: Boolean(item.disabled),
+      attrs: { 'aria-pressed': String(item.value === value) }, onClick: () => onChange?.(item.value, item) });
+    if (item.icon) button.prepend(item.icon);
+    if (appearance === 'record-types') {
+      button.textContent = '';
+      if (item.color) { const dot = el(doc, 'i', { attrs: { 'aria-hidden': 'true' } }); dot.style?.setProperty('--bb-pill-dot', item.color); button.append(dot); }
+      button.append(el(doc, 'span', { text: item.label }));
+      if (Number.isInteger(item.count) && item.count >= 0) button.append(el(doc, 'small', { text: item.count }));
+    }
+    root.append(button); return button;
+  });
+  root.update = next => buttons.forEach((button, i) => button.setAttribute('aria-pressed', String(items[i].value === next)));
+  return root;
+}
+
+export function workspaceControlRow(doc, { label, control, tight = false } = {}) {
+  const root = el(doc, 'div', { className: `bb-ws-control-row${tight ? ' is-tight' : ''}` });
+  const slot = el(doc, 'div', { className: 'bb-ws-control-slot' });
+  if (control) slot.append(control);
+  root.append(el(doc, 'span', { className: 'bb-ws-control-label', text: label }), slot);
+  return root;
+}
+
+export function workspaceFormRow(doc, { label, control, required = false, top = false, appearance, labelFor } = {}) {
+  const root = el(doc, 'div', { className: `bb-ws-form-row${top ? ' is-top' : ''}${appearance === 'quiet' ? ' is-quiet' : ''}${appearance === 'stacked' ? ' is-stacked' : ''}${appearance === 'boxed' ? ' is-boxed' : ''}` });
+  const caption = el(doc, labelFor || control?.id ? 'label' : 'span', { className: 'bb-ws-form-label', text: label,
+    attrs: { for: labelFor || control?.id || undefined } });
+  if (required) {
+    caption.append(el(doc, 'span', { className: 'bb-ws-form-required', text: '※', attrs: { 'aria-label': '必須' } }));
+    control?.setAttribute('aria-required', 'true');
+    if (control && ['INPUT', 'TEXTAREA', 'SELECT'].includes(control.tagName)) control.required = true;
+  }
+  if (control && !control.id && !control.getAttribute('aria-label') && !control.getAttribute('aria-labelledby')) control.setAttribute('aria-label', label);
+  root.append(caption); if (control) root.append(control);
+  return root;
+}
+
+/** Uses the canonical modal, Escape/backdrop/close animation and focus return. */
+export function workspaceInputFrame(doc, { title, opener, onClose, beforeClose, tools = [], preview, rows = [], footer = [], showTitle = true, showFooter = true } = {}) {
+  const drawer = workspaceDetailDrawer(doc, { title, opener, onClose, beforeClose });
+  drawer.dialog.classList.add('bb-ws-input-frame');
+  if (tools.length) drawer.dialog.classList.add('has-tools');
+  const closebar = drawer.closeButton.parentNode;
+  // The host's tools and the close icon share one row, size and spacing.
+  const close = drawer.closeButton;
+  close.replaceChildren(workspaceActionIcon(doc, 'close'));
+  close.setAttribute('aria-label', '閉じる'); close.setAttribute('title', '閉じる');
+  const top = el(doc, 'div', { className: 'bb-ws-input-top' });
+  const toolRow = el(doc, 'div', { className: 'bb-ws-input-tools' }); toolRow.append(...tools, close);
+  const heading = el(doc, 'h2', { text: title }); if (showTitle) top.append(heading); if (preview) top.append(preview);
+  const form = el(doc, 'div', { className: 'bb-ws-input-fields' }); form.append(...rows);
+  const foot = el(doc, 'div', { className: 'bb-ws-input-footer' }); foot.append(...footer); foot.hidden = !showFooter;
+  closebar.append(toolRow);
+  drawer.setContent(top, form, foot);
+  return { ...drawer, top, tools: toolRow, fields: form, footer: foot,
+    setTitle(next) { drawer.setTitle(next); heading.textContent = String(next); },
+    /** Replaces the host tools before the close icon. The close icon always stays last. */
+    setTools(...nodes) {
+      // The close icon is never detached, so focus on it survives a tools update.
+      for (const child of [...toolRow.children]) if (child !== close) child.remove();
+      for (const node of nodes) if (node) toolRow.insertBefore(node, close);
+    },
+  };
+}
+
+// A global symbol keeps one marker per document even when the kit is loaded under two module URLs.
+const INPUT_MODE_MARKER = Symbol.for('brainbase.workspaceInputMode');
+/**
+ * Marks <html data-input-mode="pointer|keyboard"> so pressed controls do not keep a focus frame.
+ * :focus-visible alone still matches after script moves focus (for example from a search input
+ * back to its trigger), so the shared CSS hides button-like focus frames only in pointer mode.
+ * Keyboard navigation (Tab and arrow keys) shows them again. Calling it twice is harmless.
+ */
+export function workspaceInputMode(doc) {
+  const root = doc?.documentElement;
+  if (typeof root?.setAttribute !== 'function' || typeof doc.addEventListener !== 'function') return { destroy() {} };
+  if (doc[INPUT_MODE_MARKER]) return doc[INPUT_MODE_MARKER];
+  const set = mode => { if (root.getAttribute?.('data-input-mode') !== mode) root.setAttribute('data-input-mode', mode); };
+  const onPointer = () => set('pointer');
+  const onKey = event => { if (event.key === 'Tab' || String(event.key).startsWith('Arrow')) set('keyboard'); };
+  set('pointer');
+  doc.addEventListener('pointerdown', onPointer, true);
+  doc.addEventListener('keydown', onKey, true);
+  const marker = { destroy() {
+    doc.removeEventListener('pointerdown', onPointer, true); doc.removeEventListener('keydown', onKey, true);
+    root.removeAttribute('data-input-mode'); delete doc[INPUT_MODE_MARKER];
+  } };
+  doc[INPUT_MODE_MARKER] = marker;
+  return marker;
+}
+
+export function workspaceCardRow(doc, { cells = [], stripe, selected = false, key, onSelect, label, preview = false, columnGap, selectionAppearance, appearance } = {}) {
+  const root = el(doc, onSelect ? 'button' : 'div', { className: `bb-ws-card-row${selected ? ' is-selected' : ''}${preview ? ' is-preview' : ''}${selectionAppearance === 'soft' ? ' bb-ws-card-row--soft-selected' : ''}${appearance === 'compact-panel' ? ' bb-ws-card-row--compact-panel' : ''}${appearance === 'busy' ? ' bb-ws-card-row--busy' : ''}`,
+    attrs: { type: onSelect ? 'button' : undefined, 'data-key': key, 'aria-label': label, 'aria-pressed': onSelect ? String(selected) : undefined } });
+  if (stripe) root.style?.setProperty('--bb-card-stripe', stripe);
+  if (Number.isFinite(columnGap) && columnGap >= 0) root.style?.setProperty('--bb-ws-card-column-gap', `${columnGap}px`);
+  for (const cell of cells) {
+    const descriptor = cell && typeof cell === 'object' && typeof cell.tagName !== 'string' && ('className' in cell || 'content' in cell) ? cell : null;
+    const cellClass = typeof descriptor?.className === 'string' && descriptor.className.trim() ? ` ${descriptor.className.trim()}` : '';
+    const slot = el(doc, 'span', { className: `bb-ws-card-cell${cellClass}` });
+    if (descriptor) appendContent(slot, doc, descriptor.content);
+    else if (cell && typeof cell === 'object' && typeof cell.tagName === 'string') slot.append(cell);
+    else slot.textContent = String(cell ?? '');
+    root.append(slot);
+  }
+  if (onSelect) root.addEventListener('click', () => onSelect(key));
+  return root;
+}
+
+function workspaceCardLength(value, fallback) {
+  if (Number.isFinite(value) && value >= 0) return `${value}px`;
+  if (typeof value === 'string' && /^(?:\d+(?:\.\d+)?)(?:px|%|rem|em|ch)$/u.test(value.trim())) return value.trim();
+  return fallback;
+}
+
+/** Skeleton rows use the same caller-provided column grid as card rows. */
+export function workspaceCardRowSkeleton(doc, { cells = [], stripe, columnGap } = {}) {
+  const root = el(doc, 'div', { className: 'bb-ws-card-row bb-ws-card-row--skeleton', attrs: { 'aria-hidden': 'true', role: 'presentation' } });
+  if (stripe) root.style?.setProperty('--bb-card-stripe', stripe);
+  if (Number.isFinite(columnGap) && columnGap >= 0) root.style?.setProperty('--bb-ws-card-column-gap', `${columnGap}px`);
+  for (const item of cells) {
+    const config = typeof item === 'object' && item !== null ? item : { width: item };
+    const slot = el(doc, 'span', { className: 'bb-ws-card-cell' });
+    const line = el(doc, 'span', { className: 'bb-ws-card-skeleton-line' });
+    line.style?.setProperty('--bb-card-skeleton-width', workspaceCardLength(config.width, '100%'));
+    const height = workspaceCardLength(config.height, '10px');
+    line.style?.setProperty('--bb-card-skeleton-height', height);
+    if (parseFloat(height) > 12) line.style?.setProperty('--bb-card-skeleton-radius', '7px');
+    slot.append(line); root.append(slot);
+  }
+  return root;
+}
+
+/** A content summary with an optional accent stripe and supporting column. */
+export function workspaceSummaryCard(doc, { content, aside, stripe, label } = {}) {
+  const root = el(doc, 'section', { className: `bb-ws-summary-card${aside ? ' has-aside' : ''}`, attrs: { 'aria-label': label } });
+  if (stripe) root.style?.setProperty('--bb-card-stripe', stripe);
+  const main = el(doc, 'div', { className: 'bb-ws-summary-card-main' });
+  appendContent(main, doc, content); root.append(main);
+  if (aside) { const side = el(doc, 'div', { className: 'bb-ws-summary-card-aside' }); appendContent(side, doc, aside); root.append(side); }
+  return root;
+}
+
+/** A person's display initial; the visible name is supplied alongside it. */
+export function workspaceAvatar(doc, { name = '', initial } = {}) {
+  return el(doc, 'span', { className: 'bb-ws-avatar', text: initial ?? Array.from(String(name).trim())[0] ?? '', attrs: { 'aria-hidden': 'true' } });
+}
+
+/** Host-owned identity navigation, without assigning permissions or roles. */
+export function workspaceIdentityChip(doc, { name, detail, onClick, label, initial } = {}) {
+  const root = el(doc, onClick ? 'button' : 'span', { className: 'bb-ws-identity-chip', attrs: { type: onClick ? 'button' : undefined, 'aria-label': label } });
+  root.append(workspaceAvatar(doc, { name, initial }), el(doc, 'span', { text: name }));
+  if (detail) root.append(el(doc, 'small', { text: detail }));
+  if (onClick) root.addEventListener('click', onClick);
+  return root;
+}
+
+/** One navigation entrance, explicitly invoked by the owning route. */
+export function workspaceViewMotion(root, { direction = 'forward' } = {}) {
+  if (!root?.animate || root.ownerDocument?.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return null;
+  const back = direction === 'back';
+  return root.animate([
+    { opacity: 0, transform: `translateX(${back ? -24 : 24}px)` },
+    { opacity: 1, transform: 'none' },
+  ], { duration: back ? 240 : 280, easing: 'cubic-bezier(.2,.7,.2,1)' });
+}
+
+/** FLIP keyed retained or redrawn rows; capture immediately before a host redraw. */
+export function workspaceRowMotion(root) {
+  let previous = new Map();
+  const animations = new Set();
+  return {
+    capture() { previous = new Map(Array.from(root.querySelectorAll('[data-key]'), node => [node.getAttribute('data-key'), node.getBoundingClientRect().top])); },
+    play() {
+      for (const animation of animations) animation.cancel(); animations.clear();
+      if (root.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { previous.clear(); return; }
+      const style = root.ownerDocument.defaultView?.getComputedStyle(root);
+      const rawDuration = style?.getPropertyValue('--bb-row-move-duration').trim();
+      const amount = parseFloat(rawDuration);
+      const duration = Number.isFinite(amount) && amount >= 0 ? amount * (rawDuration.endsWith('ms') ? 1 : 1000) : 320;
+      const easing = style?.getPropertyValue('--bb-row-move-ease').trim() || 'cubic-bezier(.2,.8,.2,1)';
+      for (const node of root.querySelectorAll('[data-key]')) {
+        const old = previous.get(node.getAttribute('data-key'));
+        const dy = old === undefined ? 0 : old - node.getBoundingClientRect().top;
+        if (!dy || !node.animate) continue;
+        const animation = node.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration, easing });
+        animations.add(animation); animation.finished?.then(() => animations.delete(animation), () => animations.delete(animation));
+      }
+      previous.clear();
+    },
+    destroy() { for (const animation of animations) animation.cancel(); animations.clear(); previous.clear(); },
+  };
+}
+
+
+/** A section inside an input frame, with an optional in-place editing action. */
+export function workspaceSettingsSection(doc, { title, count, countAppearance, action, content, label = title } = {}) {
+  const root = el(doc, 'section', { className: 'bb-ws-settings-section', attrs: { 'aria-label': label } });
+  const head = el(doc, 'div', { className: 'bb-ws-settings-heading' });
+  const heading = el(doc, 'h3', { text: title });
+  // countAppearance: 'badge' shows the supplied count as a pill like the header tab count; omitted keeps the quiet text.
+  if (Number.isInteger(count) && count > 0) {
+    const badge = countAppearance === 'badge';
+    const node = badge ? workspaceStatusPill(doc, { label: `${count}件`, appearance: 'compact' }) : el(doc, 'small', { text: `${count}件` });
+    if (badge) node.className += ' bb-ws-settings-count';
+    heading.append(node);
+  }
+  head.append(heading); if (action) head.append(action); root.append(head);
+  appendContent(root, doc, content); return root;
+}
+
+
+/** A supplied category label with a decorative dot; it infers no record type. */
+export function workspaceDotPill(doc, { label, color } = {}) {
+  const root = el(doc, 'span', { className: 'bb-ws-dot-pill' });
+  if (color) { const dot = el(doc, 'i', { attrs: { 'aria-hidden': 'true' } }); dot.style?.setProperty('--bb-pill-dot', color); root.append(dot); }
+  root.append(el(doc, 'span', { text: label })); return root;
+}
+
+/** A controlled sequence of steps beside host-owned identifying facts. */
+export function workspaceStepBand(doc, { facts, label, steps = [], value, onChange } = {}) {
+  const root = el(doc, 'section', { className: 'bb-ws-step-band' });
+  const identity = el(doc, 'div', { className: 'bb-ws-step-facts' });
+  appendContent(identity, doc, facts);
+  const list = el(doc, 'ol', { className: 'bb-ws-steps', attrs: { 'aria-label': label } });
+  const controls = [];
+  for (const [index, step] of steps.entries()) {
+    const item = el(doc, 'li');
+    const control = workspaceButton(doc, { attrs: { disabled: step.disabled, 'aria-current': step.id === value ? 'step' : 'false' }, onClick: () => { if (!control.disabled) onChange?.(step.id, step); } });
+    control.className = `bb-ws-step${step.complete === true ? ' is-complete' : ''}`;
+    control.disabled = Boolean(step.disabled);
+    const number = el(doc, 'i', { attrs: { 'aria-hidden': 'true' } });
+    if (step.complete === true) number.append(workspaceActionIcon(doc, 'check')); else number.textContent = String(index + 1);
+    const copy = el(doc, 'span');
+    copy.append(el(doc, 'b', { text: step.label }), el(doc, 'small', { text: step.status }));
+    control.append(number, copy); item.append(control); list.append(item);
+    controls.push({ id: step.id, control });
+  }
+  root.append(identity, list);
+  root.update = next => { for (const { id, control } of controls) control.setAttribute('aria-current', id === next ? 'step' : 'false'); };
+  return root;
+}
+
+/** Candidate buttons only select a supplied value; the host owns confirmation. */
+export function workspaceCandidateChoices(doc, { label, items = [], value, disabled = false, onChange } = {}) {
+  const root = el(doc, 'div', { className: 'bb-ws-candidate-choices', attrs: { role: 'group', 'aria-label': label } });
+  const controls = [];
+  for (const item of items) {
+    const control = workspaceButton(doc, { disabled: disabled || item.disabled, onClick: () => { if (!control.disabled) onChange?.(item.value, item); }, attrs: { 'aria-pressed': String(item.value === value) } });
+    control.className = `bb-ws-candidate-choice${item.quiet ? ' is-quiet' : ''}`;
+    control.disabled = Boolean(disabled || item.disabled);
+    const check = workspaceActionIcon(doc, 'check'); check.classList?.add('bb-ws-candidate-check');
+    control.append(check, el(doc, 'span', { text: item.label }));
+    if (item.reason) control.append(el(doc, 'small', { text: item.reason }));
+    root.append(control); controls.push({ item, control });
+  }
+  root.update = (next, options = {}) => {
+    for (const { item, control } of controls) {
+      control.setAttribute('aria-pressed', String(item.value === next));
+      control.disabled = Boolean((options.disabled ?? disabled) || item.disabled);
+    }
+  };
+  return root;
 }

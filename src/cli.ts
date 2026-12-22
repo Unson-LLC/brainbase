@@ -4,15 +4,19 @@ import { constants, realpathSync } from 'node:fs';
 import { access, chmod, link, lstat, mkdir, open, readdir, readFile, readlink, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import type { GraphDiagnosis } from './graph-diagnosis.js';
 import type { ApplyResult, ExtractedCandidateSet, SourceRecord } from './import-extract.js';
 import type { RoutineDefinition } from './routines.js';
 import type { SkillBundle } from './skills.js';
 import type { ProjectRegistrationPlan } from './projects.js';
 import type { GuidedTarget } from './guided-onboarding.js';
-import type { JudgmentAutonomyMode, JudgmentHookPayload, JudgmentHostOptions, SupportedJudgmentHostOptions } from './judgment-host.js';
-import type { SupportedReasoningGateHostConfig, SupportedReasoningGateMode } from './judgment-reasoning-gate-prompt.js';
+import type {
+  JudgmentAutonomyMode,
+  JudgmentHookPayload,
+  SupportedReasoningGateHostConfig,
+  SupportedReasoningGateMode
+} from './judgment-host.js';
 import type { ClaudeCodeHookConfig } from './claude-code-judgment-hook.js';
 import type { AntigravityHookConfig } from './antigravity-judgment-hook.js';
 import type { CanonicalEntity, DecisionRecord, PersonalKgEntry, PersonalOs, RelationshipRecord } from './types.js';
@@ -44,6 +48,14 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
       return 0;
     }
     switch (parsed.command) {
+      case 'factory:stall': {
+        const source = first(parsed, 'url');
+        if (!source) throw new Error('factory:stall requires --url <data.json or stall.json URL>');
+        const { auditFactoryStall } = await import('./factory-stall-audit.js');
+        const result = await auditFactoryStall(source);
+        write(io, `${JSON.stringify(result, null, 2)}\n`);
+        return result.n1.status === 'OK' ? 0 : 2;
+      }
       case 'graph:upgrade': {
         const {
           createOrganizationGraphConfig,
@@ -126,14 +138,6 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = process):
         return await ontologyMigrate(parsed, io);
       case 'world-model:revalidation-queue':
         return await worldModelRevalidationQueue(parsed, io);
-      case 'judgment:dag:attach-outcome':
-        return await judgmentDagEvaluate(parsed, io);
-      case 'judgment:dag:eval':
-        return await judgmentDagEvaluate(parsed, io);
-      case 'judgment:dag:factory-tick':
-        return await judgmentDagFactoryTick(parsed, io);
-      case 'judgment:dag:run':
-        return await judgmentDagRun(parsed, io);
       case 'judgment:hook':
         return await judgmentHook(parsed, io);
       case 'judgment:install':
@@ -171,18 +175,12 @@ async function judgmentAutonomyOptions(parsed: ParsedArgs): Promise<{
   autonomyMode?: JudgmentAutonomyMode;
   autonomyCanaryProjects?: string[];
 }> {
-  const { resolveAutonomyConfig } = await import('./judgment-runtime-config.js');
   const rawMode = first(parsed, 'autonomy-mode');
-  const project = first(parsed, 'autonomy-project')?.trim();
-  if (rawMode !== undefined) {
-    resolveAutonomyConfig(
-      {
-        autonomyMode: rawMode as JudgmentAutonomyMode,
-        ...(project ? { autonomyCanaryProjects: [project] } : {})
-      },
-      {}
-    );
+  if (rawMode !== undefined && !['off', 'canary', 'on'].includes(rawMode)) {
+    throw new Error('judgment_autonomy_mode_invalid');
   }
+  const project = first(parsed, 'autonomy-project')?.trim();
+  if (rawMode === 'canary' && !project) throw new Error('judgment_autonomy_canary_project_missing');
   return {
     ...(rawMode ? { autonomyMode: rawMode as JudgmentAutonomyMode } : {}),
     ...(project ? { autonomyCanaryProjects: [project] } : {})
@@ -206,51 +204,25 @@ async function judgmentReasoningGateOptions(parsed: ParsedArgs): Promise<Support
   };
 }
 
-/**
- * Loads `--options-module`: an absolute path to an ES module that exports
- * `createJudgmentHostOptions({ env })`, returning the organization's Host
- * options (ports). A missing or malformed module fails the hook loudly.
- */
-export async function loadJudgmentHostOptionsModule(path: string, env: NodeJS.ProcessEnv = process.env): Promise<JudgmentHostOptions> {
-  if (!isAbsolute(path)) throw new Error('judgment_options_module_invalid: --options-module must be an absolute path');
-  let module: Record<string, unknown>;
-  try {
-    module = await import(pathToFileURL(path).href) as Record<string, unknown>;
-  } catch (error) {
-    throw new Error('judgment_options_module_unavailable', { cause: error });
-  }
-  if (typeof module.createJudgmentHostOptions !== 'function') {
-    throw new Error('judgment_options_module_invalid: createJudgmentHostOptions is not exported');
-  }
-  const options = await (module.createJudgmentHostOptions as (input: { env: NodeJS.ProcessEnv }) => unknown)({ env });
-  if (options === null || typeof options !== 'object' || Array.isArray(options)) {
-    throw new Error('judgment_options_module_invalid: createJudgmentHostOptions must return an object');
-  }
-  return options as JudgmentHostOptions;
-}
-
 async function judgmentHook(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const { processJudgmentHook, handleJudgmentHookFailure } = await import('./judgment-host.js');
+  const { processJudgmentHook, blockedJudgmentOutput } = await import('./judgment-host.js');
   let payload: JudgmentHookPayload = {};
-  let hookOptions: SupportedJudgmentHostOptions = {};
   try {
     const input = await readHookStdin(io.stdin ?? process.stdin);
     payload = JSON.parse(input || '{}') as JudgmentHookPayload;
-    const optionsModule = first(parsed, 'options-module');
-    const organizationOptions = optionsModule ? await loadJudgmentHostOptionsModule(optionsModule) : {};
-    hookOptions = {
-      ...organizationOptions,
+    const hookOptions = {
       ...await judgmentAutonomyOptions(parsed),
       ...await judgmentReasoningGateOptions(parsed)
     };
     write(io, `${JSON.stringify(await processJudgmentHook(payload, hookOptions))}\n`);
   } catch (error) {
-    const result = await handleJudgmentHookFailure(payload, error, hookOptions);
-    if (result.kind === 'exit') {
-      writeError(io, result.stderr);
-      return result.code;
+    const reason = error instanceof Error ? error.message : String(error);
+    const eventName = payload.hook_event_name ?? payload.hookEventName;
+    if (eventName === 'Stop' && payload.stop_hook_active === true) {
+      writeError(io, `${reason}\n`);
+      return 1;
     }
-    write(io, `${JSON.stringify(result.output)}\n`);
+    write(io, `${JSON.stringify(blockedJudgmentOutput(reason))}\n`);
   }
   return 0;
 }
@@ -393,20 +365,30 @@ function assertClaudeCodeInstallOptions(parsed: ParsedArgs): void {
 // so the install stops instead of guessing.
 function settingsPathAsOpened(path: string): string {
   // `file.json/` names a directory; dropping the slash would edit file.json.
-  // Only the system's separators count: on POSIX `settings.json\` is a file name.
-  if (process.platform === 'win32' ? /[\\/]$/u.test(path) : path.endsWith('/')) {
+  if (endsWithSeparator(path)) {
     throw new Error(`--settings ${path} は末尾が / で、ファイルを指していないため止めました。settings.json のパスを指定してください。何も変えていません。`);
   }
-  const absolute = isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`;
+  return pathAsOpened(isAbsolute(path) ? path : `${process.cwd()}${sep}${path}`, () => new Error(
+    `--settings ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`,
+  ));
+}
+
+// Only the system's separators count: on POSIX `settings.json\` and `a\..`
+// are plain names (UNS-5603).
+const PATH_SEPARATORS = process.platform === 'win32' ? /[\\/]/u : /\//u;
+
+function endsWithSeparator(path: string): boolean {
+  return path.length > 0 && PATH_SEPARATORS.test(path.at(-1)!);
+}
+
+function pathAsOpened(absolute: string, ambiguous: () => Error): string {
   const name = basename(absolute);
   if (name === '' || name === '.' || name === '..') return resolve(absolute);
   try {
     return join(realpathSync.native(dirname(absolute)), name);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    if (absolute.split(/[\\/]/u).includes('..')) {
-      throw new Error(`--settings ${path} の途中に、まだ無いディレクトリと .. があり、どのファイルを開くかを決められないため止めました。.. を含まないパスか、ディレクトリがそろったパスを指定してください。何も変えていません。`);
-    }
+    if (absolute.split(PATH_SEPARATORS).includes('..')) throw ambiguous();
     return resolve(absolute);
   }
 }
@@ -548,8 +530,9 @@ const SETTINGS_CHANGED_ATTEMPTS = 3;
 const INSTALL_SETTINGS_BACKUP_SUFFIX = '.brainbase-install-previous';
 
 // A settings symlink can be dangling precisely because its target was moved aside.
-// Each link is followed the way the system does (settingsPathAsOpened), since a
-// link's text such as `sub/../settings.json` names a file next to sub's target.
+// Each link is followed the way the system does (pathAsOpened), since a link's
+// text such as `sub/../settings.json` or `link/../settings.json` names a file
+// reached through sub's or link's target (UNS-656, UNS-5603).
 async function installSettingsTarget(path: string): Promise<string> {
   try {
     return realpathSync.native(path);
@@ -565,8 +548,16 @@ async function installSettingsTarget(path: string): Promise<string> {
       if (error.code === 'ENOENT' || error.code === 'EINVAL') return null;
       throw error;
     });
-    if (destination === null) return canonicalFilePath(target);
-    target = settingsPathAsOpened(isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`);
+    if (destination === null) return target;
+    // A link to `real.json/` cannot be opened as a file. Recovery would move the
+    // backup to real.json and still leave the settings unreadable (UNS-5603).
+    if (endsWithSeparator(destination)) {
+      throw new Error(`${path} のリンクの先 ${destination} は末尾が / で、ファイルを指していないため止めました。リンクの先を settings.json のファイルにしてください。何も変えていません。`);
+    }
+    target = canonicalFilePath(pathAsOpened(
+      isAbsolute(destination) ? destination : `${dirname(target)}${sep}${destination}`,
+      () => new Error(`${path} のリンクの先 ${destination} の途中に、まだ無いディレクトリと .. があり、どのファイルかを決められないため止めました。何も変えていません。`),
+    ));
   }
   throw new Error(`${path} has a symbolic link loop`);
 }
@@ -720,7 +711,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     return 0;
   }
   if (remove) {
-    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
     // The config is deleted only when the registration it now carries was one
     // of the commands just taken out; otherwise a command elsewhere still uses it.
     const currentElsewhere = !!existingConfig && !removedIds.has(existingConfig.registration.id);
@@ -744,7 +735,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
   await mkdir(dirname(configPath), { recursive: true, mode: 0o700 });
   await replaceFileFollowingLinks(configPath, `${JSON.stringify(config, null, 2)}\n`, 0o600);
   try {
-    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText, true);
+    await replaceFileFollowingLinks(settingsPath, `${JSON.stringify(next, null, 2)}\n`, 0o600, settingsText);
   } catch (error) {
     try {
       if (previousConfig === null) await rm(configPath, { force: true });
@@ -762,7 +753,7 @@ async function applyClaudeCodeRegistration(plan: ClaudeCodeRegistrationPlan, io:
     ...(await readCredentials(defaultCredentialsPath()).catch(() => null)
       ? []
       : ['まだログインしていません。brainbase login --server <API のURL> を実行してください。']),
-    '判断フックを有効にするには、Claude Codeを再起動してください。',
+    'Claude Codeを起動し直すと有効になります。',
     ''
   ].join('\n'));
   return 0;
@@ -1028,44 +1019,15 @@ function explicitValue(parsed: ParsedArgs, key: string, hint: string): string | 
  * back to the default path and delete the default login. Checked before the save
  * path is decided, so nothing is read, removed or sent.
  */
-const LOGIN_OPTION_VALUE_HINT: Record<string, string> = {
-  credentials: 'path',
-  server: 'url',
-  tenant: 'tenant',
-  scope: 'scope',
-  resource: 'url',
-};
-
-function assertOnlyLoginOptions(
-  parsed: ParsedArgs,
-  command: string,
-  allowed: readonly string[],
-  switches: readonly string[] = [],
-): void {
-  const hintFor = (key: string) => `--${key} <${LOGIN_OPTION_VALUE_HINT[key] ?? 'value'}>`;
-  const usageParts = [
-    ...allowed.map((key) => `[${hintFor(key)}]`),
-    ...switches.map((key) => `[--${key}]`),
-  ];
-  const usageHint = `brainbase ${command} ${usageParts.join(' ')}`;
+function assertOnlyLoginOptions(parsed: ParsedArgs, command: string, allowed: readonly string[]): void {
+  const usageHint = `brainbase ${command} ${allowed.map((key) => `[--${key} <${key === 'server' ? 'url' : 'path'}>]`).join(' ')}`;
   const stop = (what: string) => new Error(`${what}。${usageHint} の形で指定してください。何も変えずに止めました。`);
   // A known option without a value (or as --opt=value) gets its own, more precise message first.
-  for (const key of allowed) explicitValue(parsed, key, hintFor(key));
-  for (const key of switches) {
-    if (parsed.values.has(key)) {
-      throw new Error(`--${key} は値をとりません（--${key} だけを書きます）。何も変えずに止めました。`);
-    }
-    const prefix = `${key}=`;
-    if ([...parsed.flags, ...parsed.values.keys()].some((name) => name.startsWith(prefix))) {
-      throw new Error(`--${key}=… の形は使えません。--${key} だけを書いてください。何も変えずに止めました。`);
-    }
-  }
+  for (const key of allowed) explicitValue(parsed, key, `--${key} <${key === 'server' ? 'url' : 'path'}>`);
   for (const name of [...parsed.flags, ...parsed.values.keys()]) {
-    // `--known=value` is refused by explicitValue / switches check above with its own message.
+    // `--known=value` is refused by explicitValue with its own message.
     const base = name.includes('=') ? name.slice(0, name.indexOf('=')) : name;
-    if (!allowed.includes(base) && !switches.includes(base)) {
-      throw stop(`${command} は --${base} というオプションを知りません`);
-    }
+    if (!allowed.includes(base)) throw stop(`${command} は --${base} というオプションを知りません`);
   }
   for (const [key, list] of parsed.values) {
     if (list.length > 1) throw stop(`--${key} が${list.length}回指定されています。1回だけにしてください`);
@@ -1083,44 +1045,14 @@ async function credentialsPathOf(parsed: ParsedArgs): Promise<string> {
 }
 
 async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const {
-    normalizeMcpTenant,
-    normalizeMcpScope,
-    normalizeMcpResourceUrl,
-    readCredentials,
-    loginWithDeviceCode,
-  } = await import('./brainbase-login.js');
-  assertOnlyLoginOptions(
-    parsed,
-    'login',
-    ['credentials', 'server', 'tenant', 'scope', 'resource'],
-    ['mcp'],
-  );
-  const mcp = parsed.flags.has('mcp');
-  const tenant = explicitValue(parsed, 'tenant', '--tenant <tenant>');
-  const scope = explicitValue(parsed, 'scope', '--scope <scope>');
-  const resource = explicitValue(parsed, 'resource', '--resource <url>');
-  if (!mcp && (tenant !== undefined || scope !== undefined || resource !== undefined)) {
-    throw new Error('--tenant / --scope / --resource は --mcp と一緒に指定してください。何も変えずに止めました。');
-  }
-  if (mcp) {
-    if (tenant !== undefined) normalizeMcpTenant(tenant);
-    if (scope !== undefined) normalizeMcpScope(scope);
-    if (resource !== undefined) normalizeMcpResourceUrl(resource);
-  }
+  const { readCredentials, loginWithDeviceCode } = await import('./brainbase-login.js');
+  assertOnlyLoginOptions(parsed, 'login', ['credentials', 'server']);
   const credentialsPath = await credentialsPathOf(parsed);
   const serverUrl = explicitValue(parsed, 'server', '--server <url>') ?? (await readCredentials(credentialsPath).catch(() => null))?.server_url;
   if (!serverUrl) throw new Error('login requires --server <url> (your Brainbase API URL)');
   const credentials = await loginWithDeviceCode({
     serverUrl,
     credentialsPath,
-    ...(mcp ? {
-      mcp: {
-        ...(tenant !== undefined ? { tenant } : {}),
-        ...(scope !== undefined ? { scope } : {}),
-        ...(resource !== undefined ? { resource } : {}),
-      },
-    } : {}),
     onPrompt: (prompt) => {
       write(io, [
         'ブラウザで次の URL を開き、ログインして承認してください。',
@@ -1132,19 +1064,7 @@ async function login(parsed: ParsedArgs, io: CliIo): Promise<number> {
       ].join('\n'));
     }
   });
-  if (credentials.token_kind === 'mcp_oauth') {
-    write(io, [
-      `遠隔 MCP としてログインしました（${credentials.server_url}）。`,
-      ...(credentials.organization_id ? [`  組織: ${credentials.organization_id}`] : []),
-      ...(credentials.tenant_id ? [`  テナント: ${credentials.tenant_id}`] : []),
-      ...(credentials.scope ? [`  スコープ: ${credentials.scope}`] : []),
-      ...(credentials.resource ? [`  接続先 resource: ${credentials.resource}`] : []),
-      `  保存先: ${credentialsPath}`,
-      ''
-    ].join('\n'));
-  } else {
-    write(io, `ログインしました（${credentials.server_url}）。保存先: ${credentialsPath}\n`);
-  }
+  write(io, `ログインしました（${credentials.server_url}）。保存先: ${credentialsPath}\n`);
   return 0;
 }
 
@@ -1160,13 +1080,6 @@ async function loginStatus(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const expired = Date.parse(credentials.expires_at) <= Date.now();
   write(io, [
     `サーバー: ${credentials.server_url}`,
-    ...(credentials.token_kind === 'mcp_oauth' ? [
-      '接続種別: 遠隔 MCP (OAuth Device Flow)',
-      `組織: ${credentials.organization_id ?? '未指定'}`,
-      `テナント: ${credentials.tenant_id ?? '未指定'}`,
-      `スコープ: ${credentials.scope ?? '未指定'}`,
-      `接続先 resource: ${credentials.resource ?? '未指定'}`,
-    ] : []),
     `token の期限: ${credentials.expires_at}${expired ? '（切れています）' : ''}`,
     `自動の更新: ${credentials.refresh_token ? 'できる' : 'できない（期限が来たら brainbase login をやり直す）'}`,
     `保存先: ${credentialsPath}`,
@@ -1220,7 +1133,7 @@ export async function readHookStdin(input: AsyncIterable<string | Uint8Array>, m
  * file is only replaced while it still holds that text (swapInIfUnchanged);
  * otherwise a save made since stays and SettingsChangedError is thrown.
  */
-async function replaceFileFollowingLinks(path: string, content: string, mode: number, expected?: string | null, recoverableBackup = false): Promise<void> {
+async function replaceFileFollowingLinks(path: string, content: string, mode: number, expected?: string | null): Promise<void> {
   let target = resolve(path);
   let targetMode = mode;
   try {
@@ -1238,7 +1151,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
     await chmod(temporary, targetMode);
     if (expected === undefined) await rename(temporary, target);
     else {
-      await swapInIfUnchanged(path, target, temporary, content, expected, recoverableBackup);
+      await swapInIfUnchanged(path, target, temporary, content, expected);
       await rm(temporary, { force: true });
     }
   } catch (error) {
@@ -1260,7 +1173,7 @@ async function replaceFileFollowingLinks(path: string, content: string, mode: nu
  * Either way SettingsChangedError is thrown and the caller starts again from
  * the saved file. Nothing here replaces a file that is not ours.
  */
-async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null, recoverableBackup: boolean): Promise<void> {
+async function swapInIfUnchanged(path: string, target: string, temporary: string, content: string, expected: string | null): Promise<void> {
   const changed = () => new SettingsChangedError(`${path} was saved by someone else while it was being changed; nothing was written over it`);
   const tag = `${process.pid}.${randomBytes(4).toString('hex')}`;
   // A file system without hard links fails here, before the settings are touched.
@@ -1279,10 +1192,10 @@ async function swapInIfUnchanged(path: string, target: string, temporary: string
   if (expected === null) {
     if (!(await placeOurs())) throw changed();
   } else {
-    const aside = (recoverableBackup ? target : `${target}.${tag}`) + INSTALL_SETTINGS_BACKUP_SUFFIX;
+    const aside = target + INSTALL_SETTINGS_BACKUP_SUFFIX;
     // rename() replaces whatever is at `aside`. A file already there is a
     // backup from an earlier run that someone may still need; keep it.
-    if (recoverableBackup && await lstat(aside).then(() => true, (error) => {
+    if (await lstat(aside).then(() => true, (error) => {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return false;
       throw error;
     })) {
@@ -1992,226 +1905,6 @@ async function onboardApply(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
-function judgmentDagOptions(parsed: ParsedArgs, allowed: readonly string[]): boolean {
-  return !parsed.flags.size && !parsed.positionals.length &&
-    [...parsed.values].every(([key, values]) => allowed.includes(key) && values.length === 1);
-}
-
-async function judgmentDagEvaluate(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const {
-    attachFactoryStallOutcome, evaluateFactoryStallJudgmentDAG, replayFactoryStallWithCounts,
-    reportFactoryStallOutcomes, reportFactoryStallAttachedFailures, sealFactoryStallAttachedWindow, FactoryStallSealError,
-    factoryStallSince, FactoryStallOutcomeConflictError,
-    JudgmentDAGValidationError, JudgmentDAGExecutionError, JudgmentDAGReplayEvaluationError,
-    JudgmentDAGArtifactError,
-  } = await import('./judgment-dag.js');
-  const invalid = (message: string): never => {
-    throw new JudgmentDAGReplayEvaluationError('invalid_request', message);
-  };
-  const readJSON = async (path: string, allowStdin = false): Promise<unknown> => {
-    const source = allowStdin && (path === '-' || path === 'stdin')
-      ? await readStdin(io.stdin)
-      : await readFile(path, 'utf8');
-    try {
-      return JSON.parse(source);
-    } catch {
-      return invalid('input contains invalid JSON');
-    }
-  };
-  try {
-    const root = first(parsed, 'artifact-root');
-    if (parsed.command === 'judgment:dag:attach-outcome') {
-      const id = first(parsed, 'artifact-id');
-      const path = first(parsed, 'outcome-json');
-      const fromRun = first(parsed, 'from-run');
-      if (!judgmentDagOptions(parsed, ['artifact-id', 'artifact-root', 'outcome-json', 'from-run']) ||
-          !root || !id || Boolean(path) === Boolean(fromRun)) {
-        return invalid('expected --artifact-id, --artifact-root and exactly one of --outcome-json or --from-run');
-      }
-      const result = await attachFactoryStallOutcome(root, id, fromRun ? { fromRun } : { metrics: await readJSON(path!, true) });
-      write(io, `${JSON.stringify(result)}\n`);
-      return 0;
-    }
-
-    const single = first(parsed, 'criterion');
-    const suite = first(parsed, 'criterion-suite');
-    const criterionPath = single ?? suite;
-    const since = first(parsed, 'since');
-    const aliasJson = first(parsed, 'node-id-aliases');
-    const eventPath = first(parsed, 'event-set');
-    const candidatePath = first(parsed, 'candidate-dag');
-    const outcomesPath = first(parsed, 'candidate-outcomes');
-    const baselines = first(parsed, 'baseline-artifacts');
-    const attachedSince = first(parsed, 'attached-since');
-    if (!criterionPath || (single && suite)) return invalid('exactly one of --criterion and --criterion-suite is required');
-    if ((first(parsed, 'attached-until') !== undefined || first(parsed, 'seal-handled-artifacts-json') !== undefined) &&
-        attachedSince === undefined) {
-      return invalid('--attached-until and --seal-handled-artifacts-json require --attached-since');
-    }
-    if (attachedSince !== undefined) {
-      // REPORT_ONLY for /correct only. --since filters observation time and stays with Evals and candidate gates.
-      if (!root || !baselines || !judgmentDagOptions(parsed,
-          ['criterion', 'criterion-suite', 'artifact-root', 'baseline-artifacts', 'attached-since', 'attached-until',
-            'seal-handled-artifacts-json'])) {
-        return invalid('--attached-since takes only --artifact-root, --baseline-artifacts, --attached-until and one criterion option');
-      }
-      const criterion = await readJSON(criterionPath);
-      if (suite && (criterion === null || typeof criterion !== 'object' || !('criteria' in criterion))) {
-        return invalid('--criterion-suite must contain a criterion suite');
-      }
-      const handledPath = first(parsed, 'seal-handled-artifacts-json');
-      if (handledPath !== undefined) {
-        const sealed = await sealFactoryStallAttachedWindow(
-          root, baselines, criterion, attachedSince, await readJSON(handledPath), { until: first(parsed, 'attached-until') },
-        );
-        write(io, `${JSON.stringify(sealed)}\n`);
-        return 0;
-      }
-      write(io, `${JSON.stringify(await reportFactoryStallAttachedFailures(
-        root, baselines, criterion, attachedSince, { until: first(parsed, 'attached-until') },
-      ))}\n`);
-      return 0;
-    }
-    factoryStallSince(since);
-    const allowedCommon = ['criterion', 'criterion-suite', 'since', 'node-id-aliases'];
-    const criterion = await readJSON(criterionPath);
-    if (suite && (criterion === null || typeof criterion !== 'object' || !('criteria' in criterion))) {
-      return invalid('--criterion-suite must contain a criterion suite');
-    }
-    let nodeAliases: unknown;
-    if (aliasJson) {
-      try { nodeAliases = JSON.parse(aliasJson); } catch { return invalid('invalid --node-id-aliases JSON'); }
-    }
-    let eventSet: unknown;
-    let observation_counts;
-    if (eventPath && judgmentDagOptions(parsed, [...allowedCommon, 'event-set'])) {
-      eventSet = await readJSON(eventPath);
-    } else if (root && baselines && judgmentDagOptions(parsed,
-        [...allowedCommon, 'artifact-root', 'baseline-artifacts', 'candidate-dag', 'candidate-outcomes', 'tick-log'])) {
-      if (!candidatePath) {
-        if (outcomesPath || aliasJson) return invalid('candidate options are unavailable in report mode');
-        const report = await reportFactoryStallOutcomes(root, baselines, criterion, since, undefined, first(parsed, 'tick-log'));
-        write(io, `${JSON.stringify(report)}\n`);
-        return 0;
-      }
-      ({ eventSet, observation_counts } = await replayFactoryStallWithCounts(
-        root, baselines, await readJSON(candidatePath), {
-          candidateEvidence: outcomesPath ? await readJSON(outcomesPath) : undefined, since, criterion, tickLog: first(parsed, 'tick-log'),
-        },
-      ));
-    } else {
-      return invalid('expected --event-set or --artifact-root with --baseline-artifacts');
-    }
-    const result = evaluateFactoryStallJudgmentDAG(eventSet, criterion, { since, nodeAliases });
-    write(io, `${JSON.stringify({ ...result, observation_counts })}\n`);
-    return result.passed ? 0 : 4;
-  } catch (error) {
-    if (error instanceof FactoryStallOutcomeConflictError) {
-      (io.stderr ?? process.stderr).write(`outcome_conflict: ${error.message}\n`);
-      return 2;
-    }
-    if (error instanceof FactoryStallSealError) {
-      (io.stderr ?? process.stderr).write(`${error.code}: ${error.message}\n`);
-      return 3;
-    }
-    const contract = error instanceof JudgmentDAGValidationError ||
-      error instanceof JudgmentDAGReplayEvaluationError ||
-      (error instanceof JudgmentDAGExecutionError && error.code === 'invalid_request') ||
-      (error instanceof JudgmentDAGArtifactError && ['integrity_mismatch', 'invalid_artifact_id'].includes(error.code));
-    const code = contract && error instanceof JudgmentDAGReplayEvaluationError ? error.code :
-      contract ? 'invalid_request' : 'execution_error';
-    (io.stderr ?? process.stderr).write(`${code}: ${error instanceof Error ? error.message : String(error)}\n`);
-    return contract ? 2 : 3;
-  }
-}
-
-async function judgmentDagFactoryTick(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const {
-    runFactoryTick, FactoryTickBusyError, FactoryStallOutcomeConflictError, JudgmentDAGValidationError,
-    JudgmentDAGExecutionError, JudgmentDAGReplayEvaluationError, JudgmentDAGArtifactError,
-  } = await import('./judgment-dag.js');
-  const stderr = io.stderr ?? process.stderr;
-  try {
-    const inputPath = first(parsed, 'observation');
-    const root = first(parsed, 'artifact-root');
-    if (!judgmentDagOptions(parsed, ['observation', 'artifact-root', 'scope-id']) || !inputPath || !root) {
-      throw new JudgmentDAGExecutionError('invalid_request', 'expected --observation and --artifact-root');
-    }
-    let raw: unknown;
-    try {
-      raw = JSON.parse(inputPath === '-' || inputPath === 'stdin' ? await readStdin(io.stdin) : await readFile(inputPath, 'utf8'));
-    } catch {
-      throw new JudgmentDAGExecutionError('invalid_request', 'could not read observation as JSON');
-    }
-    await mkdir(root, { mode: 0o700, recursive: true });
-    const result = await runFactoryTick(root, raw, { scopeId: first(parsed, 'scope-id') });
-    write(io, `${JSON.stringify(result)}\n`);
-    return 0;
-  } catch (error) {
-    if (error instanceof FactoryStallOutcomeConflictError) {
-      stderr.write(`outcome_conflict: ${error.message}\n`);
-      return 2;
-    }
-    if (error instanceof FactoryTickBusyError) {
-      stderr.write(`busy: ${error.message}\n`);
-      return 3;
-    }
-    const contract = error instanceof JudgmentDAGValidationError ||
-      error instanceof JudgmentDAGReplayEvaluationError ||
-      (error instanceof JudgmentDAGExecutionError && error.code === 'invalid_request') ||
-      (error instanceof JudgmentDAGArtifactError &&
-        ['integrity_mismatch', 'invalid_artifact_id', 'invalid_artifact', 'invalid_request'].includes(error.code));
-    const detail = error instanceof JudgmentDAGExecutionError && error.cause instanceof Error ? error.cause : error;
-    stderr.write(`${contract ? 'invalid_request' : 'execution_error'}: ${detail instanceof Error ? detail.message : String(detail)}\n`);
-    return contract ? 2 : 3;
-  }
-}
-
-async function judgmentDagRun(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  const {
-    executeFactoryStallJudgmentDAG, factoryStallCliResult, factoryStallPreviousArtifactId,
-    JudgmentDAGValidationError, JudgmentDAGExecutionError, loadJudgmentDAGRunArtifact,
-    saveJudgmentDAGRunArtifact, requireFactoryStallArtifactRoot,
-  } = await import('./judgment-dag.js');
-  const inputPath = first(parsed, 'input');
-  const root = first(parsed, 'artifact-root');
-  const scopeId = first(parsed, 'scope-id');
-  const mode = first(parsed, 'mode') ?? 'plan';
-  const stderr = io.stderr ?? process.stderr;
-  try {
-    if (!judgmentDagOptions(parsed, ['dag', 'input', 'artifact-root', 'previous-artifact-id', 'scope-id', 'mode']) ||
-        first(parsed, 'dag') !== 'factory-stall-recovery' || !inputPath || !root || mode !== 'plan') {
-      throw new JudgmentDAGExecutionError('invalid_request', 'expected factory-stall-recovery, --input, --artifact-root and plan mode');
-    }
-    let raw: unknown;
-    try {
-      const source = inputPath === '-' || inputPath === 'stdin'
-        ? await readStdin(io.stdin)
-        : await readInput(inputPath, io);
-      raw = JSON.parse(source);
-    } catch {
-      throw new JudgmentDAGExecutionError('invalid_request', 'could not read input as JSON');
-    }
-    const previousId = factoryStallPreviousArtifactId(raw, first(parsed, 'previous-artifact-id'));
-    await mkdir(root, { mode: 0o700, recursive: true });
-    await requireFactoryStallArtifactRoot(root);
-    const previous = previousId ? { artifact_id: previousId, record: await loadJudgmentDAGRunArtifact({
-      root, artifact_id: previousId,
-    }) } : undefined;
-    const input = previousId ? { ...(raw as object), previous_run_artifact_id: previousId } : raw;
-    const record = await executeFactoryStallJudgmentDAG(input, { previous, scopeId });
-    const receipt = await saveJudgmentDAGRunArtifact({ root, record });
-    write(io, `${JSON.stringify(factoryStallCliResult({ artifact_id: receipt.artifact_id, record }))}\n`);
-    return 0;
-  } catch (error) {
-    const invalid = error instanceof JudgmentDAGValidationError ||
-      (error instanceof JudgmentDAGExecutionError && error.code === 'invalid_request');
-    const detail = error instanceof JudgmentDAGExecutionError && error.cause instanceof Error ? error.cause : error;
-    stderr.write(`${invalid ? 'invalid_request' : 'execution_error'}: ${detail instanceof Error ? detail.message : String(detail)}\n`);
-    return invalid ? 2 : 3;
-  }
-}
-
 async function readInput(fromPath: string, io: CliIo): Promise<string> {
   if (fromPath === '-') {
     return readStdin();
@@ -2219,9 +1912,9 @@ async function readInput(fromPath: string, io: CliIo): Promise<string> {
   return readFile(fromPath, 'utf8');
 }
 
-async function readStdin(stdin = process.stdin as AsyncIterable<string | Uint8Array>): Promise<string> {
+async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
-  for await (const chunk of stdin) {
+  for await (const chunk of process.stdin) {
     chunks.push(Buffer.from(chunk));
   }
   return Buffer.concat(chunks).toString('utf8');
@@ -2518,18 +2211,13 @@ function graphDiagnosisExitCode(status: GraphDiagnosis['status']): number {
 
 async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise<number> {
   const { resolveDataDir } = await import('./paths.js');
-  const { resolveJudgmentJournalRoot } = await import('./judgment-runtime-config.js');
+  const { defaultJudgmentJournalRoot } = await import('./judgment-value-proof-review.js');
   const { LOCAL_WEB_DEFAULT_PORT, createLocalWebHost } = await import('./local-web-host.js');
   const { readWorldVocabulary, createWorldExtension } = await import('./world-extension.js');
   const dataDir = resolveDataDir(first(parsed, 'dir'));
-  const explicitJournal = first(parsed, 'journal');
-  const configuredJournal = explicitJournal ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR;
-  // Preserve legacy web:serve/review:serve contract verbatim when --journal or
-  // BRAINBASE_JUDGMENT_JOURNAL_DIR is explicitly set (keeps relative paths in
-  // `/api/local/status` and startup output, and fails closed on blank values).
-  const journalRoot = configuredJournal !== undefined
-    ? configuredJournal
-    : resolveJudgmentJournalRoot(process.env, { dataDir });
+  const journalRoot = first(parsed, 'journal')
+    ?? process.env.BRAINBASE_JUDGMENT_JOURNAL_DIR
+    ?? defaultJudgmentJournalRoot(dataDir);
   const port = Number(first(parsed, 'port') ?? String(LOCAL_WEB_DEFAULT_PORT));
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error(`${command} requires --port to be an integer between 0 and 65535`);
@@ -2772,6 +2460,7 @@ function usage(): string {
 使い方:
   brainbase-mcp
   brainbase mcp
+  brainbase factory:stall --url <data.json or stall.json URL>
   brainbase onboard:init [--dir path]
   brainbase onboard:seed [--dir path] [--name value] [--value value] [--project value] [--decision-principle value] [--relationship "person|role|context"]
   brainbase onboard:install --target codex|claude|codecode [--dir path] [--dry-run] [--output path]
@@ -2801,13 +2490,8 @@ function usage(): string {
   brainbase judgment:install --target antigravity --origin baseUrl [--server url] [--project code] [--allow-non-git] [--cwd-prefix path] [--repositories name,name] [--settings hooks.json] [--config path] [--dry-run] [--remove]
   brainbase judgment:claude-code-hook [--config path]
   brainbase judgment:antigravity-hook [--config path] [--registration id]
-  brainbase judgment:dag:run --dag factory-stall-recovery --input <path|stdin> --artifact-root <dir> [--previous-artifact-id <sha256:...>] [--scope-id <id>] [--mode plan]
-  brainbase judgment:dag:attach-outcome --artifact-id <sha256:...> --artifact-root <dir> (--from-run <sha256:...> | --outcome-json <path|stdin>)
-  brainbase judgment:dag:factory-tick --observation <path|stdin> --artifact-root <dir> [--scope-id <id>]
-  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) [--since <ISO-8601>] (--event-set <path> | --artifact-root <dir> --baseline-artifacts <dir|sha256:...,...> [--tick-log <jsonl>] [--candidate-dag <path> [--candidate-outcomes <path>]])
-  brainbase judgment:dag:eval (--criterion <path> | --criterion-suite <path>) --artifact-root <dir> --baseline-artifacts <dir> --attached-since <epoch-seconds|initial> [--attached-until <epoch-seconds>] [--seal-handled-artifacts-json <path>]
-  brainbase judgment:hook [--options-module /abs/path.mjs] [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
-  brainbase login --server url [--credentials path] [--mcp [--tenant tenant] [--scope scope] [--resource url]]
+  brainbase judgment:hook [--autonomy-mode off|canary|on] [--autonomy-project code] [--reasoning-gate-mode off|compact_4block_v3|compact_4block_with_wm|compact_non_exposed_v32] [--reasoning-gate-projects code,code]
+  brainbase login --server url [--credentials path]
   brainbase login:status [--credentials path]
   brainbase logout [--credentials path]
   brainbase doctor [--dir path] [--judgment-hooks path]
