@@ -102,6 +102,11 @@ export default defineConfig({
           pool: 'threads',
           maxWorkers: 1,
           sequence: { groupOrder: 1 },
+          // npm test exposes the cache warmed by npm ci. Only the install
+          // subprocess uses it, never the installed consumer or live audit.
+          env: {
+            BRAINBASE_TEST_INSTALL_CACHE: process.env.CI === 'true' ? process.env.npm_config_cache ?? '' : '',
+          },
           include: REGISTRY_TEST_PATTERNS,
           exclude: extraExcludes,
         },

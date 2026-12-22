@@ -53,11 +53,13 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
 }
 
 function installTarball(tarballPath, consumerRoot, environment) {
+  const cache = process.env.BRAINBASE_TEST_INSTALL_CACHE;
+  const cacheArgs = cache && path.isAbsolute(cache) ? ['--cache', cache, '--prefer-offline'] : [];
   const installEnvironment = {
     ...environment,
     PATH: [process.env.PATH, environment.PATH].filter(Boolean).join(path.delimiter)
   };
-  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], consumerRoot, installEnvironment);
+  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...cacheArgs, tarballPath], consumerRoot, installEnvironment);
 }
 
 function harnessProbeSource() {
