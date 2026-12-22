@@ -385,20 +385,21 @@ const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick
 export async function auditProductionDependencies(runAudit, wait = delay) {
   // npm falls back to the retired quick endpoint when the bulk request fails.
   // Only retry that fallback failure, never a vulnerability report.
-  for (let attempt = 0; ; attempt++) {
+  for (const backoff of [1000, 4000]) {
     try {
       return runAudit();
     } catch (error) {
       const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
-      if (attempt >= 2 || !(
+      if (!(
         stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) ||
         stderr.includes(`request to ${quickEndpoint} failed, reason:`)
       )) {
         throw error;
       }
-      await wait(1000 * (attempt + 1));
+      await wait(backoff);
     }
   }
+  return runAudit();
 }
 
 export async function validateRelease(

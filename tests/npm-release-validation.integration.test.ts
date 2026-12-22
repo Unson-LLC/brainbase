@@ -36,6 +36,31 @@ describe('production audit retries', () => {
     await expect(auditProductionDependencies(audit)).rejects.toBe(report);
     expect(audit).toHaveBeenCalledTimes(1);
   });
+
+  const unavailable = Object.assign(new Error('audit failed'), {
+    stderr: 'npm warn audit 400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'
+  });
+
+  it('recovers after two failed bulk requests', async () => {
+    const wait = vi.fn(async () => {});
+    const fail = () => { throw unavailable; };
+    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(fail).mockImplementationOnce(fail);
+    await expect(auditProductionDependencies(audit, wait)).resolves.toBe('found 0 vulnerabilities');
+    expect(wait.mock.calls).toEqual([[1000], [4000]]);
+  });
+
+  it('fails if the endpoint stays unavailable', async () => {
+    const audit = vi.fn(() => { throw unavailable; });
+    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(unavailable);
+    expect(audit).toHaveBeenCalledTimes(3);
+  });
+
+  it('propagates vulnerability findings immediately', async () => {
+    const finding = Object.assign(new Error('audit failed'), { stdout: '1 high severity vulnerability', stderr: '' });
+    const audit = vi.fn(() => { throw finding; });
+    await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(finding);
+    expect(audit).toHaveBeenCalledTimes(1);
+  });
 });
 
 afterEach(async () => {
@@ -70,7 +95,7 @@ describe('npm release validation evidence', () => {
       env: environment
     });
 
-    const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev']));
+    const audit = await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000']));
     expect(audit).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
