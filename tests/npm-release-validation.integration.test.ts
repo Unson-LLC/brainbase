@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { npmRegistryEnvironment } from '../scripts/npm-consumer-smoke.mjs';
 import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
@@ -66,7 +67,7 @@ describe('npm release validation evidence', () => {
     const execute = (command: string, args: string[], cwd = root): string => execFileSync(command, args, {
       cwd,
       encoding: 'utf8',
-      env: environment
+      env: command === 'npm' && args[0] === 'audit' ? npmRegistryEnvironment(environment) : environment
     });
 
     const audit = await auditProduction(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=10000']));

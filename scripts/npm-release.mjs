@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
+import { npmRegistryEnvironment, runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const rootDefault = path.resolve(path.dirname(scriptPath), '..');
@@ -92,6 +92,7 @@ export async function isVersionPublishedAtSha(
 function run(command, args, cwd = rootDefault) {
   const result = spawnSync(command, args, {
     cwd,
+    env: command === 'npm' && args[0] === 'audit' ? npmRegistryEnvironment(process.env) : process.env,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   });

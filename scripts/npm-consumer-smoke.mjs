@@ -870,12 +870,20 @@ function resolveNpmEntrypoint(environment) {
   return npmEntrypoint;
 }
 
+// On busy runners the default 250ms can expire for every registry address
+// before a TCP connection succeeds. Keep npm's overall fetch deadline intact.
+export function npmRegistryEnvironment(env) {
+  const flag = '--network-family-autoselection-attempt-timeout';
+  if (!process.allowedNodeEnvironmentFlags.has(flag) || env.NODE_OPTIONS?.includes(flag)) return env;
+  return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, flag + '=1500'].filter(Boolean).join(' ') };
+}
+
 function installTarball(tarballPath, consumerRoot, environment) {
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
     'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
-  ], consumerRoot, environment);
+  ], consumerRoot, npmRegistryEnvironment(environment));
 }
 
 export async function runConsumerSmoke(tarballPath, options = {}) {
