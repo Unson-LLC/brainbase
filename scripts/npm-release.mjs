@@ -379,6 +379,23 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
+// Retry only when npm could not retrieve an audit report. Vulnerability
+// findings and persistent endpoint failures must still fail validation.
+export async function auditProduction(audit, sleep = wait, delays = [1000, 2000, 4000]) {
+  for (const milliseconds of delays) {
+    try {
+      return audit();
+    } catch (error) {
+      const stderr = `${error?.stderr ?? ''}`;
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes('audits/quick')) throw error;
+      process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
+      await sleep(milliseconds);
+    }
+  }
+  return audit();
+}
+
 export async function validateRelease(
   root,
   proofFile,
@@ -403,7 +420,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  execute('npm', ['audit', '--omit=dev'], root);
+  await auditProduction(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
