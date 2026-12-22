@@ -379,17 +379,20 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
-// Retry the whole audit once if npm could not retrieve a report. Findings
-// and a second endpoint failure must still block release validation.
-export async function auditProduction(audit) {
-  try {
-    return audit();
-  } catch (error) {
-    if (!error?.stderr?.includes('audit endpoint returned an error')) throw error;
-    process.stderr.write('npm audit endpoint unavailable, retrying once in 1s\n');
-    await wait(1000);
-    return audit();
+// Retry only when npm could not retrieve a report. Findings and persistent
+// endpoint failures must still block release validation.
+export async function auditProduction(audit, delay = wait) {
+  const delays = [1000, 2000, 4000];
+  for (const milliseconds of delays) {
+    try {
+      return audit();
+    } catch (error) {
+      if (!error?.stderr?.includes('audit endpoint returned an error')) throw error;
+      process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
+      await delay(milliseconds);
+    }
   }
+  return audit();
 }
 
 export async function validateRelease(

@@ -6,23 +6,31 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
-const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 60_000;
+const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
 const temporaryRoots: string[] = [];
 
-it('retries only audit endpoint failures and propagates a second failure', async () => {
+it('retries only audit endpoint failures with bounded backoff', async () => {
   const unavailable = Object.assign(new Error('npm failed'), {
     stderr: 'npm error audit endpoint returned an error'
   });
-  const recovered = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(() => { throw unavailable; });
-  await expect(auditProduction(recovered)).resolves.toBe('found 0 vulnerabilities');
-  expect(recovered).toHaveBeenCalledTimes(2);
+  const delay = vi.fn(async () => {});
+  const recovered = vi.fn(() => 'found 0 vulnerabilities')
+    .mockImplementationOnce(() => { throw unavailable; })
+    .mockImplementationOnce(() => { throw unavailable; });
+  await expect(auditProduction(recovered, delay)).resolves.toBe('found 0 vulnerabilities');
+  expect(recovered).toHaveBeenCalledTimes(3);
+  expect(delay.mock.calls).toEqual([[1000], [2000]]);
+  delay.mockClear();
   const finding = new Error('1 high severity vulnerability');
   const audit = vi.fn(() => { throw unavailable; });
-  await expect(auditProduction(audit)).rejects.toBe(unavailable);
-  expect(audit).toHaveBeenCalledTimes(2);
+  await expect(auditProduction(audit, delay)).rejects.toBe(unavailable);
+  expect(audit).toHaveBeenCalledTimes(4);
+  expect(delay.mock.calls).toEqual([[1000], [2000], [4000]]);
+  delay.mockClear();
   const report = vi.fn(() => { throw finding; });
-  await expect(auditProduction(report)).rejects.toBe(finding);
+  await expect(auditProduction(report, delay)).rejects.toBe(finding);
   expect(report).toHaveBeenCalledTimes(1);
+  expect(delay).not.toHaveBeenCalled();
 });
 
 afterEach(async () => {
