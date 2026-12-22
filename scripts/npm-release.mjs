@@ -382,12 +382,17 @@ export async function packFilesInIsolation(root, execute = run) {
 // Retry only when npm could not retrieve a report. Findings and persistent
 // endpoint failures must still block release validation.
 export async function auditProduction(audit, delay = wait) {
-  const delays = [1000, 2000, 4000];
+  // Give registry outages time to clear without increasing the request count.
+  const delays = [1000, 4000, 16000];
   for (const milliseconds of delays) {
     try {
       return audit();
     } catch (error) {
-      if (!error?.stderr?.includes('audit endpoint returned an error')) throw error;
+      const stderr = String(error?.stderr ?? '');
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick')) {
+        throw error;
+      }
       process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
       await delay(milliseconds);
     }
