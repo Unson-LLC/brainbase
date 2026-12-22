@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -832,7 +832,11 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
     PATH: [path.join(consumerRoot, 'node_modules', '.bin'), ...systemPaths].join(path.delimiter),
     NPM_CONFIG_USERCONFIG: path.join(consumerRoot, 'user-npmrc'),
     NPM_CONFIG_GLOBALCONFIG: path.join(consumerRoot, 'global-npmrc'),
-    NPM_CONFIG_CACHE: path.join(consumerRoot, 'npm-cache'),
+    // Share downloads only within one Vitest run. Standalone smoke stays isolated.
+    NPM_CONFIG_CACHE: path.join(environment.BRAINBASE_TEST_FIXTURE_ROOT || consumerRoot, 'npm-cache'),
+    // Keep both retries inside the consumer test deadline during registry stalls.
+    NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '1000',
+    NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '5000',
     NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
   };
 }
@@ -865,20 +869,10 @@ function resolveNpmEntrypoint(environment) {
 }
 
 function installTarball(tarballPath, consumerRoot, environment) {
-  // In the prebuilt Vitest suite, reuse npm ci's downloads only for installation.
-  // Standalone release checks and the installed runtime keep their isolated cache.
-  const cache = process.env.VITEST && process.env.BRAINBASE_TEST_SKIP_BUILD === '1'
-    ? process.env.npm_config_cache
-    : undefined;
-  // Seed resolution as well as tarballs so npm need not fetch registry metadata.
-  if (cache) {
-    copyFileSync(new URL('../package-lock.json', import.meta.url), path.join(consumerRoot, 'package-lock.json'));
-  }
-  const cacheArgs = cache ? ['--cache', cache, '--offline'] : [];
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
-    'install', '--ignore-scripts', '--no-audit', '--no-fund', ...cacheArgs, tarballPath
+    'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
   ], consumerRoot, environment);
 }
 
