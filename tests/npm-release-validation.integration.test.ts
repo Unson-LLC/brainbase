@@ -4,10 +4,34 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { auditProductionDependencies, createReleaseArtifact } from '../scripts/npm-release.mjs';
+import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
 const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
 const temporaryRoots: string[] = [];
+
+it('retries only audit endpoint failures with bounded backoff', async () => {
+  const unavailable = Object.assign(new Error('npm failed'), {
+    stderr: 'npm error audit endpoint returned an error'
+  });
+  const delay = vi.fn(async () => {});
+  const recovered = vi.fn(() => 'found 0 vulnerabilities')
+    .mockImplementationOnce(() => { throw unavailable; })
+    .mockImplementationOnce(() => { throw unavailable; });
+  await expect(auditProduction(recovered, delay)).resolves.toBe('found 0 vulnerabilities');
+  expect(recovered).toHaveBeenCalledTimes(3);
+  expect(delay.mock.calls).toEqual([[1000], [2000]]);
+  delay.mockClear();
+  const finding = new Error('1 high severity vulnerability');
+  const audit = vi.fn(() => { throw unavailable; });
+  await expect(auditProduction(audit, delay)).rejects.toBe(unavailable);
+  expect(audit).toHaveBeenCalledTimes(4);
+  expect(delay.mock.calls).toEqual([[1000], [2000], [4000]]);
+  delay.mockClear();
+  const report = vi.fn(() => { throw finding; });
+  await expect(auditProduction(report, delay)).rejects.toBe(finding);
+  expect(report).toHaveBeenCalledTimes(1);
+  expect(delay).not.toHaveBeenCalled();
+});
 
 describe('production audit retries', () => {
   const unavailable = Object.assign(new Error('audit failed'), {
@@ -22,29 +46,20 @@ describe('production audit retries', () => {
     const audit = vi.fn(() => 'found 0 vulnerabilities')
       .mockImplementationOnce(() => { throw unavailable; })
       .mockImplementationOnce(() => { throw disconnected; });
-    await expect(auditProductionDependencies(audit, process.cwd(), wait)).resolves.toBe('found 0 vulnerabilities');
-    expect(wait.mock.calls).toEqual([[1000], [4000]]);
-  });
-
-  it('retries a quick endpoint transport failure with an empty reason on npm 10', async () => {
-    const failure = Object.assign(new Error('audit failed'), {
-      stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
-    });
-    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(() => { throw failure; });
-    await expect(auditProductionDependencies(audit, process.cwd(), async () => {})).resolves.toBe('found 0 vulnerabilities');
-    expect(audit).toHaveBeenCalledTimes(2);
+    await expect(auditProduction(audit, wait)).resolves.toBe('found 0 vulnerabilities');
+    expect(wait.mock.calls).toEqual([[1000], [2000]]);
   });
 
   it('fails if the endpoint stays unavailable', async () => {
     const audit = vi.fn(() => { throw unavailable; });
-    await expect(auditProductionDependencies(audit, process.cwd(), async () => {})).rejects.toBe(unavailable);
-    expect(audit).toHaveBeenCalledTimes(5);
+    await expect(auditProduction(audit, async () => {})).rejects.toBe(unavailable);
+    expect(audit).toHaveBeenCalledTimes(4);
   });
 
   it('propagates vulnerability findings immediately', async () => {
     const finding = Object.assign(new Error('audit failed'), { stdout: '1 high severity vulnerability', stderr: '' });
     const audit = vi.fn(() => { throw finding; });
-    await expect(auditProductionDependencies(audit, process.cwd(), async () => {})).rejects.toBe(finding);
+    await expect(auditProduction(audit, async () => {})).rejects.toBe(finding);
     expect(audit).toHaveBeenCalledTimes(1);
   });
 });
@@ -81,8 +96,7 @@ describe('npm release validation evidence', () => {
       env: environment
     });
 
-    const audit = await auditProductionDependencies(execute, root);
-    expect(audit).toMatch(/found 0 vulnerabilities/u);
+    expect(await auditProduction(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=10000']))).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
     const artifact = await createReleaseArtifact(root, evidenceRoot, currentVersion, sha, execute);

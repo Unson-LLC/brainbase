@@ -4,7 +4,6 @@ import { access, appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
@@ -380,25 +379,26 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
-export async function auditProductionDependencies(execute, root, wait = delay) {
-  const runAudit = () => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=7000'], root);
-  // npm falls back to the retired quick endpoint when the bulk request fails.
-  // Space out fresh bulk requests and keep the final failure visible.
-  for (const backoff of [1000, 4000, 8000, 16000]) {
+// Retry only when npm could not retrieve a report. Findings and persistent
+// endpoint failures must still block release validation.
+export async function auditProduction(audit, delay = wait) {
+  const delays = [1000, 2000, 4000];
+  for (const milliseconds of delays) {
     try {
-      return runAudit();
+      return audit();
     } catch (error) {
-      if (!(error instanceof Error && 'stderr' in error)) throw error;
-      const stderr = String(error.stderr);
-      const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
-      if (!stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) &&
-        !stderr.includes(`request to ${quickEndpoint} failed, reason:`)) {
+      const stderr = String(error?.stderr ?? '');
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
         throw error;
       }
-      await wait(backoff);
+      process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
+      await delay(milliseconds);
     }
   }
-  return runAudit();
+  return audit();
 }
 
 export async function validateRelease(
@@ -425,7 +425,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  await auditProductionDependencies(execute, root);
+  await auditProduction(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
