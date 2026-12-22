@@ -319,4 +319,24 @@ describe('meeting page recommendation grouped by project', () => {
     expect(plain.rows().every(row => row.tagName === 'DIV')).toBe(true);
     expect(plain.rows().map(row => row.key)).toEqual(['a1', 'b1', 'b2', 'g1', 'a2']);
   });
+
+  it('excludes withdrawn meetings from all tabs and counts while keeping unstated empty-minutes rows', () => {
+    const h = pageHarness([], { projectContext });
+    const active = meeting('active-1', ['alpha'], 'pending');
+    const withdrawnFlag = { ...meeting('w-flag', ['alpha'], 'pending'), withdrawn: true, minutes: [] };
+    const allWithdrawnFlag = { ...meeting('w-all', ['beta'], 'pending'), all_minutes_withdrawn: true, minutes: [] };
+    const withdrawnDocs = {
+      meeting: { meeting_id: 'w-docs', title: 'w-docs', project_codes: ['alpha'], participant_ids: ['self'] },
+      minutes: [documentRecord('w-docs', { withdrawal: { actor_id: 'per_owner', withdrawn_at: '2026-10-16T01:00:00.000Z' } })],
+    };
+    const emptyUnstated = {
+      meeting: { meeting_id: 'empty-1', title: 'empty-1', project_codes: ['alpha'], participant_ids: ['self'] },
+      minutes: [],
+    };
+    h.entries = [active, withdrawnFlag, allWithdrawnFlag, withdrawnDocs, emptyUnstated];
+    h.render();
+    controls.buttons.find(button => button.textContent === 'すべて').click();
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['active-1', 'empty-1']);
+    expect(controls.buttons.find(button => button.textContent === 'すべて').querySelector('b').textContent).toBe('2');
+  });
 });
