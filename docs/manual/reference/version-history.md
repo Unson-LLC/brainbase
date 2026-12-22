@@ -6,6 +6,10 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.47 candidate — npm公開前
+
+ワークスペースの共通スタイル（`ui/workspace-kit.css`）に、2 段の同意画面で使う `.bb-ws-consent*` 系の CSS クラスを追加しました。必須・任意の区画とバッジ、チェック行、アクション行、狭い画面での表示に対応します。既存のクラスは変更していません。同意の保存や判定は含まず、利用側が実装します。
+
 ## 0.52.46 candidate — npm公開前
 
 **破壊的変更**: 公開型 `PersonProjectMembership.role_code` と、MCP の人物応答 `project_memberships[].role_code` を削除しました。役割は `raci_assignment` から読んでください。詳細は `docs/releases/unreleased-person-project-membership-role-code.md` にあります。
