@@ -841,7 +841,7 @@ describe('npm release CLI', () => {
       'git status --porcelain=v1 --untracked-files=all',
       'npm run build',
       'npm test -- --maxWorkers=6 --testTimeout=30000 --hookTimeout=30000',
-      'npm audit --omit=dev',
+      'npm audit --omit=dev --fetch-retries=0 --fetch-timeout=7000',
       'git status --porcelain=v1 --untracked-files=all'
     ]);
     expect(createArtifact).toHaveBeenCalledWith(root, proofDirectory, '0.1.0', sha, execute);
@@ -888,7 +888,7 @@ describe('npm release CLI', () => {
       'git merge-base --is-ancestor ' + sha + ' trusted/develop',
       'git status --porcelain=v1 --untracked-files=all',
       'npm run build',
-      'npm audit --omit=dev',
+      'npm audit --omit=dev --fetch-retries=0 --fetch-timeout=7000',
       'git status --porcelain=v1 --untracked-files=all'
     ]);
     expect(createArtifact).toHaveBeenCalledWith(root, proofDirectory, '0.1.0', sha, execute);
