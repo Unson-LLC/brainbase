@@ -379,27 +379,21 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
-function isTransientAuditFailure(error) {
-  const stderr = typeof error?.stderr === 'string' ? error.stderr : '';
-  if (stderr.includes('audit endpoint returned an error')) return true;
-  return [
-    'https://registry.npmjs.org/-/npm/v1/security/audits',
-    'https://registry.npmjs.org/-/npm/v1/security/audits/quick'
-  ].some((endpoint) => (
-    stderr.includes(`request to ${endpoint} failed, reason:`) ||
-    stderr.includes(`400 Bad Request - POST ${endpoint}`)
-  ));
-}
-
 // Retry only when npm could not retrieve a report. Findings and persistent
 // endpoint failures must still block release validation.
 export async function auditProduction(audit, delay = wait) {
-  const delays = [1000, 4000, 8000, 16000, 30000];
+  const delays = [1000, 2000, 4000];
   for (const milliseconds of delays) {
     try {
       return audit();
     } catch (error) {
-      if (!isTransientAuditFailure(error)) throw error;
+      const stderr = String(error?.stderr ?? '');
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
+        throw error;
+      }
       process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
       await delay(milliseconds);
     }
