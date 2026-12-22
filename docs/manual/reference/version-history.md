@@ -8,6 +8,8 @@
 
 ## 0.52.46 candidate — npm公開前
 
+**破壊的変更**: 公開型 `PersonProjectMembership.role_code` と、MCP の人物応答 `project_memberships[].role_code` を削除しました。役割は `raci_assignment` から読んでください。詳細は `docs/releases/unreleased-person-project-membership-role-code.md` にあります。
+
 人と会社の共通 UI（`ui/people-and-companies-view.js`）で、プロジェクト所属行（`kind === 'project_membership'`）に「役割: 未登録」「責任範囲: 未登録」を表示しないようにし、同じプロジェクトに有効な RACI 割当（`raci_assignment`）が 0 件のときだけ補助注記として「RACI役割: 未割当」を表示します（会社所属の「所属（会社）」ブロックは従来どおりです）。あわせて、Graph 取得（`src/sources/graph-project-roles.ts`）でプロジェクト所属の `project_memberships` から `member_of.payload.role_code` の読み取り・設定を除外し、役割・責任範囲の正本を `raci_assignment` にそろえました。
 
 ## 0.52.45 candidate — npm公開前

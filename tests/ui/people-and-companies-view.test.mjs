@@ -987,6 +987,22 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(visibleText(section(root, '所属（会社）'))).toContain('Acme');
   });
 
+  it('never says RACI役割: 未割当 when the project roles read is partial or unknown', async () => {
+    const membership = {
+      projectId: 'pj-rollout', projectCode: 'rollout', projectName: '全社展開プロジェクト', kind: 'project_membership',
+      role: null, roleCode: null, authorityScope: null, active: true,
+      validFrom: '2026-03-01T00:00:00.000Z', validTo: null, reason: '全社メンバーとして参加', provenance: MISSING_SOURCE,
+    };
+    for (const extra of [{ projectRolesStatus: 'partial' }, { projectRolesStatus: 'unknown' }, {}]) {
+      const { root } = await bffView({ projectRoles: [membership], ...extra });
+      const text = visibleText(section(root, PERSON_PROJECTS_TITLE));
+      expect(text).toContain('全社展開プロジェクト');
+      expect(text).not.toContain('RACI役割: 未割当');
+    }
+    const { root } = await bffView({ projectRoles: [membership], projectRolesStatus: 'complete' });
+    expect(visibleText(section(root, PERSON_PROJECTS_TITLE))).toContain('RACI役割: 未割当');
+  });
+
   it('tells a complete read with no roles from a partial, unknown or malformed one', async () => {
     const cases = [
       [{ projectRoles: [], projectRolesStatus: 'complete' }, PROJECT_ROLES_MESSAGES.empty, null],
