@@ -10,7 +10,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resolveEntities } from '../../src/indexer/index.js';
 import { createGraphMcpServer, createMcpEntityIndex } from '../../src/server.js';
 import { GraphAPISource, GraphSourceUnavailableError } from '../../src/sources/graphapi-source.js';
 import type { TokenProvider } from '../../src/sources/graphapi-source.js';
@@ -202,7 +201,6 @@ const BLUE_ALPHA_MEMBERSHIP = {
   project_code: 'alpha',
   project_name: 'Alpha Project',
   edge_id: 'edg_blue_alpha',
-  role_code: 'R',
   updated_at: '2026-12-01T00:00:00Z',
   source_status: 'missing',
   evidence: {},
@@ -303,18 +301,19 @@ describe('MCP person project roles (Graph source)', () => {
       expect(person.project_membership_status).toBe('resolved');
     }
     expect(blue.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+    expect(blue.project_memberships[0]).not.toHaveProperty('role_code');
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
     expect(green.project_memberships).toEqual([{
       project_id: 'prj_alpha',
       project_code: 'alpha',
       project_name: 'Alpha Project',
       edge_id: 'edg_green_alpha',
-      role_code: 'A',
       source: 'fixture-kickoff',
       source_status: 'present',
       evidence: { description: 'Synthetic kickoff note names green as approver.' },
       evidence_status: 'present',
     }]);
+    expect(green.project_memberships[0]).not.toHaveProperty('role_code');
     expect(green.raci_roles).toEqual([{
       raci_id: 'rac_green_a',
       project_id: 'prj_alpha',
@@ -402,9 +401,11 @@ describe('MCP person project roles (Graph source)', () => {
       await call('get_entity', { type: 'person', id: 'per_none' }),
       await call('get_entity', { type: 'person', id: 'per_left' }),
     ]);
-    expect(multi.project_memberships.map((m: { project_code: string; role_code?: string }) => [m.project_code, m.role_code ?? null]))
-      .toEqual([['alpha', 'I'], ['beta', null]]);
-    expect(multi.project_memberships[1]).not.toHaveProperty('role_code');
+    expect(multi.project_memberships.map((m: { project_code: string }) => m.project_code))
+      .toEqual(['alpha', 'beta']);
+    for (const membership of multi.project_memberships) {
+      expect(membership).not.toHaveProperty('role_code');
+    }
     expect(multi).not.toHaveProperty('raci_roles');
     expect(none.project_membership_status).toBe('none');
     expect(none).not.toHaveProperty('project_memberships');
@@ -422,24 +423,11 @@ describe('MCP person project roles (Graph source)', () => {
     const [blue, green] = result.candidates;
     expect(blue.project_membership_status).toBe('resolved');
     expect(blue.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+    expect(blue.project_memberships[0]).not.toHaveProperty('role_code');
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
-    expect(green.project_memberships.map((m: { role_code: string }) => m.role_code)).toEqual(['A']);
+    expect(green.project_memberships.map((m: { project_code: string }) => m.project_code)).toEqual(['alpha']);
+    expect(green.project_memberships[0]).not.toHaveProperty('role_code');
     expect(green.raci_roles.map((r: { raci_id: string }) => r.raci_id)).toEqual(['rac_green_a']);
-  });
-
-  it('gives the authenticated owner found by 私 the same project roles as the same person found by name', async () => {
-    mockGraph();
-    const index = await createMcpEntityIndex(new GraphAPISource('http://localhost:31013', tokenProvider())).read();
-    const byName = resolveEntities(index, { query: '試験姓 青', types: ['person'] }).candidates
-      .find(candidate => candidate.entity_id === 'per_blue');
-    const byOwner = resolveEntities(index, { query: '私', types: ['person'], ownerPersonId: 'per_blue' }).candidates
-      .find(candidate => candidate.entity_id === 'per_blue');
-    expect(byOwner?.matched_fields).toEqual(['authenticated_owner']);
-    for (const candidate of [byName, byOwner]) {
-      expect(candidate?.project_membership_status).toBe('resolved');
-      expect(candidate?.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
-      expect(candidate?.raci_roles).toEqual([BLUE_RACI_ROLE]);
-    }
   });
 
   it('counts JSON-only and numeric references as a recorded source, and blank ones as missing', async () => {
@@ -453,7 +441,6 @@ describe('MCP person project roles (Graph source)', () => {
     expect(json.project_memberships[0]).toMatchObject({
       project_id: 'prj_beta',
       edge_id: 'edg_json_ref_beta',
-      role_code: 'C',
       source_status: 'present',
       evidence: {
         description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
@@ -462,6 +449,7 @@ describe('MCP person project roles (Graph source)', () => {
       },
       evidence_status: 'present',
     });
+    expect(json.project_memberships[0]).not.toHaveProperty('role_code');
     expect(json.project_memberships[0]).not.toHaveProperty('source');
     expect(numeric.project_memberships[0]).toMatchObject({ source_status: 'present', evidence_status: 'missing' });
     expect(empty.project_memberships[0]).toMatchObject({ source_status: 'missing', evidence_status: 'missing' });
@@ -501,6 +489,75 @@ describe('MCP person project roles (Graph source)', () => {
     mockGraph(targets => targets[0]?.startsWith('prj_') ? 503 : 200);
     const source = new GraphAPISource('http://localhost:31013', tokenProvider());
     await expect(source.initialize()).rejects.toBeInstanceOf(GraphSourceUnavailableError);
+  });
+
+  it('lists no RACI role on a project past the 500-row project page: only a project read as current counts', async () => {
+    // UNS-13134: the project list stops at 500 rows, so the 501st project and
+    // after are unknown. An assignment on such a project must not count as a
+    // current role, whether that project has ended, not started, or is current.
+    const filler = Array.from({ length: 498 }, (_, index) => ({
+      entity_id: `prj_fill_${index}`, entity_type: 'project', payload: { name: `Filler ${index}` },
+    }));
+    const beyond = [
+      { entity_id: 'prj_beyond_expired', entity_type: 'project', project_code: 'beyond-expired', payload: { code: 'beyond-expired', name: 'Beyond Expired', valid_to: '2020-01-01T00:00:00Z' } },
+      { entity_id: 'prj_beyond_future', entity_type: 'project', project_code: 'beyond-future', payload: { code: 'beyond-future', name: 'Beyond Future', valid_from: '2099-01-01T00:00:00Z' } },
+      { entity_id: 'prj_beyond_current', entity_type: 'project', project_code: 'beyond-current', payload: { code: 'beyond-current', name: 'Beyond Current' } },
+    ];
+    // prj_alpha and prj_beta come first, so they and 498 fillers fill the page.
+    const projects = [...PROJECTS.filter(project => project.entity_id !== 'prj_closed'), ...filler, PROJECTS.find(project => project.entity_id === 'prj_closed')!, ...beyond];
+    const extra = [
+      { id: 'rac_blue_beyond_expired_a', entity_type: 'raci_assignment', project_id: 'prj_beyond_expired', project_code: 'beyond-expired', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'A', source: 'fixture-source-beyond-expired' } },
+      { id: 'rac_blue_beyond_future_c', entity_type: 'raci_assignment', project_id: 'prj_beyond_future', project_code: 'beyond-future', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'C', source: 'fixture-source-beyond-future' } },
+      { id: 'rac_blue_beyond_current_i', entity_type: 'raci_assignment', project_id: 'prj_beyond_current', project_code: 'beyond-current', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'I', source: 'fixture-source-beyond-current' } },
+      { id: 'rac_blue_closed_a', entity_type: 'raci_assignment', project_id: 'prj_closed', project_code: 'closed', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'A', source: 'fixture-source-closed' } },
+    ];
+    RACI.push(...(extra as typeof RACI));
+    try {
+      const fetcher = mockGraph();
+      const base = fetcher.getMockImplementation()!;
+      fetcher.mockImplementation(async (input: string) => {
+        const url = new URL(String(input));
+        if (url.pathname !== '/api/info/graph/edges' && url.searchParams.get('type') === 'project') {
+          return Response.json({ records: projects.slice(0, Number(url.searchParams.get('limit'))) });
+        }
+        return base(input);
+      });
+      const [blue, resolved, raci] = await withClient(async call => [
+        await call('get_entity', { type: 'person', id: 'per_blue' }),
+        await call('resolve_entity', { query: '試験姓 青', types: ['person'] }),
+        await call('get_entity', { type: 'raci', id: 'rac_blue_beyond_expired_a' }),
+      ]);
+      const candidate = resolved.candidates.find((item: { entity_id: string }) => item.entity_id === 'per_blue');
+      for (const person of [blue, candidate]) {
+        expect(person.project_membership_status).toBe('unavailable');
+        expect(person).not.toHaveProperty('project_memberships');
+        // rac_blue_r is on prj_alpha, which the page read as current.
+        expect(person.raci_roles).toEqual([BLUE_RACI_ROLE]);
+      }
+      for (const leaked of ['rac_blue_beyond_expired_a', 'rac_blue_beyond_future_c', 'rac_blue_beyond_current_i', 'rac_blue_closed_a', 'fixture-source-beyond', 'fixture-source-closed']) {
+        expect(JSON.stringify([blue, candidate])).not.toContain(leaked);
+      }
+      // The assignment row itself is still read directly, unchanged.
+      expect(raci).toMatchObject({ role_code: 'A', person_id: 'per_blue' });
+    } finally {
+      for (const row of extra) RACI.splice(RACI.indexOf(row as typeof RACI[number]), 1);
+    }
+  });
+
+  it('lists no RACI role on a project the caller cannot read, even when the project list is complete', async () => {
+    const extra = [
+      { id: 'rac_blue_hidden_r', entity_type: 'raci_assignment', project_id: 'prj_hidden', lifecycle_status: 'active', payload: { person_id: 'per_blue', role_code: 'R', source: 'fixture-source-hidden' } },
+    ];
+    RACI.push(...(extra as typeof RACI));
+    try {
+      mockGraph();
+      const blue = await withClient(call => call('get_entity', { type: 'person', id: 'per_blue' }));
+      expect(blue.project_membership_status).toBe('resolved');
+      expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
+      expect(JSON.stringify(blue)).not.toContain('rac_blue_hidden_r');
+    } finally {
+      for (const row of extra) RACI.splice(RACI.indexOf(row as typeof RACI[number]), 1);
+    }
   });
 
   it('shows no RACI role for a person the caller cannot read', async () => {

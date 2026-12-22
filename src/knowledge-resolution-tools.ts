@@ -1,3 +1,4 @@
+import { decodeCompanyAuthorityResponse } from './tools/shareable-person-profile-tools.js';
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import {
   authenticateProject,
@@ -5,30 +6,174 @@ import {
   toolError,
   type AuthenticatedApiDependencies,
   type ToolResult,
-} from './knowledge-event-transport.js';
+} from './host-tools/authenticated-api-tool.js';
+import {
+  handleKnowledgeEventToolCall,
+  knowledgeEventTools,
+} from './knowledge-event-tools.js';
+import {
+  handleKnowledgeLookupToolCall as handlePublicKnowledgeLookupToolCall,
+  knowledgeLookupTools,
+  type KnowledgeLookupDependencies,
+} from './knowledge-lookup.js';
+import { handleGraphRetrievalToolCall, retrieveGraphEntity } from './tools/graph-retrieval.js';
+import { getPublicType } from './entity-indexer.js';
+import { BODY_EVIDENCE_FIELDS } from './retrieval/evidence.js';
+import { GraphAPISource, publicProfileString, type GraphEntity } from './sources/graphapi-source.js';
 
-/**
- * Host ports for the signed company authority route. A host that accepts a
- * signed company authority supplies the encoded response, the decoder that
- * verifies its envelope, and the runtime route that checks the authority.
- * The handler never decodes or verifies an authority itself.
- */
-export type KnowledgeResolutionAuthorityPorts = {
+export type KnowledgeResolutionToolDependencies = AuthenticatedApiDependencies & {
+  /** Host authentication and transport for the project-scoped resolve and retrieve routes. */
+  authenticatedApi?: {
+    authenticateProject: typeof authenticateProject;
+    fetchAuthenticatedJson: typeof fetchAuthenticatedJson;
+  };
+  /** Host Graph source for projecting an authorized exact lookup result. */
+  graphSourceFactory?: (
+    apiUrl: string,
+    tokenManager: AuthenticatedApiDependencies['tokenManager'],
+    projectCodes?: string[],
+  ) => Pick<GraphAPISource, 'convertEntity'>;
   companyAuthorityResponse?: string;
-  decodeCompanyAuthorityResponse?: (encoded: string) => unknown | null;
   runtimeApiUrl?: string;
   runtimeServiceToken?: string;
+  commonContracts?: {
+    normalizeKnowledgeEvent?: (value: unknown) => unknown;
+  };
 };
 
-export type KnowledgeResolutionToolDependencies = AuthenticatedApiDependencies & KnowledgeResolutionAuthorityPorts;
+const defaultAuthenticatedApi = { authenticateProject, fetchAuthenticatedJson };
 
-export const KNOWLEDGE_RESOLVE_TOOL_NAME = 'brainbase_knowledge_resolve';
-export const KNOWLEDGE_RETRIEVE_TOOL_NAME = 'brainbase_knowledge_retrieve';
+const LOOKUP_EXCERPT_LIMIT = 1_000;
 
-const AUTHORITY_TIMEOUT_MS = 10_000;
+/**
+ * The body evidence a knowledge lookup reports for one entity. Search and read
+ * use the same values, so a read supplies every field a search showed: the
+ * non-empty strings, as the excerpt a search shows. An app profile is curated
+ * by its projection, so it reports only the summary and description the
+ * projection keeps.
+ */
+function lookupBodyFields(entityType: string, values: Record<string, unknown>): Record<string, string> {
+  const app = getPublicType(entityType) === 'app';
+  const fields: Record<string, string> = {};
+  for (const field of BODY_EVIDENCE_FIELDS) {
+    const value = values[field];
+    if (!isNonEmptyString(value)) continue;
+    if (app && !(field === 'summary'
+      ? publicProfileString(value) !== undefined
+      : field === 'description' && value.trim().length <= LOOKUP_EXCERPT_LIMIT)) continue;
+    fields[field] = value.length > LOOKUP_EXCERPT_LIMIT ? `${value.slice(0, LOOKUP_EXCERPT_LIMIT - 3)}...` : value;
+  }
+  return fields;
+}
 
-export const knowledgeResolveTool: Tool = {
-  name: KNOWLEDGE_RESOLVE_TOOL_NAME,
+/** The display names a search shows; an app profile projects no title. */
+function lookupDisplayNames(entityType: string, values: Record<string, unknown>): Record<string, string> {
+  const name = isNonEmptyString(values.name) ? values.name : undefined;
+  const title = getPublicType(entityType) !== 'app' && isNonEmptyString(values.title) ? values.title : undefined;
+  const displayName = title ?? name;
+  return { ...(name ? { name } : {}), ...(title ? { title } : {}), ...(displayName ? { display_name: displayName } : {}) };
+}
+
+function withLookupFields(result: ToolResult): ToolResult {
+  if (result.status !== 'ok' || !isRecord(result.data) || !Array.isArray(result.data.candidates)) return result;
+  const candidates = result.data.candidates.map((candidate: unknown) => {
+    if (!isRecord(candidate)) return candidate;
+    const entityType = String(candidate.entity_type ?? candidate.type ?? '');
+    const names = lookupDisplayNames(entityType, candidate);
+    return {
+      ...candidate,
+      name: names.name ?? null,
+      title: names.title ?? null,
+      display_name: names.display_name ?? null,
+      evidence: lookupBodyFields(entityType, isRecord(candidate.evidence) ? candidate.evidence : {}),
+    };
+  });
+  return { ...result, data: { ...result.data, candidates } };
+}
+
+/**
+ * Adapt the authenticated Graph retrieval implementation to the public,
+ * transport-free knowledge lookup contract.  Authentication and tenant scope
+ * remain entirely on this side of the package boundary.
+ */
+function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDependencies): KnowledgeLookupDependencies {
+  return {
+    search: async (input) => {
+      const result = await handleGraphRetrievalToolCall('search', {
+        query: input.query,
+        types: input.entity_types,
+        required_fields: input.required_fields,
+        inspect_relations: false,
+        ...(input.seed_ids ? { seed_ids: input.seed_ids } : {}),
+      }, dependencies);
+      return result
+        ? withLookupFields(result)
+        : toolError('unavailable', 'brainbase_knowledge_lookup_unavailable', 'Graph retrieval action was not handled', []);
+    },
+    read: async (input) => retrieveGraphEntity({
+      id: input.entity_id,
+      type: input.entity_type,
+      required_fields: input.required_fields,
+    }, dependencies),
+    followRelation: async (input) => {
+      const result = await handleGraphRetrievalToolCall('search', {
+        query: input.query,
+        types: input.target_types ?? input.entity_types,
+        required_fields: input.required_fields,
+        inspect_relations: false,
+        plan: {
+          seed_ids: input.seed_ids,
+          steps: [{
+            relation: input.relation,
+            direction: input.direction,
+            ...(input.target_types?.length === 1 ? { target_type: input.target_types[0] } : {}),
+          }],
+        },
+      }, dependencies);
+      return result
+        ? withLookupFields(result)
+        : toolError('unavailable', 'brainbase_knowledge_lookup_unavailable', 'Graph relation action was not handled', []);
+    },
+    projectEntity: (raw) => {
+      const entityId = typeof raw.id === 'string' ? raw.id : String(raw.entity_id ?? '');
+      const entityType = typeof raw.entity_type === 'string' ? raw.entity_type : String(raw.type ?? '');
+      const graphEntity: GraphEntity = {
+        entity_id: entityId,
+        entity_type: entityType,
+        payload: isRecord(raw.payload) ? raw.payload : {},
+        ...(typeof raw.project_code === 'string' ? { project_code: raw.project_code } : {}),
+        ...(typeof raw.organization_id === 'string' ? { organization_id: raw.organization_id } : {}),
+        ...(typeof raw.tenant_id === 'string' ? { tenant_id: raw.tenant_id } : {}),
+        ...(typeof raw.updated_at === 'string' ? { updated_at: raw.updated_at } : {}),
+        ...(typeof raw.version === 'number' ? { version: raw.version } : {}),
+        ...(typeof raw.lifecycle_status === 'string' ? { lifecycle_status: raw.lifecycle_status } : {}),
+        ...(typeof raw.lifecycle_state === 'string' ? { lifecycle_state: raw.lifecycle_state } : {}),
+        ...(typeof raw.semantic_state === 'string' ? { semantic_state: raw.semantic_state } : {}),
+      };
+      const { apiUrl, tokenManager, configuredProjectCodes, graphSourceFactory } = dependencies;
+      const source = graphSourceFactory
+        ? graphSourceFactory(apiUrl, tokenManager, configuredProjectCodes)
+        : new GraphAPISource(apiUrl, tokenManager, configuredProjectCodes);
+      const body = source.convertEntity(graphEntity) as unknown as Record<string, unknown>;
+      // A read supplies every field a search showed for the same entity, with
+      // the same values. Values the projection already returns are kept.
+      const lookupFields = {
+        ...lookupDisplayNames(entityType, graphEntity.payload),
+        ...lookupBodyFields(entityType, graphEntity.payload),
+      };
+      for (const [field, value] of Object.entries(lookupFields)) {
+        if (body[field] === undefined || body[field] === '') body[field] = value;
+      }
+      return {
+        body,
+        ...(typeof body.type === 'string' ? { entity_type: body.type } : {}),
+      };
+    },
+  };
+}
+
+const knowledgeResolveTool: Tool = {
+  name: 'brainbase_knowledge_resolve',
   description: 'Resolve the canonical knowledge source before searching. Returns an uncertainty-preserving routing receipt; it does not claim that the source was searched.',
   inputSchema: {
     type: 'object',
@@ -43,8 +188,8 @@ export const knowledgeResolveTool: Tool = {
   },
 };
 
-export const knowledgeRetrieveTool: Tool = {
-  name: KNOWLEDGE_RETRIEVE_TOOL_NAME,
+const knowledgeRetrieveTool: Tool = {
+  name: 'brainbase_knowledge_retrieve',
   description: 'Retrieve authorized canonical knowledge by exact id and version. Unresolved, inaccessible, stale, or unavailable references remain explicit statuses and are never treated as content.',
   inputSchema: {
     type: 'object',
@@ -70,7 +215,10 @@ export const knowledgeRetrieveTool: Tool = {
   },
 };
 
-export const knowledgeResolutionTools: readonly Tool[] = [knowledgeResolveTool, knowledgeRetrieveTool];
+// Keep the existing export name because server.ts already treats this module as
+// the complete Knowledge tool family. Resolution and candidate recording remain
+// separate handlers and separate authority boundaries.
+export const knowledgeResolutionTools: Tool[] = [knowledgeResolveTool, knowledgeRetrieveTool, ...knowledgeLookupTools, ...knowledgeEventTools];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -80,7 +228,7 @@ function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-export function isKnowledgeResolutionReceipt(value: unknown): value is Record<string, unknown> {
+function isKnowledgeResolutionReceipt(value: unknown): value is Record<string, unknown> {
   if (!isRecord(value) || typeof value.resolution_id !== 'string' || typeof value.resolved_at !== 'string') return false;
   if (!Array.isArray(value.searched_scope) || typeof value.absence_confirmed !== 'boolean') return false;
   if (!Array.isArray(value.excluded_sources) || !Array.isArray(value.not_searched)) return false;
@@ -100,23 +248,19 @@ export function isKnowledgeResolutionReceipt(value: unknown): value is Record<st
   return false;
 }
 
-const RETRIEVAL_STATUSES: ReadonlySet<string> = new Set([
+const RETRIEVAL_STATUSES = new Set([
   'resolved', 'insufficient', 'not_applicable', 'version_conflict', 'source_unavailable', 'not_found',
   'source_version_unknown', 'source_version_conflict', 'source_hash_conflict',
 ]);
 
-/**
- * A retrieval response answers every requested ref, in order, with an explicit
- * status. Only a `resolved` result carries content, and it must name the
- * version, source and receipt it was read from.
- */
-export function isKnowledgeRetrievalResponse(value: unknown, requestedRefs: unknown): value is Record<string, unknown> {
+function isKnowledgeRetrievalResponse(value: unknown, requestedRefs: unknown): value is Record<string, unknown> {
   if (!isRecord(value) || !isNonEmptyString(value.project_code)
     || !Array.isArray(value.results) || !Array.isArray(requestedRefs)
     || value.results.length !== requestedRefs.length) return false;
 
-  const results: unknown[] = value.results;
-  return requestedRefs.every((requestedRef: unknown, index) => {
+  const results = value.results as unknown[];
+  const refs = requestedRefs as unknown[];
+  return refs.every((requestedRef, index) => {
     if (!isRecord(requestedRef)
       || !isNonEmptyString(requestedRef.id)
       || !isNonEmptyString(requestedRef.version)) return false;
@@ -137,106 +281,80 @@ export function isKnowledgeRetrievalResponse(value: unknown, requestedRefs: unkn
   });
 }
 
-function isValidPayload(retrieving: boolean, payload: unknown, args: Record<string, unknown>): payload is Record<string, unknown> {
-  if (retrieving) {
-    return isKnowledgeRetrievalResponse(payload, args.refs) && payload.project_code === args.project_code;
-  }
-  return isKnowledgeResolutionReceipt(payload);
-}
-
-async function readJson(response: Response): Promise<{ parsed: true; payload: unknown } | { parsed: false }> {
-  try {
-    return { parsed: true, payload: await response.json() };
-  } catch {
-    return { parsed: false };
-  }
-}
-
-async function callWithCompanyAuthority(
-  retrieving: boolean,
-  args: Record<string, unknown>,
-  dependencies: KnowledgeResolutionToolDependencies,
-  encodedAuthority: string,
-): Promise<ToolResult> {
-  // Any supplied authority that cannot be decoded or carried fails closed. The
-  // static token route is never used as a fallback, so the signed company
-  // boundary holds through both routing and content retrieval.
-  let authority: unknown;
-  try {
-    authority = dependencies.decodeCompanyAuthorityResponse?.(encodedAuthority) ?? null;
-  } catch {
-    // A host decoder that throws on malformed input is the same as one that
-    // returns null: fail closed with the structured error, never reject.
-    authority = null;
-  }
-  if (authority === null || !dependencies.runtimeServiceToken || !dependencies.runtimeApiUrl) {
-    return toolError('error', 'brainbase_authority_invalid', 'Signed authority transport is unavailable', []);
-  }
-
-  let response: Response;
-  try {
-    response = await (dependencies.fetch ?? globalThis.fetch)(
-      new URL(retrieving ? '/api/v1/runtime/knowledge:retrieve' : '/api/v1/runtime/knowledge:resolve', dependencies.runtimeApiUrl),
-      {
-        method: 'POST',
-        redirect: 'error',
-        headers: { Authorization: `Bearer ${dependencies.runtimeServiceToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...args, company_authority_response: authority }),
-        signal: AbortSignal.timeout(AUTHORITY_TIMEOUT_MS),
-      },
-    );
-  } catch {
-    return toolError('unavailable', 'brainbase_api_unavailable', 'Knowledge authority service unavailable', []);
-  }
-
-  if (!response.ok) {
-    return toolError(
-      response.status >= 500 ? 'unavailable' : 'error',
-      'brainbase_authority_rejected',
-      'Signed knowledge authority was rejected',
-      [],
-      response.status,
-    );
-  }
-
-  const body = await readJson(response);
-  const payload = body.parsed ? body.payload : null;
-  const valid = isValidPayload(retrieving, payload, args)
-    && isNonEmptyString(payload.project_code)
-    && (args.project_code === undefined || payload.project_code === args.project_code);
-  if (!valid) {
-    return toolError(
-      'error',
-      'brainbase_api_response_invalid',
-      retrieving ? 'Invalid authority-bound knowledge retrieval response' : 'Invalid authority-bound routing receipt',
-      [],
-      response.status,
-    );
-  }
-  return { status: 'ok', scope: { project_codes: [payload.project_code as string] }, data: payload };
-}
-
-/**
- * Handle `brainbase_knowledge_resolve` and `brainbase_knowledge_retrieve`.
- * Returns null for any other tool name so a host can chain tool families.
- */
 export async function handleKnowledgeResolutionToolCall(
   name: string,
   args: Record<string, unknown>,
   dependencies: KnowledgeResolutionToolDependencies,
 ): Promise<ToolResult | null> {
-  if (name !== KNOWLEDGE_RESOLVE_TOOL_NAME && name !== KNOWLEDGE_RETRIEVE_TOOL_NAME) return null;
-  const retrieving = name === KNOWLEDGE_RETRIEVE_TOOL_NAME;
+  if (name === 'brainbase_knowledge_event_record') {
+    return handleKnowledgeEventToolCall(name, args, dependencies);
+  }
+  if (name === 'brainbase_knowledge_lookup') {
+    // The purpose-based lookup currently has only the static Graph adapter.
+    // A signed company authority must therefore fail closed here; dispatching
+    // it to the adapter below would silently fall back to the static token and
+    // cross the authority boundary.
+    if (dependencies.companyAuthorityResponse !== undefined) {
+      return toolError(
+        'error',
+        'brainbase_authority_unsupported',
+        'Signed company authority is not supported by purpose-based knowledge lookup',
+        [],
+      );
+    }
+    return handlePublicKnowledgeLookupToolCall(name, args, knowledgeLookupDependencies(dependencies));
+  }
+  if (!['brainbase_knowledge_resolve', 'brainbase_knowledge_retrieve'].includes(name)) return null;
+  const retrieving = name === 'brainbase_knowledge_retrieve';
 
-  // The trusted transport envelope comes from the host, never from model tool
-  // arguments.
+  // The trusted transport envelope is never taken from model tool arguments.
+  // Any supplied invalid or unsupported authority fails closed; do not fall back
+  // to the static token. Both routing and retrieval are performed by the
+  // authority-verifying runtime route so the signed company boundary remains
+  // intact through content retrieval.
   if (dependencies.companyAuthorityResponse !== undefined) {
-    return callWithCompanyAuthority(retrieving, args, dependencies, dependencies.companyAuthorityResponse);
+    const authority = decodeCompanyAuthorityResponse(dependencies.companyAuthorityResponse);
+    if (!authority || !dependencies.runtimeServiceToken || !dependencies.runtimeApiUrl) {
+      return toolError('error', 'brainbase_authority_invalid', 'Signed authority transport is unavailable', []);
+    }
+    try {
+      const response = await (dependencies.fetch ?? globalThis.fetch)(
+        new URL(retrieving ? '/api/v1/runtime/knowledge:retrieve' : '/api/v1/runtime/knowledge:resolve', dependencies.runtimeApiUrl), {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${dependencies.runtimeServiceToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...args, company_authority_response: authority }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      const payload: unknown = await response.json();
+      if (!response.ok) return toolError(response.status >= 500 ? 'unavailable' : 'error',
+        'brainbase_authority_rejected', 'Signed knowledge authority was rejected', [], response.status);
+      const valid = retrieving
+        ? isKnowledgeRetrievalResponse(payload, args.refs) && payload.project_code === args.project_code
+        : isKnowledgeResolutionReceipt(payload) && typeof payload.project_code === 'string'
+          && Boolean(payload.project_code)
+          && (args.project_code === undefined || payload.project_code === args.project_code);
+      if (!valid) {
+        return toolError('error', 'brainbase_api_response_invalid',
+          retrieving ? 'Invalid authority-bound knowledge retrieval response' : 'Invalid authority-bound routing receipt', []);
+      }
+      const projectCode = isRecord(payload) && typeof payload.project_code === 'string'
+        ? payload.project_code
+        : null;
+      if (!projectCode) {
+        return toolError('error', 'brainbase_api_response_invalid',
+          'Authority-bound knowledge response did not include a project code', []);
+      }
+      return { status: 'ok', scope: { project_codes: [projectCode] }, data: payload };
+    } catch {
+      return toolError('unavailable', 'brainbase_api_unavailable', 'Knowledge authority service unavailable', []);
+    }
   }
 
-  const context = await authenticateProject(args, dependencies, { requireProject: retrieving, principalOverridesHost: true });
+  const authenticatedApi = dependencies.authenticatedApi ?? defaultAuthenticatedApi;
+  const context = await authenticatedApi.authenticateProject(args, dependencies, { requireProject: retrieving, principalOverridesHost: true });
   if ('status' in context) return context;
-  const fetched = await fetchAuthenticatedJson(dependencies, context, {
+  const fetched = await authenticatedApi.fetchAuthenticatedJson(dependencies, context, {
     path: retrieving ? '/api/knowledge/retrieve-principal' : '/api/knowledge/resolve',
     method: 'POST',
     body: args,
@@ -256,7 +374,11 @@ export async function handleKnowledgeResolutionToolCall(
       response.status,
     );
   }
-  if (!isValidPayload(retrieving, payload, args)) {
+  const valid = retrieving
+    ? isKnowledgeRetrievalResponse(payload, args.refs)
+      && (payload as Record<string, unknown>).project_code === args.project_code
+    : isKnowledgeResolutionReceipt(payload);
+  if (!valid) {
     return toolError(
       'error',
       'brainbase_api_response_invalid',

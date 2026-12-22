@@ -2,7 +2,7 @@ import {
   judgmentTurnRef, JudgmentTurnStateError,
   type JudgmentTurnStateStore, type JudgmentTurnStart, type JudgmentTurnFinal,
 } from './judgment-turn-state-store.js';
-import type { HostedJudgmentStopHost, JudgmentJournalTurnInput } from './judgment-journal-turn-publisher.js';
+import type { JudgmentJournalTurnInput } from './judgment-journal-turn-publisher.js';
 import {
   isReasoningGateMode,
   SUPPORTED_REASONING_GATE_MODES,
@@ -48,7 +48,7 @@ export interface SupportedRemoteJudgmentHookDispatchResult
  * `remote`: a remote runtime. `claude-code` / `antigravity`: interactive CLI
  * hosts on the owner's loopback bridge or authenticated with a person's hosted JWT.
  */
-export type RemoteJudgmentHookHost = 'remote' | HostedJudgmentStopHost;
+export type RemoteJudgmentHookHost = 'remote' | 'claude-code' | 'antigravity';
 
 /**
  * Authentication context verified by the Host before it reaches the hook
@@ -151,7 +151,7 @@ export interface RemoteJudgmentHookRequest {
   }) => Promise<string | undefined> | string | undefined;
   isAuthorized: (authorization: string | undefined, expectedToken: string) => boolean;
   dispatch: RemoteJudgmentHookDispatch;
-  /** Optional HTTP publisher for person-authenticated hosted interactive Stop events. */
+  /** Optional HTTP publisher for person-authenticated hosted Claude Code Stop events. */
   journalTurnPublisher?: (input: JudgmentJournalTurnInput) => Promise<void>;
   /** Optional PR-B ephemeral session mini world model v2 updater forwarded to dispatch. */
   sessionWorldModelUpdater?: SessionWorldModelUpdaterV2;
@@ -438,9 +438,8 @@ export async function handleRemoteJudgmentHookRequest(
       if (!dispatchResult.turnFinal) return { status: 503, body: { error: 'judgment_turn_state_final_missing' } };
       await store.finalize(ref, dispatchResult.turnFinal);
     }
-    if (store?.mode !== 'api' && eventName === 'Stop' && host !== 'remote' && personHostedClaudeCode
+    if (store?.mode !== 'api' && eventName === 'Stop' && isInteractiveHost && personHostedClaudeCode
       && request.localClaudeCodeAllowed !== true) {
-      const hostedStopHost = host;
       const report = (reason: string) => {
         try { console.warn(reason); } catch { /* Logging cannot affect the hook response. */ }
       };
@@ -451,7 +450,7 @@ export async function handleRemoteJudgmentHookRequest(
         try {
           await Promise.race([
             Promise.resolve().then(() => request.journalTurnPublisher!({
-              sessionId, turnId, projectCode: projectCode!, hostedStopHost, trustedToken: request.trustedToken!,
+              sessionId, turnId, projectCode: projectCode!, trustedToken: request.trustedToken!,
               trustedPrincipal: { personId: request.trustedPrincipal!.personId, tenantId: request.trustedPrincipal!.tenantId! },
             })),
             new Promise<never>((_resolve, reject) => {
