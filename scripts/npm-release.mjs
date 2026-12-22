@@ -4,9 +4,8 @@ import { access, appendFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 
 import { tmpdir } from 'node:os';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { registryTimeoutFlag, runConsumerSmoke } from './npm-consumer-smoke.mjs';
+import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const rootDefault = path.resolve(path.dirname(scriptPath), '..');
@@ -90,19 +89,9 @@ export async function isVersionPublishedAtSha(
   return Boolean(published && published.gitHead === expectedSha);
 }
 
-export function releaseCommandEnvironment(command, args, env) {
-  if (command !== 'npm' || args[0] !== 'audit') return env;
-  // On slower networks Node can abandon each registry IP before TCP connects.
-  // Give each address time to respond without changing the overall fetch timeout.
-  const flag = registryTimeoutFlag;
-  if (!process.allowedNodeEnvironmentFlags.has(flag) || env.NODE_OPTIONS?.includes(flag)) return env;
-  return { ...env, NODE_OPTIONS: [env.NODE_OPTIONS, `${flag}=2000`].filter(Boolean).join(' ') };
-}
-
 function run(command, args, cwd = rootDefault) {
   const result = spawnSync(command, args, {
     cwd,
-    env: releaseCommandEnvironment(command, args, process.env),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -390,23 +379,26 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
-export async function auditProductionDependencies(runAudit, wait = delay) {
-  // npm falls back to the retired quick endpoint when the bulk request fails.
-  // Space out fresh bulk requests and keep the final failure visible.
-  for (const [attempt, backoff] of [1000, 4000].entries()) {
+// Retry only when npm could not retrieve a report. Findings and persistent
+// endpoint failures must still block release validation.
+export async function auditProduction(audit, delay = wait) {
+  const delays = [1000, 2000, 4000];
+  for (const milliseconds of delays) {
     try {
-      return runAudit();
+      return audit();
     } catch (error) {
-      if (!(error instanceof Error && 'stderr' in error)) throw error;
-      const stderr = String(error.stderr);
-      const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
-      const quickFailure = stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) ||
-        stderr.includes(`request to ${quickEndpoint} failed`);
-      if (!quickFailure && (attempt > 0 || !stderr.includes('audit endpoint returned an error'))) throw error;
-      await wait(backoff);
+      const stderr = String(error?.stderr ?? '');
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
+        throw error;
+      }
+      process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
+      await delay(milliseconds);
     }
   }
-  return runAudit();
+  return audit();
 }
 
 export async function validateRelease(
@@ -433,7 +425,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev'], root));
+  await auditProduction(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
