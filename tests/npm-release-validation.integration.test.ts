@@ -20,10 +20,11 @@ async function auditProductionDependencies(
     try {
       return runAudit();
     } catch (error) {
-      const stderr = error instanceof Error && 'stderr' in error ? String(error.stderr) : '';
-      const endpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
-      if (!stderr.includes(`400 Bad Request - POST ${endpoint}`) &&
-          !stderr.includes(`request to ${endpoint} failed, reason:`)) {
+      if (!(error instanceof Error && 'stderr' in error)) throw error;
+      const stderr = String(error.stderr);
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+      if (!stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
         throw error;
       }
       await wait(backoff);
@@ -39,8 +40,12 @@ describe('production audit retries', () => {
 
   it('recovers after two failed bulk requests', async () => {
     const wait = vi.fn(async () => {});
-    const fail = () => { throw unavailable; };
-    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(fail).mockImplementationOnce(fail);
+    const disconnected = Object.assign(new Error('audit failed'), {
+      stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
+    });
+    const audit = vi.fn(() => 'found 0 vulnerabilities')
+      .mockImplementationOnce(() => { throw unavailable; })
+      .mockImplementationOnce(() => { throw disconnected; });
     await expect(auditProductionDependencies(audit, wait)).resolves.toBe('found 0 vulnerabilities');
     expect(wait.mock.calls).toEqual([[1000], [4000]]);
   });
