@@ -379,20 +379,21 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
-export async function auditProductionDependencies(root, execute = run) {
-  const runAudit = () => execute('npm', ['audit', '--omit=dev'], root);
-  try {
-    return runAudit();
-  } catch (error) {
-    // npm falls back to the retired quick endpoint when the bulk request fails.
-    // Retry the bulk request once. Vulnerability reports must fail immediately.
-    if (!(error instanceof Error && 'stderr' in error &&
-      String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
-      throw error;
+export async function auditProductionDependencies(runAudit, delay = wait) {
+  // npm falls back to the retired quick endpoint when the bulk request fails.
+  // Space out fresh bulk requests and keep the final failure visible.
+  for (const backoff of [1000, 4000]) {
+    try {
+      return runAudit();
+    } catch (error) {
+      if (!(error instanceof Error && 'stderr' in error &&
+        String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
+        throw error;
+      }
+      await delay(backoff);
     }
-    await wait(1000);
-    return runAudit();
   }
+  return runAudit();
 }
 
 export async function validateRelease(
@@ -419,7 +420,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  await auditProductionDependencies(root, execute);
+  await auditProductionDependencies(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);
