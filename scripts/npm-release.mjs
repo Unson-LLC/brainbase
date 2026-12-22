@@ -380,14 +380,16 @@ export async function packFilesInIsolation(root, execute = run) {
 }
 
 export async function auditProductionDependencies(runAudit, delay = wait) {
+  const quickEndpoint = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
   // npm falls back to the retired quick endpoint when the bulk request fails.
   // Space out fresh bulk requests and keep the final failure visible.
   for (const backoff of [1000, 4000]) {
     try {
       return runAudit();
     } catch (error) {
-      if (!(error instanceof Error && 'stderr' in error &&
-        String(error.stderr).includes('400 Bad Request - POST https://registry.npmjs.org/-/npm/v1/security/audits/quick'))) {
+      const stderr = String(error?.stderr ?? '');
+      if (!stderr.includes(`400 Bad Request - POST ${quickEndpoint}`) &&
+          !stderr.includes(`request to ${quickEndpoint} failed, reason:`)) {
         throw error;
       }
       await delay(backoff);

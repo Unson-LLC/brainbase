@@ -22,6 +22,15 @@ describe('production audit retries', () => {
     expect(wait.mock.calls).toEqual([[1000], [4000]]);
   });
 
+  it('retries a quick endpoint connection failure without an HTTP response', async () => {
+    const networkError = Object.assign(new Error('audit failed'), {
+      stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
+    });
+    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(() => { throw networkError; });
+    await expect(auditProductionDependencies(audit, async () => {})).resolves.toBe('found 0 vulnerabilities');
+    expect(audit).toHaveBeenCalledTimes(2);
+  });
+
   it('fails if the endpoint stays unavailable', async () => {
     const audit = vi.fn(() => { throw unavailable; });
     await expect(auditProductionDependencies(audit, async () => {})).rejects.toBe(unavailable);
