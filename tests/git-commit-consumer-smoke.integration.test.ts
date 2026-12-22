@@ -37,8 +37,8 @@ describe('exact git commit consumer contract', () => {
     }));
 
     const dependency = `git+${pathToFileURL(repositoryRoot).href}#${sha}`;
-    // Reuse the cache populated by npm ci so git preparation can use already-downloaded tarballs.
-    // The consumer directory and its node_modules are still fresh for each install.
+    // Keep the consumer fresh, but reuse the npm cache warmed by npm ci.
+    // An empty cache forces git preparation to download every tarball again.
     const install = () => execFileSync('npm', ['install', '--save-exact', '--prefer-offline', '--no-audit', '--no-fund', `@unson/brainbase-mcp@${dependency}`], {
       cwd: consumerRoot,
       encoding: 'utf8',
