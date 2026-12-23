@@ -252,7 +252,8 @@ describe('決める場所', () => {
     expect(all.length).toBeGreaterThan(1);
     const { inboxLaterChoices } = await import('../../ui/inbox.js');
     const last = inboxLaterChoices(NOW).at(-1).until;
-    expect((await choices(last.toISOString())).labels).toEqual(all.slice(0, -1));
+    // NOW is a Sunday, so 明日の朝 and 来週の月曜の朝 are the same time.
+    expect((await choices(last.toISOString())).labels).toEqual(['今日の夕方']);
     expect((await choices(new Date(last.getTime() + 1).toISOString())).labels).toEqual(all);
     const none = await choices(new Date(NOW.getTime() + 60_000).toISOString());
     expect(none.labels).toEqual([]);
