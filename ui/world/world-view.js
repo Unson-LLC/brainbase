@@ -1744,6 +1744,8 @@ const NIGHT_STATES = {
   partial: { text: '一部だけ（確かめられていない範囲があります）', tone: 'warning' },
   failed: { text: 'できなかった（整理できなかった夜）', tone: 'attention' },
   missing: { text: '動いていない（整理できなかった夜）', tone: 'attention' },
+  // This organization does not run the nightly organizing at all: a plain notice, never a failed night.
+  not_applicable: { text: 'この組織では対象外', tone: 'info' },
 };
 
 /** The memory loop as world notes (story-world-memory-status-v1).  Unknown is never shown as zero. */

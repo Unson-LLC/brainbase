@@ -21,9 +21,10 @@ owner_repository: brainbase
 
 ## 受入条件
 
-- [ ] AC-01: 世界の部品は `memoryStatus()` を受け取る。答えは `{ status, night?, candidates?, review_href? }` で、`night.status` は `completed`・`partial`・`failed`・`missing`。
+- [ ] AC-01: 世界の部品は `memoryStatus()` を受け取る。答えは `{ status, night?, candidates?, review_href? }` で、`night.status` は `completed`・`partial`・`failed`・`missing`・`not_applicable`。
 - [ ] AC-02: `memoryStatus` が渡されない、または `status: 'not_connected'` のとき、「記憶の整理：未接続」と出し、候補の件数を0件とは出さない。
 - [ ] AC-03: 夜の整理が `failed`・`missing` のとき「整理できなかった夜」と目立たせる。`partial` は「一部だけ」と出す。
+- [ ] AC-03b: `not_applicable`（この組織では夜の整理が対象外）のときは「昨夜の記憶の整理：この組織では対象外。」と強調なしの案内（`info`）で出す。「整理できなかった夜」とは出さない。`missing` の意味は変えない。
 - [ ] AC-04: 候補が1件以上あれば「あなたが決める記憶の候補 N件」と出し、`review_href` があれば「候補の確認を開く」のリンクを付ける。リンクは `https:` と画面の中のリンク（`/`・`?`）だけを通す。
 - [ ] AC-05: 読めなかった部分（`night`・`candidates` が null、または読み取りの失敗）は「読めない」と出し、0件とは出さない。
 - [ ] AC-06: キャンバス表示と標準表示の両方で同じ内容を出す。
