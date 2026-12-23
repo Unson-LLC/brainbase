@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
 const backupRunner = "runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '\"ubuntu-latest\"' || '[\"self-hosted\",\"Linux\",\"X64\",\"unson-ci-linux\"]') }}";
+// Light runners take only jobs without dependency installs, services, containers, or secrets.
+const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
+const lightBackupRunner = backupRunner.replace('unson-ci-linux', 'unson-ci-light');
 const workflowPaths = [
   '.github/workflows/adr-index.yml',
   '.github/workflows/test.yml',
@@ -24,7 +27,8 @@ describe('public CI self-hosted runner policy', () => {
         : workflow;
       const runsOn = jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? [];
       expect(runsOn, workflowPaths[index]).not.toHaveLength(0);
-      expect(runsOn.every((line) => line.trim() === backupRunner), workflowPaths[index]).toBe(true);
+      const expected = workflowPaths[index] === '.github/workflows/adr-index.yml' ? lightBackupRunner : backupRunner;
+      expect(runsOn.every((line) => line.trim() === expected), workflowPaths[index]).toBe(true);
       expect(jobs, workflowPaths[index]).not.toMatch(/windows-latest|macos-latest/u);
     }
 
@@ -36,6 +40,13 @@ describe('public CI self-hosted runner policy', () => {
     expect(formalValidationJob).toMatch(/github\.event\.pull_request\.head\.sha/u);
     expect(formalValidationJob).toMatch(/persist-credentials: false/u);
     expect(formalValidationJob).not.toMatch(/secrets\.|id-token:\s*write/u);
+  });
+
+  it('AC-012 runs the VibePro producer contract on the light runners without installs or secrets', async () => {
+    const workflow = await readRepoFile('.github/workflows/vibepro-producer-contract.yml');
+    expect(workflow.match(/^[ \t]*runs-on:.*$/gmu)?.map((line) => line.trim())).toEqual([lightRunner]);
+    expect(workflow).toContain('name: Four public producer contract tests');
+    expect(workflow).not.toMatch(/npm (?:ci|install)|secrets\.|services:|container:/u);
   });
 
   it('AC-009 keeps npm publication on a GitHub-hosted runner because npm rejects provenance from self-hosted runners', async () => {
