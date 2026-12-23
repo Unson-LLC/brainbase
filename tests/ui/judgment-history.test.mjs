@@ -696,6 +696,47 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
+  it('does not label an answer-only completed execution as executed in the normal detail', async () => {
+    const expected = {
+      completed: '完了しました',
+      pending: 'まだ実行していません',
+      failed: '実行に失敗しました',
+      held: '保留しています',
+      cancelled: '取り消しました',
+      unknown: '実行したかは記録されていません',
+    };
+    for (const [status, label] of Object.entries(expected)) {
+      const root = new FakeElement('div');
+      const rail = new FakeElement('aside');
+      const doc = new FakeDocument();
+      root.ownerDocument = doc;
+      rail.ownerDocument = doc;
+      const record = normalRecord({
+        record_id: `status-${status}`,
+        judgment: { ...normalRecord().judgment, summary: `状態確認 ${status}` },
+        execution: { status, result_summary: null, outcome_status: 'unknown' },
+      });
+      const view = createJudgmentHistoryUI({
+        root,
+        rail,
+        document: doc,
+        autoLoad: false,
+        fetcher: async (path) => (path.includes(`/records/status-${status}`)
+          ? { ok: true, status: 200, json: async () => ({ status: 'available', record }) }
+          : { ok: true, status: 200, json: async () => normalHome([record]) }),
+        now: OWNER_NOW,
+      });
+      await view.load();
+      const row = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')[0];
+      row.listeners.get('click')();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const railText = collectText(rail);
+      expect(railText).toContain(label);
+      expect(railText).not.toContain('実行しました');
+      view.dispose();
+    }
+  });
+
   it('labels a completed execution as finished without claiming an external action, and keeps other statuses', async () => {
     const cases = [
       ['completed', '完了しました'],
