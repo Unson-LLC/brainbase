@@ -56,7 +56,7 @@ describe('production audit retries', () => {
         stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
       });
     });
-    await expect(auditProductionDependencies(audit, async () => {})).resolves.toBe('found 0 vulnerabilities');
+    await expect(auditProduction(audit, async () => {})).resolves.toBe('found 0 vulnerabilities');
     expect(audit).toHaveBeenCalledTimes(2);
   });
 
