@@ -30,22 +30,14 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/vibepro"
-          cd "$RUNNER_TEMP/vibepro"
-          git remote add origin https://github.com/Unson-LLC/vibepro.git
-          # Avoid downloading the consumer's docs and audit artifacts on shared runners.
-          git config remote.origin.promisor true
-          git config remote.origin.partialclonefilter blob:none
-          git sparse-checkout set --cone src test
-          fetch_consumer() {
-            git "$@" fetch --depth 1 --filter=blob:none origin "$VIBEPRO_PIN" &&
-              git "$@" checkout --detach FETCH_HEAD
-          }
-          if ! fetch_consumer; then
+          git -C "$RUNNER_TEMP/vibepro" remote add origin https://github.com/Unson-LLC/vibepro.git
+          if ! git -C "$RUNNER_TEMP/vibepro" fetch --depth 1 origin "$VIBEPRO_PIN"; then
             echo "::warning::VibePro fetch failed, retrying once over HTTP/1.1"
             sleep 5
-            fetch_consumer -c http.version=HTTP/1.1
+            git -C "$RUNNER_TEMP/vibepro" -c http.version=HTTP/1.1 fetch --depth 1 origin "$VIBEPRO_PIN"
           fi
-          test "$(git rev-parse HEAD)" = "$VIBEPRO_PIN"
+          git -C "$RUNNER_TEMP/vibepro" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/vibepro" rev-parse HEAD)" = "$VIBEPRO_PIN"
       - name: Verify tenant authorization boundary
         run: node --test scripts/vibepro-tenant-boundary.node.mjs
       - name: Run all four consumer contracts and reject skips
