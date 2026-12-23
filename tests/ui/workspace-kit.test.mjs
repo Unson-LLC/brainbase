@@ -814,3 +814,133 @@ describe('workspace skeleton', () => {
     }
   });
 });
+
+describe('shared two-stage consent UI primitives', () => {
+  const fullCss = readFileSync(new URL('../../ui/workspace-kit.css', import.meta.url), 'utf8');
+  const tokensCss = readFileSync(new URL('../../ui/brainbase-tokens.css', import.meta.url), 'utf8');
+  const consentStart = fullCss.indexOf('/* Shared two-stage consent blocks:');
+  const consentSection = consentStart >= 0 ? fullCss.slice(consentStart) : '';
+  const consentBody = consentSection.replace(/\/\*[\s\S]*?\*\//gu, '');
+  const definedTokens = new Set(
+    [...tokensCss.matchAll(/(--bb-[a-z0-9-]+)\s*:/gu)].map((match) => match[1]),
+  );
+  const consentRule = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    const match = consentBody.match(new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`, 'u'));
+    expect(match, `missing consent rule: ${selector}`).not.toBeNull();
+    return match[1];
+  };
+
+  it('defines the generic consent block, summary list, required/optional stages, badges, and action classes', () => {
+    expect(consentStart).toBeGreaterThan(0);
+    for (const className of [
+      '.bb-ws-consent',
+      '.bb-ws-consent-head',
+      '.bb-ws-consent-lead',
+      '.bb-ws-consent-summary',
+      '.bb-ws-consent-summary-item',
+      '.bb-ws-consent-summary-icon',
+      '.bb-ws-consent-summary-text',
+      '.bb-ws-consent-section',
+      '.bb-ws-consent-section.is-required',
+      '.bb-ws-consent-section.is-optional',
+      '.bb-ws-consent-section-head',
+      '.bb-ws-consent-section-title',
+      '.bb-ws-consent-badge',
+      '.bb-ws-consent-badge.is-required',
+      '.bb-ws-consent-badge.is-optional',
+      '.bb-ws-consent-check',
+      '.bb-ws-consent-checkbox',
+      '.bb-ws-consent-check-label',
+      '.bb-ws-consent-link',
+      '.bb-ws-consent-note',
+      '.bb-ws-consent-docs',
+      '.bb-ws-consent-doc-item',
+      '.bb-ws-consent-doc-meta',
+      '.bb-ws-consent-addendum',
+      '.bb-ws-consent-actions',
+      '.bb-ws-consent-secondary-action',
+    ]) {
+      expect(consentBody, className).toContain(className);
+    }
+
+    const container = consentRule('.bb-ws-consent');
+    expect(container).toMatch(/max-width:\s*520px/);
+    expect(container).toMatch(/font-family:\s*var\(--bb-font-sans\)/);
+    expect(container).toMatch(/font-weight:\s*var\(--bb-font-weight-body\)/);
+  });
+
+  it('visually separates required and optional stages and badges with distinct shared tokens', () => {
+    const requiredSection = consentRule('.bb-ws-consent-section.is-required');
+    expect(requiredSection).toMatch(/border-left:\s*3px solid var\(--bb-color-action\)/);
+    expect(requiredSection).toMatch(/background:\s*var\(--bb-color-paper\)/);
+
+    const optionalSection = consentRule('.bb-ws-consent-section.is-optional');
+    expect(optionalSection).toMatch(/background:\s*var\(--bb-color-canvas\)/);
+    expect(optionalSection).toMatch(/border-color:\s*var\(--bb-color-border\)/);
+    expect(optionalSection).not.toMatch(/--bb-color-action/);
+
+    const requiredBadge = consentRule('.bb-ws-consent-badge.is-required');
+    expect(requiredBadge).toMatch(/background:\s*var\(--bb-color-accent-soft\)/);
+    expect(requiredBadge).toMatch(/color:\s*var\(--bb-color-action\)/);
+
+    const optionalBadge = consentRule('.bb-ws-consent-badge.is-optional');
+    expect(optionalBadge).toMatch(/background:\s*var\(--bb-color-surface\)/);
+    expect(optionalBadge).toMatch(/color:\s*var\(--bb-color-muted-on-surface\)/);
+    expect(optionalBadge).not.toMatch(/--bb-color-action/);
+
+    expect(consentBody).toMatch(/\.bb-ws-consent-section\[hidden\],\s*\.bb-ws-consent-addendum\[hidden\]\s*\{\s*display:\s*none;\s*\}/u);
+  });
+
+  it('preserves accessible focus indicators, native checkbox tinting, and narrow-viewport layout', () => {
+    expect(consentBody).toMatch(/accent-color:\s*var\(--bb-color-action\)/);
+    expect(consentBody).toMatch(/\.bb-ws-consent-checkbox:focus-visible,\s*\.bb-ws-consent-check > input\[type="checkbox"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--bb-color-focus\)/u);
+    expect(consentRule('.bb-ws-consent-link:focus-visible')).toMatch(/outline:\s*2px solid var\(--bb-color-focus\)/);
+    expect(consentRule('.bb-ws-consent-secondary-action:focus-visible')).toMatch(/outline:\s*2px solid var\(--bb-color-focus\)/);
+    expect(consentBody).not.toMatch(/outline:\s*(?:none|0)\b/i);
+
+    const mobileStart = consentBody.indexOf('@media (max-width: 600px)');
+    expect(mobileStart).toBeGreaterThan(0);
+    const mobileBlock = consentBody.slice(mobileStart);
+    expect(mobileBlock).toContain('.bb-ws-consent-actions');
+    expect(mobileBlock).toMatch(/flex-direction:\s*column/);
+  });
+
+  it('uses only existing brainbase-tokens variables with zero hardcoded colors, zero !important, zero unapproved fonts, and zero legal or PII copy', () => {
+    // Zero hardcoded color literals or color functions.
+    expect(consentBody).not.toMatch(/#[0-9a-f]{3,8}\b/i);
+    expect(consentBody).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|light-dark)\s*\(/i);
+    for (const colorName of ['white', 'black', 'red', 'blue', 'green', 'gray', 'grey', 'navy', 'orange', 'yellow', 'purple']) {
+      expect(consentBody, `hardcoded color keyword: ${colorName}`).not.toMatch(new RegExp(`:\\s*[^;]*\\b${colorName}\\b`, 'i'));
+    }
+
+    // Zero !important overrides.
+    expect(consentBody).not.toMatch(/!\s*important/i);
+
+    // Zero custom property overrides (read-only consumption of brainbase-tokens.css).
+    expect(consentBody).not.toMatch(/(?:^|[;{\s])--(?:bb|sidebar)-[a-z0-9-]+\s*:/iu);
+
+    // Every var(--bb-*) token exists in ui/brainbase-tokens.css with no literal fallback.
+    const varRefs = [...consentBody.matchAll(/var\(([^)]+)\)/gu)];
+    expect(varRefs.length).toBeGreaterThan(0);
+    for (const [, inner] of varRefs) {
+      expect(inner, `unexpected var() fallback: var(${inner})`).not.toContain(',');
+      const tokenName = inner.trim();
+      expect(definedTokens.has(tokenName), `undefined token: ${tokenName}`).toBe(true);
+    }
+
+    // Only approved font declarations (var(--bb-font-sans) or inherit).
+    for (const [, prop, value] of consentBody.matchAll(/\b(font-family|font)\s*:\s*([^;]+);/giu)) {
+      const normalized = value.trim();
+      if (prop.toLowerCase() === 'font-family') {
+        expect(normalized).toBe('var(--bb-font-sans)');
+      } else {
+        expect(normalized).toBe('inherit');
+      }
+    }
+
+    // Pure generic CSS: no legal text, privacy copy, company names, or Japanese domain copy.
+    expect(consentSection).not.toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/u);
+    expect(consentSection).not.toMatch(/\b(?:unson|growin|hubspot|terms of service|privacy policy|gdpr)\b/i);
+  });
+});
