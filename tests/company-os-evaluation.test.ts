@@ -7,6 +7,8 @@ import {
   COMPANY_OS_EVALUATION_SIDECAR,
   CompanyOsEvaluationError,
   createCompanyOsEvaluationStore,
+  createTransactionalCompanyOsEvaluationStore,
+  type CompanyOsEvaluationRecord,
   createFoundationDefinitionLoadPort,
   type EvaluationMeasurementInput,
   type OutcomeCasePort
@@ -330,6 +332,42 @@ describe('Company OS evaluation contract', () => {
     expect(Object.isFrozen(readback)).toBe(true);
     expect(JSON.parse(await readFile(join(harness.dataDir, COMPANY_OS_EVALUATION_SIDECAR), 'utf8')).records).toHaveLength(1);
     await expect(harness.evaluation.evaluate(requestFor(harness))).rejects.toMatchObject({ code: 'revision_conflict' });
+  });
+
+  it('reuses file evaluation semantics inside a persistence transaction and rechecks later reads', async () => {
+    const h = await makeHarness();
+    const request = requestFor(h);
+    const expected = await h.evaluation.evaluate(request);
+    const snapshot = makeSnapshot(h.objectiveRef, [h.loadRef, h.qualityRef]);
+    let stored: CompanyOsEvaluationRecord | null = null;
+    const store = createTransactionalCompanyOsEvaluationStore({
+      async transaction(_access, work) {
+        let pending = stored;
+        const result = await work({
+          readSnapshot: async () => snapshot,
+          referenceProvider: h.referenceProvider,
+          foundation: createFoundationDefinitionLoadPort(h.foundationStore),
+          outcomeCase: h.outcome.port,
+          read: async () => pending,
+          async append(record) {
+            if (pending) throw new CompanyOsEvaluationError('revision_conflict', 'Duplicate');
+            pending = record;
+          }
+        });
+        stored = pending;
+        return result;
+      }
+    });
+    const input = { ...request, snapshot: expected.snapshot, outcomeCase: expected.outcomeCaseRef };
+    await expect(store.evaluate(input)).resolves.toEqual(expected);
+    await expect(store.evaluate(input)).rejects.toMatchObject({ code: 'revision_conflict' });
+    const reader = { principal: 'reader-1', scope };
+    await expect(store.read(expected.id, reader)).resolves.toEqual(expected);
+    stored = { ...expected, achievement: 'achieved' };
+    await expect(store.read(expected.id, reader)).rejects.toMatchObject({ code: 'integrity_mismatch' });
+    stored = expected;
+    h.outcome.revokeReader();
+    await expect(store.read(expected.id, reader)).rejects.toMatchObject({ code: 'authorization_denied' });
   });
 
   it('does not turn missing or future evidence into a successful result', async () => {
