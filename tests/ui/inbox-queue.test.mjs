@@ -240,6 +240,25 @@ describe('決める場所', () => {
     expect(page.seen.navigations).toEqual(['#task']);
   });
 
+  it('行が無くなる時刻（expiresAt）以後までは、保留に選べない', async () => {
+    const choices = async (expiresAt) => {
+      const page = await mount({ result: ok({ items: [{ ...request, expiresAt }] }) });
+      await page.open('a1');
+      await page.press('あとで');
+      const menu = findAll(page.sheet(), (node) => node.attributes?.['aria-label'] === 'いつまで保留にするか')[0];
+      return { labels: findAll(menu, (node) => node.tagName === 'BUTTON').map((node) => node.textContent), text: collectText(menu) };
+    };
+    const all = (await choices(undefined)).labels;
+    expect(all.length).toBeGreaterThan(1);
+    const { inboxLaterChoices } = await import('../../ui/inbox.js');
+    const last = inboxLaterChoices(NOW).at(-1).until;
+    expect((await choices(last.toISOString())).labels).toEqual(all.slice(0, -1));
+    expect((await choices(new Date(last.getTime() + 1).toISOString())).labels).toEqual(all);
+    const none = await choices(new Date(NOW.getTime() + 60_000).toISOString());
+    expect(none.labels).toEqual([]);
+    expect(none.text).toContain('期限が近いので、保留にできません');
+  });
+
   it('あとでは時刻まで保留へ移し、再開で戻す。保存できなければ戻して知らせる', async () => {
     const page = await mount();
     await page.open('a1');

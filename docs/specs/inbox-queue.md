@@ -33,6 +33,7 @@ await view.load();
 |---|---|
 | `from` | 誰・何からの依頼か |
 | `waitingSince` | 本人の番になった時刻。作った時刻しか分からなければ渡さない。渡したときだけ「待ち3日」と出す |
+| `expiresAt` | この時刻を過ぎると行が無くなるときに渡す。この時刻以後までは保留に選べない。過ぎても残る期限は `dueAt` だけを渡す |
 | `kindLabel` | 種類の短い名前 |
 | `material: true` | 開いたときに `port.readMaterial(itemId)` で材料を読む |
 | `note` | 操作の前に読む注意 |

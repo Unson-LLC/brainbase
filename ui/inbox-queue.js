@@ -602,7 +602,11 @@ export function createInboxQueueUI({
       parts.push(buttons);
       if (open.later) {
         const menu = el(doc, 'div', { className: 'bb-inbox-sheet-actions', attrs: { role: 'group', 'aria-label': 'いつまで保留にするか' } });
-        for (const choice of inboxLaterChoices(now())) {
+        // A row that lapses is not put off past its end: it would be gone when it came back.
+        const limit = timeOf(item.expiresAt) ?? Number.POSITIVE_INFINITY;
+        const choices = inboxLaterChoices(now()).filter((choice) => choice.until.getTime() < limit);
+        if (!choices.length) menu.append(el(doc, 'p', { className: 'bb-inbox-sheet-note', attrs: { role: 'status' }, text: '期限が近いので、保留にできません' }));
+        for (const choice of choices) {
           menu.append(workspaceButton(doc, { text: choice.label, onClick: () => {
             closeSheet({ restoreFocus: false });
             void setDisposition(item, { state: 'later', until: choice.until.toISOString() }, '保留に移しました', '保留にできませんでした')
