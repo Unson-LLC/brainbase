@@ -47,7 +47,11 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
     PATH: [path.join(consumerRoot, 'node_modules', '.bin'), ...systemPaths].join(path.delimiter),
     NPM_CONFIG_USERCONFIG: path.join(consumerRoot, 'user-npmrc'),
     NPM_CONFIG_GLOBALCONFIG: path.join(consumerRoot, 'global-npmrc'),
-    NPM_CONFIG_CACHE: path.join(consumerRoot, 'npm-cache'),
+    // Share downloads only within one Vitest run. Standalone smoke stays isolated.
+    NPM_CONFIG_CACHE: path.join(environment.BRAINBASE_TEST_FIXTURE_ROOT || consumerRoot, 'npm-cache'),
+    // Keep both retries inside the consumer test deadline during registry stalls.
+    NPM_CONFIG_FETCH_RETRY_MINTIMEOUT: '1000',
+    NPM_CONFIG_FETCH_RETRY_MAXTIMEOUT: '5000',
     NPM_CONFIG_REGISTRY: 'https://registry.npmjs.org/'
   };
 }
@@ -57,7 +61,7 @@ function installTarball(tarballPath, consumerRoot, environment) {
     ...environment,
     PATH: [process.env.PATH, environment.PATH].filter(Boolean).join(path.delimiter)
   };
-  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], consumerRoot, installEnvironment);
+  run('npm', ['install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], consumerRoot, installEnvironment);
 }
 
 function harnessProbeSource() {
