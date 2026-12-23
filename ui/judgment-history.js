@@ -1298,6 +1298,8 @@ function appendNormalAlternatives(doc, alternatives) {
 
 function normalExecutionLabel(execution) {
   const status = text(execution?.status).toLowerCase();
+  // `completed` also covers answer-only turns (final.completion_status === 'complete'),
+  // so it must not claim that an external action was carried out.
   const labels = { pending: 'まだ実行していません', completed: '完了しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
   return labels[status] ?? '実行したかは記録されていません';
 }
