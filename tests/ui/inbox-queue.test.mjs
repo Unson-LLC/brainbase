@@ -240,6 +240,26 @@ describe('決める場所', () => {
     expect(page.seen.navigations).toEqual(['#task']);
   });
 
+  it('行が無くなる時刻（expiresAt）以後までは、保留に選べない', async () => {
+    const choices = async (expiresAt) => {
+      const page = await mount({ result: ok({ items: [{ ...request, expiresAt }] }) });
+      await page.open('a1');
+      await page.press('あとで');
+      const menu = findAll(page.sheet(), (node) => node.attributes?.['aria-label'] === 'いつまで保留にするか')[0];
+      return { labels: findAll(menu, (node) => node.tagName === 'BUTTON').map((node) => node.textContent), text: collectText(menu) };
+    };
+    const all = (await choices(undefined)).labels;
+    expect(all.length).toBeGreaterThan(1);
+    const { inboxLaterChoices } = await import('../../ui/inbox.js');
+    const last = inboxLaterChoices(NOW).at(-1).until;
+    // NOW is a Sunday, so 明日の朝 and 来週の月曜の朝 are the same time.
+    expect((await choices(last.toISOString())).labels).toEqual(['今日の夕方']);
+    expect((await choices(new Date(last.getTime() + 1).toISOString())).labels).toEqual(all);
+    const none = await choices(new Date(NOW.getTime() + 60_000).toISOString());
+    expect(none.labels).toEqual([]);
+    expect(none.text).toContain('期限が近いので、保留にできません');
+  });
+
   it('あとでは時刻まで保留へ移し、再開で戻す。保存できなければ戻して知らせる', async () => {
     const page = await mount();
     await page.open('a1');
@@ -367,6 +387,44 @@ describe('送る前なら戻せる', () => {
     const next = await mount({ drafts: drafts() });
     expect(next.text()).toContain('結果を確かめられていません');
     expect(next.text()).toContain('まだ対応待ちにあります');
+  });
+
+  it('離れた後に分かった失敗は、次に開いたときに理由ごと出す。わからないものは、わからないまま出す', async () => {
+    for (const [result, words] of [
+      [{ status: 'unavailable', message: 'この件を決める権限がありません。' }, '「答えを送る」は送れませんでした。この件を決める権限がありません。'],
+      [{ status: 'conflict', message: 'すでに答えが保存されています。' }, '「答えを送る」は送れませんでした。すでに答えが保存されています。'],
+      [{ status: 'unknown', reason: 'request_failed' }, '結果を確かめられていません'],
+    ]) {
+      const storage = fakeStorage();
+      const drafts = () => createLocalInboxDrafts(storage, { now: () => NOW });
+      const answer = Promise.withResolvers();
+      const page = await answered({ drafts: drafts(), runAction: vi.fn(() => answer.promise) });
+      await page.timers.run(8000);
+      page.view.destroy();
+      answer.resolve(result);
+      await settle();
+      const next = await mount({ drafts: drafts() });
+      expect(next.text()).toContain(words);
+      if (result.status !== 'unknown') expect(next.text()).not.toContain('確かめられていません');
+      await next.press('開く');
+      expect(next.find('field-content').value).toBe('税込で');
+      expect((await mount({ drafts: drafts() })).text()).not.toContain('「答えを送る」');
+    }
+  });
+
+  it('離れた後に押し直した記録を、前の押下の失敗で上書きしない', async () => {
+    let time = NOW.getTime();
+    const storage = fakeStorage();
+    const drafts = createLocalInboxDrafts(storage, { now: () => new Date(time) });
+    const answer = Promise.withResolvers();
+    const page = await answered({ drafts, now: () => new Date(time), runAction: vi.fn(() => answer.promise) });
+    await page.timers.run(8000);
+    page.view.destroy();
+    time += 1000;
+    await answered({ drafts, now: () => new Date(time) });
+    answer.resolve({ status: 'unavailable', message: '断られました。' });
+    await settle();
+    expect(drafts.get('q1').unsent.state).toBe('waiting');
   });
 
   it('別のタブで待っている押下を、送っていないと誤って出さない', async () => {
