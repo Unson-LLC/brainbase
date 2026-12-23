@@ -229,4 +229,298 @@ describe('meeting minutes table drawer', () => {
     expect(copy.textContent).toBe('コピーできませんでした');
     ui.destroy();
   });
+
+  // Item 4703 #1 & #2: confirm shows in-progress state, locks sibling controls, prevents double submit,
+  // and translates raw HTTP 409 / string error codes into user-facing Japanese.
+  it('shows confirming progress, blocks sibling actions during confirm, and translates HTTP 409 into Japanese', async () => {
+    let releaseConfirm;
+    const posts = [];
+    const ownerDetail = {
+      meeting: { ...meeting, project_codes: ['p1'] },
+      minutes: [{ minutes_id: 'm', current_version_id: 'v', revision: 1, created_actor_id: 'per_owner' }],
+      versions: [{ version_id: 'v', minutes_id: 'm', body: '本文', created_at: '2026-10-06T00:00:00.000Z', created_actor_id: 'per_owner' }],
+    };
+    const { doc, ui } = mount({
+      currentPrincipalId: 'per_owner',
+      canEditMinutes: true,
+      fetcher: async (path, init = {}) => {
+        if (path.includes('?')) return response({ absence_confirmed: true, meetings: [ownerDetail] });
+        if (init.method === 'POST') {
+          posts.push(path);
+          return new Promise(resolve => { releaseConfirm = resolve; });
+        }
+        return response(ownerDetail);
+      },
+    });
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    await flush();
+    const confirm = doc.querySelectorAll('dialog button').find(b => b.textContent === 'この版を確認済みにする');
+    const withdraw = doc.querySelectorAll('dialog button').find(b => b.textContent === '取り下げる');
+    const edit = doc.querySelector('[aria-label=本文を編集する]');
+    expect(confirm).toBeTruthy();
+    expect(withdraw).toBeTruthy();
+    expect(edit).toBeTruthy();
+
+    confirm.click();
+    confirm.click();
+    withdraw.click();
+    edit.click();
+    expect(posts).toHaveLength(1);
+    expect(confirm.textContent).toBe('確認しています…');
+    expect(confirm.disabled).toBe(true);
+    expect(confirm.getAttribute('aria-busy')).toBe('true');
+    expect(withdraw.disabled).toBe(true);
+    expect(edit.disabled).toBe(true);
+    expect(doc.querySelector('.bb-minutes-withdraw-confirm')).toBeFalsy();
+
+    releaseConfirm({ ok: false, status: 409, json: async () => ({ error: 'meeting_minutes_conflict' }) });
+    await flush();
+    expect(confirm.textContent).toBe('この版を確認済みにする');
+    expect(confirm.disabled).toBe(false);
+    expect(confirm.getAttribute('aria-busy')).toBeNull();
+    expect(withdraw.disabled).toBe(false);
+    expect(edit.disabled).toBe(false);
+    const errorBanner = doc.querySelector('.mp-save-error');
+    expect(errorBanner?.textContent).toContain('別の操作で議事録が更新されたため');
+    expect(errorBanner?.textContent).not.toContain('HTTP 409');
+    expect(errorBanner?.textContent).not.toContain('meeting_minutes_conflict');
+    ui.destroy();
+  });
+
+  // Item 4703 #4: version creator and confirmation row resolve display names from explicit names,
+  // detail.actor_names, async loadParticipantNames, and fall back to 不明な人 for unresolved person IDs.
+  it('resolves creator and confirmer display names and falls back to 不明な人 for unresolved person IDs', async () => {
+    let resolveDirectory;
+    const directoryPromise = new Promise(resolve => { resolveDirectory = resolve; });
+    const confirmedDetail = {
+      meeting: { ...meeting, project_codes: ['p1'] },
+      actor_names: { per_confirmer: '佐藤 花子' },
+      minutes: [{ minutes_id: 'm', current_version_id: 'v1', revision: 2, created_actor_id: 'per_creator' }],
+      versions: [{
+        version_id: 'v1',
+        minutes_id: 'm',
+        body: '本文',
+        created_at: '2026-10-06T00:00:00.000Z',
+        created_actor_id: 'per_creator',
+        confirmation: { version_id: 'v1', actor_id: 'per_confirmer', confirmed_at: '2026-10-06T01:00:00.000Z' },
+      }],
+    };
+    const { doc, ui } = mount({
+      loadParticipantNames: () => directoryPromise,
+      fetcher: async path => response(path.includes('?') ? { absence_confirmed: true, meetings: [confirmedDetail] } : confirmedDetail),
+    });
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    await flush();
+    const textBefore = doc.querySelector('dialog .bb-minutes-detail-pane').textContent;
+    expect(textBefore).toContain('佐藤 花子が確認');
+    expect(textBefore).toContain('作成 不明な人');
+    expect(textBefore).not.toContain('per_creator');
+    expect(textBefore).not.toContain('per_confirmer');
+
+    resolveDirectory(new Map([['per_creator', '鈴木 一郎']]));
+    await flush();
+    const textAfter = doc.querySelector('dialog .bb-minutes-detail-pane').textContent;
+    expect(textAfter).toContain('作成 鈴木 一郎');
+    expect(textAfter).toContain('佐藤 花子が確認');
+    expect(textAfter).not.toContain('per_creator');
+    ui.destroy();
+  });
+
+  // Item 4703 #2, #3 & #5: withdrawing the only document in table drawer shows progress, closes the drawer
+  // back to the list without showing 会議詳細を読み込んでいます。, removes the meeting from the list,
+  // and does not issue a redundant detail GET.
+  it('closes the drawer back to the list immediately after withdrawing the only document without stalling', async () => {
+    let releaseWithdraw;
+    let withdrawn = false;
+    const calls = [];
+    const ownerDetail = {
+      meeting: { ...meeting, project_codes: ['p1'] },
+      minutes: [{ minutes_id: 'm', current_version_id: 'v', revision: 1, created_actor_id: 'per_owner' }],
+      versions: [{ version_id: 'v', minutes_id: 'm', body: '本文', created_at: '2026-10-06T00:00:00.000Z', created_actor_id: 'per_owner' }],
+    };
+    const { doc, ui, dialog, view } = mount({
+      currentPrincipalId: 'per_owner',
+      canEditMinutes: true,
+      fetcher: async (path, init = {}) => {
+        calls.push({ path, method: init.method ?? 'GET' });
+        if (path.includes('?')) {
+          return response({ absence_confirmed: true, meetings: withdrawn ? [] : [ownerDetail] });
+        }
+        if (init.method === 'POST') {
+          return new Promise(resolve => { releaseWithdraw = resolve; });
+        }
+        return response(ownerDetail);
+      },
+    });
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    await flush();
+    const detailGetsBefore = calls.filter(c => c.method === 'GET' && !c.path.includes('?')).length;
+
+    doc.querySelectorAll('dialog button').find(b => b.textContent === '取り下げる').click();
+    const panel = doc.querySelector('.bb-minutes-withdraw-confirm');
+    const panelConfirm = panel.querySelectorAll('button').find(b => b.textContent === '取り下げる');
+    const panelCancel = panel.querySelectorAll('button').find(b => b.textContent === 'やめる');
+    panelConfirm.click();
+    expect(panelConfirm.textContent).toBe('取り下げています…');
+    expect(panelConfirm.disabled).toBe(true);
+    expect(panelConfirm.getAttribute('aria-busy')).toBe('true');
+    expect(panelCancel.disabled).toBe(true);
+
+    withdrawn = true;
+    releaseWithdraw(response({
+      ...ownerDetail,
+      minutes: [{ ...ownerDetail.minutes[0], revision: 2, withdrawal: { actor_id: 'per_owner', withdrawn_at: '2026-10-16T01:00:00.000Z' } }],
+    }));
+    await flush();
+    expect(dialog().open).toBe(false);
+    expect(ui.state.meetings).toHaveLength(0);
+    expect(view().text).not.toContain('会議詳細を読み込んでいます。');
+    expect(doc.querySelector('.bb-minutes-status')?.textContent).toContain('議事録を取り下げました。');
+    const detailGetsAfter = calls.filter(c => c.method === 'GET' && !c.path.includes('?')).length;
+    expect(detailGetsAfter).toBe(detailGetsBefore);
+    ui.destroy();
+  });
+
+  // Item 4703 #1, #4, #5: multi-doc withdraw renders readback directly without extra GET or loading stall,
+  // explicit *_name fields override dictionaries, UUIDs fall back to 不明な人, and empty 409 / 403 translate.
+  it('renders multi-document withdraw readback directly, prioritizes explicit actor names, and translates withdraw errors', async () => {
+    const calls = [];
+    let withdrawShouldFail = 403;
+    const uuid = '550e8400-e29b-41d4-a716-446655440000';
+    const multiDetail = {
+      meeting: { ...meeting, project_codes: ['p1'] },
+      actor_names: { per_creator: '辞書の名前' },
+      minutes: [
+        { minutes_id: 'm1', title: '議事録1', current_version_id: 'v1', revision: 1, created_actor_id: 'per_owner' },
+        { minutes_id: 'm2', title: '議事録2', current_version_id: 'v2', revision: 1, created_actor_id: 'per_owner' },
+      ],
+      versions: [
+        {
+          version_id: 'v1', minutes_id: 'm1', body: '本文1', created_at: '2026-10-06T00:00:00.000Z',
+          created_actor_id: 'per_creator', created_actor_name: '明示 作成者',
+          confirmation: { version_id: 'v1', actor_id: uuid, confirmed_at: '2026-10-06T01:00:00.000Z' },
+        },
+        {
+          version_id: 'v2', minutes_id: 'm2', body: '本文2', created_at: '2026-10-06T00:00:00.000Z',
+          created_actor_id: 'per_owner',
+        },
+      ],
+    };
+    const { doc, ui, dialog } = mount({
+      currentPrincipalId: 'per_owner',
+      canEditMinutes: true,
+      fetcher: async (path, init = {}) => {
+        calls.push({ path, method: init.method ?? 'GET' });
+        if (path.includes('?')) return response({ absence_confirmed: true, meetings: [multiDetail] });
+        if (init.method === 'POST') {
+          if (withdrawShouldFail === 403) {
+            return { ok: false, status: 403, json: async () => ({ error: 'meeting_minutes_scope_denied' }) };
+          }
+          if (withdrawShouldFail === 409) {
+            return { ok: false, status: 409, json: async () => null };
+          }
+          return response({
+            ...multiDetail,
+            minutes: [
+              { ...multiDetail.minutes[0], revision: 2, withdrawal: { actor_id: 'per_owner', actor_name: '明示 取り下げ者', withdrawn_at: '2026-10-16T01:00:00.000Z' } },
+              multiDetail.minutes[1],
+            ],
+          });
+        }
+        return response(multiDetail);
+      },
+    });
+    await flush();
+    await ui.openMeeting(meeting.meeting_id);
+    await flush();
+    const initialText = doc.querySelector('dialog .bb-minutes-detail-pane').textContent;
+    expect(initialText).toContain('作成 明示 作成者');
+    expect(initialText).not.toContain('辞書の名前');
+    expect(initialText).toContain('不明な人が確認');
+    expect(initialText).not.toContain(uuid);
+
+    doc.querySelectorAll('dialog button').find(b => b.textContent === '取り下げる').click();
+    const clickPanelWithdraw = () => doc.querySelector('.bb-minutes-withdraw-confirm').querySelectorAll('button').find(b => b.textContent === '取り下げる').click();
+    clickPanelWithdraw();
+    await flush();
+    expect(doc.querySelector('.mp-save-error')?.textContent).toContain('取り下げられるのは、この議事録を作った人だけです');
+    expect(doc.querySelector('.mp-save-error')?.textContent).not.toContain('meeting_minutes_scope_denied');
+
+    withdrawShouldFail = 409;
+    clickPanelWithdraw();
+    await flush();
+    expect(doc.querySelector('.mp-save-error')?.textContent).toContain('別の操作で議事録が更新されたため');
+    expect(doc.querySelector('.mp-save-error')?.textContent).not.toContain('HTTP 409');
+
+    withdrawShouldFail = 0;
+    const detailGetsBefore = calls.filter(c => c.method === 'GET' && !c.path.includes('?')).length;
+    clickPanelWithdraw();
+    await flush();
+    expect(dialog().open).toBe(true);
+    expect(doc.querySelector('dialog .bb-minutes-detail-pane').textContent).toContain('取り下げ済み（明示 取り下げ者・10/16 10:00）');
+    expect(doc.querySelector('dialog .bb-minutes-detail-pane').textContent).not.toContain('会議詳細を読み込んでいます。');
+    expect(calls.filter(c => c.method === 'GET' && !c.path.includes('?')).length).toBe(detailGetsBefore);
+    ui.destroy();
+  });
+});
+
+describe('議事録詳細の文字起こし', () => {
+  async function openDetail(metadata, options = {}) {
+    const record = { ...detail.minutes[0], metadata };
+    const screen = mount({
+      ...canceledHost,
+      fetcher: async path => response(path.includes('?')
+        ? { absence_confirmed: true, meetings: [] }
+        : { ...detail, minutes: [record] }),
+      ...options,
+    });
+    await flush();
+    await screen.ui.openMeeting(meeting.meeting_id);
+    return screen;
+  }
+
+  const transcript = '  <em>発言</em> & **強調**\n' + '次の発言\n'.repeat(2000) + '終わり  ';
+  const metadata = { __brainbase_mcp_meeting_minutes_draft_v1: { transcript } };
+
+  it('最初は閉じ、開くと改行と前後の空白を含む全文をテキストとして表示する', async () => {
+    const { doc, ui } = await openDetail(metadata);
+    const disclosure = doc.querySelector('dialog details.bb-ws-disclosure');
+    expect(disclosure.querySelector('summary').textContent).toBe('文字起こし');
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.textContent).not.toContain('発言');
+    disclosure.open = true;
+    disclosure.dispatchEvent({ type: 'toggle' });
+    const content = disclosure.querySelector('.bb-minutes-body');
+    expect(content.textContent).toBe(transcript);
+    expect(content.children).toHaveLength(0);
+    expect(doc.querySelector('dialog .bb-minutes-version-content').textContent).toBe('保存前の本文');
+    ui.destroy();
+  });
+
+  it.each([undefined, '', ' \n ', null, 42])('文字起こしが %j のときは見出しも出さない', async value => {
+    const { ui, view } = await openDetail(value === undefined ? undefined
+      : { __brainbase_mcp_meeting_minutes_draft_v1: { transcript: value } });
+    expect(view().text).not.toContain('文字起こし');
+    ui.destroy();
+  });
+
+  it('編集欄にも保存する版の本文にも文字起こしを入れない', async () => {
+    let saved;
+    const { doc, ui } = await openDetail(metadata, {
+      runMinutesWrite: async intent => { saved = intent; return { outcome: 'canceled' }; },
+    });
+    doc.querySelector('[aria-label=本文を編集する]').click();
+    const field = doc.querySelector('dialog textarea');
+    expect(field.value).toBe('保存前の本文');
+    field.value = '更新後の要約';
+    field.dispatchEvent({ type: 'input', bubbles: true });
+    doc.querySelector('dialog form').requestSubmit();
+    await flush();
+    expect(saved.kind).toBe('saveVersion');
+    expect(saved.body).toEqual({ body: '更新後の要約', expected_revision: 1 });
+    ui.destroy();
+  });
 });
