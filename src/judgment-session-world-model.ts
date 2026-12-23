@@ -1,3 +1,4 @@
+import { journalPath, readJournalTextSync } from './judgment-journal-scope.js';
 /**
  * RFC-001 v2.0 PR-B: Lightweight 2-Layer Ephemeral Session Mini World Model v2.
  *
@@ -20,7 +21,6 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readFileSync,
   renameSync,
   unlinkSync,
   writeFileSync,
@@ -250,11 +250,11 @@ export function readSessionMiniWorldModelV2(
 ): SessionMiniWorldModelV2 | null {
   try {
     const { filePath } = sessionWorldModelPaths(journalRootDir, sessionRef);
-    const stats = lstatSync(filePath);
+    const stats = lstatSync(journalPath(filePath));
     if (stats.isSymbolicLink() || !stats.isFile() || stats.size > MAX_SESSION_WORLD_MODEL_FILE_BYTES) {
       return null;
     }
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+    const parsed = JSON.parse(readJournalTextSync(filePath)) as unknown;
     const state = parseSessionMiniWorldModelV2(parsed);
     if (!state || state.session_ref !== sessionRef) return null;
     return state;
