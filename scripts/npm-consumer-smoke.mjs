@@ -869,12 +869,10 @@ function resolveNpmEntrypoint(environment) {
 }
 
 function installTarball(tarballPath, consumerRoot, environment) {
-  const cache = process.env.BRAINBASE_TEST_INSTALL_CACHE;
-  const cacheArgs = cache && path.isAbsolute(cache) ? ['--cache', cache] : [];
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
-    'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', ...cacheArgs, tarballPath
+    'install', '--prefer-offline', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
   ], consumerRoot, environment);
 }
 

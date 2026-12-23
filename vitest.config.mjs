@@ -16,6 +16,7 @@ const ISOLATED_TEST_PATTERNS = [
   'tests/ui/world-*.test.mjs',
   'tests/ui/meeting-minutes-page.test.mjs',
   'tests/judgment-history-scan-cache.test.ts',
+  'tests/judgment-journal-scope.test.ts',
   'tests/judgment-value-proof-journal-cache.test.ts',
   'tests/build-stage3b-candidate-bundle.test.ts',
   // These vi.mock() node:fs/promises to step in while judgment:install writes.
@@ -36,15 +37,6 @@ const FORKED_TEST_PATTERNS = [
 // Digital Twin tests run with a loopback-only network guard that is installed by setupFiles, before each
 // file's static imports are evaluated. They get their own project so the guard never touches other tests.
 const DIGITAL_TWIN_TEST_PATTERNS = ['tests/digital-twin/**/*.test.ts'];
-
-// Three cold installs and a live audit can saturate the shared runner's
-// registry connection when the sequencer starts the slowest files together.
-const REGISTRY_TEST_PATTERNS = [
-  'tests/npm-release-validation.integration.test.ts',
-  'tests/npm-consumer-smoke.integration.test.ts',
-  'tests/judgment-harness-consumer-smoke.integration.test.ts',
-  'tests/queue-task-tools-consumer.test.ts',
-];
 
 const timeouts = sharedRunnerTimeouts(process.env);
 
@@ -90,25 +82,8 @@ export default defineConfig({
             ...ISOLATED_TEST_PATTERNS,
             ...FORKED_TEST_PATTERNS,
             ...DIGITAL_TWIN_TEST_PATTERNS,
-            ...REGISTRY_TEST_PATTERNS,
             ...extraExcludes,
           ],
-        },
-      },
-      {
-        test: {
-          name: 'npm-registry',
-          ...timeouts,
-          pool: 'threads',
-          maxWorkers: 1,
-          sequence: { groupOrder: 1 },
-          // npm test exposes the cache warmed by npm ci. Only the install
-          // subprocess uses it, never the installed consumer or live audit.
-          env: {
-            BRAINBASE_TEST_INSTALL_CACHE: process.env.CI === 'true' ? process.env.npm_config_cache ?? '' : '',
-          },
-          include: REGISTRY_TEST_PATTERNS,
-          exclude: extraExcludes,
         },
       },
       {
