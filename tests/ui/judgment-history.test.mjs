@@ -696,6 +696,47 @@ describe('judgment history UI', () => {
     view.dispose();
   });
 
+  it('labels a completed execution as finished without claiming an external action, and keeps other statuses', async () => {
+    const cases = [
+      ['completed', '完了しました'],
+      ['pending', 'まだ実行していません'],
+      ['failed', '実行に失敗しました'],
+      ['held', '保留しています'],
+      ['cancelled', '取り消しました'],
+      ['unknown', '実行したかは記録されていません'],
+    ];
+    for (const [status, label] of cases) {
+      const root = new FakeElement('div');
+      const rail = new FakeElement('aside');
+      const doc = new FakeDocument();
+      root.ownerDocument = doc;
+      rail.ownerDocument = doc;
+      const record = normalRecord({
+        record_id: `execution-label-${status}`,
+        execution: { status, result_summary: null, outcome_status: 'unconfirmed' },
+      });
+      const view = createJudgmentHistoryUI({
+        root,
+        rail,
+        document: doc,
+        autoLoad: false,
+        fetcher: async (path) => {
+          if (path.includes(`/records/execution-label-${status}`)) return { ok: true, status: 200, json: async () => ({ status: 'available', record }) };
+          return { ok: true, status: 200, json: async () => normalHome([record]) };
+        },
+        now: OWNER_NOW,
+      });
+      await view.load();
+      const row = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')[0];
+      row.listeners.get('click')();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const detailText = collectText(rail);
+      expect(detailText).toContain(label);
+      expect(detailText).not.toContain('実行しました');
+      view.dispose();
+    }
+  });
+
   it('keeps home references visible while the normal detail is loading and after it fails', async () => {
     const root = new FakeElement('div');
     const rail = new FakeElement('aside');
