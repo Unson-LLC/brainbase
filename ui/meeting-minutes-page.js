@@ -9,6 +9,8 @@ import {
 const MINE_PROJECTS = '__minutes_mine_projects__';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const VIEWS = [['recommend', 'おすすめ'], ['joined', '自分が出た会議'], ['waiting', '確認待ち'], ['all', 'すべて']];
+const VALID_VIEWS = new Set(VIEWS.map(([value]) => value));
+const normalizeView = value => (typeof value === 'string' && VALID_VIEWS.has(value) ? value : null);
 const SORTS = [
   { value: 'pending-first', label: '確認待ちを先に' },
   { value: 'scheduled-desc', label: '会議が新しい順' },
@@ -61,8 +63,14 @@ export function minutesConfirmation(doc, value) {
 
 export function createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
   hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, listState,
-  versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping }) {
-  let view = 'recommend', mine = true, noDate = false, period = '', sort = 'pending-first';
+  versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping,
+  initialView, onViewChange }) {
+  const explicitInitialView = normalizeView(initialView);
+  let view = explicitInitialView ?? 'recommend', mine = view === 'recommend', noDate = false, period = '';
+  let sort = view === 'recommend' ? 'pending-first' : 'scheduled-desc';
+  let canAutoFallback = explicitInitialView === null;
+  let lastNotifiedView = view;
+  if (view === 'waiting') state.filters = { ...state.filters, status: 'pending' };
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
   const boxes = [], projectBoxes = new Map();
   const tabs = n(doc, 'div', '', '', { role: 'tablist', 'aria-label': '議事録の見方' });
@@ -98,7 +106,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const filter = projectFilter();
     if (!filter) return;
     const key = selectionKey(filter.values);
-    if (lastProjectSelection === undefined) mine = !(filter.values ?? []).length;
+    if (lastProjectSelection === undefined) mine = view === 'recommend' && !(filter.values ?? []).length;
     else if (key !== lastProjectSelection) {
       const accepted = pendingProjectChange?.key === key ? pendingProjectChange : null;
       mine = accepted?.mine ?? false;
@@ -121,18 +129,26 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function matchesPreset(entry, id, entries) {
     return id === 'joined' ? joined(entry) : id === 'waiting' ? listState(entry)?.code === 'pending' : id === 'recommend' ? isMine(entry, entries) : true;
   }
+  function notifyViewChange(nextView, reason, previousView) {
+    if (nextView === lastNotifiedView) return;
+    lastNotifiedView = nextView;
+    if (typeof onViewChange === 'function') onViewChange(nextView, { reason, previousView });
+  }
   function chooseView(value) {
+    canAutoFallback = false;
     const filter = projectFilter();
     if (value === 'recommend' && filter?.values?.length) {
-      changeProjects(filter, [], true, () => applyView(value)); return;
+      changeProjects(filter, [], true, () => applyView(value, 'user')); return;
     }
     pendingProjectChange = null;
-    applyView(value); onRender();
+    applyView(value, 'user'); onRender();
   }
-  function applyView(value) {
+  function applyView(value, reason = 'user') {
+    const previousView = view;
     view = value; mine = value === 'recommend'; noDate = false; period = '';
     state.filters = { query: state.filters.query, from: '', to: '', participant: '', status: value === 'waiting' ? 'pending' : '' };
     sort = value === 'recommend' ? 'pending-first' : 'scheduled-desc';
+    if (previousView !== value) notifyViewChange(value, reason, previousView);
   }
   const reset = () => chooseView(view);
   const box = (label, options, value, onChange, extra = {}) => {
@@ -237,6 +253,12 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function render(entries) {
     const activeEntries = entries.filter(e => !isWithdrawnMeetingEntry(e));
     syncProjectSelection();
+    if (canAutoFallback && view === 'recommend' && activeEntries.length > 0) {
+      canAutoFallback = false;
+      if (!activeEntries.some(e => matchesPreset(e, 'recommend', activeEntries))) {
+        applyView('all', 'auto-fallback');
+      }
+    }
     const hasStates=activeEntries.some(listState);
     // A tab counts only the loaded pages. While older meetings remain unread, the count is a
     // lower bound, so it says so instead of reading as the total.
@@ -287,7 +309,13 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const changed=mine!==(view==='recommend')||period||state.filters.from||state.filters.to||state.filters.participant||state.filters.status!==(view==='waiting'?'pending':'')||sort!==(view==='recommend'?'pending-first':'scheduled-desc');
     chips.replaceChildren(workspaceConditionChips(doc,{items:chipItems,reset:changed?reset:undefined,resetLabel:`「${VIEWS.find(v=>v[0]===view)[1]}」の初めに戻す`}));
     summary.replaceChildren();const undated=activeEntries.filter(e=>!minutesDay(e.meeting.scheduled_at)).length;
-    if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{view='all';mine=false;state.filters={query:state.filters.query,from:'',to:'',participant:'',status:''};setPeriod('none');}}));
+    if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{
+      canAutoFallback = false;
+      const previousView = view;
+      view='all';mine=false;state.filters={query:state.filters.query,from:'',to:'',participant:'',status:''};
+      if (previousView !== 'all') notifyViewChange('all', 'user', previousView);
+      setPeriod('none');
+    }}));
     const today=minutesDay(clock()),start=new Date(`${today}T12:00:00+09:00`);start.setUTCDate(start.getUTCDate()-(start.getUTCDay()+6)%7);
     const week=minutesDay(start), previousDate=new Date(start);previousDate.setUTCDate(previousDate.getUTCDate()-7);const previous=minutesDay(previousDate);
     const dates=activeEntries.map(e=>minutesDay(e.meeting.scheduled_at)).filter(Boolean);

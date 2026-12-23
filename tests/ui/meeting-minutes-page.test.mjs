@@ -103,6 +103,7 @@ vi.mock('../../ui/workspace-kit.js?capability=search-band-v1', () => {
 
 function pageHarness(selected = [], options = {}) {
   controls.boxes.length = 0; controls.buttons.length = 0;
+  const { initialEntries, ...pageOptions } = options;
   const createElement = tag => ({ tagName: tag.toUpperCase(), children: [], attributes: {}, classList: { add() {}, toggle() {} },
     append(...nodes) { this.children.push(...nodes); }, prepend(...nodes) { this.children.unshift(...nodes); },
     before() {}, replaceWith() {}, replaceChildren(...nodes) { this.children = nodes; },
@@ -112,7 +113,7 @@ function pageHarness(selected = [], options = {}) {
   const doc = { createElement };
   const record = (id, project, participants, status = 'pending') => ({ meeting: { meeting_id: id, title: id, project_codes: [project], participant_ids: participants },
     minutes: [documentRecord(id)], current_version_states: [currentState(id, status)] });
-  const entries = [record('a', 'alpha', ['self']), record('b', 'beta', ['self'], 'confirmed'), record('c', 'gamma', ['other'], 'confirmed')];
+  const entries = initialEntries ?? [record('a', 'alpha', ['self']), record('b', 'beta', ['self'], 'confirmed'), record('c', 'gamma', ['other'], 'confirmed')];
   const filter = { id: 'project', label: 'プロジェクト', multiple: true, values: selected,
     options: [{ value: '', label: 'すべて' }, ...['alpha', 'beta', 'gamma'].map(value => ({ value, label: value }))],
     matches: (entry, values) => !values.length || values.includes(entry.meeting.project_codes[0]),
@@ -122,13 +123,14 @@ function pageHarness(selected = [], options = {}) {
   const h = { filter, entries, state, render() { h.visible = page.render(h.entries); }, box() { return controls.boxes.find(box => box.label === 'プロジェクト'); },
     choose(value) { const box = h.box(); const option = box.options.find(option => option.value === value); box.onChange(value ? [...box.values.filter(v => v !== value), ...(box.values.includes(value) ? [] : [value])] : [], option); },
     recommend() { controls.buttons.find(button => button.textContent === 'おすすめ').click(); },
+    tab(label) { return controls.buttons.find(button => button.textContent === label); },
   };
   const listPane = createElement('div');
   h.rows = () => listPane.children.filter(node => node.className === 'mp-rows').at(-1).children;
   const page = createMinutesPage({ doc, state, toolbar: createElement('div'), listPane, keyword: createElement('input'),
     clock: () => '2026-11-12T00:00:00Z', hostFilters: () => [filter], principalIds: () => ['self'],
     sortMeetings: entries => entries, matchesFilters: () => true, listState: minutesListState, versionNumber: () => 1,
-    onRender: () => h.render(), canCreate: () => true, ...options,
+    onRender: () => h.render(), canCreate: () => true, ...pageOptions,
   });
   h.render(); return h;
 }
@@ -338,5 +340,152 @@ describe('meeting page recommendation grouped by project', () => {
     controls.buttons.find(button => button.textContent === 'すべて').click();
     expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['active-1', 'empty-1']);
     expect(controls.buttons.find(button => button.textContent === 'すべて').querySelector('b').textContent).toBe('2');
+  });
+});
+
+describe('meeting page view fallback and URL sync callbacks', () => {
+  const otherMeeting = (id, project = 'gamma', extra = {}) => ({
+    meeting: { meeting_id: id, title: id, project_codes: [project], participant_ids: [], ...extra },
+    minutes: [documentRecord(id)],
+    current_version_states: [currentState(id, 'confirmed')],
+  });
+
+  it.each([undefined, null, 'invalid-view'])('auto-falls back to all when initialView is %j, activeEntries > 0, and recommend is 0', initialView => {
+    const changes = [];
+    const h = pageHarness([], {
+      initialView,
+      initialEntries: [otherMeeting('o1'), otherMeeting('o2', 'alpha')],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+    });
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('false');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['o1', 'o2']);
+    expect(h.box().selectionLabel).toBe('');
+    expect(changes).toEqual([['all', { reason: 'auto-fallback', previousView: 'recommend' }]]);
+    // Re-rendering does not re-notify the same view.
+    h.render();
+    expect(changes).toHaveLength(1);
+  });
+
+  it('auto-falls back when initial render is empty and non-recommended entries arrive later', () => {
+    const changes = [];
+    const h = pageHarness([], {
+      initialEntries: [],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+    });
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+    expect(changes).toEqual([]);
+    h.entries = [otherMeeting('o1')];
+    h.render();
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['o1']);
+    expect(changes).toEqual([['all', { reason: 'auto-fallback', previousView: 'recommend' }]]);
+  });
+
+  it('keeps recommend when initialView is omitted and recommend has matches', () => {
+    const changes = [];
+    const h = pageHarness([], { onViewChange: (nextView, meta) => changes.push([nextView, meta]) });
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a', 'b']);
+    expect(changes).toEqual([]);
+  });
+
+  it('keeps recommend when activeEntries is 0 (empty or withdrawn-only)', () => {
+    const withdrawnOnly = [{ ...otherMeeting('w1'), withdrawn: true, minutes: [] }];
+    for (const initialEntries of [[], withdrawnOnly]) {
+      const changes = [];
+      const h = pageHarness([], { initialEntries, onViewChange: (nextView, meta) => changes.push([nextView, meta]) });
+      expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+      expect(h.visible).toEqual([]);
+      expect(changes).toEqual([]);
+    }
+  });
+
+  it('respects manual click back to recommend after auto-fallback and does not bounce back on rerender', () => {
+    const changes = [];
+    const h = pageHarness([], {
+      initialEntries: [otherMeeting('o1')],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+    });
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
+    h.tab('おすすめ').click();
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+    expect(h.visible).toEqual([]);
+    expect(changes).toEqual([
+      ['all', { reason: 'auto-fallback', previousView: 'recommend' }],
+      ['recommend', { reason: 'user', previousView: 'all' }],
+    ]);
+    h.render();
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+    expect(h.visible).toEqual([]);
+    expect(changes).toHaveLength(2);
+  });
+
+  it('starts and stays on all when initialView is all without spurious onViewChange notifications', () => {
+    const changes = [];
+    const h = pageHarness([], {
+      initialView: 'all',
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+    });
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('false');
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['a', 'b', 'c']);
+    expect(h.box().selectionLabel).toBe('');
+    expect(changes).toEqual([]);
+    h.render();
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
+    expect(changes).toEqual([]);
+  });
+
+  it('respects explicit initialView recommend even when recommend has 0 matches', () => {
+    const changes = [];
+    const h = pageHarness([], {
+      initialView: 'recommend',
+      initialEntries: [otherMeeting('o1')],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+    });
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('false');
+    expect(h.visible).toEqual([]);
+    expect(changes).toEqual([]);
+    h.render();
+    expect(h.tab('おすすめ').attributes['aria-selected']).toBe('true');
+    expect(changes).toEqual([]);
+  });
+
+  it('notifies onViewChange on tab transitions, avoids duplicate notifications on same-tab re-clicks, and prevents re-entrant loops', () => {
+    const changes = [];
+    let harness;
+    harness = pageHarness([], {
+      onViewChange: (nextView, meta) => {
+        changes.push([nextView, meta]);
+        // Re-entrant render from host must not duplicate notifications or loop.
+        harness?.render();
+      },
+    });
+    harness.tab('おすすめ').click();
+    expect(changes).toEqual([]);
+    harness.tab('すべて').click();
+    harness.tab('すべて').click();
+    harness.tab('おすすめ').click();
+    harness.tab('おすすめ').click();
+    expect(changes).toEqual([
+      ['all', { reason: 'user', previousView: 'recommend' }],
+      ['recommend', { reason: 'user', previousView: 'all' }],
+    ]);
+  });
+
+  it('notifies onViewChange when switching to all via the undated summary shortcut', () => {
+    const changes = [];
+    const h = pageHarness([], {
+      initialView: 'recommend',
+      initialEntries: [
+        { meeting: { meeting_id: 'u1', title: 'u1', project_codes: ['alpha'], participant_ids: ['self'] }, minutes: [documentRecord('u1')] },
+      ],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+    });
+    controls.buttons.find(button => button.textContent === '日時なし 1').click();
+    expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
+    expect(changes).toEqual([['all', { reason: 'user', previousView: 'recommend' }]]);
   });
 });

@@ -794,6 +794,8 @@ export function createMeetingMinutesUI({
   toolbarPresentation = 'expanded',
   pagePresentation,
   recommendGrouping,
+  initialView,
+  onViewChange,
   participantIdentities,
   loadParticipantNames,
   meetingProject,
@@ -1044,6 +1046,7 @@ export function createMeetingMinutesUI({
       sortMeetings, matchesFilters, listState: minutesListState, versionNumber: listedVersionNumber,
       onRender: renderList, onCreate: () => runLeave(renderCreateForm), canCreate,
       appendCreateUnavailable, onOpen: id => runLeave(() => loadDetail(id)), recommendGrouping,
+      initialView, onViewChange,
     });
   }
 
