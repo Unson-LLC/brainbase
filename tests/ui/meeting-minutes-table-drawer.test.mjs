@@ -524,3 +524,71 @@ describe('議事録詳細の文字起こし', () => {
     ui.destroy();
   });
 });
+
+describe('meeting minutes table view fallback and URL sync wiring', () => {
+  const tabOf = (doc, label) => doc.querySelectorAll('button[role=tab]').find(button => button.textContent.startsWith(label));
+  const otherOnlyList = {
+    absence_confirmed: true,
+    meetings: [{
+      meeting: { meeting_id: 'm-other', title: '他メンバーの会議', project_codes: ['p1'], participant_ids: [] },
+      minutes: [{ minutes_id: 'min-1', current_version_id: 'v1', revision: 1 }],
+      current_version_states: [{ minutes_id: 'min-1', version_id: 'v1', status: 'confirmed' }],
+    }],
+  };
+
+  it('auto-falls back to all on initial async load and notifies onViewChange once, then respects clicking recommend', async () => {
+    const changes = [];
+    const { doc, ui } = mount({
+      participantIdentities: () => ['per_self'],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+      fetcher: async path => response(path.includes('?') ? otherOnlyList : detail),
+    });
+    await flush();
+    expect(tabOf(doc, 'すべて').getAttribute('aria-selected')).toBe('true');
+    expect(tabOf(doc, 'おすすめ').getAttribute('aria-selected')).toBe('false');
+    expect(doc.querySelectorAll('.mp-row')).toHaveLength(1);
+    expect(changes).toEqual([['all', { reason: 'auto-fallback', previousView: 'recommend' }]]);
+
+    tabOf(doc, 'おすすめ').click();
+    expect(tabOf(doc, 'おすすめ').getAttribute('aria-selected')).toBe('true');
+    expect(doc.querySelectorAll('.mp-row')).toHaveLength(0);
+    expect(changes).toEqual([
+      ['all', { reason: 'auto-fallback', previousView: 'recommend' }],
+      ['recommend', { reason: 'user', previousView: 'all' }],
+    ]);
+
+    await ui.refresh({ quiet: true });
+    await flush();
+    expect(tabOf(doc, 'おすすめ').getAttribute('aria-selected')).toBe('true');
+    expect(changes).toHaveLength(2);
+    ui.destroy();
+  });
+
+  it('passes initialView all and recommend through createMeetingMinutesUI', async () => {
+    const allChanges = [];
+    const allView = mount({
+      initialView: 'all',
+      participantIdentities: () => ['per_self'],
+      onViewChange: (nextView, meta) => allChanges.push([nextView, meta]),
+      fetcher: async path => response(path.includes('?') ? otherOnlyList : detail),
+    });
+    await flush();
+    expect(tabOf(allView.doc, 'すべて').getAttribute('aria-selected')).toBe('true');
+    expect(allView.doc.querySelectorAll('.mp-row')).toHaveLength(1);
+    expect(allChanges).toEqual([]);
+    allView.ui.destroy();
+
+    const recChanges = [];
+    const recView = mount({
+      initialView: 'recommend',
+      participantIdentities: () => ['per_self'],
+      onViewChange: (nextView, meta) => recChanges.push([nextView, meta]),
+      fetcher: async path => response(path.includes('?') ? otherOnlyList : detail),
+    });
+    await flush();
+    expect(tabOf(recView.doc, 'おすすめ').getAttribute('aria-selected')).toBe('true');
+    expect(recView.doc.querySelectorAll('.mp-row')).toHaveLength(0);
+    expect(recChanges).toEqual([]);
+    recView.ui.destroy();
+  });
+});
