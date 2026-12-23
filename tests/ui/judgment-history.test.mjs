@@ -7,6 +7,8 @@ import {
   createJudgmentHistoryUI,
   judgmentHistorySurfaceScope,
   describeJudgmentBasis,
+  isUnsummarizedJudgmentRow,
+  partitionJudgmentHistoryRows,
   missingJudgmentReasonText,
   missingJudgmentSummaryText,
   normalizeJudgmentHistoryHome,
@@ -2433,6 +2435,114 @@ describe('judgment history record whose judgment contract did not resolve', () =
     expect(collectText(rail)).toContain('既存の項目で進める');
     expect(collectText(rail)).toContain('当時のプロジェクト基準に一致するため');
     expect(collectText(rail)).not.toContain('判断契約が確定しなかった');
+    view.dispose();
+  });
+});
+
+// BB-130 item 2: reference-only turns record judgment.summary === null. They
+// stay in the record but move out of the main list into a collapsed section.
+describe('judgment history rows without a judgment summary', () => {
+  const unsummarized = (overrides = {}) => normalRecord({
+    record_id: 'reference-only',
+    turn_ref: 'turn-reference-only',
+    judgment: { status: 'unknown', summary: null, reason: null, selected_references: null, alternatives: null },
+    missing_fields: ['judgment.summary', 'judgment.reason'],
+    ...overrides,
+  });
+  const mount = async (records, extra = {}) => {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const byId = new Map(records.map((record) => [record.record_id, record]));
+    const view = createJudgmentHistoryUI({
+      root, rail, document: new FakeDocument(), autoLoad: false, now: OWNER_NOW,
+      fetcher: async (path) => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          const match = String(path).match(/\/records\/([^/?]+)/u);
+          return match ? { record: byId.get(decodeURIComponent(match[1])) } : normalHome(records, extra);
+        },
+      }),
+    });
+    await view.load();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { root, rail, view };
+  };
+  const byClass = (root, name) => findAll(root, (node) => node.className?.split(' ').includes(name));
+  const rowsIn = (node) => findAll(node, (child) => child.tagName === 'BUTTON' && child.attributes.role === 'row');
+
+  it('classifies only normal rows with an empty summary as unsummarized', () => {
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: { summary: null } })).toBe(true);
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: { summary: '  ' } })).toBe(true);
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: null })).toBe(true);
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: { summary: '進める' } })).toBe(false);
+    expect(isUnsummarizedJudgmentRow({ mode: 'legacy', proof: { decision: { summary: null } } })).toBe(false);
+    const rows = [
+      { key: 'a', mode: 'normal', judgment: { summary: '進める' } },
+      { key: 'b', mode: 'normal', judgment: { summary: null } },
+      { key: 'c', mode: 'legacy', proof: {} },
+    ];
+    const { main, diagnostics } = partitionJudgmentHistoryRows(rows);
+    expect(main.map((row) => row.key)).toEqual(['a', 'c']);
+    expect(diagnostics.map((row) => row.key)).toEqual(['b']);
+  });
+
+  it('keeps summarized rows in the main list and moves unsummarized rows into a closed diagnostics section with a count', async () => {
+    const { root, view } = await mount([normalRecord(), unsummarized()]);
+    const [ledger] = byClass(root, 'bb-jh-ledger').filter((node) => !node.className.includes('bb-jh-diagnostics-ledger'));
+    const mainRows = rowsIn(ledger);
+    expect(mainRows).toHaveLength(1);
+    expect(collectText(mainRows[0])).toContain('既存の項目で進める');
+    expect(collectText(ledger)).not.toContain('判断の内容は記録されていません');
+
+    const [diagnostics] = byClass(root, 'bb-jh-diagnostics');
+    expect(diagnostics.tagName).toBe('DETAILS');
+    expect(diagnostics.open).toBe(false);
+    expect(collectText(diagnostics)).toContain('記録の診断（判断要約なし）');
+    expect(collectText(byClass(diagnostics, 'bb-jh-diagnostics-count')[0])).toBe('1件');
+    const diagnosticRows = rowsIn(diagnostics);
+    expect(diagnosticRows).toHaveLength(1);
+    expect(collectText(diagnosticRows[0])).toContain('判断の内容は記録されていません');
+    view.dispose();
+  });
+
+  it('shows the unsummarized row detail as before once the section is opened, and keeps the section open across renders', async () => {
+    const { root, rail, view } = await mount([normalRecord(), unsummarized()]);
+    const [diagnostics] = byClass(root, 'bb-jh-diagnostics');
+    diagnostics.open = true;
+    diagnostics.listeners.get('toggle')();
+    rowsIn(diagnostics)[0].listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('判断の内容は記録されていません');
+    expect(collectText(rail)).toContain('理由は記録されていません。');
+    const [reopened] = byClass(root, 'bb-jh-diagnostics');
+    expect(reopened.open).toBe(true);
+    expect(rowsIn(reopened)[0].attributes['aria-pressed']).toBe('true');
+    view.dispose();
+  });
+
+  it('does not claim an empty history when only unsummarized rows exist', async () => {
+    const { root, view } = await mount([unsummarized()], { coverage: { complete: true, total: 1 } });
+    const text = collectText(root);
+    expect(text).not.toContain('この期間の判断履歴はありません。');
+    expect(text).not.toContain('この期間に取得できた判断履歴はありません');
+    expect(text).toContain('判断の内容が記録された判断履歴はありません。判断の内容が記録されていない1件は下の「記録の診断（判断要約なし）」で確認できます。');
+    expect(rowsIn(byClass(root, 'bb-jh-diagnostics')[0])).toHaveLength(1);
+    view.dispose();
+  });
+
+  it('renders no diagnostics section when every row has a summary', async () => {
+    const { root, view } = await mount([normalRecord()]);
+    expect(byClass(root, 'bb-jh-diagnostics')).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('applies the search filter to the diagnostics section as well', async () => {
+    const { root, view } = await mount([normalRecord(), unsummarized()]);
+    const search = findAll(root, (node) => node.tagName === 'INPUT')[0];
+    search.value = '既存の項目'; search.listeners.get('input')({ target: search });
+    expect(byClass(root, 'bb-jh-diagnostics')).toHaveLength(0);
+    expect(collectText(root)).toContain('既存の項目で進める');
     view.dispose();
   });
 });

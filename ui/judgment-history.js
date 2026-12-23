@@ -1944,8 +1944,26 @@ function formatCheckedAt(value) {
   }
 }
 
-function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
-  return aggregate.rows.map((row) => ({
+/**
+ * A normal-mode row whose judgment summary is empty (null or blank) records a
+ * turn that only read references. It stays in the audit record, but the screen
+ * keeps it out of the main judgment list so real judgments are not buried
+ * (BB-130 item 2). Legacy proof rows keep their own fallbacks.
+ */
+export function isUnsummarizedJudgmentRow(row) {
+  return row?.mode === 'normal' && !text(row.judgment?.summary);
+}
+
+/** Split rows into the main judgment list and the unsummarized diagnostics. */
+export function partitionJudgmentHistoryRows(rows) {
+  const main = [];
+  const diagnostics = [];
+  for (const row of Array.isArray(rows) ? rows : []) (isUnsummarizedJudgmentRow(row) ? diagnostics : main).push(row);
+  return { main, diagnostics };
+}
+
+function makeRows(doc, rows, selectedKey, onSelect, labels = null) {
+  return rows.map((row) => ({
     key: row.key,
     label: `${formatDate(row.recordedAt)} ${row.mode === 'normal' ? text(row.judgment?.summary) || '判断履歴' : text(row.proof?.decision?.summary) || '判断履歴'}`,
     selected: row.key === selectedKey,
@@ -2078,6 +2096,7 @@ export function createJudgmentHistoryUI({
     detailGeneration: 0,
     focusSearch: false,
     lastFocusedKey: null,
+    diagnosticsOpen: false,
     pendingDecisionId: null,
     showSkeleton: false,
     slow: false,
@@ -2904,7 +2923,7 @@ export function createJudgmentHistoryUI({
         : 'この期間の判断履歴はありません。';
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
-    const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
+    const onSelectRow = (key) => {
       if (!active(renderSignal)) return;
       if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
@@ -2913,13 +2932,21 @@ export function createJudgmentHistoryUI({
       state.selectedRow = selectedRow;
       if (selectedRow?.mode !== 'normal') render();
       if (selectedRow?.mode === 'normal') void loadDetail(selectedRow);
-    }, state.sourceReads);
+    };
+    // Rows without a judgment summary (reference-only turns) go to a collapsed
+    // diagnostics section so they do not bury the judgments in the main list.
+    const { main: mainRows, diagnostics: diagnosticRows } = partitionJudgmentHistoryRows(aggregate.rows);
+    const mainEmptyText = !loading && mainRows.length === 0 && diagnosticRows.length > 0
+      // Only unsummarized rows matched: say so instead of claiming nothing matched (keeps the #1597 wording consistent).
+      ? `判断の内容が記録された判断履歴はありません。判断の内容が記録されていない${diagnosticRows.length}件は下の「記録の診断（判断要約なし）」で確認できます。`
+      : emptyText;
+    const ledgerColumns = ['日時', '行った判断', '使った参照', '判断したAI'];
     const ledger = workspaceLedger(doc, {
       className: 'bb-jh-ledger',
       ariaLabel: '判断履歴',
-      columns: ['日時', '行った判断', '使った参照', '判断したAI'],
-      rows: dataRows,
-      empty: emptyText,
+      columns: ledgerColumns,
+      rows: makeRows(doc, mainRows, state.selectedKey, onSelectRow, state.sourceReads),
+      empty: mainEmptyText,
     });
     const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
     const onCandidate = (event) => {
@@ -2930,6 +2957,40 @@ export function createJudgmentHistoryUI({
     ledger.addEventListener('pointerover', onCandidate);
     ledger.addEventListener('focusin', onCandidate);
     wrapper.append(ledger);
+    if (diagnosticRows.length > 0) {
+      if (diagnosticRows.some((row) => row.key === state.selectedKey)) state.diagnosticsOpen = true;
+      const diagnostics = makeWorkspaceElement(doc, 'details', {
+        className: 'bb-jh-diagnostics',
+        attrs: { 'data-section': 'unsummarized' },
+      });
+      diagnostics.open = Boolean(state.diagnosticsOpen);
+      if (diagnostics.open) diagnostics.setAttribute('open', '');
+      const toggle = makeWorkspaceElement(doc, 'summary', { className: 'bb-jh-diagnostics-summary' });
+      toggle.append(makeWorkspaceElement(doc, 'span', { text: '記録の診断（判断要約なし）' }));
+      toggle.append(makeWorkspaceElement(doc, 'span', {
+        className: 'bb-jh-diagnostics-count',
+        text: `${diagnosticRows.length}件`,
+        attrs: { 'aria-label': `判断要約なし ${diagnosticRows.length}件` },
+      }));
+      diagnostics.append(toggle);
+      diagnostics.append(makeWorkspaceElement(doc, 'p', {
+        className: 'bb-jh-diagnostics-note',
+        text: '判断の内容が記録されなかった会話です。調べるだけで判断をしなかった会話などが入ります。記録は消しておらず、選ぶと詳細を確認できます。',
+      }));
+      const diagnosticLedger = workspaceLedger(doc, {
+        className: 'bb-jh-ledger bb-jh-diagnostics-ledger',
+        ariaLabel: '記録の診断（判断要約なし）',
+        columns: ledgerColumns,
+        rows: makeRows(doc, diagnosticRows, state.selectedKey, onSelectRow, state.sourceReads),
+      });
+      diagnosticLedger.addEventListener('pointerover', onCandidate);
+      diagnosticLedger.addEventListener('focusin', onCandidate);
+      diagnostics.append(diagnosticLedger);
+      diagnostics.addEventListener('toggle', () => {
+        if (active(renderSignal)) state.diagnosticsOpen = Boolean(diagnostics.open);
+      });
+      wrapper.append(diagnostics);
+    }
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
       if (active(renderSignal) && aggregate.pagination?.nextCursor) {
