@@ -1298,7 +1298,7 @@ function appendNormalAlternatives(doc, alternatives) {
 
 function normalExecutionLabel(execution) {
   const status = text(execution?.status).toLowerCase();
-  const labels = { pending: 'まだ実行していません', completed: '実行しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
+  const labels = { pending: 'まだ実行していません', completed: '完了しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
   return labels[status] ?? '実行したかは記録されていません';
 }
 
