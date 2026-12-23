@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 import { projectWorldWork } from '../../src/world-extension.js';
 import { workCanvasNotes } from '../../ui/world/world-canvas-notes.js';
 
