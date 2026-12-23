@@ -3,6 +3,9 @@
 
 Copied from Unson-LLC/harness runbooks/runner-fill/bin/verify_skill_status.py at 62b4fb2.
 Keep the decision logic identical to that copy.
+The write-app ledger acceptance (FACTORY_APP_LOGIN, factory_app_comment, ledger_trusted, and the
+early check in publish()) follows harness#785 at ab7f042d57d1cfaffe79bb4b321047ddf78dfb4f.
+The optional mode= and reason= fields follow _record_error() there at ab33c0dcc383ce48e6c2d91eb376477e49ddba01.
 """
 import argparse
 import json
@@ -14,7 +17,24 @@ import urllib.parse
 import urllib.request
 
 FIELDS = {'repository', 'pr', 'head', 'skill', 'result', 'evidence'}
+# mode= names the setup that was verified. reason= says why verification could not run and belongs to result=UNABLE only.
+OPTIONAL_FIELDS = {'mode', 'reason'}
 TRUSTED = {'OWNER', 'MEMBER', 'COLLABORATOR'}
+# Write-bucket GitHub App "unson-factory-pr" posts PR comments with author_association=NONE.
+# Accept only comments/reviews (never a PR body, which has 'head') whose user.login strictly
+# matches FACTORY_APP_LOGIN and user.type == 'Bot' (harness#785).
+FACTORY_APP_LOGIN = 'unson-factory-pr[bot]'
+
+
+def factory_app_comment(source):
+    """True when source is a comment or review written by the unson-factory-pr App. A PR (it has head) never is."""
+    user = source.get('user') or {}
+    return 'head' not in source and user.get('login') == FACTORY_APP_LOGIN and user.get('type') == 'Bot'
+
+
+def ledger_trusted(source):
+    """Whether a PR body, comment or review counts as a ledger source: write association, or the factory App's comment."""
+    return source.get('author_association') in TRUSTED or factory_app_comment(source)
 
 
 def https_url(value):
@@ -50,7 +70,7 @@ def verification_record(repository, number, head, pr, comments, trusted):
 
 # publish() always passes the repository-permission predicate; the default supports offline callers such as the verification skill and tests.
 def decide(repository, number, pr, comments,
-           trusted=lambda source: source.get('author_association') in TRUSTED):
+           trusted=ledger_trusted):
     """Pure decision: return (status state, short reason, evidence URL or None)."""
     head = pr.get('head', {}).get('sha', '')
     if not re.fullmatch(r'[0-9a-fA-F]{40}', head):
@@ -59,7 +79,12 @@ def decide(repository, number, pr, comments,
     if last is None:
         return 'failure', 'No trusted RUNNER_VERIFY record for this PR head', None
     record, valid = last
-    if not valid or set(record) != FIELDS or any(not v for v in record.values()):
+    if (not valid or not FIELDS <= set(record) <= FIELDS | OPTIONAL_FIELDS or any(not v for v in record.values()) or
+            ('reason' in record) != (record['result'] == 'UNABLE')):
+        return 'failure', 'Malformed RUNNER_VERIFY fields', None
+    if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,40}', record.get('mode', 'none')):
+        return 'failure', 'Malformed RUNNER_VERIFY mode', None
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}', record.get('reason', 'none')):
         return 'failure', 'Malformed RUNNER_VERIFY fields', None
     if not re.fullmatch(r'(?!/)(?!.*(?:^|/)\.\.(?:/|@))[^\s@]+@[0-9a-fA-F]{7,40}', record['skill']):
         return 'failure', 'Malformed verification skill path@commit', None
@@ -145,6 +170,8 @@ def publish(repository, number, token):
     permissions = {}
 
     def trusted(source):
+        if factory_app_comment(source):
+            return True
         login = (source.get('user') or {}).get('login')
         if not isinstance(login, str) or not re.fullmatch(r'[A-Za-z0-9-]+(\[bot\])?', login):
             return False
