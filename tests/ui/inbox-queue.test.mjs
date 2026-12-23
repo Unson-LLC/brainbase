@@ -369,6 +369,44 @@ describe('送る前なら戻せる', () => {
     expect(next.text()).toContain('まだ対応待ちにあります');
   });
 
+  it('離れた後に分かった失敗は、次に開いたときに理由ごと出す。わからないものは、わからないまま出す', async () => {
+    for (const [result, words] of [
+      [{ status: 'unavailable', message: 'この件を決める権限がありません。' }, '「答えを送る」は送れませんでした。この件を決める権限がありません。'],
+      [{ status: 'conflict', message: 'すでに答えが保存されています。' }, '「答えを送る」は送れませんでした。すでに答えが保存されています。'],
+      [{ status: 'unknown', reason: 'request_failed' }, '結果を確かめられていません'],
+    ]) {
+      const storage = fakeStorage();
+      const drafts = () => createLocalInboxDrafts(storage, { now: () => NOW });
+      const answer = Promise.withResolvers();
+      const page = await answered({ drafts: drafts(), runAction: vi.fn(() => answer.promise) });
+      await page.timers.run(8000);
+      page.view.destroy();
+      answer.resolve(result);
+      await settle();
+      const next = await mount({ drafts: drafts() });
+      expect(next.text()).toContain(words);
+      if (result.status !== 'unknown') expect(next.text()).not.toContain('確かめられていません');
+      await next.press('開く');
+      expect(next.find('field-content').value).toBe('税込で');
+      expect((await mount({ drafts: drafts() })).text()).not.toContain('「答えを送る」');
+    }
+  });
+
+  it('離れた後に押し直した記録を、前の押下の失敗で上書きしない', async () => {
+    let time = NOW.getTime();
+    const storage = fakeStorage();
+    const drafts = createLocalInboxDrafts(storage, { now: () => new Date(time) });
+    const answer = Promise.withResolvers();
+    const page = await answered({ drafts, now: () => new Date(time), runAction: vi.fn(() => answer.promise) });
+    await page.timers.run(8000);
+    page.view.destroy();
+    time += 1000;
+    await answered({ drafts, now: () => new Date(time) });
+    answer.resolve({ status: 'unavailable', message: '断られました。' });
+    await settle();
+    expect(drafts.get('q1').unsent.state).toBe('waiting');
+  });
+
   it('別のタブで待っている押下を、送っていないと誤って出さない', async () => {
     const storage = fakeStorage();
     const drafts = () => createLocalInboxDrafts(storage, { now: () => NOW });

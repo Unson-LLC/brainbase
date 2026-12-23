@@ -49,6 +49,8 @@ const KIND_LABELS = Object.freeze({
 export const INBOX_DRAFTS_KEY = 'brainbase.inbox.drafts.v1';
 const DRAFT_KEPT_MS = 30 * 86_400_000;
 const DAY_MS = 86_400_000;
+/** The results that say what happened; any other leaves it unknown. */
+const KNOWN_FAILURES = Object.freeze(['unavailable', 'cancelled', 'conflict', 'partial']);
 let queueInstance = 0;
 
 const textOf = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
@@ -270,11 +272,13 @@ export function createInboxQueueUI({
   function reportLeftBehind() {
     for (const entry of drafts.list()) {
       const unsent = entry.unsent;
-      if (!unsent || (unsent.state !== 'left' && unsent.state !== 'left_sending' && (timeOf(unsent.until) ?? 0) > now().getTime())) continue;
+      if (!unsent || (!['left', 'left_sending', 'left_failed'].includes(unsent.state) && (timeOf(unsent.until) ?? 0) > now().getTime())) continue;
       const item = findItem(entry.itemId);
       const gone = !item && kindWasRead(unsent.kind);
       const wasSending = ['sending', 'left_sending'].includes(unsent.state);
-      const words = wasSending
+      const words = unsent.state === 'left_failed'
+        ? `${unsent.message}${gone ? 'この件は、対応待ちから外れています。' : ''}`
+        : wasSending
         ? `「${unsent.label}」を送った結果を確かめられていません。${gone ? '対応待ちからは外れています。' : item ? 'まだ対応待ちにあります。' : ''}`
         : `「${unsent.label}」は、送る前に画面を離れたので送っていません。${gone ? 'この件は、対応待ちから外れています。' : ''}`;
       tell(item ?? { id: entry.itemId, title: unsent.title }, words, gone ? entry.values : null);
@@ -341,6 +345,16 @@ export function createInboxQueueUI({
     focusKey(`undo-${item.id}`);
   }
 
+  function failureText(action, result) {
+    const lead = {
+      unavailable: `「${action.label}」は送れませんでした。`,
+      cancelled: `「${action.label}」は送っていません。`,
+      conflict: `「${action.label}」は送れませんでした。`,
+      partial: '',
+    }[result?.status] ?? `「${action.label}」を送れたか確かめられませんでした。`;
+    return `${lead}${textOf(result?.message) ?? `理由: ${inboxReasonText(result?.reason ?? 'response_invalid')}。`}`;
+  }
+
   async function send(entry) {
     const { item, action, input } = entry;
     if (state.destroyed || state.pending.get(item.id) !== entry) return;
@@ -360,6 +374,11 @@ export function createInboxQueueUI({
     if (ok) drafts.remove(item.id);
     else if (!state.destroyed) drafts.set(item.id, { unsent: null });
     if (state.destroyed) {
+      // The answer came after the person left: the next visit says it. A newer press keeps its own record.
+      const kept = drafts.get(item.id)?.unsent;
+      if (!ok && KNOWN_FAILURES.includes(result?.status) && kept?.state === 'left_sending' && kept.until === entry.until) {
+        drafts.set(item.id, { unsent: { ...kept, state: 'left_failed', message: failureText(action, result) } });
+      }
       if (!ok) onUnsent?.([{ itemId: item.id, title: item.title, label: action.label, state: ['unavailable', 'cancelled'].includes(result?.status) ? 'not_sent' : 'unknown' }]);
       return;
     }
@@ -378,14 +397,7 @@ export function createInboxQueueUI({
     const definite = ['unavailable', 'cancelled'].includes(result?.status);
     if (!definite) await load();
     if (state.destroyed) return;
-    const reason = textOf(result?.message) ?? `理由: ${inboxReasonText(result?.reason ?? 'response_invalid')}。`;
-    const lead = {
-      unavailable: `「${action.label}」は送れませんでした。`,
-      cancelled: `「${action.label}」は送っていません。`,
-      conflict: `「${action.label}」は送れませんでした。`,
-      partial: '',
-    }[result?.status] ?? `「${action.label}」を送れたか確かめられませんでした。`;
-    tell(item, `${lead}${reason}${!definite && !findItem(item.id) && kindWasRead(item.kind) ? 'この件は、対応待ちから外れています。' : ''}`, input.values);
+    tell(item, `${failureText(action, result)}${!definite && !findItem(item.id) && kindWasRead(item.kind) ? 'この件は、対応待ちから外れています。' : ''}`, input.values);
     render();
     reportCount();
   }
@@ -403,7 +415,9 @@ export function createInboxQueueUI({
     const left = [];
     for (const entry of [...state.pending.values()]) {
       if (entry.sending) {
-        drafts.set(entry.item.id, { unsent: unsentRecord(entry, 'left_sending') });
+        const unsent = unsentRecord(entry, 'left_sending');
+        entry.until = unsent.until;
+        drafts.set(entry.item.id, { unsent });
         continue;
       }
       takeBack(entry);
