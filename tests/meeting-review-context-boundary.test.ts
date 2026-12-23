@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 
-import { MeetingAutomationContractError, type MeetingReviewPackage } from '../src/meeting-automation.js';
-import { runScopedMeetingReview, type MeetingReviewContextPorts } from '../src/meeting-review-context.js';
+import {
+    MeetingAutomationContractError,
+    type MeetingReviewPackage,
+} from '../src/meeting-automation.js';
+import {
+    resolveMeetingReviewScope,
+    runScopedMeetingReview,
+    type MeetingReviewContextPorts,
+    type MeetingReviewInput,
+} from '../src/meeting-review-context.js';
 
 // Synthetic data and stubbed ports only. The runtime is reached through its
-// public ports: an explicit idempotency key makes it look up the ledger with the
-// resolved scope first, and the stubbed lookup stops the run there.
+// public ports: an explicit idempotency key makes it look up the ledger with
+// the resolved scope first, and the stubbed lookup stops the run there.
 
 class StopAtLedger extends Error {
     constructor(readonly scope: { org_id: string; project_id: string }) {
@@ -23,6 +31,14 @@ function reviewPackage(extra: Record<string, unknown> = {}): MeetingReviewPackag
         loop_intent_ids: {},
         ...extra,
     } as MeetingReviewPackage;
+}
+
+function input(review_package: MeetingReviewPackage, extra: Record<string, unknown> = {}): MeetingReviewInput {
+    return {
+        review_package,
+        loop_intent_repository: { getLoopIntent: vi.fn() },
+        ...extra,
+    } as MeetingReviewInput;
 }
 
 function stubPorts<Actor>(authorize?: MeetingReviewContextPorts<Actor>['authorize']) {
@@ -44,17 +60,28 @@ function stubPorts<Actor>(authorize?: MeetingReviewContextPorts<Actor>['authoriz
     return { ports, ledger, authorize: authorizeSpy, calls };
 }
 
-function input(review_package: MeetingReviewPackage, extra: Record<string, unknown> = {}) {
-    return {
-        review_package,
-        loop_intent_repository: { getLoopIntent: vi.fn() },
-        idempotency_key: 'synthetic-key',
-        ...extra,
-    };
+function expectScopeError<T>(
+    run: () => T,
+    field: string,
+    stateTransition: 'conflicting_project_scope' | 'missing_project_candidate',
+) {
+    let caught: unknown;
+    try {
+        run();
+    } catch (error) {
+        caught = error;
+    }
+    expect(caught).toBeInstanceOf(MeetingAutomationContractError);
+    const contract = caught as MeetingAutomationContractError;
+    expect(contract.message).toBe(`Meeting review requires one unambiguous ${field}`);
+    expect(contract.code).toBe('validation_error');
+    expect(contract.statusCode).toBe(400);
+    expect(contract.status).toBe(400);
+    expect(contract.details).toEqual({ field, state_transition: stateTransition });
 }
 
 async function runAndCatch<Actor>(
-    args: ReturnType<typeof input>,
+    args: MeetingReviewInput,
     actor: Actor,
     ports: MeetingReviewContextPorts<Actor>,
 ): Promise<unknown> {
@@ -66,148 +93,258 @@ async function runAndCatch<Actor>(
     throw new Error('expected runScopedMeetingReview to throw');
 }
 
-async function expectContractError(promise: Promise<unknown>, field: string, transition: string) {
+async function expectContractError(
+    promise: Promise<unknown>,
+    field: string,
+    stateTransition: 'conflicting_project_scope' | 'missing_project_candidate',
+) {
     const error = await promise;
     expect(error).toBeInstanceOf(MeetingAutomationContractError);
     const contract = error as MeetingAutomationContractError;
     expect(contract.message).toBe(`Meeting review requires one unambiguous ${field}`);
     expect(contract.code).toBe('validation_error');
     expect(contract.status).toBe(400);
-    expect(contract.details).toEqual({ field, state_transition: transition });
+    expect(contract.details).toEqual({ field, state_transition: stateTransition });
 }
 
-describe('runScopedMeetingReview scope resolution', () => {
-    it('takes the scope from the review package and passes the same scope to authorize and the runtime', async () => {
-        const { ports, authorize, ledger, calls } = stubPorts<string>();
-        const error = await runAndCatch(input(reviewPackage({ org_id: 'org-a', project_id: 'proj-a' })), 'actor-1', ports);
-        expect(error).toBeInstanceOf(StopAtLedger);
-        expect((error as StopAtLedger).scope).toEqual({ org_id: 'org-a', project_id: 'proj-a' });
-        expect(authorize).toHaveBeenCalledTimes(1);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-a', project_id: 'proj-a' }, 'actor-1');
-        expect(ledger.findByIdempotencyKey).toHaveBeenCalledWith('synthetic-key', { org_id: 'org-a', project_id: 'proj-a' });
-        expect(calls).toEqual(['authorize', 'ledger']);
+describe('resolveMeetingReviewScope', () => {
+    it('resolves the scope from the review package', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        })))).toEqual({
+            org_id: 'org-package',
+            project_id: 'project-package',
+            case_scope: null,
+        });
     });
 
-    it('reads camelCase orgId and projectId from the review package', async () => {
-        const { ports, authorize } = stubPorts<string>();
-        await runAndCatch(input(reviewPackage({ orgId: 'org-c', projectId: 'proj-c' })), 'actor', ports);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-c', project_id: 'proj-c' }, 'actor');
+    it('reads camelCase aliases from the review package', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            orgId: 'org-camel',
+            projectId: 'project-camel',
+        })))).toEqual({
+            org_id: 'org-camel',
+            project_id: 'project-camel',
+            case_scope: null,
+        });
     });
 
-    it('prefers the snake_case key when both spellings are present in the review package', async () => {
-        const { ports, authorize } = stubPorts<string>();
-        await runAndCatch(input(reviewPackage({
-            org_id: 'org-snake', orgId: 'org-camel', project_id: 'proj-snake', projectId: 'proj-camel',
-        })), 'actor', ports);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-snake', project_id: 'proj-snake' }, 'actor');
+    it('prefers snake_case when both spellings are present', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 'org-snake',
+            orgId: 'org-camel',
+            project_id: 'project-snake',
+            projectId: 'project-camel',
+        })))).toEqual({
+            org_id: 'org-snake',
+            project_id: 'project-snake',
+            case_scope: null,
+        });
     });
 
-    it('trims values and accepts an explicit input scope that agrees with the review package', async () => {
-        const { ports, authorize, ledger } = stubPorts<string>();
-        await runAndCatch(input(reviewPackage({ org_id: ' org-a ', project_id: 'proj-a\t' }), {
-            org_id: '  org-a', project_id: 'proj-a  ',
-        }), 'actor', ports);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-a', project_id: 'proj-a' }, 'actor');
-        expect(ledger.findByIdempotencyKey).toHaveBeenCalledWith('synthetic-key', { org_id: 'org-a', project_id: 'proj-a' });
+    it('trims each scope value and collapses agreeing explicit and package candidates', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            org_id: ' org-package ',
+            project_id: '\tproject-package\n',
+        }), {
+            org_id: '  org-package',
+            project_id: 'project-package  ',
+        }))).toEqual({
+            org_id: 'org-package',
+            project_id: 'project-package',
+            case_scope: null,
+        });
     });
 
-    it('uses the explicit input scope alone when the review package carries none', async () => {
-        const { ports, authorize } = stubPorts<string>();
-        await runAndCatch(input(reviewPackage(), { org_id: 'org-in', project_id: 'proj-in' }), 'actor', ports);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-in', project_id: 'proj-in' }, 'actor');
+    it('uses explicit input scope when the review package has none', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage(), {
+            org_id: ' org-input ',
+            project_id: ' project-input ',
+        }))).toEqual({
+            org_id: 'org-input',
+            project_id: 'project-input',
+            case_scope: null,
+        });
     });
 
-    it('falls back to the meeting identity candidates only when no explicit scope exists', async () => {
-        const { ports, authorize } = stubPorts<string>();
-        await runAndCatch(input(reviewPackage({
-            meeting_identity: { candidate_org_id: 'org-m', candidateProjectId: ' proj-m ' },
-        })), 'actor', ports);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-m', project_id: 'proj-m' }, 'actor');
+    it('falls back to trimmed meeting identity candidates only without explicit scope', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            meeting_identity: {
+                candidate_org_id: ' org-fallback ',
+                candidateProjectId: ' project-fallback ',
+            },
+        })))).toEqual({
+            org_id: 'org-fallback',
+            project_id: 'project-fallback',
+            case_scope: null,
+        });
     });
 
-    it('ignores a differing meeting identity candidate when an explicit scope exists', async () => {
-        const { ports, authorize } = stubPorts<string>();
-        await runAndCatch(input(reviewPackage({
-            org_id: 'org-a',
-            project_id: 'proj-a',
-            meeting_identity: { candidate_org_id: 'org-other', candidate_project_id: 'proj-other' },
-        })), 'actor', ports);
-        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-a', project_id: 'proj-a' }, 'actor');
+    it('ignores differing meeting identity candidates when explicit scope resolves', () => {
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 'org-explicit',
+            project_id: 'project-explicit',
+            meeting_identity: {
+                candidate_org_id: 'org-fallback',
+                candidate_project_id: 'project-fallback',
+            },
+        })))).toEqual({
+            org_id: 'org-explicit',
+            project_id: 'project-explicit',
+            case_scope: null,
+        });
     });
 
-    it('passes the actor object through to authorize unchanged', async () => {
-        const actor = { user_id: 'synthetic-user', roles: ['reviewer'] };
-        const { ports, authorize } = stubPorts<typeof actor>();
-        await runAndCatch(input(reviewPackage({ org_id: 'org-a', project_id: 'proj-a' })), actor, ports);
-        expect(authorize.mock.calls[0][1]).toBe(actor);
+    it('resolves case_scope from explicit input, then package, then meeting identity', () => {
+        const scopeFields = { org_id: 'org-package', project_id: 'project-package' };
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            ...scopeFields,
+            case_scope: 'package-case',
+            meeting_identity: { case_scope: 'identity-case' },
+        }), { case_scope: 'input-case' })).case_scope).toBe('input-case');
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            ...scopeFields,
+            case_scope: ' package-case ',
+            meeting_identity: { case_scope: 'identity-case' },
+        }))).case_scope).toBe('package-case');
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            ...scopeFields,
+            caseScope: 'packageCamelCase',
+        }))).case_scope).toBe('packageCamelCase');
+        expect(resolveMeetingReviewScope(input(reviewPackage({
+            ...scopeFields,
+            meeting_identity: { caseScope: ' identity-camel ' },
+        }))).case_scope).toBe('identity-camel');
+        expect(resolveMeetingReviewScope(input(reviewPackage(scopeFields)))).toEqual({
+            org_id: 'org-package',
+            project_id: 'project-package',
+            case_scope: null,
+        });
+    });
+
+    it('rejects conflicting org_id candidates', () => {
+        expectScopeError(() => resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), { org_id: 'org-input' })), 'org_id', 'conflicting_project_scope');
+    });
+
+    it('rejects conflicting project_id candidates', () => {
+        expectScopeError(() => resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), { project_id: 'project-input' })), 'project_id', 'conflicting_project_scope');
+    });
+
+    it('rejects a missing org_id even when the project resolves', () => {
+        expectScopeError(() => resolveMeetingReviewScope(input(reviewPackage({
+            project_id: 'project-package',
+        }))), 'org_id', 'missing_project_candidate');
+    });
+
+    it('rejects a missing project_id even when the org resolves', () => {
+        expectScopeError(() => resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 'org-package',
+        }))), 'project_id', 'missing_project_candidate');
+    });
+
+    it('treats blank and non-string candidates as missing', () => {
+        expectScopeError(() => resolveMeetingReviewScope(input(reviewPackage({
+            org_id: 42,
+            orgId: '   ',
+            project_id: 'project-package',
+        }), { org_id: '   ' })), 'org_id', 'missing_project_candidate');
+    });
+
+    it('ignores non-object meeting_identity values', () => {
+        for (const meeting_identity of [['org-candidate'], 'org-candidate', 42, null]) {
+            expectScopeError(() => resolveMeetingReviewScope(input(reviewPackage({
+                meeting_identity,
+                project_id: 'project-package',
+            }))), 'org_id', 'missing_project_candidate');
+        }
     });
 });
 
-describe('runScopedMeetingReview contract error boundary', () => {
-    it('rejects an org_id that conflicts between input and review package before authorizing', async () => {
-        const { ports, authorize, ledger } = stubPorts<string>();
-        await expectContractError(runAndCatch(input(reviewPackage({ org_id: 'org-a', project_id: 'proj-a' }), {
-            org_id: 'org-b',
-        }), 'actor', ports), 'org_id', 'conflicting_project_scope');
+describe('runScopedMeetingReview authorization and scope boundary', () => {
+    it('authorizes the resolved scope before touching the runtime ledger', async () => {
+        const { ports, authorize, ledger, calls } = stubPorts<string>();
+        const error = await runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), { idempotency_key: 'synthetic-key' }), 'actor-1', ports);
+        expect(error).toBeInstanceOf(StopAtLedger);
+        expect((error as StopAtLedger).scope).toEqual({ org_id: 'org-package', project_id: 'project-package' });
+        expect(authorize).toHaveBeenCalledTimes(1);
+        expect(authorize).toHaveBeenCalledWith({ org_id: 'org-package', project_id: 'project-package' }, 'actor-1');
+        expect(ledger.findByIdempotencyKey).toHaveBeenCalledWith('synthetic-key', {
+            org_id: 'org-package',
+            project_id: 'project-package',
+        });
+        expect(calls).toEqual(['authorize', 'ledger']);
+    });
+
+    it('passes nested actor data through to authorize unchanged', async () => {
+        const actor = { user_id: 'synthetic-user', roles: ['reviewer'], metadata: { source: 'stub' } };
+        const { ports, authorize } = stubPorts<typeof actor>();
+        await runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), { idempotency_key: 'synthetic-key' }), actor, ports);
+        expect(authorize).toHaveBeenCalledTimes(1);
+        expect(authorize.mock.calls[0][1]).toBe(actor);
+    });
+
+    it('rejects a contract error before authorization or any runtime port', async () => {
+        const { ports, authorize, ledger, calls } = stubPorts<string>();
+        const error = await runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), {
+            org_id: 'org-other',
+            idempotency_key: 'synthetic-key',
+        }), 'actor', ports);
+        expect(error).toBeInstanceOf(MeetingAutomationContractError);
+        expect((error as MeetingAutomationContractError).details).toEqual({
+            field: 'org_id',
+            state_transition: 'conflicting_project_scope',
+        });
+        expect(calls).toEqual([]);
         expect(authorize).not.toHaveBeenCalled();
         expect(ledger.findByIdempotencyKey).not.toHaveBeenCalled();
         expect(ledger.claimOrReplay).not.toHaveBeenCalled();
-    });
-
-    it('rejects a project_id that conflicts between input and review package', async () => {
-        const { ports, authorize } = stubPorts<string>();
-        await expectContractError(runAndCatch(input(reviewPackage({ org_id: 'org-a', project_id: 'proj-a' }), {
-            project_id: 'proj-b',
-        }), 'actor', ports), 'project_id', 'conflicting_project_scope');
-        expect(authorize).not.toHaveBeenCalled();
+        expect(ledger.save).not.toHaveBeenCalled();
+        expect(ledger.readback).not.toHaveBeenCalled();
     });
 
     it('reports a conflict even when the meeting identity names one of the candidates', async () => {
         const { ports } = stubPorts<string>();
         await expectContractError(runAndCatch(input(reviewPackage({
-            orgId: 'org-a',
-            project_id: 'proj-a',
-            meeting_identity: { candidate_org_id: 'org-a' },
-        }), { org_id: 'org-b' }), 'actor', ports), 'org_id', 'conflicting_project_scope');
+            orgId: 'org-package',
+            project_id: 'project-package',
+            meeting_identity: { candidate_org_id: 'org-package' },
+        }), { org_id: 'org-other' }), 'actor', ports), 'org_id', 'conflicting_project_scope');
     });
 
-    it('rejects a missing org_id with missing_project_candidate', async () => {
-        const { ports, authorize, ledger } = stubPorts<string>();
-        await expectContractError(runAndCatch(input(reviewPackage({ project_id: 'proj-a' })), 'actor', ports),
-            'org_id', 'missing_project_candidate');
-        expect(authorize).not.toHaveBeenCalled();
-        expect(ledger.findByIdempotencyKey).not.toHaveBeenCalled();
-    });
-
-    it('rejects a missing project_id after org_id resolves', async () => {
+    it('reports a missing project_id before authorization', async () => {
         const { ports, authorize } = stubPorts<string>();
-        await expectContractError(runAndCatch(input(reviewPackage({ org_id: 'org-a' })), 'actor', ports),
-            'project_id', 'missing_project_candidate');
+        await expectContractError(runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+        }), { idempotency_key: 'synthetic-key' }), 'actor', ports),
+        'project_id', 'missing_project_candidate');
         expect(authorize).not.toHaveBeenCalled();
     });
 
-    it('treats whitespace-only and non-string scope values as missing', async () => {
-        const { ports } = stubPorts<string>();
-        await expectContractError(runAndCatch(input(reviewPackage({ org_id: 42, orgId: '   ', project_id: 'proj-a' }), {
-            org_id: '   ',
-        }), 'actor', ports), 'org_id', 'missing_project_candidate');
-    });
-
-    it('ignores a meeting identity that is not a plain object', async () => {
-        for (const meeting_identity of [['org-a'], 'org-a', null]) {
-            const { ports, authorize } = stubPorts<string>();
-            await expectContractError(runAndCatch(input(reviewPackage({ meeting_identity, project_id: 'proj-a' })),
-                'actor', ports), 'org_id', 'missing_project_candidate');
-            expect(authorize).not.toHaveBeenCalled();
-        }
-    });
-
-    it('propagates an authorize rejection without touching any runtime ledger port', async () => {
+    it('propagates an asynchronous authorize rejection without touching the runtime', async () => {
         const denied = new Error('synthetic denial');
         const { ports, ledger, calls } = stubPorts<string>(async () => {
             throw denied;
         });
-        const error = await runAndCatch(input(reviewPackage({ org_id: 'org-a', project_id: 'proj-a' })), 'intruder', ports);
+        const error = await runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), { idempotency_key: 'synthetic-key' }), 'intruder', ports);
         expect(error).toBe(denied);
         expect(calls).toEqual(['authorize']);
         expect(ledger.findByIdempotencyKey).not.toHaveBeenCalled();
@@ -216,28 +353,42 @@ describe('runScopedMeetingReview contract error boundary', () => {
         expect(ledger.readback).not.toHaveBeenCalled();
     });
 
-    it('leaves review package validation to the runtime, after authorization', async () => {
-        const { ports, authorize, ledger } = stubPorts<string>();
-        const error = await runAndCatch(input(reviewPackage({
-            org_id: 'org-a', project_id: 'proj-a', follow_up_draft: {},
-        })), 'actor', ports);
-        expect(error).toBeInstanceOf(MeetingAutomationContractError);
-        expect((error as MeetingAutomationContractError).message).toBe('follow_up_draft.body must be a string');
-        expect(authorize).toHaveBeenCalledTimes(1);
-        expect(ledger.findByIdempotencyKey).not.toHaveBeenCalled();
-    });
-
-    it('propagates a synchronous authorize throw the same way', async () => {
-        const ledger = { claimOrReplay: vi.fn(), save: vi.fn(), readback: vi.fn(), findByIdempotencyKey: vi.fn() };
+    it('propagates a synchronous authorize throw without touching the runtime', async () => {
+        const denied = new Error('synchronous denial');
+        const ledger = {
+            claimOrReplay: vi.fn(),
+            save: vi.fn(),
+            readback: vi.fn(),
+            findByIdempotencyKey: vi.fn(),
+        };
         const ports: MeetingReviewContextPorts<string> = {
             authorize: () => {
-                throw new Error('sync denial');
+                throw denied;
             },
             runtime: { ledger },
         };
-        await expect(runScopedMeetingReview(input(reviewPackage({ org_id: 'org-a', project_id: 'proj-a' })), 'x', ports))
-            .rejects.toThrow('sync denial');
+        const error = await runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+        }), { idempotency_key: 'synthetic-key' }), 'intruder', ports);
+        expect(error).toBe(denied);
         expect(ledger.findByIdempotencyKey).not.toHaveBeenCalled();
         expect(ledger.claimOrReplay).not.toHaveBeenCalled();
+        expect(ledger.save).not.toHaveBeenCalled();
+        expect(ledger.readback).not.toHaveBeenCalled();
+    });
+
+    it('leaves review package validation to the runtime, after authorization', async () => {
+        const { ports, authorize, ledger, calls } = stubPorts<string>();
+        const error = await runAndCatch(input(reviewPackage({
+            org_id: 'org-package',
+            project_id: 'project-package',
+            follow_up_draft: {},
+        }), { idempotency_key: 'synthetic-key' }), 'actor', ports);
+        expect(error).toBeInstanceOf(MeetingAutomationContractError);
+        expect((error as MeetingAutomationContractError).message).toBe('follow_up_draft.body must be a string');
+        expect(calls).toEqual(['authorize']);
+        expect(authorize).toHaveBeenCalledTimes(1);
+        expect(ledger.findByIdempotencyKey).not.toHaveBeenCalled();
     });
 });
