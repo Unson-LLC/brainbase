@@ -9,6 +9,7 @@ import type {
 } from './ontology-foundation.js';
 import { validateEvaluationCompatibility, validateFoundationDefinition } from './ontology-foundation.js';
 import {
+  digestFoundationDefinition,
   findFoundationRecord,
   findLatestFoundationRecord,
   foundationRef,
@@ -21,6 +22,7 @@ import {
   computeJudgmentProblemSnapshotId,
   JudgmentProblemSnapshotError,
   loadJudgmentProblemSnapshot,
+  validateJudgmentProblemSnapshot,
   type JudgmentProblemReference,
   type JudgmentProblemReferenceProvider,
   type JudgmentProblemSnapshot,
@@ -335,35 +337,13 @@ class GraphCompanyOsEvaluationStore implements CompanyOsEvaluationStore {
 
   async evaluate(request: EvaluateCompanyOsProblemRequest): Promise<CompanyOsEvaluationRecord> {
     const access = assertAccessContext(request?.access);
-    assertEvaluationRequest(request);
-    const resolved = await resolveDefinitions(this.options.foundation, request.snapshot, access);
-    const outcomeCase = await readCanonicalOutcomeCase(this.options.outcomeCase, request.outcomeCase, access);
-    const predictions = await resolveMeasurements(
-      request.predictions,
-      resolved.variables,
-      this.options.foundation,
-      access,
-      'prediction',
-      resolved.objective.evaluationPeriod
-    );
-    const actuals = await resolveMeasurements(
-      request.actuals,
-      resolved.variables,
-      this.options.foundation,
-      access,
-      'actual',
-      resolved.objective.evaluationPeriod
-    );
-    const validity = normalizeJudgmentValidity(request.judgmentAtTimeValidity);
-    const record = buildEvaluationRecord({
-      id: request.id,
-      resolved,
-      outcomeCase,
-      predictions,
-      actuals,
-      validity,
-      evaluatedAt: request.evaluatedAt
+    assertEvaluationRequest(request, (input) => {
+      if (!input.snapshot || !isNonEmptyString(input.snapshot.root) || !input.snapshot.referenceProvider) {
+        throw new CompanyOsEvaluationError('invalid_input', 'A snapshot root and referenceProvider are required');
+      }
     });
+    const resolved = await resolveDefinitions(this.options.foundation, request.snapshot, access);
+    const record = await calculateEvaluation(request, resolved, this.options, access);
 
     await this.mutateCatalog((catalog, current) => {
       if (catalog.records.some((existing) => existing.id === record.id)) {
@@ -396,17 +376,7 @@ class GraphCompanyOsEvaluationStore implements CompanyOsEvaluationStore {
     const record = catalog.records.find((item) => item.id === id);
     if (!record) return null;
     const snapshot = await loadEvaluationSnapshot(this.options, record, context);
-    assertSnapshotMatchesEvaluation(record, snapshot);
-    const resolved = await this.options.foundation.readExact(record.objectiveRef, context);
-    if (!resolved || resolved.definition.type !== 'objective') {
-      throw new CompanyOsEvaluationError('corrupt_record', `Objective for evaluation ${id} is missing or has the wrong type`);
-    }
-    await assertEvaluationRecordConsistency(record, resolved, this.options.foundation, context);
-    const outcomeCase = await readCanonicalOutcomeCase(this.options.outcomeCase, record.outcomeCaseRef, context);
-    if (!sameCaseReference(outcomeCase.reference, record.outcomeCaseRef)) {
-      throw new CompanyOsEvaluationError('integrity_mismatch', `OutcomeCase reference for evaluation ${id} changed`);
-    }
-    return cloneEvaluationRecord(record);
+    return verifyEvaluation(record, snapshot, this.options, context);
   }
 
   async list(access: EvaluationAccessContext): Promise<readonly CompanyOsEvaluationRecord[]> {
@@ -457,6 +427,172 @@ class GraphCompanyOsEvaluationStore implements CompanyOsEvaluationStore {
   }
 }
 
+type EvaluationSources = Pick<CompanyOsEvaluationStoreOptions, 'foundation' | 'outcomeCase'>;
+
+async function calculateEvaluation(
+  request: Omit<EvaluateCompanyOsProblemRequest, 'snapshot'>,
+  resolved: ResolvedEvaluationDefinitions,
+  ports: EvaluationSources,
+  access: EvaluationAccessContext
+): Promise<CompanyOsEvaluationRecord> {
+  const outcomeCase = await readCanonicalOutcomeCase(ports.outcomeCase, request.outcomeCase, access);
+  const predictions = await resolveMeasurements(
+    request.predictions,
+    resolved.variables,
+    ports.foundation,
+    access,
+    'prediction',
+    resolved.objective.evaluationPeriod
+  );
+  const actuals = await resolveMeasurements(
+    request.actuals,
+    resolved.variables,
+    ports.foundation,
+    access,
+    'actual',
+    resolved.objective.evaluationPeriod
+  );
+  const validity = normalizeJudgmentValidity(request.judgmentAtTimeValidity);
+  return buildEvaluationRecord({
+    id: request.id,
+    resolved,
+    outcomeCase,
+    predictions,
+    actuals,
+    validity,
+    evaluatedAt: request.evaluatedAt
+  });
+}
+
+async function verifyEvaluation(
+  record: CompanyOsEvaluationRecord,
+  snapshot: JudgmentProblemSnapshot,
+  ports: EvaluationSources,
+  context: EvaluationAccessContext
+): Promise<CompanyOsEvaluationRecord> {
+  assertSnapshotMatchesEvaluation(record, snapshot);
+  const resolved = await ports.foundation.readExact(record.objectiveRef, context);
+  if (!resolved || resolved.definition.type !== 'objective') {
+    throw new CompanyOsEvaluationError('corrupt_record', `Objective for evaluation ${record.id} is missing or has the wrong type`);
+  }
+  await assertEvaluationRecordConsistency(record, resolved, ports.foundation, context);
+  const outcomeCase = await readCanonicalOutcomeCase(ports.outcomeCase, record.outcomeCaseRef, context);
+  if (!sameCaseReference(outcomeCase.reference, record.outcomeCaseRef)) {
+    throw new CompanyOsEvaluationError('integrity_mismatch', `OutcomeCase reference for evaluation ${record.id} changed`);
+  }
+  return cloneEvaluationRecord(record);
+}
+
+export type TransactionalEvaluationRequest = Omit<EvaluateCompanyOsProblemRequest, 'snapshot' | 'outcomeCase'> & {
+  readonly snapshot: CompanyOsEvaluationRecord['snapshot'];
+  readonly outcomeCase: OutcomeCaseCanonicalReference;
+};
+
+/** Trusted sources must resolve exact revisions under current access, never cached grants. */
+export interface CompanyOsEvaluationTransaction extends EvaluationSources {
+  readonly referenceProvider: JudgmentProblemReferenceProvider;
+  readSnapshot(locator: CompanyOsEvaluationRecord['snapshot']): Promise<JudgmentProblemSnapshot>;
+  read(id: string): Promise<CompanyOsEvaluationRecord | null>;
+  /** Atomic insert only. A duplicate must reject with revision_conflict. */
+  append(record: CompanyOsEvaluationRecord): Promise<void>;
+}
+
+export interface CompanyOsEvaluationPersistence {
+  /**
+   * Bind the authenticated actor and all sources to one transaction. Serialize
+   * changes to current access and pinned inputs until commit. Roll back on
+   * rejection and return the callback value only after confirmed commit.
+   */
+  transaction<T>(access: EvaluationAccessContext, work: (tx: CompanyOsEvaluationTransaction) => Promise<T>): Promise<T>;
+}
+
+async function pinnedSnapshot(
+  tx: CompanyOsEvaluationTransaction,
+  locator: CompanyOsEvaluationRecord['snapshot'],
+  access: EvaluationAccessContext
+): Promise<JudgmentProblemSnapshot> {
+  try {
+    const snapshot = await tx.readSnapshot(locator);
+    assertSnapshotIdentity(snapshot, locator);
+    await validateJudgmentProblemSnapshot({
+      snapshot, access, reference_resolution: 'historical', referenceProvider: tx.referenceProvider
+    });
+    return snapshot;
+  } catch (error) {
+    throw mapEvaluationSnapshotLoadError(error);
+  }
+}
+
+function checkedSources(tx: CompanyOsEvaluationTransaction): EvaluationSources {
+  return {
+    outcomeCase: tx.outcomeCase,
+    foundation: {
+      async readExact(ref, context) {
+        const item = await tx.foundation.readExact(ref, context);
+        if (!item) return null;
+        if (!sameFoundationRef(foundationRef(item), ref) || digestFoundationDefinition(item.definition) !== ref.digest) {
+          throw new CompanyOsEvaluationError('integrity_mismatch', 'Foundation revision or digest changed');
+        }
+        return item;
+      }
+    }
+  };
+}
+
+async function verifyStoredEvaluation(
+  tx: CompanyOsEvaluationTransaction,
+  id: string,
+  access: EvaluationAccessContext,
+  record: CompanyOsEvaluationRecord
+): Promise<CompanyOsEvaluationRecord> {
+  assertEvaluationCatalog({ version: COMPANY_OS_EVALUATION_RECORD_CATALOG_VERSION, records: [record] });
+  if (record.id !== id) throw new CompanyOsEvaluationError('integrity_mismatch', 'Evaluation identity changed');
+  const snapshot = await pinnedSnapshot(tx, record.snapshot, access);
+  return verifyEvaluation(record, snapshot, checkedSources(tx), access);
+}
+
+/** No caller-provided records, storage paths or source adapters in requests. */
+export function createTransactionalCompanyOsEvaluationStore(persistence: CompanyOsEvaluationPersistence) {
+  if (typeof persistence?.transaction !== 'function') throw new TypeError('Evaluation transaction is required');
+  return {
+    async evaluate(request: TransactionalEvaluationRequest): Promise<CompanyOsEvaluationRecord> {
+      const access = assertAccessContext(request?.access);
+      assertEvaluationRequest(request, (input) => {
+        const pin = input.snapshot;
+        if (!pin || !isNonEmptyString(pin.problemId) || !/^[1-9]\d*$/.test(pin.revision)
+          || !isDigest(pin.digest) || pin.snapshotId !== pin.digest
+          || !input.outcomeCase?.revision || !input.outcomeCase.digest) {
+          throw new CompanyOsEvaluationError('invalid_input', 'Exact Problem and OutcomeCase references are required');
+        }
+      });
+      return persistence.transaction(access, async (tx) => {
+        const snapshot = await pinnedSnapshot(tx, request.snapshot, access);
+        const sources = checkedSources(tx);
+        const resolved = await resolveSnapshotDefinitions(sources.foundation, snapshot, access);
+        const record = await calculateEvaluation(request, resolved, sources, access);
+        if (!sameCaseReference(request.outcomeCase, record.outcomeCaseRef)) {
+          throw new CompanyOsEvaluationError('integrity_mismatch', 'OutcomeCase identity changed');
+        }
+        await verifyStoredEvaluation(tx, request.id, access, record);
+        await tx.append(record);
+        const stored = await tx.read(record.id);
+        if (!stored || !sameJson(stored, record)) {
+          throw new CompanyOsEvaluationError('readback_mismatch', 'Evaluation did not round-trip');
+        }
+        return verifyStoredEvaluation(tx, record.id, access, stored);
+      });
+    },
+    async read(id: string, actor: EvaluationAccessContext): Promise<CompanyOsEvaluationRecord | null> {
+      const access = assertAccessContext(actor);
+      if (!isNonEmptyString(id)) throw new CompanyOsEvaluationError('invalid_input', 'evaluation id is required');
+      return persistence.transaction(access, async (tx) => {
+        const record = await tx.read(id);
+        return record === null ? null : verifyStoredEvaluation(tx, id, access, record);
+      });
+    }
+  };
+}
+
 async function resolveDefinitions(
   foundation: FoundationDefinitionLoadPort,
   snapshotInput: EvaluateCompanyOsProblemRequest['snapshot'],
@@ -472,6 +608,14 @@ async function resolveDefinitions(
     reference_resolution: 'historical',
     referenceProvider: snapshotInput.referenceProvider
   });
+  return resolveSnapshotDefinitions(foundation, snapshot, access);
+}
+
+async function resolveSnapshotDefinitions(
+  foundation: FoundationDefinitionLoadPort,
+  snapshot: JudgmentProblemSnapshot,
+  access: EvaluationAccessContext
+): Promise<ResolvedEvaluationDefinitions> {
   const snapshotId = computeJudgmentProblemSnapshotId(snapshot);
   const objectiveReferences = snapshot.references.filter((reference) => reference.kind === 'objective');
   if (objectiveReferences.length !== 1) {
@@ -550,17 +694,21 @@ async function loadEvaluationSnapshot(
     throw mapEvaluationSnapshotLoadError(error);
   }
 
+  assertSnapshotIdentity(snapshot, record.snapshot);
+  return snapshot;
+}
+
+function assertSnapshotIdentity(snapshot: JudgmentProblemSnapshot, locator: CompanyOsEvaluationRecord['snapshot']): void {
   const canonicalDigest = computeJudgmentProblemSnapshotId(snapshot);
-  if (snapshot.problem_id !== record.snapshot.problemId
-    || snapshot.revision !== record.snapshot.revision
-    || canonicalDigest !== record.snapshot.snapshotId
-    || canonicalDigest !== record.snapshot.digest) {
+  if (snapshot.problem_id !== locator.problemId
+    || snapshot.revision !== locator.revision
+    || canonicalDigest !== locator.snapshotId
+    || canonicalDigest !== locator.digest) {
     throw new CompanyOsEvaluationError(
       'integrity_mismatch',
       'Evaluation snapshot locator or digest does not match the canonical Problem snapshot'
     );
   }
-  return snapshot;
 }
 
 function mapEvaluationSnapshotLoadError(error: unknown): CompanyOsEvaluationError {
@@ -1082,12 +1230,12 @@ function normalizeJudgmentValidity(input: JudgmentValidityInput): JudgmentValidi
   });
 }
 
-function assertEvaluationRequest(request: EvaluateCompanyOsProblemRequest): void {
+function assertEvaluationRequest<T extends EvaluateCompanyOsProblemRequest | TransactionalEvaluationRequest>(
+  request: T, checkReferences: (input: T) => void
+): void {
   if (!request || typeof request !== 'object') throw new CompanyOsEvaluationError('invalid_input', 'Evaluation request is required');
   if (!isNonEmptyString(request.id)) throw new CompanyOsEvaluationError('invalid_input', 'Evaluation id is required');
-  if (!request.snapshot || !isNonEmptyString(request.snapshot.root) || !request.snapshot.referenceProvider) {
-    throw new CompanyOsEvaluationError('invalid_input', 'A snapshot root and referenceProvider are required');
-  }
+  checkReferences(request);
   if (!Array.isArray(request.predictions) || !Array.isArray(request.actuals)) {
     throw new CompanyOsEvaluationError('invalid_input', 'predictions and actuals must be arrays');
   }

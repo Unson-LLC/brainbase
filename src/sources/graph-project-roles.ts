@@ -76,7 +76,9 @@ export function raciAssignmentFields(payload: Record<string, unknown>): {
 /**
  * Attach each current person's project memberships and RACI roles.
  * - Memberships: current `member_of` edges from the person to a current project
- *   in this snapshot. The role is the edge's own `payload.role_code`.
+ *   in this snapshot. `member_of` represents participation and visibility only;
+ *   `payload.role_code` is never read or projected here (canonical roles live on
+ *   `raci_assignment`).
  * - RACI roles: current RACI rows in this snapshot whose `payload.person_id` is
  *   the person and that record a `role_code`, on a project this snapshot holds
  *   and reads as current. A row naming no project, or a project the snapshot
@@ -143,14 +145,12 @@ export function applyPersonProjectRoles(
         const evidence = extractEvidence(payload);
         const projectCode = projectCodeOf(project) ?? text(edge.project_code);
         const projectName = text(project.payload.name);
-        const roleCode = text(payload.role_code);
         const source = text(payload.source);
         return {
           project_id: edge.to_id,
           ...(projectCode ? { project_code: projectCode } : {}),
           ...(projectName ? { project_name: projectName } : {}),
           ...(edge.id ? { edge_id: edge.id } : {}),
-          ...(roleCode ? { role_code: roleCode } : {}),
           ...(edge.updated_at ? { updated_at: edge.updated_at } : {}),
           ...(source ? { source } : {}),
           source_status: sourceStatusOf(payload),
@@ -159,7 +159,6 @@ export function applyPersonProjectRoles(
         };
       })
       .sort((left, right) => (left.project_code ?? left.project_id).localeCompare(right.project_code ?? right.project_id, 'en')
-        || (left.role_code ?? '').localeCompare(right.role_code ?? '', 'en')
         || (left.edge_id ?? '').localeCompare(right.edge_id ?? '', 'en'));
     const raciRoles = (raciByPerson.get(person.entity_id) ?? [])
       .sort((left, right) => (left.project_code ?? '').localeCompare(right.project_code ?? '', 'en')

@@ -1,6 +1,6 @@
 {
   "name": "@unson/brainbase-mcp",
-  "version": "0.52.40",
+  "version": "0.52.47",
   "description": "Local-first Brainbase judgment OS that lets supported AI agents reuse a user's approved goals, priorities, decisions, and judgment criteria.",
   "type": "module",
   "license": "MIT",
@@ -82,6 +82,10 @@
     "./judgment-history": {
       "types": "./dist/judgment-history.d.ts",
       "import": "./dist/judgment-history.js"
+    },
+    "./judgment-turn-state-store": {
+      "types": "./dist/judgment-turn-state-store.d.ts",
+      "import": "./dist/judgment-turn-state-store.js"
     },
     "./judgment-journal-turn-publisher": {
       "types": "./dist/judgment-journal-turn-publisher.d.ts",
@@ -673,10 +677,6 @@
       "types": "./dist/meeting-source-sync.d.ts",
       "import": "./dist/meeting-source-sync.js"
     },
-    "./slack-channel-transcript-intake": {
-      "types": "./dist/slack-channel-transcript-intake.d.ts",
-      "import": "./dist/slack-channel-transcript-intake.js"
-    },
     "./meeting-source-sync-common-adapter": {
       "types": "./dist/meeting-source-sync-common-adapter.d.ts",
       "import": "./dist/meeting-source-sync-common-adapter.js"
@@ -714,6 +714,7 @@
     "./ui/personal-memory.css": "./ui/personal-memory.css",
     "./ui/personal-memory-http-port": "./ui/personal-memory-http-port.js",
     "./ui/inbox": "./ui/inbox.js",
+    "./ui/inbox-queue": "./ui/inbox-queue.js",
     "./ui/inbox.css": "./ui/inbox.css",
     "./ui/area-nav": "./ui/area-nav.js",
     "./ui/area-nav.css": "./ui/area-nav.css",
@@ -992,7 +993,6 @@
   "dependencies": {
     "@aws-sdk/client-bedrock-runtime": "3.1180.0",
     "@modelcontextprotocol/sdk": "^1.32.0",
-    "entities": "^7.0.1",
     "graphology": "0.26.0",
     "js-yaml": "^4.1.1",
     "sigma": "3.0.3",
