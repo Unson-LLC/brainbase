@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { npmRegistryEnvironment, runConsumerSmoke } from './npm-consumer-smoke.mjs';
+import { runConsumerSmoke } from './npm-consumer-smoke.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
 const rootDefault = path.resolve(path.dirname(scriptPath), '..');
@@ -92,7 +92,6 @@ export async function isVersionPublishedAtSha(
 function run(command, args, cwd = rootDefault) {
   const result = spawnSync(command, args, {
     cwd,
-    env: command === 'npm' && args[0] === 'audit' ? npmRegistryEnvironment(process.env) : process.env,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe']
   });
@@ -383,8 +382,7 @@ export async function packFilesInIsolation(root, execute = run) {
 // Retry only when npm could not retrieve a report. Findings and persistent
 // endpoint failures must still block release validation.
 export async function auditProduction(audit, delay = wait) {
-  // Give registry outages time to clear without increasing the request count.
-  const delays = [1000, 4000, 16000];
+  const delays = [1000, 2000, 4000];
   for (const milliseconds of delays) {
     try {
       return audit();
@@ -392,8 +390,8 @@ export async function auditProduction(audit, delay = wait) {
       const stderr = String(error?.stderr ?? '');
       const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
       if (!stderr.includes('audit endpoint returned an error') &&
-          !stderr.includes(`request to ${quick} failed, reason:`) &&
-          !stderr.includes(`400 Bad Request - POST ${quick}`)) {
+          !stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
         throw error;
       }
       process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
