@@ -255,14 +255,46 @@ describe('organization-wide knowledge list', () => {
     globalThis.document = new FakeDocument();
     const root = new FakeElement('div'); const selected = [];
     const record = normalizeKnowledgeCollection({ state: 'results', records: [{ id: 'sample-record', type: 'document', title: '手順', summary: '担当者を確認する', scope: 'organization', project_code: 'sample-project', updated_at: null, lifecycle: { status: 'retired' } }] }).records[0];
-    renderKnowledgeList(root, { state: 'ready', records: [record], searched_scope: ['project'] }, { directory: true, showProject: true, onSelect: item => selected.push(item.id) });
-    expect(collectText(root)).toContain('種類タイトルプロジェクト更新日');
+    renderKnowledgeList(root, { state: 'ready', records: [record], searched_scope: ['project'] }, { directory: true, showProject: true, selectedId: record.id, onSelect: item => selected.push(item.id) });
+    const table = findAll(root, byClass('knowledge-directory-rows'))[0];
+    expect(table.attributes.role).toBe('table');
+    const [head, body] = table.children;
+    expect(head.attributes.role).toBe('row');
+    expect(head.attributes['aria-hidden']).toBeUndefined();
+    expect(head.children.map(cell => [cell.attributes.role, cell.textContent])).toEqual(
+      ['種類', 'タイトル', 'プロジェクト', '更新日'].map(label => ['columnheader', label]),
+    );
+    expect(body.attributes.role).toBe('row');
+    expect(body.children.map(cell => cell.attributes.role)).toEqual(['cell', 'cell', 'cell', 'cell']);
+    const buttons = findAll(body, byTag('button'));
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].attributes).toMatchObject({ type: 'button', 'aria-pressed': 'true', 'aria-controls': 'knowledge-selected-detail' });
+    expect(buttons[0].attributes.role).toBeUndefined();
     expect(collectText(root)).toContain('組織共通');
     expect(collectText(root)).toContain('失効');
     expect(collectText(root)).toContain('担当者を確認する');
     findAll(root, byClass('knowledge-list-row'))[0].dispatch('click');
     expect(selected).toEqual(['sample-record']);
     expect(findAll(root, byClass('knowledge-row-updated'))[0].textContent).toBe('未確認');
+  });
+
+  it.each([
+    [' Judgment ', 'decision', '判断'],
+    ['decision', 'decision', '判断'],
+    ['DOCUMENT', 'knowledge', '知識'],
+    ['knowledge', 'knowledge', '知識'],
+    ['fact', 'fact', '事実'],
+    ['Custom', 'custom', 'Custom'],
+    ['constructor', 'constructor', 'constructor'],
+    [null, 'unknown', '未確認'],
+  ])('renders directory type %s with its normalized token and readable label', (type, token, label) => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const record = { id: 'sample', title: '手順', type, lifecycle: { status: 'active' } };
+    renderKnowledgeList(root, { state: 'ready', records: [record] }, { directory: true });
+    const cell = findAll(root, byClass('knowledge-row-type'))[0];
+    expect(cell.attributes['data-record-type']).toBe(token);
+    expect(cell.textContent).toBe(label);
   });
 
   it('ignores stale overview reads after a new search and after destruction', async () => {
