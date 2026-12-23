@@ -88,6 +88,7 @@ const MISSING_FIELD_LABELS = Object.freeze({
   entrypoint: '記録元',
   project_code: 'プロジェクト',
   'judgment.status': '判断の状態',
+  'judgment.contract_unresolved': '判断契約の確定',
   'judgment.summary': '判断の内容',
   'judgment.reason': '判断の理由',
   'judgment.selected_references': '使った参照',
@@ -952,11 +953,33 @@ function judgmentStatusDetail(status) {
   return labels[text(status)] ?? null;
 }
 
+// A normal record whose judgment contract never resolved lists
+// judgment.contract_unresolved in missing_fields. Its summary and reason are
+// withheld on purpose, so the empty text names that cause instead of saying
+// nothing was recorded. Records that carry a summary or reason are unchanged.
+const JUDGMENT_CONTRACT_UNRESOLVED = 'judgment.contract_unresolved';
+
+function judgmentContractUnresolved(missingFields) {
+  return Array.isArray(missingFields) && missingFields.includes(JUDGMENT_CONTRACT_UNRESOLVED);
+}
+
+export function missingJudgmentSummaryText(missingFields) {
+  return judgmentContractUnresolved(missingFields)
+    ? '判断契約が確定しなかったため内容を表示できません'
+    : '判断の内容は記録されていません';
+}
+
+export function missingJudgmentReasonText(missingFields) {
+  return judgmentContractUnresolved(missingFields)
+    ? '判断契約が確定しなかったため理由を表示できません。'
+    : '理由は記録されていません。';
+}
+
 function makeDecisionSummary(doc, row) {
   if (row.mode === 'normal') {
     const summary = text(row.judgment?.summary);
     const wrap = makeWorkspaceElement(doc, 'span', { className: 'bb-jh-decision is-normal' });
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || '判断の内容は記録されていません' }));
+    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || missingJudgmentSummaryText(row.missingFields) }));
     wrap.append(makeOwnerJudgmentBadge(doc, row.references));
     return wrap;
   }
@@ -1501,7 +1524,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   const record = detail ?? homeRecord ?? row;
   rail.append(workspaceRailHead(doc, {
     kicker: `${NORMAL_ENTRYPOINT_LABELS[record.entrypoint] ?? NORMAL_ENTRYPOINT_LABELS.unknown}の判断`,
-    title: text(record.judgment?.summary) || '判断の内容は記録されていません',
+    title: text(record.judgment?.summary) || missingJudgmentSummaryText(record.missingFields),
     sub: formatDate(record.recordedAt),
   }));
   if (typeof onClose === 'function') {
@@ -1523,7 +1546,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '判断の理由',
-    content: appendTextParts(doc, [text(record.judgment?.reason) || '理由は記録されていません。']),
+    content: appendTextParts(doc, [text(record.judgment?.reason) || missingJudgmentReasonText(record.missingFields)]),
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '比べた案',
@@ -2869,9 +2892,14 @@ export function createJudgmentHistoryUI({
     wrapper.append(summaryLine(doc, aggregate, {
       loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
     }));
-    const emptyText = loading ? '' : state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete)
-      ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
-      : 'この期間の判断履歴はありません。';
+    const retrievedForEmpty = (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0;
+    const countUnverified = state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete);
+    const emptyText = loading ? '' : retrievedForEmpty > 0
+      // Records were retrieved but the period/search/filter matched none: do not claim nothing was retrieved.
+      ? `取得済みの${retrievedForEmpty}件のうち、現在の期間・検索条件に一致する判断履歴はありません。${countUnverified ? '全件数が未確認のため、未取得分を含めて0件とは確認できません。' : ''}`
+      : countUnverified
+        ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
+        : 'この期間の判断履歴はありません。';
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
     const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createMinutesPage, minutesListState, minutesDay, minutesDateCell } from '../../ui/meeting-minutes-page.js';
 
@@ -255,6 +256,30 @@ describe('meeting page waiting tab across pages', () => {
   });
 });
 
+describe('meeting drawer presentation contract', () => {
+  const read = path => readFileSync(new URL(`../../ui/${path}`, import.meta.url), 'utf8');
+  it('names the drawer view instead of inferring it from content, and keeps no catalog overrides', () => {
+    const source = read('meeting-minutes.js');
+    for (const call of ["setDrawerView('detail')", "setDrawerView(editing ? 'edit' : 'detail')", "setDrawerView('create')"]) expect(source).toContain(call);
+    expect(source).toContain("setAttribute('data-minutes-drawer', view)");
+    expect(source).toContain("workspaceActionIcon(doc, 'more')");
+    for (const file of ['meeting-minutes.css', 'meeting-minutes-page.css']) {
+      const css = read(file);
+      expect(css).not.toContain(':has(');
+      expect(css).not.toContain('見た目の実験');
+      expect(css).not.toContain('mask:url');
+    }
+    expect(read('meeting-minutes-page.css')).not.toContain('.mp-detail-tools');
+  });
+  it('keeps the pointer focus rule and the boxed field in the shared stylesheet', () => {
+    const kit = read('workspace-kit.css');
+    expect(kit).toContain(':root[data-input-mode="pointer"] :is(button, summary, a, [role="button"], [role="tab"], [role="option"], [role="menuitem"]):focus-visible { outline:none !important; }');
+    expect(kit).toContain('.bb-ws-form-row.is-boxed .bb-ws-combobox-trigger');
+    // The boxed dropdown keeps its keyboard ring; only text entry drops the outline.
+    expect(kit).toContain('.bb-ws-form-row.is-boxed :is(input, textarea):not(.bb-ws-combobox-search) { outline:none; }');
+  });
+});
+
 describe('meeting page recommendation grouped by project', () => {
   const projectContext = meeting => ({ alpha: { label: 'Alpha' }, beta: { label: 'Beta' } })[meeting.project_codes?.[0]] ?? { label: '' };
   const meeting = (id, projects, status = 'pending', participants = ['self']) => ({
@@ -293,5 +318,25 @@ describe('meeting page recommendation grouped by project', () => {
     plain.entries = fixture(); plain.render();
     expect(plain.rows().every(row => row.tagName === 'DIV')).toBe(true);
     expect(plain.rows().map(row => row.key)).toEqual(['a1', 'b1', 'b2', 'g1', 'a2']);
+  });
+
+  it('excludes withdrawn meetings from all tabs and counts while keeping unstated empty-minutes rows', () => {
+    const h = pageHarness([], { projectContext });
+    const active = meeting('active-1', ['alpha'], 'pending');
+    const withdrawnFlag = { ...meeting('w-flag', ['alpha'], 'pending'), withdrawn: true, minutes: [] };
+    const allWithdrawnFlag = { ...meeting('w-all', ['beta'], 'pending'), all_minutes_withdrawn: true, minutes: [] };
+    const withdrawnDocs = {
+      meeting: { meeting_id: 'w-docs', title: 'w-docs', project_codes: ['alpha'], participant_ids: ['self'] },
+      minutes: [documentRecord('w-docs', { withdrawal: { actor_id: 'per_owner', withdrawn_at: '2026-10-16T01:00:00.000Z' } })],
+    };
+    const emptyUnstated = {
+      meeting: { meeting_id: 'empty-1', title: 'empty-1', project_codes: ['alpha'], participant_ids: ['self'] },
+      minutes: [],
+    };
+    h.entries = [active, withdrawnFlag, allWithdrawnFlag, withdrawnDocs, emptyUnstated];
+    h.render();
+    controls.buttons.find(button => button.textContent === 'すべて').click();
+    expect(h.visible.map(entry => entry.meeting.meeting_id)).toEqual(['active-1', 'empty-1']);
+    expect(controls.buttons.find(button => button.textContent === 'すべて').querySelector('b').textContent).toBe('2');
   });
 });
