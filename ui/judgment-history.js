@@ -88,6 +88,7 @@ const MISSING_FIELD_LABELS = Object.freeze({
   entrypoint: '記録元',
   project_code: 'プロジェクト',
   'judgment.status': '判断の状態',
+  'judgment.contract_unresolved': '判断契約の確定',
   'judgment.summary': '判断の内容',
   'judgment.reason': '判断の理由',
   'judgment.selected_references': '使った参照',
@@ -952,11 +953,33 @@ function judgmentStatusDetail(status) {
   return labels[text(status)] ?? null;
 }
 
+// A normal record whose judgment contract never resolved lists
+// judgment.contract_unresolved in missing_fields. Its summary and reason are
+// withheld on purpose, so the empty text names that cause instead of saying
+// nothing was recorded. Records that carry a summary or reason are unchanged.
+const JUDGMENT_CONTRACT_UNRESOLVED = 'judgment.contract_unresolved';
+
+function judgmentContractUnresolved(missingFields) {
+  return Array.isArray(missingFields) && missingFields.includes(JUDGMENT_CONTRACT_UNRESOLVED);
+}
+
+export function missingJudgmentSummaryText(missingFields) {
+  return judgmentContractUnresolved(missingFields)
+    ? '判断契約が確定しなかったため内容を表示できません'
+    : '判断の内容は記録されていません';
+}
+
+export function missingJudgmentReasonText(missingFields) {
+  return judgmentContractUnresolved(missingFields)
+    ? '判断契約が確定しなかったため理由を表示できません。'
+    : '理由は記録されていません。';
+}
+
 function makeDecisionSummary(doc, row) {
   if (row.mode === 'normal') {
     const summary = text(row.judgment?.summary);
     const wrap = makeWorkspaceElement(doc, 'span', { className: 'bb-jh-decision is-normal' });
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || '判断の内容は記録されていません' }));
+    wrap.append(makeWorkspaceElement(doc, 'strong', { text: summary || missingJudgmentSummaryText(row.missingFields) }));
     wrap.append(makeOwnerJudgmentBadge(doc, row.references));
     return wrap;
   }
@@ -1275,7 +1298,9 @@ function appendNormalAlternatives(doc, alternatives) {
 
 function normalExecutionLabel(execution) {
   const status = text(execution?.status).toLowerCase();
-  const labels = { pending: 'まだ実行していません', completed: '実行しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
+  // `completed` also covers answer-only turns (final.completion_status === 'complete'),
+  // so it must not claim that an external action was carried out.
+  const labels = { pending: 'まだ実行していません', completed: '完了しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
   return labels[status] ?? '実行したかは記録されていません';
 }
 
@@ -1491,6 +1516,72 @@ function appendNormalRecordDetails(doc, record, { onCopyReference, open = false,
   return details;
 }
 
+const RETRACT_ERROR_TEXT = '撤回できませんでした。記録はそのまま残っています。時間をおいてもう一度お試しください。';
+
+/**
+ * Owner-only logical retraction of one record. Drawn only when the host
+ * injects onRetractRecord (and canRetractRecord allows the record); without
+ * the port the detail stays exactly as before.
+ */
+function appendNormalRetraction(doc, retract) {
+  const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-retract' });
+  const phase = retract?.phase ?? 'idle';
+  if (phase === 'idle') {
+    wrap.append(workspaceButton(doc, {
+      text: 'この記録を撤回（履歴から非表示にする）',
+      variant: 'quiet',
+      attrs: { 'data-action': 'retract-judgment-record' },
+      onClick: () => retract.onOpen?.(),
+    }));
+    return wrap;
+  }
+  const busy = phase === 'submitting';
+  const titleId = `bb-jh-retract-title-${text(retract.recordId).replace(/[^A-Za-z0-9_-]/gu, '_')}`;
+  const confirm = makeWorkspaceElement(doc, 'section', {
+    className: 'bb-jh-retract-confirm',
+    attrs: { role: 'alertdialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
+  });
+  confirm.append(makeWorkspaceElement(doc, 'h4', { text: 'この記録を撤回しますか', attrs: { id: titleId } }));
+  confirm.append(makeWorkspaceElement(doc, 'p', {
+    className: 'bb-jh-retract-note',
+    text: '撤回すると、この判断は判断の履歴に表示されなくなります。記録そのものは消さずに残し、撤回したことも記録します（論理撤回）。完全に削除するものではありません。',
+  }));
+  const reason = makeWorkspaceElement(doc, 'textarea', {
+    className: 'bb-jh-retract-reason',
+    attrs: { rows: 2, 'aria-label': '撤回の理由（任意）', placeholder: '例: テストで記録したため（任意）' },
+  });
+  reason.value = retract.reason ?? '';
+  if (busy) reason.setAttribute('disabled', '');
+  reason.addEventListener('input', (event) => retract.onReasonChange?.(event?.target?.value ?? reason.value));
+  const actions = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-retract-actions' });
+  actions.append(
+    workspaceButton(doc, {
+      text: busy ? '撤回しています…' : '撤回する',
+      variant: 'primary',
+      disabled: busy,
+      attrs: { 'data-action': 'confirm-retract-judgment-record' },
+      onClick: () => retract.onConfirm?.({ reason }),
+    }),
+    workspaceButton(doc, {
+      text: 'やめる',
+      variant: 'quiet',
+      disabled: busy,
+      attrs: { 'data-action': 'cancel-retract-judgment-record' },
+      onClick: () => retract.onCancel?.(),
+    }),
+  );
+  confirm.append(reason, actions);
+  if (phase === 'error') {
+    confirm.append(makeWorkspaceElement(doc, 'p', {
+      className: 'bb-jh-retract-status is-error',
+      text: RETRACT_ERROR_TEXT,
+      attrs: { role: 'alert' },
+    }));
+  }
+  wrap.append(confirm);
+  return wrap;
+}
+
 function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   if (!rail) return;
   rail.replaceChildren();
@@ -1501,7 +1592,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   const record = detail ?? homeRecord ?? row;
   rail.append(workspaceRailHead(doc, {
     kicker: `${NORMAL_ENTRYPOINT_LABELS[record.entrypoint] ?? NORMAL_ENTRYPOINT_LABELS.unknown}の判断`,
-    title: text(record.judgment?.summary) || '判断の内容は記録されていません',
+    title: text(record.judgment?.summary) || missingJudgmentSummaryText(record.missingFields),
     sub: formatDate(record.recordedAt),
   }));
   if (typeof onClose === 'function') {
@@ -1523,7 +1614,7 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '判断の理由',
-    content: appendTextParts(doc, [text(record.judgment?.reason) || '理由は記録されていません。']),
+    content: appendTextParts(doc, [text(record.judgment?.reason) || missingJudgmentReasonText(record.missingFields)]),
   }));
   rail.append(workspaceRailBlock(doc, {
     title: '比べた案',
@@ -1548,6 +1639,13 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
     onToggle: options.onRecordDetailsToggle,
   }));
   rail.append(workspaceRailBlock(doc, { title: '記録の範囲', content: range }));
+  if (options.retract) {
+    rail.append(workspaceRailBlock(doc, {
+      title: '記録の撤回',
+      className: 'bb-jh-retract-block',
+      content: appendNormalRetraction(doc, options.retract),
+    }));
+  }
 }
 
 function renderRail(doc, rail, row, detail, onClose, options = {}) {
@@ -1919,8 +2017,26 @@ function formatCheckedAt(value) {
   }
 }
 
-function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
-  return aggregate.rows.map((row) => ({
+/**
+ * A normal-mode row whose judgment summary is empty (null or blank) records a
+ * turn that only read references. It stays in the audit record, but the screen
+ * keeps it out of the main judgment list so real judgments are not buried
+ * (BB-130 item 2). Legacy proof rows keep their own fallbacks.
+ */
+export function isUnsummarizedJudgmentRow(row) {
+  return row?.mode === 'normal' && !text(row.judgment?.summary);
+}
+
+/** Split rows into the main judgment list and the unsummarized diagnostics. */
+export function partitionJudgmentHistoryRows(rows) {
+  const main = [];
+  const diagnostics = [];
+  for (const row of Array.isArray(rows) ? rows : []) (isUnsummarizedJudgmentRow(row) ? diagnostics : main).push(row);
+  return { main, diagnostics };
+}
+
+function makeRows(doc, rows, selectedKey, onSelect, labels = null) {
+  return rows.map((row) => ({
     key: row.key,
     label: `${formatDate(row.recordedAt)} ${row.mode === 'normal' ? text(row.judgment?.summary) || '判断履歴' : text(row.proof?.decision?.summary) || '判断履歴'}`,
     selected: row.key === selectedKey,
@@ -2020,6 +2136,14 @@ export function createJudgmentHistoryUI({
   // A host passes it only to the owner; the 本人の考え block then shows the
   // opening of each used memory with a link to あなたの記憶.
   resolvePersonalMemory = null,
+  // Optional owner-only port: (record, { reason, signal }) -> Promise.
+  // A host passes it only to the record's owner. It must retract logically
+  // (hide from the history, keep the record); a rejection keeps the row.
+  // Without it no retraction control is drawn.
+  onRetractRecord = null,
+  // Optional predicate: record -> boolean. Narrows which records show the
+  // retraction control when onRetractRecord is present.
+  canRetractRecord = null,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = safeDocument(explicitDocument);
@@ -2053,6 +2177,7 @@ export function createJudgmentHistoryUI({
     detailGeneration: 0,
     focusSearch: false,
     lastFocusedKey: null,
+    diagnosticsOpen: false,
     pendingDecisionId: null,
     showSkeleton: false,
     slow: false,
@@ -2071,6 +2196,8 @@ export function createJudgmentHistoryUI({
   let drawerContent = null;
   let drawerKey = null;
   let suppressDrawerClose = false;
+  // One retraction confirmation at a time, for the selected record only.
+  let retractDraft = null;
   function disposeDrawer() {
     suppressDrawerClose = true;
     drawer?.dispose();
@@ -2353,6 +2480,7 @@ export function createJudgmentHistoryUI({
       detailRequests.delete(path);
     }
     state.detailGeneration++;
+    if (retractDraft?.phase !== 'submitting') retractDraft = null;
     state.selectedKey = null;
     state.selectedRow = null;
     state.detailPhase = 'idle';
@@ -2472,6 +2600,73 @@ export function createJudgmentHistoryUI({
     records[index] = { ...records[index], feedbackEvents: Array.isArray(feedbackEvents) ? feedbackEvents : [] };
     state.home = { ...state.home, records };
     state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    return true;
+  }
+
+  function retractable(row) {
+    if (typeof onRetractRecord !== 'function' || row?.mode !== 'normal' || !text(row.recordId)) return false;
+    if (typeof canRetractRecord !== 'function') return true;
+    try {
+      return canRetractRecord(retractRecordFor(row)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function retractRecordFor(row) {
+    return state.details.get(row.recordId) ?? normalizeNormalRecord(row.record) ?? row;
+  }
+
+  // Remove a retracted record from the loaded list without reloading.
+  function removeRecordFromHome(recordId) {
+    state.details.delete(recordId);
+    state.feedbackDrafts.delete(recordId);
+    // Every cached page may still hold the record; keep only the updated one.
+    dropSnapshots();
+    if (state.home?.mode !== 'normal' || !Array.isArray(state.home.records)) return false;
+    const records = state.home.records.filter((record) => record.recordId !== recordId);
+    if (records.length === state.home.records.length) return false;
+    const coverage = state.home.coverage && Number.isInteger(state.home.coverage.total) && state.home.coverage.total > 0
+      ? { ...state.home.coverage, total: state.home.coverage.total - 1 }
+      : state.home.coverage;
+    state.home = { ...state.home, records, coverage };
+    state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    storeSnapshot(historyPath(normalizedBasePath), { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
+    return true;
+  }
+
+  async function submitRetraction(row, controls) {
+    if (!active() || !retractable(row) || state.selectedKey !== row.key
+        || retractDraft?.recordId !== row.recordId || retractDraft.phase === 'submitting') return false;
+    const reason = text(controls?.reason?.value ?? retractDraft.reason);
+    const signal = lifetime.signal;
+    retractDraft = { recordId: row.recordId, phase: 'submitting', reason };
+    render();
+    let result;
+    try {
+      result = await onRetractRecord(retractRecordFor(row), { reason: reason || null, signal });
+    } catch {
+      if (retractDraft?.recordId === row.recordId) retractDraft = { recordId: row.recordId, phase: 'error', reason };
+      if (active(signal)) render();
+      return false;
+    }
+    if (result === false || (isRecord(result) && result.ok === false)) {
+      if (retractDraft?.recordId === row.recordId) retractDraft = { recordId: row.recordId, phase: 'error', reason };
+      if (active(signal)) render();
+      return false;
+    }
+    if (retractDraft?.recordId === row.recordId) retractDraft = null;
+    if (!active(signal)) return true;
+    const removed = removeRecordFromHome(row.recordId);
+    if (state.selectedKey === row.key) {
+      clearSelection();
+      if (drawer) drawer.close();
+    }
+    if (!removed || (isRecord(result) && result.reload === true)) {
+      void load();
+      return true;
+    }
+    render();
     return true;
   }
 
@@ -2869,12 +3064,17 @@ export function createJudgmentHistoryUI({
     wrapper.append(summaryLine(doc, aggregate, {
       loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
     }));
-    const emptyText = loading ? '' : state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete)
-      ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
-      : 'この期間の判断履歴はありません。';
+    const retrievedForEmpty = (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0;
+    const countUnverified = state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete);
+    const emptyText = loading ? '' : retrievedForEmpty > 0
+      // Records were retrieved but the period/search/filter matched none: do not claim nothing was retrieved.
+      ? `取得済みの${retrievedForEmpty}件のうち、現在の期間・検索条件に一致する判断履歴はありません。${countUnverified ? '全件数が未確認のため、未取得分を含めて0件とは確認できません。' : ''}`
+      : countUnverified
+        ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
+        : 'この期間の判断履歴はありません。';
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
-    const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
+    const onSelectRow = (key) => {
       if (!active(renderSignal)) return;
       if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
@@ -2883,13 +3083,21 @@ export function createJudgmentHistoryUI({
       state.selectedRow = selectedRow;
       if (selectedRow?.mode !== 'normal') render();
       if (selectedRow?.mode === 'normal') void loadDetail(selectedRow);
-    }, state.sourceReads);
+    };
+    // Rows without a judgment summary (reference-only turns) go to a collapsed
+    // diagnostics section so they do not bury the judgments in the main list.
+    const { main: mainRows, diagnostics: diagnosticRows } = partitionJudgmentHistoryRows(aggregate.rows);
+    const mainEmptyText = !loading && mainRows.length === 0 && diagnosticRows.length > 0
+      // Only unsummarized rows matched: say so instead of claiming nothing matched (keeps the #1597 wording consistent).
+      ? `判断の内容が記録された判断履歴はありません。判断の内容が記録されていない${diagnosticRows.length}件は下の「記録の診断（判断要約なし）」で確認できます。`
+      : emptyText;
+    const ledgerColumns = ['日時', '行った判断', '使った参照', '判断したAI'];
     const ledger = workspaceLedger(doc, {
       className: 'bb-jh-ledger',
       ariaLabel: '判断履歴',
-      columns: ['日時', '行った判断', '使った参照', '判断したAI'],
-      rows: dataRows,
-      empty: emptyText,
+      columns: ledgerColumns,
+      rows: makeRows(doc, mainRows, state.selectedKey, onSelectRow, state.sourceReads),
+      empty: mainEmptyText,
     });
     const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
     const onCandidate = (event) => {
@@ -2900,6 +3108,40 @@ export function createJudgmentHistoryUI({
     ledger.addEventListener('pointerover', onCandidate);
     ledger.addEventListener('focusin', onCandidate);
     wrapper.append(ledger);
+    if (diagnosticRows.length > 0) {
+      if (diagnosticRows.some((row) => row.key === state.selectedKey)) state.diagnosticsOpen = true;
+      const diagnostics = makeWorkspaceElement(doc, 'details', {
+        className: 'bb-jh-diagnostics',
+        attrs: { 'data-section': 'unsummarized' },
+      });
+      diagnostics.open = Boolean(state.diagnosticsOpen);
+      if (diagnostics.open) diagnostics.setAttribute('open', '');
+      const toggle = makeWorkspaceElement(doc, 'summary', { className: 'bb-jh-diagnostics-summary' });
+      toggle.append(makeWorkspaceElement(doc, 'span', { text: '記録の診断（判断要約なし）' }));
+      toggle.append(makeWorkspaceElement(doc, 'span', {
+        className: 'bb-jh-diagnostics-count',
+        text: `${diagnosticRows.length}件`,
+        attrs: { 'aria-label': `判断要約なし ${diagnosticRows.length}件` },
+      }));
+      diagnostics.append(toggle);
+      diagnostics.append(makeWorkspaceElement(doc, 'p', {
+        className: 'bb-jh-diagnostics-note',
+        text: '判断の内容が記録されなかった会話です。調べるだけで判断をしなかった会話などが入ります。記録は消しておらず、選ぶと詳細を確認できます。',
+      }));
+      const diagnosticLedger = workspaceLedger(doc, {
+        className: 'bb-jh-ledger bb-jh-diagnostics-ledger',
+        ariaLabel: '記録の診断（判断要約なし）',
+        columns: ledgerColumns,
+        rows: makeRows(doc, diagnosticRows, state.selectedKey, onSelectRow, state.sourceReads),
+      });
+      diagnosticLedger.addEventListener('pointerover', onCandidate);
+      diagnosticLedger.addEventListener('focusin', onCandidate);
+      diagnostics.append(diagnosticLedger);
+      diagnostics.addEventListener('toggle', () => {
+        if (active(renderSignal)) state.diagnosticsOpen = Boolean(diagnostics.open);
+      });
+      wrapper.append(diagnostics);
+    }
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
       if (active(renderSignal) && aggregate.pagination?.nextCursor) {
@@ -2965,6 +3207,29 @@ export function createJudgmentHistoryUI({
         },
         labels: state.sourceReads,
         personalMemories: state.personalMemories,
+        ...(retractable(selected) ? {
+          retract: {
+            recordId: selected.recordId,
+            phase: retractDraft?.recordId === selected.recordId ? retractDraft.phase : 'idle',
+            reason: retractDraft?.recordId === selected.recordId ? retractDraft.reason : '',
+            onOpen: () => {
+              if (!active(renderSignal) || retractDraft?.phase === 'submitting') return;
+              retractDraft = { recordId: selected.recordId, phase: 'confirming', reason: '' };
+              render();
+            },
+            onReasonChange: (reason) => {
+              if (active(renderSignal) && retractDraft?.recordId === selected.recordId) retractDraft.reason = String(reason ?? '');
+            },
+            onCancel: () => {
+              if (!active(renderSignal) || retractDraft?.phase === 'submitting') return;
+              retractDraft = null;
+              render();
+            },
+            onConfirm: (controls) => {
+              if (active(renderSignal)) void submitRetraction(selected, controls);
+            },
+          },
+        } : {}),
       }
       : {};
     if (nativeDrawer) {
@@ -3187,6 +3452,7 @@ export function createJudgmentHistoryUI({
     state.pendingDecisionId = null;
     state.lastFocusedKey = null;
     state.feedbackDrafts.clear();
+    retractDraft = null;
     state.arrived = null;
     for (const map of [state.sourceReads, state.personalMemories]) {
       for (const [key, value] of map) if (value.status === 'loading') map.delete(key);
