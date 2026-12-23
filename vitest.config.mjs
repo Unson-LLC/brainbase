@@ -16,6 +16,7 @@ const ISOLATED_TEST_PATTERNS = [
   'tests/ui/world-*.test.mjs',
   'tests/ui/meeting-minutes-page.test.mjs',
   'tests/judgment-history-scan-cache.test.ts',
+  'tests/judgment-journal-scope.test.ts',
   'tests/judgment-value-proof-journal-cache.test.ts',
   'tests/build-stage3b-candidate-bundle.test.ts',
   // These vi.mock() node:fs/promises to step in while judgment:install writes.
@@ -36,15 +37,6 @@ const FORKED_TEST_PATTERNS = [
 // Digital Twin tests run with a loopback-only network guard that is installed by setupFiles, before each
 // file's static imports are evaluated. They get their own project so the guard never touches other tests.
 const DIGITAL_TWIN_TEST_PATTERNS = ['tests/digital-twin/**/*.test.ts'];
-
-// Avoid simultaneous cold installs and audit requests to the public registry.
-// The first consumer populates the run-local cache for the next two.
-const REGISTRY_TEST_PATTERNS = [
-  'tests/judgment-harness-consumer-smoke.integration.test.ts',
-  'tests/npm-consumer-smoke.integration.test.ts',
-  'tests/queue-task-tools-consumer.test.ts',
-  'tests/npm-release-validation.integration.test.ts',
-];
 
 const timeouts = sharedRunnerTimeouts(process.env);
 
@@ -87,22 +79,11 @@ export default defineConfig({
           exclude: [
             '**/node_modules/**',
             '**/dist/**',
-            ...REGISTRY_TEST_PATTERNS,
             ...ISOLATED_TEST_PATTERNS,
             ...FORKED_TEST_PATTERNS,
             ...DIGITAL_TWIN_TEST_PATTERNS,
             ...extraExcludes,
           ],
-        },
-      },
-      {
-        test: {
-          name: 'npm-registry',
-          ...timeouts,
-          pool: 'threads',
-          maxWorkers: 1,
-          include: REGISTRY_TEST_PATTERNS,
-          exclude: extraExcludes,
         },
       },
       {

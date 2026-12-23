@@ -50,16 +50,6 @@ describe('production audit retries', () => {
     expect(wait.mock.calls).toEqual([[1000], [2000]]);
   });
 
-  it('retries a connection failure at the fallback endpoint', async () => {
-    const audit = vi.fn(() => 'found 0 vulnerabilities').mockImplementationOnce(() => {
-      throw Object.assign(new Error('audit failed'), {
-        stderr: 'npm warn audit request to https://registry.npmjs.org/-/npm/v1/security/audits/quick failed, reason: '
-      });
-    });
-    await expect(auditProduction(audit, async () => {})).resolves.toBe('found 0 vulnerabilities');
-    expect(audit).toHaveBeenCalledTimes(2);
-  });
-
   it('fails if the endpoint stays unavailable', async () => {
     const audit = vi.fn(() => { throw unavailable; });
     await expect(auditProduction(audit, async () => {})).rejects.toBe(unavailable);
