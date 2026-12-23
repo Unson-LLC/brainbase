@@ -1517,6 +1517,23 @@ describe('judgment history shared drawer and filter lifecycle', () => {
     }
   });
 
+  it('does not claim nothing was retrieved when records were retrieved but the search matched none', async () => {
+    const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
+    const view = createJudgmentHistoryUI({
+      root, document: doc, autoLoad: false, now: OWNER_NOW,
+      fetcher: async () => ({ ok: true, json: async () => normalHome([normalRecord()], { coverage: { complete: true, total: 1 } }) }),
+    });
+    await view.load();
+    const search = findAll(root, node => node.tagName === 'INPUT')[0];
+    search.value = 'no matching judgment'; search.listeners.get('input')({ target: search });
+    const text = collectText(root);
+    expect(text).toContain('取得済み 1件 · 条件一致 0件');
+    expect(text).not.toContain('この期間に取得できた判断履歴はありません');
+    expect(text).not.toContain('この期間の判断履歴はありません。');
+    expect(text).toContain('取得済みの1件のうち、現在の期間・検索条件に一致する判断履歴はありません。');
+    view.dispose();
+  });
+
   it('keeps filters inline and the selected filter focused after reload, without stealing search focus', async () => {
     const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
     const requests = [];
