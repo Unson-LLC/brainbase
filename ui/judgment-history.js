@@ -1514,6 +1514,72 @@ function appendNormalRecordDetails(doc, record, { onCopyReference, open = false,
   return details;
 }
 
+const RETRACT_ERROR_TEXT = '撤回できませんでした。記録はそのまま残っています。時間をおいてもう一度お試しください。';
+
+/**
+ * Owner-only logical retraction of one record. Drawn only when the host
+ * injects onRetractRecord (and canRetractRecord allows the record); without
+ * the port the detail stays exactly as before.
+ */
+function appendNormalRetraction(doc, retract) {
+  const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-retract' });
+  const phase = retract?.phase ?? 'idle';
+  if (phase === 'idle') {
+    wrap.append(workspaceButton(doc, {
+      text: 'この記録を撤回（履歴から非表示にする）',
+      variant: 'quiet',
+      attrs: { 'data-action': 'retract-judgment-record' },
+      onClick: () => retract.onOpen?.(),
+    }));
+    return wrap;
+  }
+  const busy = phase === 'submitting';
+  const titleId = `bb-jh-retract-title-${text(retract.recordId).replace(/[^A-Za-z0-9_-]/gu, '_')}`;
+  const confirm = makeWorkspaceElement(doc, 'section', {
+    className: 'bb-jh-retract-confirm',
+    attrs: { role: 'alertdialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
+  });
+  confirm.append(makeWorkspaceElement(doc, 'h4', { text: 'この記録を撤回しますか', attrs: { id: titleId } }));
+  confirm.append(makeWorkspaceElement(doc, 'p', {
+    className: 'bb-jh-retract-note',
+    text: '撤回すると、この判断は判断の履歴に表示されなくなります。記録そのものは消さずに残し、撤回したことも記録します（論理撤回）。完全に削除するものではありません。',
+  }));
+  const reason = makeWorkspaceElement(doc, 'textarea', {
+    className: 'bb-jh-retract-reason',
+    attrs: { rows: 2, 'aria-label': '撤回の理由（任意）', placeholder: '例: テストで記録したため（任意）' },
+  });
+  reason.value = retract.reason ?? '';
+  if (busy) reason.setAttribute('disabled', '');
+  reason.addEventListener('input', (event) => retract.onReasonChange?.(event?.target?.value ?? reason.value));
+  const actions = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-retract-actions' });
+  actions.append(
+    workspaceButton(doc, {
+      text: busy ? '撤回しています…' : '撤回する',
+      variant: 'primary',
+      disabled: busy,
+      attrs: { 'data-action': 'confirm-retract-judgment-record' },
+      onClick: () => retract.onConfirm?.({ reason }),
+    }),
+    workspaceButton(doc, {
+      text: 'やめる',
+      variant: 'quiet',
+      disabled: busy,
+      attrs: { 'data-action': 'cancel-retract-judgment-record' },
+      onClick: () => retract.onCancel?.(),
+    }),
+  );
+  confirm.append(reason, actions);
+  if (phase === 'error') {
+    confirm.append(makeWorkspaceElement(doc, 'p', {
+      className: 'bb-jh-retract-status is-error',
+      text: RETRACT_ERROR_TEXT,
+      attrs: { role: 'alert' },
+    }));
+  }
+  wrap.append(confirm);
+  return wrap;
+}
+
 function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   if (!rail) return;
   rail.replaceChildren();
@@ -1571,6 +1637,13 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
     onToggle: options.onRecordDetailsToggle,
   }));
   rail.append(workspaceRailBlock(doc, { title: '記録の範囲', content: range }));
+  if (options.retract) {
+    rail.append(workspaceRailBlock(doc, {
+      title: '記録の撤回',
+      className: 'bb-jh-retract-block',
+      content: appendNormalRetraction(doc, options.retract),
+    }));
+  }
 }
 
 function renderRail(doc, rail, row, detail, onClose, options = {}) {
@@ -2043,6 +2116,14 @@ export function createJudgmentHistoryUI({
   // A host passes it only to the owner; the 本人の考え block then shows the
   // opening of each used memory with a link to あなたの記憶.
   resolvePersonalMemory = null,
+  // Optional owner-only port: (record, { reason, signal }) -> Promise.
+  // A host passes it only to the record's owner. It must retract logically
+  // (hide from the history, keep the record); a rejection keeps the row.
+  // Without it no retraction control is drawn.
+  onRetractRecord = null,
+  // Optional predicate: record -> boolean. Narrows which records show the
+  // retraction control when onRetractRecord is present.
+  canRetractRecord = null,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = safeDocument(explicitDocument);
@@ -2094,6 +2175,8 @@ export function createJudgmentHistoryUI({
   let drawerContent = null;
   let drawerKey = null;
   let suppressDrawerClose = false;
+  // One retraction confirmation at a time, for the selected record only.
+  let retractDraft = null;
   function disposeDrawer() {
     suppressDrawerClose = true;
     drawer?.dispose();
@@ -2376,6 +2459,7 @@ export function createJudgmentHistoryUI({
       detailRequests.delete(path);
     }
     state.detailGeneration++;
+    if (retractDraft?.phase !== 'submitting') retractDraft = null;
     state.selectedKey = null;
     state.selectedRow = null;
     state.detailPhase = 'idle';
@@ -2495,6 +2579,73 @@ export function createJudgmentHistoryUI({
     records[index] = { ...records[index], feedbackEvents: Array.isArray(feedbackEvents) ? feedbackEvents : [] };
     state.home = { ...state.home, records };
     state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    return true;
+  }
+
+  function retractable(row) {
+    if (typeof onRetractRecord !== 'function' || row?.mode !== 'normal' || !text(row.recordId)) return false;
+    if (typeof canRetractRecord !== 'function') return true;
+    try {
+      return canRetractRecord(retractRecordFor(row)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function retractRecordFor(row) {
+    return state.details.get(row.recordId) ?? normalizeNormalRecord(row.record) ?? row;
+  }
+
+  // Remove a retracted record from the loaded list without reloading.
+  function removeRecordFromHome(recordId) {
+    state.details.delete(recordId);
+    state.feedbackDrafts.delete(recordId);
+    // Every cached page may still hold the record; keep only the updated one.
+    dropSnapshots();
+    if (state.home?.mode !== 'normal' || !Array.isArray(state.home.records)) return false;
+    const records = state.home.records.filter((record) => record.recordId !== recordId);
+    if (records.length === state.home.records.length) return false;
+    const coverage = state.home.coverage && Number.isInteger(state.home.coverage.total) && state.home.coverage.total > 0
+      ? { ...state.home.coverage, total: state.home.coverage.total - 1 }
+      : state.home.coverage;
+    state.home = { ...state.home, records, coverage };
+    state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    storeSnapshot(historyPath(normalizedBasePath), { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
+    return true;
+  }
+
+  async function submitRetraction(row, controls) {
+    if (!active() || !retractable(row) || state.selectedKey !== row.key
+        || retractDraft?.recordId !== row.recordId || retractDraft.phase === 'submitting') return false;
+    const reason = text(controls?.reason?.value ?? retractDraft.reason);
+    const signal = lifetime.signal;
+    retractDraft = { recordId: row.recordId, phase: 'submitting', reason };
+    render();
+    let result;
+    try {
+      result = await onRetractRecord(retractRecordFor(row), { reason: reason || null, signal });
+    } catch {
+      if (retractDraft?.recordId === row.recordId) retractDraft = { recordId: row.recordId, phase: 'error', reason };
+      if (active(signal)) render();
+      return false;
+    }
+    if (result === false || (isRecord(result) && result.ok === false)) {
+      if (retractDraft?.recordId === row.recordId) retractDraft = { recordId: row.recordId, phase: 'error', reason };
+      if (active(signal)) render();
+      return false;
+    }
+    if (retractDraft?.recordId === row.recordId) retractDraft = null;
+    if (!active(signal)) return true;
+    const removed = removeRecordFromHome(row.recordId);
+    if (state.selectedKey === row.key) {
+      clearSelection();
+      if (drawer) drawer.close();
+    }
+    if (!removed || (isRecord(result) && result.reload === true)) {
+      void load();
+      return true;
+    }
+    render();
     return true;
   }
 
@@ -2993,6 +3144,29 @@ export function createJudgmentHistoryUI({
         },
         labels: state.sourceReads,
         personalMemories: state.personalMemories,
+        ...(retractable(selected) ? {
+          retract: {
+            recordId: selected.recordId,
+            phase: retractDraft?.recordId === selected.recordId ? retractDraft.phase : 'idle',
+            reason: retractDraft?.recordId === selected.recordId ? retractDraft.reason : '',
+            onOpen: () => {
+              if (!active(renderSignal) || retractDraft?.phase === 'submitting') return;
+              retractDraft = { recordId: selected.recordId, phase: 'confirming', reason: '' };
+              render();
+            },
+            onReasonChange: (reason) => {
+              if (active(renderSignal) && retractDraft?.recordId === selected.recordId) retractDraft.reason = String(reason ?? '');
+            },
+            onCancel: () => {
+              if (!active(renderSignal) || retractDraft?.phase === 'submitting') return;
+              retractDraft = null;
+              render();
+            },
+            onConfirm: (controls) => {
+              if (active(renderSignal)) void submitRetraction(selected, controls);
+            },
+          },
+        } : {}),
       }
       : {};
     if (nativeDrawer) {
@@ -3215,6 +3389,7 @@ export function createJudgmentHistoryUI({
     state.pendingDecisionId = null;
     state.lastFocusedKey = null;
     state.feedbackDrafts.clear();
+    retractDraft = null;
     state.arrived = null;
     for (const map of [state.sourceReads, state.personalMemories]) {
       for (const [key, value] of map) if (value.status === 'loading') map.delete(key);

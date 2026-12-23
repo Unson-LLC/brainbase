@@ -2354,3 +2354,131 @@ describe('judgment history record whose judgment contract did not resolve', () =
     view.dispose();
   });
 });
+
+describe('judgment history owner retraction', () => {
+  const flush = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const action = (node, name) => findAll(node, (entry) => entry.attributes['data-action'] === name);
+  const rows = (root) => findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row');
+
+  async function mount(options = {}) {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const doc = new FakeDocument();
+    const records = [normalRecord({ recorded_at: '2026-10-05T10:00:00.000Z' }), normalRecord({ record_id: 'normal-record-2', judgment: { ...normalRecord().judgment, summary: '別の判断' } })];
+    const paths = [];
+    const view = createJudgmentHistoryUI({
+      root,
+      rail,
+      document: doc,
+      autoLoad: false,
+      now: OWNER_NOW,
+      fetcher: async (path) => {
+        paths.push(path);
+        if (path.includes('/records/')) {
+          const id = decodeURIComponent(path.split('/records/')[1].split('?')[0]);
+          return { ok: true, status: 200, json: async () => ({ status: 'available', record: records.find((record) => record.record_id === id) }) };
+        }
+        return { ok: true, status: 200, json: async () => normalHome(records) };
+      },
+      ...options,
+    });
+    await view.load();
+    rows(root)[0].listeners.get('click')();
+    await flush();
+    return { root, rail, view, paths };
+  }
+
+  it('draws no retraction control when the host does not inject the callback', async () => {
+    const { rail, view } = await mount();
+    expect(collectText(rail)).toContain('既存の項目で進める');
+    expect(collectText(rail)).not.toContain('撤回');
+    expect(action(rail, 'retract-judgment-record')).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('hides the control for records the host does not allow to retract', async () => {
+    const onRetractRecord = vi.fn();
+    const canRetractRecord = vi.fn(() => false);
+    const { rail, view } = await mount({ onRetractRecord, canRetractRecord });
+    expect(canRetractRecord).toHaveBeenCalled();
+    expect(canRetractRecord.mock.calls.at(-1)[0].recordId).toBe('normal-record-1');
+    expect(action(rail, 'retract-judgment-record')).toHaveLength(0);
+    expect(collectText(rail)).not.toContain('撤回');
+    view.dispose();
+  });
+
+  it('confirms a logical retraction with an optional reason and removes the row from the list', async () => {
+    const onRetractRecord = vi.fn(async () => undefined);
+    const { root, rail, view } = await mount({ onRetractRecord, canRetractRecord: (record) => record.recordId === 'normal-record-1' });
+    expect(rows(root)).toHaveLength(2);
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    expect(onRetractRecord).not.toHaveBeenCalled();
+    const confirm = findAll(rail, (node) => node.attributes.role === 'alertdialog')[0];
+    expect(collectText(confirm)).toContain('論理撤回');
+    expect(collectText(confirm)).toContain('完全に削除するものではありません');
+    const reason = findAll(confirm, (node) => node.attributes['aria-label'] === '撤回の理由（任意）')[0];
+    reason.value = 'テストで記録したため';
+    reason.listeners.get('input')({ target: reason });
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    expect(collectText(rail)).toContain('撤回しています…');
+    await flush();
+    expect(onRetractRecord).toHaveBeenCalledTimes(1);
+    const [record, context] = onRetractRecord.mock.calls[0];
+    expect(record.recordId).toBe('normal-record-1');
+    expect(context.reason).toBe('テストで記録したため');
+    expect(context.signal).toBeDefined();
+    expect(view.state.selectedKey).toBeNull();
+    expect(rows(root)).toHaveLength(1);
+    expect(collectText(root)).not.toContain('既存の項目で進める');
+    expect(collectText(root)).toContain('別の判断');
+    expect(collectText(rail)).not.toContain('撤回');
+    view.dispose();
+  });
+
+  it('passes a null reason when none is written and closes the confirmation on cancel', async () => {
+    const onRetractRecord = vi.fn(async () => ({ ok: true }));
+    const { rail, view } = await mount({ onRetractRecord });
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'cancel-retract-judgment-record')[0].listeners.get('click')();
+    expect(findAll(rail, (node) => node.attributes.role === 'alertdialog')).toHaveLength(0);
+    expect(action(rail, 'retract-judgment-record')).toHaveLength(1);
+    expect(onRetractRecord).not.toHaveBeenCalled();
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    await flush();
+    expect(onRetractRecord.mock.calls[0][1].reason).toBeNull();
+    view.dispose();
+  });
+
+  it.each([
+    ['rejects', async () => { throw new Error('internal: db connection refused at 10.0.0.1'); }],
+    ['returns ok false', async () => ({ ok: false })],
+  ])('keeps the row and shows a safe message when the callback %s', async (_label, impl) => {
+    const onRetractRecord = vi.fn(impl);
+    const { root, rail, view } = await mount({ onRetractRecord });
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    await flush();
+    expect(rows(root)).toHaveLength(2);
+    expect(view.state.selectedKey).not.toBeNull();
+    const alert = findAll(rail, (node) => node.attributes.role === 'alert' && node.className.includes('bb-jh-retract-status'))[0];
+    expect(alert.textContent).toContain('撤回できませんでした');
+    expect(collectText(rail)).not.toContain('10.0.0.1');
+    expect(action(rail, 'confirm-retract-judgment-record')[0].attributes.disabled).toBeUndefined();
+    view.dispose();
+  });
+
+  it('reloads the list when the host asks for it after retraction', async () => {
+    const onRetractRecord = vi.fn(async () => ({ reload: true }));
+    const { rail, view, paths } = await mount({ onRetractRecord });
+    const before = paths.filter((path) => !path.includes('/records/')).length;
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    await flush();
+    expect(paths.filter((path) => !path.includes('/records/')).length).toBe(before + 1);
+    view.dispose();
+  });
+});
