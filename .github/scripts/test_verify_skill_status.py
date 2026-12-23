@@ -25,6 +25,22 @@ class VerifySkillStatusTests(unittest.TestCase):
     def test_pass_record_succeeds(self):
         self.assertEqual(self.decision()[0], 'success')
 
+    def test_optional_mode_and_reason_follow_harness(self):
+        for body, expected in (
+                (RECORD + ' mode=unknown', ('success', 'Trusted verification passed for this PR head')),
+                (RECORD + ' mode=Bad/Mode', ('failure', 'Malformed RUNNER_VERIFY mode')),
+                (RECORD + ' mode=', ('failure', 'Malformed RUNNER_VERIFY fields')),
+                (RECORD + ' extra=1', ('failure', 'Malformed RUNNER_VERIFY fields')),
+                (RECORD + ' reason=runtime', ('failure', 'Malformed RUNNER_VERIFY fields')),
+                (RECORD.replace('=PASS', '=UNABLE'), ('failure', 'Malformed RUNNER_VERIFY fields')),
+                (RECORD.replace('=PASS', '=UNABLE') + ' reason=Bad!', ('failure', 'Malformed RUNNER_VERIFY fields')),
+                (RECORD.replace('=PASS', '=FAIL') + ' mode=unknown', ('failure', 'RUNNER_VERIFY result is not PASS')),
+                (RECORD.replace('=PASS', '=UNABLE') + ' reason=runtime mode=unknown',
+                 ('failure', 'RUNNER_VERIFY result is not PASS'))):
+            with self.subTest(body=body):
+                self.comments[0]['body'] = body
+                self.assertEqual(self.decision()[:2], expected)
+
     def test_fail_record_fails(self):
         self.comments[0]['body'] = RECORD.replace('result=PASS', 'result=FAIL')
         self.assertEqual(self.decision()[0], 'failure')

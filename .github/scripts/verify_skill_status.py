@@ -5,6 +5,7 @@ Copied from Unson-LLC/harness runbooks/runner-fill/bin/verify_skill_status.py at
 Keep the decision logic identical to that copy.
 The write-app ledger acceptance (FACTORY_APP_LOGIN, factory_app_comment, ledger_trusted, and the
 early check in publish()) follows harness#785 at ab7f042d57d1cfaffe79bb4b321047ddf78dfb4f.
+The optional mode= and reason= fields follow _record_error() there at ab33c0dcc383ce48e6c2d91eb376477e49ddba01.
 """
 import argparse
 import json
@@ -16,6 +17,8 @@ import urllib.parse
 import urllib.request
 
 FIELDS = {'repository', 'pr', 'head', 'skill', 'result', 'evidence'}
+# mode= names the setup that was verified. reason= says why verification could not run and belongs to result=UNABLE only.
+OPTIONAL_FIELDS = {'mode', 'reason'}
 TRUSTED = {'OWNER', 'MEMBER', 'COLLABORATOR'}
 # Write-bucket GitHub App "unson-factory-pr" posts PR comments with author_association=NONE.
 # Accept only comments/reviews (never a PR body, which has 'head') whose user.login strictly
@@ -76,7 +79,12 @@ def decide(repository, number, pr, comments,
     if last is None:
         return 'failure', 'No trusted RUNNER_VERIFY record for this PR head', None
     record, valid = last
-    if not valid or set(record) != FIELDS or any(not v for v in record.values()):
+    if (not valid or not FIELDS <= set(record) <= FIELDS | OPTIONAL_FIELDS or any(not v for v in record.values()) or
+            ('reason' in record) != (record['result'] == 'UNABLE')):
+        return 'failure', 'Malformed RUNNER_VERIFY fields', None
+    if not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,40}', record.get('mode', 'none')):
+        return 'failure', 'Malformed RUNNER_VERIFY mode', None
+    if not re.fullmatch(r'[a-z][a-z0-9_-]{0,39}', record.get('reason', 'none')):
         return 'failure', 'Malformed RUNNER_VERIFY fields', None
     if not re.fullmatch(r'(?!/)(?!.*(?:^|/)\.\.(?:/|@))[^\s@]+@[0-9a-fA-F]{7,40}', record['skill']):
         return 'failure', 'Malformed verification skill path@commit', None
