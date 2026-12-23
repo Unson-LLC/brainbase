@@ -2892,9 +2892,14 @@ export function createJudgmentHistoryUI({
     wrapper.append(summaryLine(doc, aggregate, {
       loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
     }));
-    const emptyText = loading ? '' : state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete)
-      ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
-      : 'この期間の判断履歴はありません。';
+    const retrievedForEmpty = (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0;
+    const countUnverified = state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete);
+    const emptyText = loading ? '' : retrievedForEmpty > 0
+      // Records were retrieved but the period/search/filter matched none: do not claim nothing was retrieved.
+      ? `取得済みの${retrievedForEmpty}件のうち、現在の期間・検索条件に一致する判断履歴はありません。${countUnverified ? '全件数が未確認のため、未取得分を含めて0件とは確認できません。' : ''}`
+      : countUnverified
+        ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
+        : 'この期間の判断履歴はありません。';
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
     const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
