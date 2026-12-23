@@ -20,6 +20,10 @@ updates:
       - dependency-name: "vitest"
         update-types:
           - "version-update:semver-major"
+      # TypeScriptのメジャー移行は、設定とテストの書き直しを含む専用PRで行う。
+      - dependency-name: "typescript"
+        update-types:
+          - "version-update:semver-major"
     groups:
       npm-security-updates:
         applies-to: "security-updates"
