@@ -33,6 +33,7 @@ const STATE_FILTERS = Object.freeze([
   { value: 'confirmed', label: '確認済み' },
 ]);
 const EMPTY_FILTERS = Object.freeze({ query: '', from: '', to: '', participant: '', status: '' });
+const SERVER_SEARCH_DEBOUNCE_MS = 300;
 
 function tokyoParts(date) {
   const parts = new Intl.DateTimeFormat('en-US', {
@@ -712,6 +713,10 @@ export function createMeetingMinutesUI({
   hostFilters = [],
   emptyListMessage,
   currentPrincipalId,
+  // Opt-in: send the keyword to the host list endpoint as `query` (title, participants and
+  // published current body, AND-matched) instead of narrowing only the loaded titles.
+  // Omitted or false keeps the client-side keyword filter exactly as before.
+  serverSearch = false,
   now = () => new Date(),
 } = {}) {
   if (!root) throw new TypeError('root is required');
@@ -733,6 +738,8 @@ export function createMeetingMinutesUI({
     listError: null,
     detailError: null,
     filters: { ...EMPTY_FILTERS },
+    // The server-side query the loaded list answers; always '' unless serverSearch is on.
+    searchQuery: '',
     sort: SORTS[0].value,
     // Which document is being edited or about to be withdrawn; both reset on every detail load.
     editingMinutesId: null,
@@ -743,6 +750,12 @@ export function createMeetingMinutesUI({
     participants: null,
   };
   let disposed = false;
+  const useServerSearch = serverSearch === true;
+  // The keyword the next full list load sends. It changes only after the debounce settles
+  // and never while an IME composition is open.
+  let committedQuery = '';
+  let searchTimer = null;
+  let composingKeyword = false;
   let listRequestGeneration = 0;
   let seenListCursors = new Set();
   let detailRequestGeneration = 0;
@@ -816,9 +829,41 @@ export function createMeetingMinutesUI({
   const keyword = makeElement(doc, 'input', {
     className: 'bb-minutes-input bb-minutes-filter-keyword',
     type: 'search',
-    attrs: { 'aria-label': '会議名・議事録名で絞り込む', placeholder: '会議名・議事録名', autocomplete: 'off' },
+    attrs: useServerSearch
+      ? { 'aria-label': '会議名・参加者・本文で探す', placeholder: '会議名・参加者・本文', autocomplete: 'off' }
+      : { 'aria-label': '会議名・議事録名で絞り込む', placeholder: '会議名・議事録名', autocomplete: 'off' },
   });
-  keyword.addEventListener('input', () => { state.filters.query = keyword.value; renderList(); });
+  function cancelSearchTimer() {
+    if (searchTimer !== null) clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  function commitServerQuery() {
+    cancelSearchTimer();
+    if (disposed) return;
+    const next = state.filters.query.trim();
+    if (next === committedQuery) return;
+    committedQuery = next;
+    void loadMeetings();
+  }
+  function scheduleServerQuery() {
+    cancelSearchTimer();
+    if (composingKeyword) return;
+    searchTimer = setTimeout(commitServerQuery, SERVER_SEARCH_DEBOUNCE_MS);
+  }
+  keyword.addEventListener('input', (event) => {
+    state.filters.query = keyword.value;
+    if (!useServerSearch) { renderList(); return; }
+    if (composingKeyword || event?.isComposing) return;
+    scheduleServerQuery();
+  });
+  if (useServerSearch) {
+    keyword.addEventListener('compositionstart', () => { composingKeyword = true; cancelSearchTimer(); });
+    keyword.addEventListener('compositionend', () => {
+      composingKeyword = false;
+      state.filters.query = keyword.value;
+      scheduleServerQuery();
+    });
+  }
   const fromInput = makeElement(doc, 'input', { className: 'bb-minutes-input', type: 'date', attrs: { 'aria-label': '期間の始め' } });
   const toInput = makeElement(doc, 'input', { className: 'bb-minutes-input', type: 'date', attrs: { 'aria-label': '期間の終わり' } });
   fromInput.addEventListener('change', () => { state.filters.from = fromInput.value; renderList(); });
@@ -850,12 +895,17 @@ export function createMeetingMinutesUI({
     return (Array.isArray(filters) ? filters : []).filter((filter) => isRecord(filter) && text(filter.id));
   }
 
+  // With serverSearch the keyword is answered by the host, so it is not a client-side narrowing.
   function clientFiltersActive() {
-    return Object.keys(EMPTY_FILTERS).some((key) => Boolean(state.filters[key]));
+    return Object.keys(EMPTY_FILTERS).some((key) => !(useServerSearch && key === 'query') && Boolean(state.filters[key]));
+  }
+
+  function serverSearchActive() {
+    return useServerSearch && Boolean(state.searchQuery);
   }
 
   function filtersActive() {
-    const local = searchBand ? Object.keys(EMPTY_FILTERS).some(key => key !== 'query' && Boolean(state.filters[key])) : clientFiltersActive();
+    const local = searchBand ? Object.keys(EMPTY_FILTERS).some(key => key !== 'query' && Boolean(state.filters[key])) : clientFiltersActive() || serverSearchActive();
     return local || currentHostFilters().some(filter => filter.placement !== 'scope' && (filter.multiple ? filter.values?.length : text(filter.value)));
   }
 
@@ -869,6 +919,7 @@ export function createMeetingMinutesUI({
       if (typeof filter.onChange === 'function' && (filter.multiple ? filter.values?.length : text(filter.value))) filter.onChange(filter.multiple ? [] : '');
     }
     renderList();
+    if (useServerSearch) commitServerQuery();
   }
 
   function renderToolbar(meetings) {
@@ -1504,12 +1555,22 @@ export function createMeetingMinutesUI({
     }));
   }
 
+  function listCountNote() {
+    if (!state.nextCursor) return '';
+    return serverSearchActive()
+      ? '（一致した会議の続きあり・タブや期間などの絞り込みは読込済みの会議が対象）'
+      : '（続きあり・絞り込みは読込済みの会議が対象）';
+  }
+
   function renderList() {
     clear(listPane);
     const head = makeElement(doc, 'div', { className: 'bb-minutes-pane-head' });
     const meetings = state.meetings.filter((entry) => isRecord(entry?.meeting) && typeof entry.meeting.meeting_id === 'string');
     renderToolbar(meetings);
-    const visible = sortMeetings(meetings.filter(entry => matchesFilters(entry, state.filters) && currentHostFilters().every(filter => typeof filter.matches !== 'function' || filter.matches(entry, filter.multiple ? filter.values ?? [] : filter.value))), state.sort);
+    // Server search results already matched the keyword on fields the list does not carry
+    // (participants, body), so only the other filters are applied here.
+    const localFilters = useServerSearch ? { ...state.filters, query: '' } : state.filters;
+    const visible = sortMeetings(meetings.filter(entry => matchesFilters(entry, localFilters) && currentHostFilters().every(filter => typeof filter.matches !== 'function' || filter.matches(entry, filter.multiple ? filter.values ?? [] : filter.value))), state.sort);
     if (canCreate()) {
       head.append(button(doc, '会議を作成', () => renderCreateForm(), { className: 'bb-minutes-button is-primary' }));
     } else {
@@ -1518,7 +1579,7 @@ export function createMeetingMinutesUI({
     const narrowed = clientFiltersActive();
     head.append(makeElement(doc, 'p', {
       className: 'bb-minutes-sort-note',
-      textContent: `${narrowed ? `${meetings.length}件中${visible.length}件` : `${meetings.length}件`}${state.nextCursor ? '（続きあり・絞り込みは読込済みの会議が対象）' : ''}`,
+      textContent: `${narrowed ? `${meetings.length}件中${visible.length}件` : `${meetings.length}件`}${listCountNote()}`,
     }));
     if (compactToolbar) {
       const create = head.querySelector('button');
@@ -1538,7 +1599,7 @@ export function createMeetingMinutesUI({
       if (state.listError) return;
       listPane.append(makeElement(doc, 'p', {
         className: 'bb-minutes-empty',
-        textContent: (clientFiltersActive() || filtersActive() || state.nextCursor)
+        textContent: (clientFiltersActive() || filtersActive() || serverSearchActive() || state.nextCursor)
           ? '条件に合う会議はありません。'
           : text(emptyListMessage) || 'まだ議事録はありません。会議を取り込むと、ここに新しい順で並びます。',
       }));
@@ -2151,9 +2212,14 @@ export function createMeetingMinutesUI({
     if (!quiet) setStatus('会議一覧を読み込んでいます。');
     try {
       const cursor = append ? state.nextCursor : null;
-      const payload = await call(`?limit=${LIST_PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      // A continuation keeps the query its cursor was issued for.
+      const query = useServerSearch ? (append ? state.searchQuery : committedQuery) : '';
+      const payload = await call(`?limit=${LIST_PAGE_SIZE}${query ? `&query=${encodeURIComponent(query)}` : ''}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
       if (!isCurrentRequest()) return state.meetings;
-      if (!isRecord(payload) || !Array.isArray(payload.meetings) || payload.absence_confirmed !== true) throw new Error('会議一覧の形式を確認できません。');
+      // A search answer may report absence_confirmed: false (it says nothing about the whole
+      // archive), but it must still be an explicit boolean. The plain list requires true.
+      const absenceValid = query ? typeof payload?.absence_confirmed === 'boolean' : payload?.absence_confirmed === true;
+      if (!isRecord(payload) || !Array.isArray(payload.meetings) || !absenceValid) throw new Error('会議一覧の形式を確認できません。');
       if (payload.meetings.some(entry => !isRecord(entry?.meeting) || typeof entry.meeting.meeting_id !== 'string' || !entry.meeting.meeting_id.trim())) throw new Error('会議一覧の形式を確認できません。');
       if (payload.next_cursor != null && (typeof payload.next_cursor !== 'string' || !payload.next_cursor.trim())) throw new Error('会議一覧の続きの形式を確認できません。');
       const next = payload.next_cursor ?? null;
@@ -2162,12 +2228,14 @@ export function createMeetingMinutesUI({
       const unique = new Map(entries.map(entry => [entry?.meeting?.meeting_id, entry]));
       state.meetings = sortMeetings([...unique.values()]);
       state.nextCursor = next;
+      if (!append) state.searchQuery = query;
       if (!append) seenListCursors = new Set();
       if (next) seenListCursors.add(next);
       state.listError = null;
       const selectedMeetingStillListed = state.meetingId !== null
         && state.meetings.some((entry) => entry?.meeting?.meeting_id === state.meetingId);
-      if (state.meetingId !== null && !selectedMeetingStillListed && !append) {
+      // A search narrows the list; missing from it says nothing about access to the open meeting.
+      if (state.meetingId !== null && !selectedMeetingStillListed && !append && !query) {
         advanceDetailGeneration();
         state.detail = null;
         state.meetingId = null;
@@ -2181,7 +2249,8 @@ export function createMeetingMinutesUI({
       }
       renderList();
       if (!state.detail) renderDetail(null);
-      setStatus(state.meetings.length ? `${state.meetings.length}件の会議を読み込みました。` : 'まだ議事録はありません。');
+      if (query) setStatus(state.meetings.length ? `検索に一致した会議を${state.meetings.length}件読み込みました。` : '検索に一致する会議はありません。');
+      else setStatus(state.meetings.length ? `${state.meetings.length}件の会議を読み込みました。` : 'まだ議事録はありません。');
       if (restoreFocus && typeof listPane.focus === 'function') listPane.focus({ preventScroll: true });
     } catch (error) {
       if (!isCurrentRequest()) return state.meetings;
@@ -2263,7 +2332,7 @@ export function createMeetingMinutesUI({
     refresh: loadMeetings,
     openMeeting: meetingId => loadDetail(meetingId),
     destroy() {
-      disposed = true; listRequestGeneration += 1; advanceDetailGeneration();
+      disposed = true; listRequestGeneration += 1; advanceDetailGeneration(); cancelSearchTimer();
       cleanupCreateProject();
       detailDrawer?.dispose();
       compactToolbar?.destroy();
