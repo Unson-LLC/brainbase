@@ -201,7 +201,6 @@ const BLUE_ALPHA_MEMBERSHIP = {
   project_code: 'alpha',
   project_name: 'Alpha Project',
   edge_id: 'edg_blue_alpha',
-  role_code: 'R',
   updated_at: '2026-12-01T00:00:00Z',
   source_status: 'missing',
   evidence: {},
@@ -251,7 +250,7 @@ describe('MCP RACI assignment projection (Graph source)', () => {
       await call('get_entity', { type: 'raci', id: 'rac_nulls' }),
       await call('get_entity', { type: 'raci', id: 'rac_unassigned' }),
     ]);
-    expect(legacy).toMatchObject({ id: 'org_company', name: 'Legacy RACI', members: ['per_blue'] });
+    expect(legacy).toMatchObject({ id: 'rac_legacy', org_id: 'org_company', name: 'Legacy RACI', members: ['per_blue'] });
     expect(legacy.positions).toEqual([{ person: 'per_blue', assets: 'a', authority: 'b' }]);
     for (const record of [legacy, nulls]) {
       for (const key of ['role_code', 'person_id', 'authority_scope', 'project_id']) {
@@ -280,6 +279,61 @@ describe('MCP RACI assignment projection (Graph source)', () => {
     expect(byPerson.candidates.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual(['rac_green_a']);
     expect(byPerson.candidates[0]).toMatchObject({ role_code: 'A', person_id: 'per_green', authority_scope: '判定の承認' });
   });
+
+  it('list_entities, resolve_entity, and get_entity handle multiple active RACI entities under the same org_id without duplicate id errors', async () => {
+    const extra = [
+      {
+        id: 'rac_acme_core',
+        entity_type: 'raci_assignment',
+        lifecycle_status: 'active',
+        payload: { org_id: 'org_acme', name: 'Acme Core RACI', role_code: 'A', person_id: 'per_blue', authority_scope: 'core scope' },
+      },
+      {
+        id: 'rac_acme_ops',
+        entity_type: 'raci_assignment',
+        lifecycle_status: 'active',
+        payload: { org_id: 'org_acme', name: 'Acme Ops RACI', role_code: 'R', person_id: 'per_green', authority_scope: 'ops scope' },
+      },
+      {
+        id: 'rac_acme_sales',
+        entity_type: 'raci_assignment',
+        lifecycle_status: 'active',
+        payload: { org_id: 'org_acme', name: 'Acme Sales RACI', role_code: 'C', authority_scope: 'sales scope' },
+      },
+    ];
+    RACI.push(...(extra as typeof RACI));
+    try {
+      mockGraph();
+      const [listed, byOrg, byEntityId, coreEntity, opsEntity, ambiguousOrg, uniqueOrg] = await withClient(async call => [
+        await call('list_entities', { type: 'raci' }),
+        await call('resolve_entity', { query: 'org_acme', types: ['raci'] }),
+        await call('resolve_entity', { query: 'rac_acme_ops', types: ['raci'] }),
+        await call('get_entity', { type: 'raci', id: 'rac_acme_core' }),
+        await call('get_entity', { type: 'raci', id: 'rac_acme_ops' }),
+        await call('get_entity', { type: 'raci', id: 'org_acme' }),
+        await call('get_entity', { type: 'raci', id: 'org_company' }),
+      ]);
+      const acmeListed = listed.filter((item: { org_id: string }) => item.org_id === 'org_acme');
+      expect(acmeListed.map((item: { id: string }) => item.id).sort()).toEqual([
+        'rac_acme_core',
+        'rac_acme_ops',
+        'rac_acme_sales',
+      ]);
+      expect(byOrg.candidates.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual([
+        'rac_acme_core',
+        'rac_acme_ops',
+        'rac_acme_sales',
+      ]);
+      expect(byOrg.candidates.every((candidate: { matched_fields: string[] }) => candidate.matched_fields.includes('org_id'))).toBe(true);
+      expect(byEntityId.candidates.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual(['rac_acme_ops']);
+      expect(coreEntity).toMatchObject({ id: 'rac_acme_core', org_id: 'org_acme', role_code: 'A', authority_scope: 'core scope' });
+      expect(opsEntity).toMatchObject({ id: 'rac_acme_ops', org_id: 'org_acme', role_code: 'R', authority_scope: 'ops scope' });
+      expect(ambiguousOrg).toBeNull();
+      expect(uniqueOrg).toMatchObject({ id: 'rac_legacy', org_id: 'org_company', name: 'Legacy RACI' });
+    } finally {
+      for (const row of extra) RACI.splice(RACI.indexOf(row as typeof RACI[number]), 1);
+    }
+  });
 });
 
 describe('MCP person project roles (Graph source)', () => {
@@ -302,18 +356,19 @@ describe('MCP person project roles (Graph source)', () => {
       expect(person.project_membership_status).toBe('resolved');
     }
     expect(blue.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+    expect(blue.project_memberships[0]).not.toHaveProperty('role_code');
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
     expect(green.project_memberships).toEqual([{
       project_id: 'prj_alpha',
       project_code: 'alpha',
       project_name: 'Alpha Project',
       edge_id: 'edg_green_alpha',
-      role_code: 'A',
       source: 'fixture-kickoff',
       source_status: 'present',
       evidence: { description: 'Synthetic kickoff note names green as approver.' },
       evidence_status: 'present',
     }]);
+    expect(green.project_memberships[0]).not.toHaveProperty('role_code');
     expect(green.raci_roles).toEqual([{
       raci_id: 'rac_green_a',
       project_id: 'prj_alpha',
@@ -401,9 +456,11 @@ describe('MCP person project roles (Graph source)', () => {
       await call('get_entity', { type: 'person', id: 'per_none' }),
       await call('get_entity', { type: 'person', id: 'per_left' }),
     ]);
-    expect(multi.project_memberships.map((m: { project_code: string; role_code?: string }) => [m.project_code, m.role_code ?? null]))
-      .toEqual([['alpha', 'I'], ['beta', null]]);
-    expect(multi.project_memberships[1]).not.toHaveProperty('role_code');
+    expect(multi.project_memberships.map((m: { project_code: string }) => m.project_code))
+      .toEqual(['alpha', 'beta']);
+    for (const membership of multi.project_memberships) {
+      expect(membership).not.toHaveProperty('role_code');
+    }
     expect(multi).not.toHaveProperty('raci_roles');
     expect(none.project_membership_status).toBe('none');
     expect(none).not.toHaveProperty('project_memberships');
@@ -421,8 +478,10 @@ describe('MCP person project roles (Graph source)', () => {
     const [blue, green] = result.candidates;
     expect(blue.project_membership_status).toBe('resolved');
     expect(blue.project_memberships).toEqual([BLUE_ALPHA_MEMBERSHIP]);
+    expect(blue.project_memberships[0]).not.toHaveProperty('role_code');
     expect(blue.raci_roles).toEqual([BLUE_RACI_ROLE]);
-    expect(green.project_memberships.map((m: { role_code: string }) => m.role_code)).toEqual(['A']);
+    expect(green.project_memberships.map((m: { project_code: string }) => m.project_code)).toEqual(['alpha']);
+    expect(green.project_memberships[0]).not.toHaveProperty('role_code');
     expect(green.raci_roles.map((r: { raci_id: string }) => r.raci_id)).toEqual(['rac_green_a']);
   });
 
@@ -437,7 +496,6 @@ describe('MCP person project roles (Graph source)', () => {
     expect(json.project_memberships[0]).toMatchObject({
       project_id: 'prj_beta',
       edge_id: 'edg_json_ref_beta',
-      role_code: 'C',
       source_status: 'present',
       evidence: {
         description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
@@ -446,6 +504,7 @@ describe('MCP person project roles (Graph source)', () => {
       },
       evidence_status: 'present',
     });
+    expect(json.project_memberships[0]).not.toHaveProperty('role_code');
     expect(json.project_memberships[0]).not.toHaveProperty('source');
     expect(numeric.project_memberships[0]).toMatchObject({ source_status: 'present', evidence_status: 'missing' });
     expect(empty.project_memberships[0]).toMatchObject({ source_status: 'missing', evidence_status: 'missing' });

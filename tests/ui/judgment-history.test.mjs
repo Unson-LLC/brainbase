@@ -7,6 +7,10 @@ import {
   createJudgmentHistoryUI,
   judgmentHistorySurfaceScope,
   describeJudgmentBasis,
+  isUnsummarizedJudgmentRow,
+  partitionJudgmentHistoryRows,
+  missingJudgmentReasonText,
+  missingJudgmentSummaryText,
   normalizeJudgmentHistoryHome,
   parseJudgmentFrameUsage,
 } from '../../ui/judgment-history.js';
@@ -692,6 +696,88 @@ describe('judgment history UI', () => {
     expect(collectText(rail)).toContain('採用したかは記録されていません');
     expect(collectText(rail)).toContain('結果を確かめました');
     view.dispose();
+  });
+
+  it('does not label an answer-only completed execution as executed in the normal detail', async () => {
+    const expected = {
+      completed: '完了しました',
+      pending: 'まだ実行していません',
+      failed: '実行に失敗しました',
+      held: '保留しています',
+      cancelled: '取り消しました',
+      unknown: '実行したかは記録されていません',
+    };
+    for (const [status, label] of Object.entries(expected)) {
+      const root = new FakeElement('div');
+      const rail = new FakeElement('aside');
+      const doc = new FakeDocument();
+      root.ownerDocument = doc;
+      rail.ownerDocument = doc;
+      const record = normalRecord({
+        record_id: `status-${status}`,
+        judgment: { ...normalRecord().judgment, summary: `状態確認 ${status}` },
+        execution: { status, result_summary: null, outcome_status: 'unknown' },
+      });
+      const view = createJudgmentHistoryUI({
+        root,
+        rail,
+        document: doc,
+        autoLoad: false,
+        fetcher: async (path) => (path.includes(`/records/status-${status}`)
+          ? { ok: true, status: 200, json: async () => ({ status: 'available', record }) }
+          : { ok: true, status: 200, json: async () => normalHome([record]) }),
+        now: OWNER_NOW,
+      });
+      await view.load();
+      const row = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')[0];
+      row.listeners.get('click')();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const railText = collectText(rail);
+      expect(railText).toContain(label);
+      expect(railText).not.toContain('実行しました');
+      view.dispose();
+    }
+  });
+
+  it('labels a completed execution as finished without claiming an external action, and keeps other statuses', async () => {
+    const cases = [
+      ['completed', '完了しました'],
+      ['pending', 'まだ実行していません'],
+      ['failed', '実行に失敗しました'],
+      ['held', '保留しています'],
+      ['cancelled', '取り消しました'],
+      ['unknown', '実行したかは記録されていません'],
+    ];
+    for (const [status, label] of cases) {
+      const root = new FakeElement('div');
+      const rail = new FakeElement('aside');
+      const doc = new FakeDocument();
+      root.ownerDocument = doc;
+      rail.ownerDocument = doc;
+      const record = normalRecord({
+        record_id: `execution-label-${status}`,
+        execution: { status, result_summary: null, outcome_status: 'unconfirmed' },
+      });
+      const view = createJudgmentHistoryUI({
+        root,
+        rail,
+        document: doc,
+        autoLoad: false,
+        fetcher: async (path) => {
+          if (path.includes(`/records/execution-label-${status}`)) return { ok: true, status: 200, json: async () => ({ status: 'available', record }) };
+          return { ok: true, status: 200, json: async () => normalHome([record]) };
+        },
+        now: OWNER_NOW,
+      });
+      await view.load();
+      const row = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row')[0];
+      row.listeners.get('click')();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const detailText = collectText(rail);
+      expect(detailText).toContain(label);
+      expect(detailText).not.toContain('実行しました');
+      view.dispose();
+    }
   });
 
   it('keeps home references visible while the normal detail is loading and after it fails', async () => {
@@ -1515,6 +1601,23 @@ describe('judgment history shared drawer and filter lifecycle', () => {
     }
   });
 
+  it('does not claim nothing was retrieved when records were retrieved but the search matched none', async () => {
+    const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
+    const view = createJudgmentHistoryUI({
+      root, document: doc, autoLoad: false, now: OWNER_NOW,
+      fetcher: async () => ({ ok: true, json: async () => normalHome([normalRecord()], { coverage: { complete: true, total: 1 } }) }),
+    });
+    await view.load();
+    const search = findAll(root, node => node.tagName === 'INPUT')[0];
+    search.value = 'no matching judgment'; search.listeners.get('input')({ target: search });
+    const text = collectText(root);
+    expect(text).toContain('取得済み 1件 · 条件一致 0件');
+    expect(text).not.toContain('この期間に取得できた判断履歴はありません');
+    expect(text).not.toContain('この期間の判断履歴はありません。');
+    expect(text).toContain('取得済みの1件のうち、現在の期間・検索条件に一致する判断履歴はありません。');
+    view.dispose();
+  });
+
   it('keeps filters inline and the selected filter focused after reload, without stealing search focus', async () => {
     const doc = new DialogDocument(); const root = doc.createElement('main'); doc.body.append(root);
     const requests = [];
@@ -2262,6 +2365,312 @@ describe('judgment history scoped revalidation', () => {
     expect(view.state.phase).toBe('revalidating');
     requests.shift().resolve(normalHome([normalRecord({ record_id: 'snapshot', feedback_events: [event] })]));
     await revisit;
+    view.dispose();
+  });
+});
+
+// Item 2956 (#1291): a normal record whose judgment contract never resolved
+// lists judgment.contract_unresolved and withholds its summary and reason.
+// Only that record names the cause; a record with a summary keeps its text.
+describe('judgment history record whose judgment contract did not resolve', () => {
+  const unresolvedRecord = () => normalRecord({
+    record_id: 'contract-unresolved',
+    turn_ref: 'turn-unresolved',
+    judgment: { status: 'unknown', summary: null, reason: null, selected_references: null, alternatives: null },
+    missing_fields: ['judgment.contract_unresolved', 'judgment.summary', 'judgment.reason'],
+  });
+
+  it('picks the empty text from missing_fields', () => {
+    expect(missingJudgmentSummaryText(['judgment.contract_unresolved', 'judgment.summary']))
+      .toBe('判断契約が確定しなかったため内容を表示できません');
+    expect(missingJudgmentSummaryText(['judgment.summary'])).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentSummaryText([])).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentSummaryText(undefined)).toBe('判断の内容は記録されていません');
+    expect(missingJudgmentReasonText(['judgment.contract_unresolved', 'judgment.reason']))
+      .toBe('判断契約が確定しなかったため理由を表示できません。');
+    expect(missingJudgmentReasonText(['judgment.reason'])).toBe('理由は記録されていません。');
+    expect(missingJudgmentReasonText(null)).toBe('理由は記録されていません。');
+  });
+
+  it('names the unresolved contract in the row and the detail, and leaves the resolved record unchanged', async () => {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const resolved = normalRecord();
+    const view = createJudgmentHistoryUI({
+      root,
+      rail,
+      document: new FakeDocument(),
+      autoLoad: false,
+      now: OWNER_NOW,
+      fetcher: async (path) => ({
+        ok: true,
+        status: 200,
+        json: async () => (String(path).includes('/records/')
+          ? { record: String(path).includes('contract-unresolved') ? unresolvedRecord() : resolved }
+          : normalHome([resolved, unresolvedRecord()])),
+      }),
+    });
+    await view.load();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const rows = findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row');
+    const unresolvedRow = rows.find((node) => collectText(node).includes('判断契約が確定しなかったため内容を表示できません'));
+    const resolvedRow = rows.find((node) => collectText(node).includes('既存の項目で進める'));
+    expect(unresolvedRow).toBeTruthy();
+    expect(resolvedRow).toBeTruthy();
+    expect(unresolvedRow).not.toBe(resolvedRow);
+    expect(collectText(unresolvedRow)).not.toContain('判断の内容は記録されていません');
+    expect(collectText(resolvedRow)).not.toContain('判断契約が確定しなかった');
+
+    unresolvedRow.listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('判断契約が確定しなかったため内容を表示できません');
+    expect(collectText(rail)).toContain('判断契約が確定しなかったため理由を表示できません。');
+    expect(collectText(rail)).toContain('判断契約の確定');
+    expect(collectText(rail)).not.toContain('判断の内容は記録されていません');
+    expect(collectText(rail)).not.toContain('理由は記録されていません。');
+
+    resolvedRow.listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('既存の項目で進める');
+    expect(collectText(rail)).toContain('当時のプロジェクト基準に一致するため');
+    expect(collectText(rail)).not.toContain('判断契約が確定しなかった');
+    view.dispose();
+  });
+});
+
+describe('judgment history owner retraction', () => {
+  const flush = async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  const action = (node, name) => findAll(node, (entry) => entry.attributes['data-action'] === name);
+  const rows = (root) => findAll(root, (node) => node.tagName === 'BUTTON' && node.attributes.role === 'row');
+
+  async function mount(options = {}) {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const doc = new FakeDocument();
+    const records = [normalRecord({ recorded_at: '2026-10-05T10:00:00.000Z' }), normalRecord({ record_id: 'normal-record-2', judgment: { ...normalRecord().judgment, summary: '別の判断' } })];
+    const paths = [];
+    const view = createJudgmentHistoryUI({
+      root,
+      rail,
+      document: doc,
+      autoLoad: false,
+      now: OWNER_NOW,
+      fetcher: async (path) => {
+        paths.push(path);
+        if (path.includes('/records/')) {
+          const id = decodeURIComponent(path.split('/records/')[1].split('?')[0]);
+          return { ok: true, status: 200, json: async () => ({ status: 'available', record: records.find((record) => record.record_id === id) }) };
+        }
+        return { ok: true, status: 200, json: async () => normalHome(records) };
+      },
+      ...options,
+    });
+    await view.load();
+    rows(root)[0].listeners.get('click')();
+    await flush();
+    return { root, rail, view, paths };
+  }
+
+  it('draws no retraction control when the host does not inject the callback', async () => {
+    const { rail, view } = await mount();
+    expect(collectText(rail)).toContain('既存の項目で進める');
+    expect(collectText(rail)).not.toContain('撤回');
+    expect(action(rail, 'retract-judgment-record')).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('hides the control for records the host does not allow to retract', async () => {
+    const onRetractRecord = vi.fn();
+    const canRetractRecord = vi.fn(() => false);
+    const { rail, view } = await mount({ onRetractRecord, canRetractRecord });
+    expect(canRetractRecord).toHaveBeenCalled();
+    expect(canRetractRecord.mock.calls.at(-1)[0].recordId).toBe('normal-record-1');
+    expect(action(rail, 'retract-judgment-record')).toHaveLength(0);
+    expect(collectText(rail)).not.toContain('撤回');
+    view.dispose();
+  });
+
+  it('confirms a logical retraction with an optional reason and removes the row from the list', async () => {
+    const onRetractRecord = vi.fn(async () => undefined);
+    const { root, rail, view } = await mount({ onRetractRecord, canRetractRecord: (record) => record.recordId === 'normal-record-1' });
+    expect(rows(root)).toHaveLength(2);
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    expect(onRetractRecord).not.toHaveBeenCalled();
+    const confirm = findAll(rail, (node) => node.attributes.role === 'alertdialog')[0];
+    expect(collectText(confirm)).toContain('論理撤回');
+    expect(collectText(confirm)).toContain('完全に削除するものではありません');
+    const reason = findAll(confirm, (node) => node.attributes['aria-label'] === '撤回の理由（任意）')[0];
+    reason.value = 'テストで記録したため';
+    reason.listeners.get('input')({ target: reason });
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    expect(collectText(rail)).toContain('撤回しています…');
+    await flush();
+    expect(onRetractRecord).toHaveBeenCalledTimes(1);
+    const [record, context] = onRetractRecord.mock.calls[0];
+    expect(record.recordId).toBe('normal-record-1');
+    expect(context.reason).toBe('テストで記録したため');
+    expect(context.signal).toBeDefined();
+    expect(view.state.selectedKey).toBeNull();
+    expect(rows(root)).toHaveLength(1);
+    expect(collectText(root)).not.toContain('既存の項目で進める');
+    expect(collectText(root)).toContain('別の判断');
+    expect(collectText(rail)).not.toContain('撤回');
+    view.dispose();
+  });
+
+  it('passes a null reason when none is written and closes the confirmation on cancel', async () => {
+    const onRetractRecord = vi.fn(async () => ({ ok: true }));
+    const { rail, view } = await mount({ onRetractRecord });
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'cancel-retract-judgment-record')[0].listeners.get('click')();
+    expect(findAll(rail, (node) => node.attributes.role === 'alertdialog')).toHaveLength(0);
+    expect(action(rail, 'retract-judgment-record')).toHaveLength(1);
+    expect(onRetractRecord).not.toHaveBeenCalled();
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    await flush();
+    expect(onRetractRecord.mock.calls[0][1].reason).toBeNull();
+    view.dispose();
+  });
+
+  it.each([
+    ['rejects', async () => { throw new Error('internal: db connection refused at 10.0.0.1'); }],
+    ['returns ok false', async () => ({ ok: false })],
+  ])('keeps the row and shows a safe message when the callback %s', async (_label, impl) => {
+    const onRetractRecord = vi.fn(impl);
+    const { root, rail, view } = await mount({ onRetractRecord });
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    await flush();
+    expect(rows(root)).toHaveLength(2);
+    expect(view.state.selectedKey).not.toBeNull();
+    const alert = findAll(rail, (node) => node.attributes.role === 'alert' && node.className.includes('bb-jh-retract-status'))[0];
+    expect(alert.textContent).toContain('撤回できませんでした');
+    expect(collectText(rail)).not.toContain('10.0.0.1');
+    expect(action(rail, 'confirm-retract-judgment-record')[0].attributes.disabled).toBeUndefined();
+    view.dispose();
+  });
+
+  it('reloads the list when the host asks for it after retraction', async () => {
+    const onRetractRecord = vi.fn(async () => ({ reload: true }));
+    const { rail, view, paths } = await mount({ onRetractRecord });
+    const before = paths.filter((path) => !path.includes('/records/')).length;
+    action(rail, 'retract-judgment-record')[0].listeners.get('click')();
+    action(rail, 'confirm-retract-judgment-record')[0].listeners.get('click')();
+    await flush();
+    expect(paths.filter((path) => !path.includes('/records/')).length).toBe(before + 1);
+    view.dispose();
+  });
+});
+
+// BB-130 item 2: reference-only turns record judgment.summary === null. They
+// stay in the record but move out of the main list into a collapsed section.
+describe('judgment history rows without a judgment summary', () => {
+  const unsummarized = (overrides = {}) => normalRecord({
+    record_id: 'reference-only',
+    turn_ref: 'turn-reference-only',
+    judgment: { status: 'unknown', summary: null, reason: null, selected_references: null, alternatives: null },
+    missing_fields: ['judgment.summary', 'judgment.reason'],
+    ...overrides,
+  });
+  const mount = async (records, extra = {}) => {
+    const root = new FakeElement('div');
+    const rail = new FakeElement('aside');
+    const byId = new Map(records.map((record) => [record.record_id, record]));
+    const view = createJudgmentHistoryUI({
+      root, rail, document: new FakeDocument(), autoLoad: false, now: OWNER_NOW,
+      fetcher: async (path) => ({
+        ok: true,
+        status: 200,
+        json: async () => {
+          const match = String(path).match(/\/records\/([^/?]+)/u);
+          return match ? { record: byId.get(decodeURIComponent(match[1])) } : normalHome(records, extra);
+        },
+      }),
+    });
+    await view.load();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { root, rail, view };
+  };
+  const byClass = (root, name) => findAll(root, (node) => node.className?.split(' ').includes(name));
+  const rowsIn = (node) => findAll(node, (child) => child.tagName === 'BUTTON' && child.attributes.role === 'row');
+
+  it('classifies only normal rows with an empty summary as unsummarized', () => {
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: { summary: null } })).toBe(true);
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: { summary: '  ' } })).toBe(true);
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: null })).toBe(true);
+    expect(isUnsummarizedJudgmentRow({ mode: 'normal', judgment: { summary: '進める' } })).toBe(false);
+    expect(isUnsummarizedJudgmentRow({ mode: 'legacy', proof: { decision: { summary: null } } })).toBe(false);
+    const rows = [
+      { key: 'a', mode: 'normal', judgment: { summary: '進める' } },
+      { key: 'b', mode: 'normal', judgment: { summary: null } },
+      { key: 'c', mode: 'legacy', proof: {} },
+    ];
+    const { main, diagnostics } = partitionJudgmentHistoryRows(rows);
+    expect(main.map((row) => row.key)).toEqual(['a', 'c']);
+    expect(diagnostics.map((row) => row.key)).toEqual(['b']);
+  });
+
+  it('keeps summarized rows in the main list and moves unsummarized rows into a closed diagnostics section with a count', async () => {
+    const { root, view } = await mount([normalRecord(), unsummarized()]);
+    const [ledger] = byClass(root, 'bb-jh-ledger').filter((node) => !node.className.includes('bb-jh-diagnostics-ledger'));
+    const mainRows = rowsIn(ledger);
+    expect(mainRows).toHaveLength(1);
+    expect(collectText(mainRows[0])).toContain('既存の項目で進める');
+    expect(collectText(ledger)).not.toContain('判断の内容は記録されていません');
+
+    const [diagnostics] = byClass(root, 'bb-jh-diagnostics');
+    expect(diagnostics.tagName).toBe('DETAILS');
+    expect(diagnostics.open).toBe(false);
+    expect(collectText(diagnostics)).toContain('記録の診断（判断要約なし）');
+    expect(collectText(byClass(diagnostics, 'bb-jh-diagnostics-count')[0])).toBe('1件');
+    const diagnosticRows = rowsIn(diagnostics);
+    expect(diagnosticRows).toHaveLength(1);
+    expect(collectText(diagnosticRows[0])).toContain('判断の内容は記録されていません');
+    view.dispose();
+  });
+
+  it('shows the unsummarized row detail as before once the section is opened, and keeps the section open across renders', async () => {
+    const { root, rail, view } = await mount([normalRecord(), unsummarized()]);
+    const [diagnostics] = byClass(root, 'bb-jh-diagnostics');
+    diagnostics.open = true;
+    diagnostics.listeners.get('toggle')();
+    rowsIn(diagnostics)[0].listeners.get('click')();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(collectText(rail)).toContain('判断の内容は記録されていません');
+    expect(collectText(rail)).toContain('理由は記録されていません。');
+    const [reopened] = byClass(root, 'bb-jh-diagnostics');
+    expect(reopened.open).toBe(true);
+    expect(rowsIn(reopened)[0].attributes['aria-pressed']).toBe('true');
+    view.dispose();
+  });
+
+  it('does not claim an empty history when only unsummarized rows exist', async () => {
+    const { root, view } = await mount([unsummarized()], { coverage: { complete: true, total: 1 } });
+    const text = collectText(root);
+    expect(text).not.toContain('この期間の判断履歴はありません。');
+    expect(text).not.toContain('この期間に取得できた判断履歴はありません');
+    expect(text).toContain('判断の内容が記録された判断履歴はありません。判断の内容が記録されていない1件は下の「記録の診断（判断要約なし）」で確認できます。');
+    expect(rowsIn(byClass(root, 'bb-jh-diagnostics')[0])).toHaveLength(1);
+    view.dispose();
+  });
+
+  it('renders no diagnostics section when every row has a summary', async () => {
+    const { root, view } = await mount([normalRecord()]);
+    expect(byClass(root, 'bb-jh-diagnostics')).toHaveLength(0);
+    view.dispose();
+  });
+
+  it('applies the search filter to the diagnostics section as well', async () => {
+    const { root, view } = await mount([normalRecord(), unsummarized()]);
+    const search = findAll(root, (node) => node.tagName === 'INPUT')[0];
+    search.value = '既存の項目'; search.listeners.get('input')({ target: search });
+    expect(byClass(root, 'bb-jh-diagnostics')).toHaveLength(0);
+    expect(collectText(root)).toContain('既存の項目で進める');
     view.dispose();
   });
 });

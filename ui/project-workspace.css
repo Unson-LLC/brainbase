@@ -1370,8 +1370,8 @@ button.bb-pkw-context-task-title:focus-visible { outline: 3px solid var(--bb-col
 @media (max-width:760px) {
   .bb-pkw--tabbed-detail { --bb-project-tab-gutter:12px; }
   .bb-pkw--tabbed-detail .bb-pkw-tab-row { flex-wrap:wrap; }
-  .bb-pkw--tabbed-detail .bb-pkw-tabs { flex-basis:100%; }
-  .bb-pkw--tabbed-detail .bb-pkw-tab-tools { padding-block:8px; }
+  .bb-pkw--tabbed-detail .bb-pkw-tab-row > .bb-pkw-tabs { flex-basis:100%; height:auto; }
+  .bb-pkw--tabbed-detail .bb-pkw-tab-tools { flex-wrap:wrap; max-width:100%; padding-block:8px; }
   .bb-project-overview-facts,.bb-project-overview-fine { grid-template-columns:repeat(2,minmax(0,1fr)); gap:14px 16px; }
   .bb-project-overview-connections-row { flex-wrap:wrap; padding-inline:16px; }
 }

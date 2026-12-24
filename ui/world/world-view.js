@@ -24,6 +24,15 @@
  * A host may also give the tools a business uses (`businessExits`, story-world-business-exits-v1):
  * they are listed in the city details and stand as stations outside the district's gate.  The world
  * only links out to them; it never changes them.
+ *
+ * The world's sources (the businesses, and the judgments with their places) are read
+ * through `ui/surface-cache.js` under `${orgId || 'personal'}:${personId}:${sessionEpoch}`.
+ * Before the first complete read the common `workspaceSkeleton` stands in the stage.  A
+ * host that keeps the cache (`surface`) gets the world drawn at once from the last
+ * complete read on a revisit, read again behind it: a failed re-read says the drawn
+ * world is not the latest (INV-2), and a newer answer is kept for the next drawing and
+ * said to be there.  `detach()` drops reads in flight (INV-4); `attach()` reads again.
+ * Sign-out, 401/403 or an organization switch clears the world (INV-1).
  */
 
 import { THREE, MapControls } from './world-vendor.js';
@@ -32,7 +41,7 @@ import { createDistrictView, DISTRICT_LEGEND } from './world-district.js';
 import { createWorldCanvasUI, SKY_MODES, skyModeLabel, skyModeIconSvg } from './world-canvas-ui.js';
 import { workCanvasNotes } from './world-canvas-notes.js';
 import { canvasTexture, drawFacade, FACADE_SIZES, FACADE_UNITS, gableRoof, hashUnit, muted, paintVertices, roundedPlate, valueNoise } from './world-scenery.js';
-import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks, normalizeWorldAgents, placeWorldAgents, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
+import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks, normalizeWorldAgents, expireWorldAgent, placeWorldAgents, worldAgentAvatar, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
 import { exitHrefKind, exitLegend, exitsRailBlock, normalizeBusinessExits } from './world-exits.js';
 import {
   makeWorkspaceElement as el,
@@ -42,7 +51,10 @@ import {
   workspaceDefinition,
   workspaceDetailEmpty,
   workspaceButton,
+  workspaceNotice,
 } from '../../workspace-kit.js';
+import { workspaceSkeleton } from '../../workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache } from '../../surface-cache.js';
 
 export const WORLD_VIEW_CONTRACT_VERSION = 'brainbase.world-view.v0';
 /** Optional full-canvas presentation; the standard host contract remains unchanged. */
@@ -89,12 +101,26 @@ const CITY_RING = 30;
 async function readJson(fetcher, path) {
   try {
     const response = await fetcher(path);
-    if (!response.ok) return { ok: false, error: `HTTP ${response.status}` };
+    if (!response.ok) return { ok: false, error: `HTTP ${response.status}`, status: response.status };
     return { ok: true, data: await response.json() };
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
+    // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 is read as
+    // the end of the session like a response answering 401/403 (INV-1).
+    const status = rejectionStatus(error);
+    const failure = { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
+    return status ? { ...failure, error: `HTTP ${status}`, status } : failure;
   }
 }
+
+/** The HTTP status a rejected read carries (`error.status` or `error.response.status`), or null. */
+function rejectionStatus(error) {
+  const status = error?.status ?? error?.response?.status;
+  return Number.isInteger(status) && status > 0 ? status : null;
+}
+
+const endsSession = (result) => result?.status === 401 || result?.status === 403;
+/** A host reader (agents, memory, queues, exits) that rejected with 401/403 ends the session too (INV-1). */
+const rejectionEndsSession = (error) => endsSession({ status: rejectionStatus(error) });
 
 function rowLabel(row) {
   if (row.source === 'unrecorded') return '種類の記録なし';
@@ -189,6 +215,7 @@ function webglSupport(doc) {
 // ---------------------------------------------------------------------------
 
 const RECENT_MS = 24 * 60 * 60 * 1000;
+const AGENT_NAME_ZOOM = 1.35;
 const LABEL_PRIORITY = Object.freeze({ selected: 0, plaza: 1, city: 2, sector: 3, judgment: 4, engagement: 5, site: 6 });
 const WORK_COLORS = Object.freeze(Object.fromEntries(WORK_STATES.map((state) => [state.key, state.color])));
 const GAP_SHORT_TEXT = Object.freeze({
@@ -278,8 +305,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
   const glows = [];
   const highlightable = new Map();
 
-  function addLabel(text, position, className, { minZoom = 0, priority = LABEL_PRIORITY.city, owner = null } = {}) {
-    const node = makeLabel(doc, text, className);
+  function addLabel(text, position, className, { minZoom = 0, priority = LABEL_PRIORITY.city, owner = null, node = makeLabel(doc, text, className) } = {}) {
     labelsLayer.append(node);
     const label = { node, position: position.clone(), minZoom, priority, owner, size: null };
     labels.push(label);
@@ -995,62 +1021,35 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
   }
 
   // --- AI agents (story-world-agents-step1-v1) --------------------------------------------------------
-  // Fixed places, no wandering: a figure's own colour is quiet; its state is one sign above it whose
-  // strength follows WORLD_AGENT_LOOKS (needs_you > blocked > working > idle). Unconfirmed is a grey
-  // figure on a dashed ring, never an idle one.
-  const agentBreaths = [];
-  const agentBoardTextures = new Map();
-  function agentBoardTexture(look) {
-    if (!agentBoardTextures.has(look)) {
-      const entry = WORLD_AGENT_LOOKS[look];
-      agentBoardTextures.set(look, canvasTexture(doc, 64, 64, (ctx, w, h) => {
-        ctx.fillStyle = entry.color;
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 46px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(entry.badge ?? '', w / 2, h / 2 + 2);
-      }));
-    }
-    return agentBoardTextures.get(look);
-  }
-  function agentFigure(agent) {
-    const entry = WORLD_AGENT_LOOKS[agent.look];
-    const faded = agent.look === 'unconfirmed' || agent.look === 'stale';
+  const agentPins = new Map();
+  let agentCluster = null;
+  function agentLocation() {
     const group = new THREE.Group();
-    const body = standard(faded ? 0xb4b9bb : agent.look === 'idle' ? 0xd5d8d2 : 0xe3e0d6, { roughness: 0.85, transparent: faded, opacity: faded ? 0.7 : 1 });
-    group.add(mesh(new THREE.CapsuleGeometry(0.3, 0.42, 4, 12), body, { y: 0.55 }));
-    group.add(mesh(new THREE.SphereGeometry(0.27, 14, 12), standard(faded ? 0xc9cdce : 0xfbf7ee, { roughness: 0.6, transparent: faded, opacity: faded ? 0.7 : 1 }), { y: 1.2 }));
-    let light = null;
-    if (entry.badge) {
-      // The two strong signs differ in shape too: a square board (?) for needs_you, an octagon (!) for blocked.
-      const face = standard(0xffffff, { map: agentBoardTexture(agent.look), emissive: new THREE.Color(entry.color), emissiveIntensity: entry.light, emissiveMap: agentBoardTexture(agent.look) });
-      const edge = standard(0xf3efe6);
-      const board = entry.shape === 'octagon'
-        ? mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.08, 8), [edge, face, edge], { y: 2.05, shadow: false })
-        : mesh(new THREE.BoxGeometry(0.72, 0.72, 0.08), [edge, edge, edge, edge, face, face], { y: 2.05, shadow: false });
-      if (entry.shape === 'octagon') board.rotation.x = Math.PI / 2;
-      group.add(mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 6), standard(0x4b524e), { y: 1.55, shadow: false }));
-      group.add(board);
-      light = face;
-    } else if (entry.light > 0) {
-      // Working: one small, steady dot (weaker than either strong sign, and never bouncing).
-      light = standard(0xffffff, { emissive: new THREE.Color(entry.color), emissiveIntensity: entry.light, roughness: 0.4 });
-      group.add(mesh(new THREE.SphereGeometry(0.1, 10, 8), light, { y: 1.6, shadow: false }));
+    const points = [];
+    for (let i = 0; i <= 48; i += 1) {
+      const angle = (i / 48) * Math.PI * 2;
+      points.push(new THREE.Vector3(Math.cos(angle) * 0.75, 0.06, Math.sin(angle) * 0.75));
     }
-    if (agent.look === 'unconfirmed' || agent.caution) {
-      // A dashed ring on the ground: unconfirmed (grey), or a strong sign whose freshness is in doubt.
-      const points = [];
-      for (let i = 0; i <= 48; i += 1) points.push(new THREE.Vector3(Math.cos((i / 48) * Math.PI * 2) * 0.75, 0.06, Math.sin((i / 48) * Math.PI * 2) * 0.75));
-      const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineDashedMaterial({ color: agent.look === 'unconfirmed' ? 0x7d8589 : 0x6f6a60, dashSize: 0.18, gapSize: 0.12 }));
-      ring.computeLineDistances();
-      group.add(ring);
-    }
-    group.userData.light = light;
-    group.userData.lightLevel = light ? entry.light : 0;
-    return group;
+    const ring = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineDashedMaterial({ color: 0x6b7280, dashSize: 0.18, gapSize: 0.12 }));
+    ring.computeLineDistances();
+    group.add(ring);
+    return { group, ring };
   }
+
+  function updateAgentPin(label) {
+    const { agent, name, mark, ring, node } = label;
+    const look = WORLD_AGENT_LOOKS[agent.look];
+    if (label.look) node.classList.remove(`is-${label.look}`);
+    node.classList.add(`is-${agent.look}`);
+    node.classList.toggle('is-caution', agent.caution);
+    mark.textContent = look.badge ?? '';
+    name.textContent = look.badge ? `${agent.name}・${look.label}` : agent.name;
+    node.setAttribute('aria-label', `${agent.name}・${worldAgentStateText(agent)}`);
+    ring.visible = agent.look === 'stale' || agent.look === 'unconfirmed' || agent.caution;
+    label.look = agent.look;
+    label.size = null;
+  }
+
   /** Draws the agents at the places `placeWorldAgents` gave, and the common headquarters they share. */
   function buildAgents({ placed, hq }) {
     if (hq) {
@@ -1069,19 +1068,32 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
       label.node.title = '共通本部のAIを見る';
       label.node.addEventListener('click', () => onPick({ kind: 'agentHq' }, new THREE.Vector3(hq.x, 0, hq.z)));
     }
-    for (const place of placed) {
-      const { agent } = place;
-      const figure = agentFigure(agent);
-      figure.position.set(place.x, place.zone === 'hq' ? 0.32 : 0, place.z);
-      scene.add(figure);
-      register(figure, { ...figure.userData, kind: 'agent', agent });
-      if (figure.userData.light && WORLD_AGENT_LOOKS[agent.look].breathe) agentBreaths.push(figure.userData);
-      const strong = agent.look === 'needs_you' || agent.look === 'blocked';
-      // Only the exceptions are named from afar; the others are named once the viewer comes close.
-      const label = addLabel(strong ? `${agent.name}・${WORLD_AGENT_LOOKS[agent.look].label}${agent.caution ? '（鮮度注意）' : ''}` : agent.name, new THREE.Vector3(place.x, 2.7, place.z), `is-agent is-${agent.look}${agent.caution ? ' is-caution' : ''}`, { minZoom: strong ? 0 : 2.4, priority: strong ? LABEL_PRIORITY.city : LABEL_PRIORITY.engagement, owner: figure });
-      label.node.classList.add('is-enterable');
-      label.node.title = `${agent.name}の状態を見る`;
-      label.node.addEventListener('click', () => onPick({ kind: 'agent', agent }, figure.position.clone()));
+    if (placed.length > 0) {
+      const actionable = placed.filter(({ agent }) => WORLD_AGENT_LOOKS[agent.look].badge).length;
+      agentCluster = el(doc, 'button', {
+        className: `bb-world-agent-cluster${actionable ? ' has-exception' : ''}`,
+        text: `AI ${placed.length}体・要対応 ${actionable}件`,
+        attrs: { type: 'button' },
+      });
+      agentCluster.addEventListener('click', () => onPick({ kind: 'agentCluster' }));
+      labelsLayer.append(agentCluster);
+    }
+    for (const { agent, x, z, zone } of placed) {
+      const { group, ring } = agentLocation();
+      group.position.set(x, zone === 'hq' ? 0.32 : 0, z);
+      group.userData = { kind: 'agent', agent };
+      scene.add(group);
+      const node = el(doc, 'button', { className: 'bb-world-label is-agent', attrs: { type: 'button', 'aria-pressed': 'false' } });
+      const badge = el(doc, 'span', { className: 'bb-world-agent-badge' });
+      const mark = el(doc, 'span', { className: 'bb-world-agent-mark', attrs: { 'aria-hidden': 'true' } });
+      const name = el(doc, 'span', { className: 'bb-world-agent-name' });
+      badge.append(worldAgentAvatar(doc, agent), mark);
+      node.append(badge, name);
+      const label = addLabel('', new THREE.Vector3(x, 1.8, z), '', { node, owner: group });
+      Object.assign(label, { agent, name, mark, ring });
+      agentPins.set(agent.id, label);
+      updateAgentPin(label);
+      node.addEventListener('click', () => onPick(group.userData));
     }
   }
 
@@ -1127,6 +1139,13 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
     selected = group;
     if (!group) {
       selectionRing.visible = false;
+      return;
+    }
+    if (group.userData.kind === 'agent') {
+      selectionRing.scale.set(0.8, 0.8, 1);
+      selectionRing.position.set(group.position.x, group.position.y + 0.08, group.position.z);
+      selectionRing.material.opacity = 0.9;
+      selectionRing.visible = true;
       return;
     }
     const box3 = new THREE.Box3().setFromObject(group);
@@ -1351,6 +1370,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
   function resize() {
     const rect = stage.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return;
+    for (const label of agentPins.values()) label.size = null;
     width = rect.width;
     height = rect.height;
     renderer.setSize(width, height, false);
@@ -1393,32 +1413,76 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
 
   function placeLabels() {
     const placed = [...overlays()];
+    if (agentCluster) {
+      const w = agentCluster.offsetWidth;
+      const h = agentCluster.offsetHeight;
+      const x = Math.round((width - w) / 2);
+      let y = Math.max(6, height - h - 12);
+      for (const overlay of [...placed].sort((a, b) => b.y - a.y)) {
+        if (x < overlay.x + overlay.w && x + w > overlay.x && y < overlay.y + overlay.h && y + h > overlay.y) {
+          y = Math.max(6, overlay.y - h - 8);
+        }
+      }
+      const bottom = Math.round(height - y - h);
+      agentCluster.style.setProperty('--bb-world-agent-cluster-bottom', `${bottom}px`);
+      placed.push({ x, y, w, h });
+    }
     const selectedBusiness = selected?.userData?.business ?? null;
     const visibleLabels = [];
     for (const label of labels) {
       projected.copy(label.position).project(camera);
       const onScreen = projected.z < 1 && projected.x > -1.05 && projected.x < 1.05 && projected.y > -1.05 && projected.y < 1.05;
+      const selectedAgent = label.agent && label.owner === selected;
       const focused = selectedBusiness && label.business === selectedBusiness;
       const zoomOk = camera.zoom >= label.minZoom || (focused && label.priority === LABEL_PRIORITY.engagement && camera.zoom >= 1.8);
-      if (!onScreen || !zoomOk || label.hiddenByFocus) {
+      if (!selectedAgent && (!onScreen || !zoomOk || label.hiddenByFocus)) {
         label.node.hidden = true;
         continue;
       }
       label.screen = { x: ((projected.x + 1) / 2) * width, y: ((1 - projected.y) / 2) * height };
-      label.rank = label.owner === selected ? LABEL_PRIORITY.selected : focused && label.priority === LABEL_PRIORITY.city ? LABEL_PRIORITY.selected : label.priority;
+      label.depth = projected.z;
+      const actionable = label.agent && WORLD_AGENT_LOOKS[label.agent.look].badge;
+      label.rank = label.owner === selected || (focused && label.priority === LABEL_PRIORITY.city) ? LABEL_PRIORITY.selected
+        : actionable ? LABEL_PRIORITY.plaza : label.agent ? LABEL_PRIORITY.engagement : label.priority;
+      if (label.agent) {
+        const showName = Boolean(selectedAgent || actionable || camera.zoom >= AGENT_NAME_ZOOM);
+        if (label.name.hidden === showName) label.size = null;
+        label.name.hidden = !showName;
+        label.node.setAttribute('aria-pressed', selectedAgent ? 'true' : 'false');
+      }
       visibleLabels.push(label);
     }
-    visibleLabels.sort((a, b) => a.rank - b.rank);
+    visibleLabels.sort((a, b) => a.rank - b.rank || a.depth - b.depth);
+    const pins = visibleLabels.filter((label) => label.agent);
+    const near = Math.min(...pins.map((label) => label.depth));
+    const far = Math.max(...pins.map((label) => label.depth));
     for (const label of visibleLabels) {
       label.node.hidden = false;
+      if (label.agent) {
+        const depth = far > near ? (label.depth - near) / (far - near) : 0;
+        const emphasized = label.owner === selected || WORLD_AGENT_LOOKS[label.agent.look].badge;
+        label.node.classList.toggle('is-depth-near', !emphasized && depth >= 0.25 && depth < 0.5);
+        label.node.classList.toggle('is-depth-mid', !emphasized && depth >= 0.5 && depth < 0.75);
+        label.node.classList.toggle('is-depth-far', !emphasized && depth >= 0.75);
+      }
       label.size ??= { w: label.node.offsetWidth, h: label.node.offsetHeight };
-      // A name whose anchor is near an edge slides inward instead of being cut off by it.
-      const x = Math.min(Math.max(label.screen.x - label.size.w / 2, 6), Math.max(width - label.size.w - 6, 6));
-      const rect = { x, y: Math.max(label.screen.y - label.size.h, 6), w: label.size.w, h: label.size.h };
-      const clash = placed.some((other) => rect.x < other.x + other.w + 2 && rect.x + rect.w + 2 > other.x && rect.y < other.y + other.h + 2 && rect.y + rect.h + 2 > other.y);
-      if (clash && label.rank > LABEL_PRIORITY.selected) {
-        label.node.hidden = true;
-        continue;
+      // Re-measure wrapped labels after resize so the selected name stays inside the stage.
+      const { w, h } = label.size;
+      const x = Math.min(Math.max(label.screen.x - w / 2, 6), Math.max(width - w - 6, 6));
+      let rect = { x, y: Math.min(Math.max(label.screen.y - h, 6), Math.max(height - h - 6, 6)), w, h };
+      const overlaps = (other) => rect.x < other.x + other.w + 2 && rect.x + rect.w + 2 > other.x && rect.y < other.y + other.h + 2 && rect.y + rect.h + 2 > other.y;
+      if (placed.some(overlaps)) {
+        if (label.rank > LABEL_PRIORITY.selected) {
+          label.node.hidden = true;
+          continue;
+        }
+        if (label.agent) {
+          // Try a position above or below the HUD before allowing overlap.
+          for (const other of placed) {
+            if (!overlaps(other)) continue;
+            rect.y = other.y - h - 4 >= 6 ? other.y - h - 4 : Math.min(other.y + other.h + 4, Math.max(height - h - 6, 6));
+          }
+        }
       }
       placed.push(rect);
       label.node.style.transform = `translate(${Math.round(rect.x)}px, ${Math.round(rect.y)}px)`;
@@ -1524,9 +1588,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
         ring.material.opacity = 0.25 + 0.45 * (1 + Math.sin(time / 900)) / 2;
         ring.scale.setScalar(1 + 0.08 * Math.sin(time / 900));
       }
-      if (selectionRing.visible) selectionRing.material.opacity = 0.6 + 0.35 * wave;
-      // needs_you breathes once every 3.6 s (never a blink); under reduced motion it stays still.
-      for (const agent of agentBreaths) agent.light.emissiveIntensity = agent.lightLevel * (0.82 + 0.18 * (1 + Math.sin((time / 3600) * Math.PI * 2)) / 2);
+      if (selectionRing.visible && selected?.userData.kind !== 'agent') selectionRing.material.opacity = 0.6 + 0.35 * wave;
     }
     if (!flight) controls.update();
     renderer.render(scene, camera);
@@ -1539,6 +1601,17 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
     buildCities,
     buildAgents,
     addAgents,
+    selectAgent(id) {
+      const label = agentPins.get(id);
+      if (label) {
+        select(label.owner);
+        placeLabels();
+      }
+    },
+    refreshAgent(agent) {
+      const label = agentPins.get(agent.id);
+      if (label) updateAgentPin(label);
+    },
     markChanges,
     /** The sky: 'auto' follows the hour; 'day', 'dusk' or 'night' fix it.  Returns the phase shown. */
     setSky(mode) {
@@ -1655,12 +1728,13 @@ function addressSelection() {
  *   A part that is null was not read and is shown as unknown, never as zero.  Without it the world says 未接続.
  * @typedef {{ status: string, night?: object | null, candidates?: object | null, review_href?: string }} MemoryStatusAnswer
  */
-async function readMemoryStatus(memoryStatus) {
+async function readMemoryStatus(memoryStatus, onSessionEnd = null) {
   if (typeof memoryStatus !== 'function') return { status: 'not_connected' };
   try {
     const answer = await memoryStatus();
     return answer && typeof answer === 'object' ? answer : { status: 'failed', reason: 'invalid_answer' };
   } catch (error) {
+    if (rejectionEndsSession(error)) onSessionEnd?.();
     return { status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' };
   }
 }
@@ -1670,6 +1744,8 @@ const NIGHT_STATES = {
   partial: { text: '一部だけ（確かめられていない範囲があります）', tone: 'warning' },
   failed: { text: 'できなかった（整理できなかった夜）', tone: 'attention' },
   missing: { text: '動いていない（整理できなかった夜）', tone: 'attention' },
+  // This organization does not run the nightly organizing at all: a plain notice, never a failed night.
+  not_applicable: { text: 'この組織では対象外', tone: 'info' },
 };
 
 /** The memory loop as world notes (story-world-memory-status-v1).  Unknown is never shown as zero. */
@@ -1708,12 +1784,13 @@ function memoryLines(answer) {
  *   inside the host (`/…`, `?…`); others get no link.  Without it the world is drawn exactly as before.
  * @typedef {{ status: string, reason?: string, queues?: object[] }} WaitingQueuesAnswer
  */
-async function readWaitingQueues(waitingQueues) {
+async function readWaitingQueues(waitingQueues, onSessionEnd = null) {
   if (typeof waitingQueues !== 'function') return null;
   try {
     const answer = await waitingQueues();
     return answer && typeof answer === 'object' ? answer : { status: 'failed', reason: 'invalid_answer' };
   } catch (error) {
+    if (rejectionEndsSession(error)) onSessionEnd?.();
     return { status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' };
   }
 }
@@ -1768,13 +1845,17 @@ function waitingLines(proofs, judgmentHref) {
  *   world-extension).  Without it, or when it answers null (the host's feature flag is off or it has no such
  *   projection, e.g. a 404), the world is drawn exactly as before.  A failed read is said as 稼働未確認, never 0.
  */
-async function readWorldAgents(worldAgents, timeoutMs = WORLD_AGENTS_READ_TIMEOUT_MS) {
+async function readWorldAgents(worldAgents, { timeoutMs = WORLD_AGENTS_READ_TIMEOUT_MS, onSessionEnd = null } = {}) {
   if (typeof worldAgents !== 'function') return null;
   let timer = null;
   try {
     // A read that never answers is said as unconfirmed after a while, never left as nothing (P9).
     const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); });
-    return normalizeWorldAgents(await Promise.race([Promise.resolve().then(() => worldAgents()), timeout]));
+    const read = Promise.resolve().then(() => worldAgents());
+    // A 401/403 ends the session even when it comes after the timeout (INV-1): the agents' read is not a
+    // failure to draw as 稼働未確認 while the world of the ended session stays on the screen and in the cache.
+    read.catch((error) => { if (rejectionEndsSession(error)) onSessionEnd?.(); });
+    return normalizeWorldAgents(await Promise.race([read, timeout]));
   } catch (error) {
     return normalizeWorldAgents({ status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' });
   } finally {
@@ -1784,6 +1865,32 @@ async function readWorldAgents(worldAgents, timeoutMs = WORLD_AGENTS_READ_TIMEOU
 
 /** How long the optional agents' read may take before it is said as unconfirmed (the world never waits for it). */
 export const WORLD_AGENTS_READ_TIMEOUT_MS = 15000;
+/** The scope a local single-owner host reads under when it names none. */
+export const WORLD_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const WORLD_STALE_TEXT = '最新の内容を読み込めませんでした。描いているのは前回読み込んだ内容で、最新ではありません。';
+const WORLD_NEWER_TEXT = '描いているのは前回読み込んだ内容です。新しい内容を読み込みました。この画面を開き直すと、新しい内容で描きます。';
+const WORLD_INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、描いていた世界を消しました。もう一度開いてください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、描いていた世界を消しました。もう一度開いてください。',
+});
+
+/**
+ * The read cache of the world's sources for one scope.  A host that wants the world drawn at
+ * once on a revisit keeps it and passes it as `surface`, then disposes it when the
+ * organization or the session changes.
+ */
+export function createWorldSurface(scope = WORLD_LOCAL_SCOPE, { window: host } = {}) {
+  return createSurfaceCache(scope, { window: host });
+}
+
+/** The world's sources as one comparable value (the cache keeps the earlier one when equal). */
+function sameWorldSources(left, right) {
+  try {
+    return JSON.stringify(left) === JSON.stringify(right);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * The path of the world's businesses.  `?include_test=1` on the page (an owner checking the display filter)
@@ -1809,7 +1916,8 @@ export function fetchWorldAgents(fetcher, path = '/api/extensions/world/agents')
   return async () => {
     const response = await fetcher(path);
     if (response.status === 404) return null;
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    // The status is kept on the error, so a 401/403 ends the session like the world's other reads (INV-1).
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
     return response.json();
   };
 }
@@ -1819,10 +1927,11 @@ function defaultJudgmentHref(decisionAttemptId) {
   return decisionAttemptId ? `#value-proofs?decision=${encodeURIComponent(decisionAttemptId)}` : '#value-proofs';
 }
 
-export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null }) {
+export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null, scope = WORLD_LOCAL_SCOPE, surface: hostSurface, surfaceWindow }) {
   const exitsEnabled = typeof businessExits === 'function';
   /** The agents' projection once read: null while the host gives none (then nothing about agents is drawn). */
   let agentsProjection = null;
+  let agentExpiryTimer = null;
   /** The cities' layout as first drawn (without the agents), so agents arriving later stand in the same world. */
   let worldLayout = null;
   const doc = explicitDocument ?? globalThis.document;
@@ -2066,9 +2175,11 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   };
   wrap.addEventListener('keydown', onRootEscape, true);
 
-  function showRail(nodes) {
+  let agentRailActive = false;
+  function showRail(nodes, { agentDetail = false } = {}) {
     if (disposed) return;
-    if (canvasUI) canvasUI.showRail(nodes);
+    agentRailActive = agentDetail;
+    if (canvasUI) canvasUI.showRail(nodes, { title: agentDetail ? 'AI の詳細' : undefined });
     else rail?.replaceChildren(...nodes);
   }
   /**
@@ -2265,6 +2376,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       try {
         return normalizeBusinessExits(await businessExits(business));
       } catch (error) {
+        if (rejectionEndsSession(error)) endSession();
         return { ...normalizeBusinessExits({ status: 'failed', exits: [] }), reason: error instanceof Error ? error.message : 'request_failed' };
       }
     })();
@@ -2510,7 +2622,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const previous = growthFor(code)?.seen ?? readSnapshot(code);
     const request = Symbol(code);
     workRequests.set(code, request);
-    const result = await readJson(fetcher, `/api/extensions/world/businesses/${encodeURIComponent(code)}/work`);
+    const result = await readWorld(`/api/extensions/world/businesses/${encodeURIComponent(code)}/work`);
     if (disposed || workRequests.get(code) !== request) return;
     const work = result.ok ? result.data : { status: 'unavailable', reason: result.error };
     workCache.set(code, work);
@@ -2534,7 +2646,9 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   }
 
   const onVisible = () => {
-    if (doc.visibilityState === 'visible') void recheckDistrict();
+    if (doc.visibilityState !== 'visible') return;
+    scheduleAgentExpiry();
+    void recheckDistrict();
   };
   // Hosts may hand in a document without events (tests, server rendering); the recheck is then off.
   doc.addEventListener?.('visibilitychange', onVisible);
@@ -2605,7 +2719,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     if (workConnected === false || workCache.has(business.code)) return workCache.get(business.code) ?? null;
     const request = Symbol(business.code);
     workRequests.set(business.code, request);
-    const result = await readJson(fetcher, `/api/extensions/world/businesses/${encodeURIComponent(business.code)}/work`);
+    const result = await readWorld(`/api/extensions/world/businesses/${encodeURIComponent(business.code)}/work`);
     if (disposed || workRequests.get(business.code) !== request) return null;
     const work = result.ok ? result.data : { status: 'unavailable', reason: result.error };
     if (work?.status === 'not_connected') workConnected = false;
@@ -2782,7 +2896,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   }
 
   async function loadWorkSummary(note) {
-    const result = await readJson(fetcher, '/api/extensions/world/work-summary');
+    const result = await readWorld('/api/extensions/world/work-summary');
     if (disposed) return;
     if (!result.ok) {
       note('仕事', `仕事の要約を読めません（${result.error}）。都市を選ぶと、その事業の仕事を読みにいきます。0件とは確認できません。`, 'warning', '仕事の要約：読込失敗', null, { incident: true });
@@ -2806,7 +2920,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     }
     workSummaries = summaries;
     refreshPulse();
-    if (current.level === 'world' && !current.code) showEmptyRail();
+    if (current.level === 'world' && !current.code && !agentRailActive) showEmptyRail();
     scene?.setWorkSigns(summaries);
     const entries = Object.values(summaries);
     const readable = entries.filter((entry) => entry.state === 'complete' || entry.state === 'partial');
@@ -2854,8 +2968,8 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       showAgent(data.agent);
       return;
     }
-    if (data.kind === 'agentHq') {
-      showAgentsRail('hq');
+    if (data.kind === 'agentHq' || data.kind === 'agentCluster') {
+      showAgentsRail(data.kind === 'agentHq' ? 'hq' : 'all');
       return;
     }
     if (data.kind === 'site') {
@@ -2982,74 +3096,217 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const code = worldAgentCityCode(agent.home, knownBusinesses);
     return code ? businessOf(code) : null;
   }
-  /** Opens one agent's minimal card in the rail (at most five items; no approve or rewrite button). */
-  function showAgent(agent) {
-    showRail(worldAgentCardBlocks(doc, agent, { businessName: agentBusiness(agent)?.name ?? null }));
-    canvasUI?.openRail();
+  function scheduleAgentExpiry() {
+    clearTimeout(agentExpiryTimer);
+    const now = Date.now();
+    let next = Infinity;
+    let changed = false;
+    for (const agent of agentsProjection?.agents ?? []) {
+      if (expireWorldAgent(agent, now)) {
+        scene?.refreshAgent(agent);
+        for (const node of wrap.querySelectorAll('[data-world-agent-state]')) {
+          if (node.getAttribute('data-world-agent-state') !== agent.id) continue;
+          node.textContent = worldAgentStateText(agent);
+          const row = node.closest?.('.bb-world-agent-row');
+          const card = node.closest?.('.bb-world-agent-state');
+          for (const block of [row, card]) {
+            block?.classList.remove('is-working', 'is-idle');
+            block?.classList.toggle('is-stale', agent.look === 'stale');
+            block?.classList.toggle('is-caution', agent.caution);
+          }
+        }
+        changed = true;
+      }
+      if (agent.stale_at !== null) next = Math.min(next, agent.stale_at);
+    }
+    if (changed) refreshPulse();
+    if (Number.isFinite(next)) {
+      agentExpiryTimer = setTimeout(scheduleAgentExpiry, Math.min(next - now, 2147483647));
+      agentExpiryTimer.unref?.();
+    }
   }
-  /** The agents as a list in the rail: the exceptions, those at the headquarters, or all. */
-  function showAgentsRail(which = 'all') {
-    if (!agentsProjection) return;
-    const agents = agentsProjection.agents.filter((agent) => which === 'exceptions' ? agent.look === 'needs_you' || agent.look === 'blocked' : which === 'hq' ? agent.zone === 'hq' || !agentBusiness(agent) : true);
+
+  function showAgent(agent) {
+    scene?.selectAgent(agent.id);
+    const blocks = worldAgentCardBlocks(doc, agent, { businessName: agentBusiness(agent)?.name ?? null });
+    const back = workspaceButton(doc, { text: 'AI一覧に戻る', onClick: () => showAgentsRail('all', { focus: agent.id }) });
+    showRail([...blocks, back], { agentDetail: true });
+    canvasUI?.openRail();
+    const heading = blocks[0].querySelector('h2');
+    heading.setAttribute('tabindex', '-1');
+    heading.focus?.();
+  }
+
+  function agentList(agents, { showLocation = false } = {}) {
     const list = el(doc, 'ul', { className: 'bb-world-agent-list' });
     for (const agent of agents) {
       const item = el(doc, 'li');
-      const button = el(doc, 'button', { className: `bb-world-agent-row is-${agent.look}${agent.caution ? ' is-caution' : ''}`, attrs: { type: 'button' } });
-      button.append(el(doc, 'span', { className: 'bb-world-agent-mark', attrs: { 'aria-hidden': 'true' }, text: WORLD_AGENT_LOOKS[agent.look].badge ?? '' }), el(doc, 'span', { className: 'bb-world-agent-name', text: agent.name }), el(doc, 'span', { className: 'bb-world-agent-row-state', text: worldAgentStateText(agent) }));
+      const button = el(doc, 'button', { className: `bb-world-agent-row is-${agent.look}${agent.caution ? ' is-caution' : ''}`, attrs: { type: 'button', 'data-world-agent-id': agent.id } });
+      const state = el(doc, 'span', { className: 'bb-world-agent-row-state', text: worldAgentStateText(agent), attrs: { 'data-world-agent-state': agent.id } });
+      const business = agent.zone === 'business' ? agentBusiness(agent) : null;
+      const name = showLocation ? `${agent.name}（${business?.name ?? '共通本部'}）` : agent.name;
+      button.append(worldAgentAvatar(doc, agent), el(doc, 'span', { className: 'bb-world-agent-name', text: name }), state);
       button.addEventListener('click', () => showAgent(agent));
       item.append(button);
       list.append(item);
     }
+    return list;
+  }
+
+  /** The agents as a list in the rail: the exceptions, those at the headquarters, or all. */
+  function showAgentsRail(which = 'all', { focus = null } = {}) {
+    if (!agentsProjection) return;
+    const agents = agentsProjection.agents.filter((agent) => which === 'exceptions' ? agent.look === 'needs_you' || agent.look === 'blocked' : which === 'hq' ? agent.zone === 'hq' || !agentBusiness(agent) : true);
+    const list = agentList(agents);
     showRail([
-      workspaceRailHead(doc, { kicker: 'AI（Orca投影）', title: which === 'hq' ? '共通本部' : which === 'exceptions' ? '確認待ち・停止中のAI' : 'AI', lead: worldAgentPulseLine(agentsProjection).text }),
+      workspaceRailHead(doc, { kicker: 'AI（Orca投影）', title: which === 'hq' ? '共通本部' : which === 'exceptions' ? '確認待ち・停止中のAI' : 'AI' }),
       workspaceRailBlock(doc, { title: '', content: agents.length ? list : { text: 'ありません' } }),
       el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }),
-    ]);
+    ], { agentDetail: true });
     canvasUI?.openRail();
+    const buttons = [...list.querySelectorAll('.bb-world-agent-row')];
+    (buttons.find((node) => node.getAttribute('data-world-agent-id') === focus) ?? buttons[0])?.focus?.();
   }
+
   /** Without 3D the agents are a list under the businesses, each opening the same card. */
   function renderAgentList(container) {
     const section = el(doc, 'div', { className: 'bb-world-fallback bb-world-agent-fallback' });
-    section.append(el(doc, 'h2', { text: 'AI（Orca投影）' }), el(doc, 'p', { text: worldAgentPulseLine(agentsProjection).text }));
-    const list = el(doc, 'ul', { className: 'bb-world-agent-list' });
-    for (const agent of agentsProjection.agents) {
-      const item = el(doc, 'li');
-      const button = el(doc, 'button', { className: `bb-world-agent-row is-${agent.look}${agent.caution ? ' is-caution' : ''}`, attrs: { type: 'button' } });
-      const where = agent.zone === 'business' && agentBusiness(agent) ? agentBusiness(agent).name : '共通本部';
-      button.append(el(doc, 'span', { className: 'bb-world-agent-name', text: `${agent.name}（${where}）` }), el(doc, 'span', { className: 'bb-world-agent-row-state', text: worldAgentStateText(agent) }));
-      button.addEventListener('click', () => showAgent(agent));
-      item.append(button);
-      list.append(item);
-    }
-    section.append(list, el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }));
+    section.append(el(doc, 'h2', { text: 'AI（Orca投影）' }), agentList(agentsProjection.agents, { showLocation: true }), el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }));
     container.append(section);
   }
 
-  async function load() {
-    const memoryRead = readMemoryStatus(memoryStatus);
-    const queuesRead = readWaitingQueues(waitingQueues);
-    const agentsRead = readWorldAgents(worldAgents);
-    const businessesResult = await readJson(fetcher, worldBusinessesPath());
-    if (disposed) return;
+  // --- the world's sources through the surface cache (INV-1〜4) ------------------------------------
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const sourcesCache = hostSurface ?? createWorldSurface(scope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  let attachedView = true;
+  let worldNote = null;
+  /**
+   * Every read of this screen goes through here: a 401/403 on any of them (the sources, the work
+   * summary, a district's work) ends the session for the scope, here and in other tabs (INV-1).
+   * The host's readers (agents, memory, queues, exits) end it through endSession() in the same way.
+   */
+  async function readWorld(path) {
+    const result = await readJson(fetcher, path);
+    if (endsSession(result)) endSession();
+    return result;
+  }
+  /** Ends the session for the scope: the cache is dropped here and in other tabs, and the world is cleared (INV-1). */
+  function endSession() {
+    sourcesCache.invalidate({ type: 'session-invalidated' });
+  }
+  /** Reads the businesses and the judgments with their places (one read of the world's sources). */
+  async function readSources() {
+    const businessesResult = await readWorld(worldBusinessesPath());
+    if (disposed) return null;
     // A world drawn from an organization's Graph shows only that organization's judgments: the host keeps
     // the others (another company's work, or unknown) back and sends only how many it kept back.
     const organizationScoped = businessesResult.ok && businessesResult.data?.status === 'ok'
       && businessesResult.data.source?.authority === 'organization_graph';
-    let homeResult;
-    let placesResult;
     if (organizationScoped) {
-      const scoped = await readJson(fetcher, '/api/extensions/world/organization-judgments');
+      const scoped = await readWorld('/api/extensions/world/organization-judgments');
       const available = scoped.ok && scoped.data?.status === 'available';
-      withheld = available ? scoped.data.withheld : 0;
-      homeResult = available ? { ok: true, data: scoped.data.home } : scoped.ok ? { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } } : scoped;
-      placesResult = available ? { ok: true, data: { status: 'available', places: scoped.data.places } } : { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } };
-    } else {
-      [homeResult, placesResult] = await Promise.all([
-        readJson(fetcher, '/api/value-proofs/home'),
-        readJson(fetcher, '/api/extensions/world/judgment-places'),
-      ]);
+      return {
+        businessesResult,
+        withheld: available ? scoped.data.withheld : 0,
+        homeResult: available ? { ok: true, data: scoped.data.home } : scoped.ok ? { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } } : scoped,
+        placesResult: available ? { ok: true, data: { status: 'available', places: scoped.data.places } } : { ok: true, data: { status: 'unavailable', reason: scoped.data?.reason } },
+      };
     }
+    const [homeResult, placesResult] = await Promise.all([
+      readWorld('/api/value-proofs/home'),
+      readWorld('/api/extensions/world/judgment-places'),
+    ]);
+    return { businessesResult, withheld: 0, homeResult, placesResult };
+  }
+  const sessionEnded = (sources) => [sources?.businessesResult, sources?.homeResult, sources?.placesResult].some(endsSession);
+  /**
+   * Settles one read of the sources: the businesses answering makes it complete (what the judgments
+   * could not answer is drawn as such); a failed read is kept apart from the last complete one.
+   */
+  function settleSources(requestGen, sources) {
+    if (!sources) return false;
+    if (sessionEnded(sources)) {
+      endSession();
+      return false;
+    }
+    if (!sources.businessesResult.ok) return sourcesCache.fail(requestGen, { reason: sources.businessesResult.error, sources });
+    return sourcesCache.accept(requestGen, { data: sources, isComplete: true });
+  }
+  /** Says once, in the notes, how the drawn world stands against the last re-read. */
+  let freshnessLine = null;
+  /** Takes back what the last re-read said about freshness: only the latest re-read is described. */
+  function clearFreshness() {
+    let removed = false;
+    for (const key of [...canvasNotes.keys()]) {
+      if (key.startsWith('最新:')) removed = canvasNotes.delete(key) || removed;
+    }
+    if (removed) renderCanvasNotes();
+    freshnessLine?.remove?.();
+    freshnessLine = null;
+  }
+  function noteFreshness(note, tone, textValue, summary) {
+    clearFreshness();
+    if (!note) return;
+    freshnessLine = note('最新', textValue, tone, summary, null, tone === 'warning' ? { incident: true } : {}) ?? null;
+  }
+  /** Reads the sources again behind a world already drawn from the cache (revalidating). */
+  async function revalidate(drawn) {
+    if (disposed || !attachedView) return;
+    const requestGen = sourcesCache.begin();
+    const sources = await readSources();
     if (disposed) return;
+    // A newer read or leaving the screen superseded this one: it is dropped (INV-4).
+    if (!settleSources(requestGen, sources)) return;
+    const snapshot = sourcesCache.read();
+    if (snapshot.state === 'stale_error') {
+      noteFreshness(worldNote, 'warning', `${WORLD_STALE_TEXT}（${snapshot.error?.reason ?? '理由不明'}）`, '最新ではありません');
+    } else if (snapshot.state === 'ready' && !sameWorldSources(snapshot.data, drawn)) {
+      noteFreshness(worldNote, 'attention', WORLD_NEWER_TEXT, '新しい内容があります');
+    } else if (snapshot.state === 'ready') {
+      // The re-read answered with what is drawn: an earlier 最新ではありません no longer holds.
+      clearFreshness();
+    }
+  }
+  let drawnSources = null;
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the world (INV-1).
+  let stopInvalidation = sourcesCache.onInvalidate(function onInvalidate(event) {
+    if (disposed) return;
+    const reason = WORLD_INVALIDATED_TEXT[event?.type] ?? WORLD_INVALIDATED_TEXT['scope-invalidated'];
+    teardown();
+    // The standard presentation writes the rail outside root (showRail): it is this screen's, so it goes too.
+    if (!canvasUI) rail?.replaceChildren();
+    root.replaceChildren(workspaceNotice(doc, { label: '表示を消しました', tone: 'warning', text: reason, role: 'status' }));
+  });
+
+  let firstReadSkeleton = null;
+  async function load() {
+    // The host's readers are read under the same session: a 401/403 from any of them ends it (INV-1).
+    const memoryRead = readMemoryStatus(memoryStatus, endSession);
+    const queuesRead = readWaitingQueues(waitingQueues, endSession);
+    const agentsRead = readWorldAgents(worldAgents, { onSessionEnd: endSession });
+    const cached = sourcesCache.read();
+    let sources;
+    if (cached.isComplete) {
+      // A revisit: the world is drawn at once from the last complete read, read again behind it.
+      sources = cached.data;
+      drawnSources = sources;
+    } else {
+      const skeleton = workspaceSkeleton(doc, { variant: 'cards', count: 3, ariaLabel: '世界を読み込み中' });
+      // A first read dropped by leaving the screen is replaced by this one: one skeleton, not two.
+      firstReadSkeleton?.remove?.();
+      firstReadSkeleton = skeleton;
+      stage.append(skeleton);
+      const requestGen = sourcesCache.begin();
+      sources = await readSources();
+      skeleton.remove?.();
+      if (disposed || !sources) return;
+      // Left during the first read (or the session ended): its answer is dropped, not drawn (INV-4).
+      if (!settleSources(requestGen, sources) || disposed) return;
+      drawnSources = sources;
+    }
+    const { businessesResult, homeResult, placesResult } = sources;
+    withheld = sources.withheld;
     notices.replaceChildren();
     const note = (label, textValue, tone = 'info', summary = null, link = null, { action = null, reason = null, tier = null, incident = false } = {}) => {
       if (canvasUI) {
@@ -3060,7 +3317,10 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       line.append(el(doc, 'strong', { text: label }), el(doc, 'span', { text: textValue }));
       if (link) line.append(el(doc, 'a', { className: link.className, text: link.label, attrs: { href: link.href } }));
       notices.append(line);
+      return line;
     };
+    worldNote = note;
+    if (cached.isComplete) void revalidate(drawnSources);
     const businessPayload = businessesResult.ok ? businessesResult.data : null;
     const businesses = businessPayload?.status === 'ok' ? businessPayload.businesses : [];
     if (businessPayload?.status === 'ok' && businessPayload.vocabulary) worldVocabulary = businessPayload.vocabulary;
@@ -3128,10 +3388,12 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const agentsPending = agentsEarly === AGENTS_PENDING;
     agentsProjection = agentsPending ? null : agentsEarly;
     if (agentsProjection) agentNotes(note);
+    scheduleAgentExpiry();
     /** Draws the agents that arrived after the world: the banner row, the list or the figures, and the pulse line. */
     const applyAgents = (projection) => {
       if (disposed || !projection) return;
       agentsProjection = projection;
+      scheduleAgentExpiry();
       agentNotes(note);
       if (scene && worldLayout) scene.addAgents(placeWorldAgents(projection, worldLayout, { plazaRadius: PLAZA_RADIUS, cityRing: CITY_RING }));
       else if (fallbackStage) renderAgentList(fallbackStage);
@@ -3227,16 +3489,40 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     scene?.markChanges(changes);
   }
 
+  function teardown() {
+    disposed = true;
+    stopInvalidation();
+    clearInterval(pulseTimer);
+    clearTimeout(agentExpiryTimer);
+    doc.removeEventListener?.('visibilitychange', onVisible);
+    wrap.removeEventListener?.('keydown', onRootEscape, true);
+    canvasUI?.dispose();
+    district?.dispose();
+    scene?.dispose();
+    if (ownsSurface) sourcesCache.dispose();
+  }
+
   void load();
   return {
+    get surface() { return sourcesCache; },
+    get attached() { return attachedView; },
+    /** Leaves the screen without forgetting the world: a read in flight is dropped (INV-4). */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      sourcesCache.supersede();
+    },
+    /** Comes back: the drawn world stays, and its sources are read again behind it. */
+    attach({ revalidate: again = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      if (again && drawnSources) void revalidate(drawnSources);
+      // The first read was dropped when the screen was left: nothing is drawn, so read it now.
+      else if (!drawnSources) void load();
+    },
     dispose() {
-      disposed = true;
-      clearInterval(pulseTimer);
-      doc.removeEventListener?.('visibilitychange', onVisible);
-      wrap.removeEventListener?.('keydown', onRootEscape, true);
-      canvasUI?.dispose();
-      district?.dispose();
-      scene?.dispose();
+      if (disposed) return;
+      teardown();
     },
   };
 }

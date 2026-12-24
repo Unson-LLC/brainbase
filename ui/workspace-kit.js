@@ -6,8 +6,9 @@
  * owner selects, and a right rail with the selected item's detail. The look
  * comes from workspace-kit.css (organization design values through the
  * `--bb-*` tokens). Builders take the host's document and return elements;
- * they keep no state. Column widths are set by the caller's CSS class on the
- * ledger, because the hosts' CSP forbids inline styles.
+ * they keep no state. Column widths come from CSS, never inline styles,
+ * because the hosts' CSP forbids them: the kit lays out two to six equal
+ * columns, and a caller's CSS class on the ledger can set its own template.
  */
 
 export const WORKSPACE_KIT_CONTRACT_VERSION = 'brainbase.workspace-kit.v1';
@@ -24,6 +25,14 @@ export function makeWorkspaceElement(doc, tag, { className, text, attrs = {} } =
 }
 
 const el = makeWorkspaceElement;
+
+// Joins the kit's own class with a caller's `className`. The caller's value is
+// trimmed and split on whitespace, so ' ', '  ' or ' a ' never add an empty
+// token or trailing space (a ledger with className ' ' stays class="bb-ws-ledger").
+function withCallerClass(base, extra) {
+  const names = String(extra ?? '').trim().split(/\s+/u).filter(Boolean);
+  return names.length ? `${base} ${names.join(' ')}` : base;
+}
 
 function toggleWorkspaceClass(node, name, active) {
   if (!node) return;
@@ -180,6 +189,7 @@ export function workspaceDetailDrawer(doc, { title = '詳細', opener, onClose, 
   workspaceLightDismiss(doc, dialog, () => close());
   return {
     dialog,
+    closeButton: button,
     setContent(...content) { if (!disposed) body.replaceChildren(...content); },
     setTitle(title) { if (!disposed) label.textContent = String(title); },
     open(target) {
@@ -380,14 +390,35 @@ function ledgerRowLabel(cells = []) {
   return String(first);
 }
 
+// Column counts the kit lays out by itself (`data-cols`). One column keeps the
+// single-track row; more than six is left to the caller's CSS.
+const LEDGER_KIT_MIN_COLUMNS = 2;
+const LEDGER_KIT_MAX_COLUMNS = 6;
+
+function ledgerColumnCount(columns) {
+  const count = Array.isArray(columns) ? columns.length : 0;
+  return count >= LEDGER_KIT_MIN_COLUMNS && count <= LEDGER_KIT_MAX_COLUMNS ? count : undefined;
+}
+
 /**
- * A ledger: a header row and selectable rows. `className` sets the column
- * template in the caller's CSS. A cell is text, an element, `{ text, className }`,
- * or `{ primary, secondary, leading }` for a name with its id underneath and
- * an optional leading element (for example a project icon).
+ * A ledger: a header row and selectable rows. With two to six columns the
+ * ledger carries `data-cols` and the kit gives it equal columns; a caller's
+ * `className` rule for the row template still wins, because the kit's rule
+ * stays at the specificity of `.bb-ws-ledger-row`. Without `className` the kit
+ * also owns the narrow layout: at 760px or less the ledger scrolls sideways
+ * instead of squeezing the columns. A cell is text, an element,
+ * `{ text, className }`, or `{ primary, secondary, leading }` for a name with
+ * its id underneath and an optional leading element (for example a project icon).
  */
 export function workspaceLedger(doc, { columns = [], rows = [], className = '', ariaLabel, empty } = {}) {
-  const ledger = el(doc, 'div', { className: `bb-ws-ledger${className ? ` ${className}` : ''}`, attrs: { role: 'table', 'aria-label': ariaLabel } });
+  const ledgerClass = withCallerClass('bb-ws-ledger', className);
+  const ledger = el(doc, 'div', {
+    className: ledgerClass,
+    attrs: {
+      role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns),
+      'data-kit-layout': ledgerClass === 'bb-ws-ledger',
+    },
+  });
   const head = el(doc, 'div', { className: 'bb-ws-ledger-row bb-ws-ledger-head', attrs: { role: 'row' } });
   for (const column of columns) head.append(el(doc, 'span', { text: column, attrs: { role: 'columnheader' } }));
   ledger.append(head);
@@ -398,7 +429,7 @@ export function workspaceLedger(doc, { columns = [], rows = [], className = '', 
   for (const row of rows) {
     const selectable = typeof row.onSelect === 'function';
     const item = el(doc, selectable ? 'button' : 'div', {
-      className: `bb-ws-ledger-row${selectable ? ' is-selectable' : ''}${row.selected ? ' is-selected' : ''}${row.className ? ` ${row.className}` : ''}`,
+      className: withCallerClass(`bb-ws-ledger-row${selectable ? ' is-selectable' : ''}${row.selected ? ' is-selected' : ''}`, row.className),
       attrs: {
         type: selectable ? 'button' : undefined,
         role: 'row',
@@ -442,7 +473,7 @@ export function workspaceRailHead(doc, { kicker, title, sub, lead, leading } = {
 }
 
 export function workspaceRailBlock(doc, { title, content, className } = {}) {
-  const block = el(doc, 'section', { className: `bb-ws-rail-block${className ? ` ${className}` : ''}`, attrs: { 'aria-label': title } });
+  const block = el(doc, 'section', { className: withCallerClass('bb-ws-rail-block', className), attrs: { 'aria-label': title } });
   if (title) block.append(el(doc, 'h3', { text: title }));
   appendContent(block, doc, content);
   return block;
@@ -822,7 +853,7 @@ export function workspaceSwitch(doc, { label, checked = false, disabled = false,
 
 /** One filter choice; callers retain selection and lifecycle ownership. */
 export function workspaceFilterOption(doc, { label, count, checked = false, disabled = false, role = 'radio', attrs = {}, onClick } = {}) {
-  const button = workspaceButton(doc, { attrs: { ...attrs, role, 'aria-checked': String(checked) }, disabled, onClick });
+  const button = workspaceButton(doc, { variant: 'quiet', attrs: { ...attrs, role, 'aria-checked': String(checked) }, disabled, onClick });
   button.className += ' bb-ws-filter-option';
   const check = el(doc, 'span', { className: 'bb-ws-filter-option-check', attrs: { 'aria-hidden': 'true' } });
   button.append(check, el(doc, 'span', { className: 'bb-ws-filter-option-label', text: `${label}${count === undefined || count === null ? '' : ' '}` }));
@@ -905,7 +936,7 @@ export function workspaceFilterPopover(doc, { content, open = false, onToggle, t
  */
 export function workspaceNotificationCard(doc, { tone = 'info', content, tag = 'section', className = '', role } = {}) {
   const severity = tone === 'attention' ? 'warning' : ['info', 'warning', 'danger'].includes(tone) ? tone : 'info';
-  const card = el(doc, tag, { className: `bb-ws-notification-card is-${severity} ${className}`.trim(), attrs: { role } });
+  const card = el(doc, tag, { className: withCallerClass(`bb-ws-notification-card is-${severity}`, className), attrs: { role } });
   appendContent(card, doc, content);
   return card;
 }
@@ -1460,8 +1491,12 @@ export function workspaceActionIcon(doc, name) {
     calendar: 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2 M8 2v4 M16 2v4 M3 10h18',
     share: 'M20.6 5a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M8.6 12a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M20.6 19a2.6 2.6 0 1 1-5.2 0 2.6 2.6 0 0 1 5.2 0 M8.3 10.7l7.4-4.3 M8.3 13.3l7.4 4.3',
     folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+    more: 'M5 12h.01M12 12h.01M19 12h.01',
   });
-  path.setAttribute('d', paths[name] || paths.filter); svg.append(path); return svg;
+  path.setAttribute('d', paths[name] || paths.filter);
+  // The three dots are drawn with round caps; they need a heavier stroke than line icons.
+  if (name === 'more') path.setAttribute('stroke-width', '3.2');
+  svg.append(path); return svg;
 }
 
 /** One-row list actions. Reuses the caller's query, reset and combobox state/handlers. */
@@ -1726,7 +1761,7 @@ export function workspaceControlRow(doc, { label, control, tight = false } = {})
 }
 
 export function workspaceFormRow(doc, { label, control, required = false, top = false, appearance, labelFor } = {}) {
-  const root = el(doc, 'div', { className: `bb-ws-form-row${top ? ' is-top' : ''}${appearance === 'quiet' ? ' is-quiet' : ''}${appearance === 'stacked' ? ' is-stacked' : ''}` });
+  const root = el(doc, 'div', { className: `bb-ws-form-row${top ? ' is-top' : ''}${appearance === 'quiet' ? ' is-quiet' : ''}${appearance === 'stacked' ? ' is-stacked' : ''}${appearance === 'boxed' ? ' is-boxed' : ''}` });
   const caption = el(doc, labelFor || control?.id ? 'label' : 'span', { className: 'bb-ws-form-label', text: label,
     attrs: { for: labelFor || control?.id || undefined } });
   if (required) {
@@ -1744,17 +1779,53 @@ export function workspaceInputFrame(doc, { title, opener, onClose, beforeClose, 
   const drawer = workspaceDetailDrawer(doc, { title, opener, onClose, beforeClose });
   drawer.dialog.classList.add('bb-ws-input-frame');
   if (tools.length) drawer.dialog.classList.add('has-tools');
-  drawer.dialog.querySelector('.bb-ws-detail-closebar > button')?.setAttribute('aria-label', '閉じる');
+  const closebar = drawer.closeButton.parentNode;
+  // The host's tools and the close icon share one row, size and spacing.
+  const close = drawer.closeButton;
+  close.replaceChildren(workspaceActionIcon(doc, 'close'));
+  close.setAttribute('aria-label', '閉じる'); close.setAttribute('title', '閉じる');
   const top = el(doc, 'div', { className: 'bb-ws-input-top' });
-  const toolRow = el(doc, 'div', { className: 'bb-ws-input-tools' }); toolRow.append(...tools);
+  const toolRow = el(doc, 'div', { className: 'bb-ws-input-tools' }); toolRow.append(...tools, close);
   const heading = el(doc, 'h2', { text: title }); if (showTitle) top.append(heading); if (preview) top.append(preview);
   const form = el(doc, 'div', { className: 'bb-ws-input-fields' }); form.append(...rows);
   const foot = el(doc, 'div', { className: 'bb-ws-input-footer' }); foot.append(...footer); foot.hidden = !showFooter;
-  drawer.dialog.querySelector('.bb-ws-detail-closebar').prepend(toolRow);
+  closebar.append(toolRow);
   drawer.setContent(top, form, foot);
   return { ...drawer, top, tools: toolRow, fields: form, footer: foot,
     setTitle(next) { drawer.setTitle(next); heading.textContent = String(next); },
+    /** Replaces the host tools before the close icon. The close icon always stays last. */
+    setTools(...nodes) {
+      // The close icon is never detached, so focus on it survives a tools update.
+      for (const child of [...toolRow.children]) if (child !== close) child.remove();
+      for (const node of nodes) if (node) toolRow.insertBefore(node, close);
+    },
   };
+}
+
+// A global symbol keeps one marker per document even when the kit is loaded under two module URLs.
+const INPUT_MODE_MARKER = Symbol.for('brainbase.workspaceInputMode');
+/**
+ * Marks <html data-input-mode="pointer|keyboard"> so pressed controls do not keep a focus frame.
+ * :focus-visible alone still matches after script moves focus (for example from a search input
+ * back to its trigger), so the shared CSS hides button-like focus frames only in pointer mode.
+ * Keyboard navigation (Tab and arrow keys) shows them again. Calling it twice is harmless.
+ */
+export function workspaceInputMode(doc) {
+  const root = doc?.documentElement;
+  if (typeof root?.setAttribute !== 'function' || typeof doc.addEventListener !== 'function') return { destroy() {} };
+  if (doc[INPUT_MODE_MARKER]) return doc[INPUT_MODE_MARKER];
+  const set = mode => { if (root.getAttribute?.('data-input-mode') !== mode) root.setAttribute('data-input-mode', mode); };
+  const onPointer = () => set('pointer');
+  const onKey = event => { if (event.key === 'Tab' || String(event.key).startsWith('Arrow')) set('keyboard'); };
+  set('pointer');
+  doc.addEventListener('pointerdown', onPointer, true);
+  doc.addEventListener('keydown', onKey, true);
+  const marker = { destroy() {
+    doc.removeEventListener('pointerdown', onPointer, true); doc.removeEventListener('keydown', onKey, true);
+    root.removeAttribute('data-input-mode'); delete doc[INPUT_MODE_MARKER];
+  } };
+  doc[INPUT_MODE_MARKER] = marker;
+  return marker;
 }
 
 export function workspaceCardRow(doc, { cells = [], stripe, selected = false, key, onSelect, label, preview = false, columnGap, selectionAppearance, appearance } = {}) {

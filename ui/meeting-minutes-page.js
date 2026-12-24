@@ -9,6 +9,8 @@ import {
 const MINE_PROJECTS = '__minutes_mine_projects__';
 const WD = ['日', '月', '火', '水', '木', '金', '土'];
 const VIEWS = [['recommend', 'おすすめ'], ['joined', '自分が出た会議'], ['waiting', '確認待ち'], ['all', 'すべて']];
+const VALID_VIEWS = new Set(VIEWS.map(([value]) => value));
+const normalizeView = value => (typeof value === 'string' && VALID_VIEWS.has(value) ? value : null);
 const SORTS = [
   { value: 'pending-first', label: '確認待ちを先に' },
   { value: 'scheduled-desc', label: '会議が新しい順' },
@@ -20,6 +22,12 @@ export function minutesDay(value) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return '';
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(date);
+}
+export function isWithdrawnMeetingEntry(entry) {
+  if (!entry || typeof entry !== 'object') return false;
+  if (entry.withdrawn === true || entry.all_minutes_withdrawn === true) return true;
+  const docs = Array.isArray(entry.minutes) ? entry.minutes : null;
+  return Boolean(docs && docs.length > 0 && docs.every(d => d && typeof d === 'object' && d.withdrawal != null && typeof d.withdrawal === 'object' && !Array.isArray(d.withdrawal)));
 }
 export function minutesListState(entry) {
   const docs = Array.isArray(entry?.minutes) ? entry.minutes.filter(d => !d.withdrawal) : [];
@@ -55,8 +63,14 @@ export function minutesConfirmation(doc, value) {
 
 export function createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
   hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, listState,
-  versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping }) {
-  let view = 'recommend', mine = true, noDate = false, period = '', sort = 'pending-first';
+  versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping,
+  initialView, onViewChange }) {
+  const explicitInitialView = normalizeView(initialView);
+  let view = explicitInitialView ?? 'recommend', mine = view === 'recommend', noDate = false, period = '';
+  let sort = view === 'recommend' ? 'pending-first' : 'scheduled-desc';
+  let canAutoFallback = explicitInitialView === null;
+  let lastNotifiedView = view;
+  if (view === 'waiting') state.filters = { ...state.filters, status: 'pending' };
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
   const boxes = [], projectBoxes = new Map();
   const tabs = n(doc, 'div', '', '', { role: 'tablist', 'aria-label': '議事録の見方' });
@@ -92,7 +106,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const filter = projectFilter();
     if (!filter) return;
     const key = selectionKey(filter.values);
-    if (lastProjectSelection === undefined) mine = !(filter.values ?? []).length;
+    if (lastProjectSelection === undefined) mine = view === 'recommend' && !(filter.values ?? []).length;
     else if (key !== lastProjectSelection) {
       const accepted = pendingProjectChange?.key === key ? pendingProjectChange : null;
       mine = accepted?.mine ?? false;
@@ -115,18 +129,26 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function matchesPreset(entry, id, entries) {
     return id === 'joined' ? joined(entry) : id === 'waiting' ? listState(entry)?.code === 'pending' : id === 'recommend' ? isMine(entry, entries) : true;
   }
+  function notifyViewChange(nextView, reason, previousView) {
+    if (nextView === lastNotifiedView) return;
+    lastNotifiedView = nextView;
+    if (typeof onViewChange === 'function') onViewChange(nextView, { reason, previousView });
+  }
   function chooseView(value) {
+    canAutoFallback = false;
     const filter = projectFilter();
     if (value === 'recommend' && filter?.values?.length) {
-      changeProjects(filter, [], true, () => applyView(value)); return;
+      changeProjects(filter, [], true, () => applyView(value, 'user')); return;
     }
     pendingProjectChange = null;
-    applyView(value); onRender();
+    applyView(value, 'user'); onRender();
   }
-  function applyView(value) {
+  function applyView(value, reason = 'user') {
+    const previousView = view;
     view = value; mine = value === 'recommend'; noDate = false; period = '';
     state.filters = { query: state.filters.query, from: '', to: '', participant: '', status: value === 'waiting' ? 'pending' : '' };
     sort = value === 'recommend' ? 'pending-first' : 'scheduled-desc';
+    if (previousView !== value) notifyViewChange(value, reason, previousView);
   }
   const reset = () => chooseView(view);
   const box = (label, options, value, onChange, extra = {}) => {
@@ -189,14 +211,16 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function project(meeting) {
     const root=n(doc,'span','mp-project');
     const context=projectContext?.(meeting);
+    const label=context?.label||'所属未確認';
     if(context?.icon)root.append(context.icon);
-    root.append(n(doc,'span','',context?.label||'所属未確認'));
+    root.append(n(doc,'span','',label,{title:label}));
     return {root,stripe:context?.stripe||'var(--bb-color-border)'};
   }
   function row(entry, { preview=false }={}) {
     const m=entry.meeting, p=project(m), day=minutesDay(m.scheduled_at);
     const time=day?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.scheduled_at)):'';
-    const title=n(doc,'strong','mp-title',m.title||'無題の会議');
+    const titleText=m.title||'無題の会議';
+    const title=n(doc,'strong','mp-title',titleText,{title:titleText});
     const names = (m.participant_ids ?? []).map(participantDisplay);
     const people = n(doc, 'span', 'mp-people', '', { 'aria-label': names.map(({ label }) => label).join('、') || '参加者の記録なし' });
     for (const { label, hint } of names.slice(0, 3)) {
@@ -229,13 +253,20 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     section.classList.add('mp-group');return section;
   }
   function render(entries) {
+    const activeEntries = entries.filter(e => !isWithdrawnMeetingEntry(e));
     syncProjectSelection();
-    const hasStates=entries.some(listState);
+    if (canAutoFallback && view === 'recommend' && activeEntries.length > 0) {
+      canAutoFallback = false;
+      if (!activeEntries.some(e => matchesPreset(e, 'recommend', activeEntries))) {
+        applyView('all', 'auto-fallback');
+      }
+    }
+    const hasStates=activeEntries.some(listState);
     // A tab counts only the loaded pages. While older meetings remain unread, the count is a
     // lower bound, so it says so instead of reading as the total.
     const more=Boolean(state.nextCursor);
     for(let i=0;i<VIEWS.length;i++){
-      const [value]=VIEWS[i],b=tabButtons[i],count=entries.filter(e=>matchesPreset(e,value,entries)).length,badge=b.querySelector('b');
+      const [value]=VIEWS[i],b=tabButtons[i],count=activeEntries.filter(e=>matchesPreset(e,value,activeEntries)).length,badge=b.querySelector('b');
       b.setAttribute('aria-selected',String(view===value));badge.textContent=`${count}${more?'+':''}`;
       badge.setAttribute('aria-label',more?`${count}件以上`:`${count}件`);
       // With older pages unread, pending meetings may still be on a later page: keep "確認待ち 0+"
@@ -245,7 +276,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     strip.update();add.hidden=!canCreate();
     sortBox.update({ value: sort });
     const ownIds = identities();
-    const participantOptions = [...new Set(entries.flatMap(entry => entry.meeting.participant_ids ?? []))].sort()
+    const participantOptions = [...new Set(activeEntries.flatMap(entry => entry.meeting.participant_ids ?? []))].sort()
       .map(value => ({ value, ...(ownIds.includes(value) ? { label: '自分' } : participantDisplay(value)) }));
     whoBox.update({ value: state.filters.participant, options: [{ value: '', label: 'すべて' }, ...participantOptions] });
     stateRow.hidden=!hasStates;statusBox.update({value:state.filters.status});
@@ -261,7 +292,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
         },{multiple:filter.multiple,values:filter.values,renderIcon:option=>option.value===MINE_PROJECTS?null:filter.renderIcon?.(option)});
         const root=workspaceControlRow(doc,{label:filter.label,control:ctl.root,tight:true});item={ctl,root};projectBoxes.set(filter.id,item);hostSlot.append(root);
       }
-      const ownProjects=allProjects(entries);
+      const ownProjects=allProjects(activeEntries);
       const isProject=filter.id==='project'&&filter.multiple;
       const options=isProject?[filter.options?.find(o=>!o.value)??{value:'',label:'すべて'},
         {value:MINE_PROJECTS,label:`自分の${ownProjects.length}つ`},...(filter.options??[]).filter(o=>o.value)]:filter.options;
@@ -279,14 +310,20 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     if(sort!=='scheduled-desc')chipItems.push({label:SORTS.find(o=>o.value===sort)?.label??'',onRemove:()=>{sort='scheduled-desc';onRender();}});
     const changed=mine!==(view==='recommend')||period||state.filters.from||state.filters.to||state.filters.participant||state.filters.status!==(view==='waiting'?'pending':'')||sort!==(view==='recommend'?'pending-first':'scheduled-desc');
     chips.replaceChildren(workspaceConditionChips(doc,{items:chipItems,reset:changed?reset:undefined,resetLabel:`「${VIEWS.find(v=>v[0]===view)[1]}」の初めに戻す`}));
-    summary.replaceChildren();const undated=entries.filter(e=>!minutesDay(e.meeting.scheduled_at)).length;
-    if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{view='all';mine=false;state.filters={query:state.filters.query,from:'',to:'',participant:'',status:''};setPeriod('none');}}));
+    summary.replaceChildren();const undated=activeEntries.filter(e=>!minutesDay(e.meeting.scheduled_at)).length;
+    if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{
+      canAutoFallback = false;
+      const previousView = view;
+      view='all';mine=false;state.filters={query:state.filters.query,from:'',to:'',participant:'',status:''};
+      if (previousView !== 'all') notifyViewChange('all', 'user', previousView);
+      setPeriod('none');
+    }}));
     const today=minutesDay(clock()),start=new Date(`${today}T12:00:00+09:00`);start.setUTCDate(start.getUTCDate()-(start.getUTCDay()+6)%7);
     const week=minutesDay(start), previousDate=new Date(start);previousDate.setUTCDate(previousDate.getUTCDate()-7);const previous=minutesDay(previousDate);
-    const dates=entries.map(e=>minutesDay(e.meeting.scheduled_at)).filter(Boolean);
+    const dates=activeEntries.map(e=>minutesDay(e.meeting.scheduled_at)).filter(Boolean);
     const count=from=>dates.filter(day=>day>=from&&day<=today).length;
     summary.append(n(doc,'span','',`今週 ${count(week)}　先週 ${dates.filter(day=>day>=previous&&day<week).length}　それより前 ${dates.filter(day=>day<previous).length}`));
-    const visible=entries.filter(e=>(!(state.filters.from||state.filters.to)||!!minutesDay(e.meeting.scheduled_at))&&matchesFilters(e,{...state.filters,status:''})&&(!state.filters.status||listState(e)?.code===state.filters.status)&&hosts().every(f=>typeof f.matches!=='function'||f.matches(e,f.multiple?f.values??[]:f.value))&&(!mine||isMine(e,entries))&&(view!=='joined'||state.filters.participant||joined(e))&&(!noDate||!minutesDay(e.meeting.scheduled_at)));
+    const visible=activeEntries.filter(e=>(!(state.filters.from||state.filters.to)||!!minutesDay(e.meeting.scheduled_at))&&matchesFilters(e,{...state.filters,status:''})&&(!state.filters.status||listState(e)?.code===state.filters.status)&&hosts().every(f=>typeof f.matches!=='function'||f.matches(e,f.multiple?f.values??[]:f.value))&&(!mine||isMine(e,activeEntries))&&(view!=='joined'||state.filters.participant||joined(e))&&(!noDate||!minutesDay(e.meeting.scheduled_at)));
     let ordered=sortMeetings(visible,sort==='pending-first'?'scheduled-desc':sort);
     if(sort==='pending-first')ordered=ordered.sort((a,b)=>Number(listState(b)?.code==='pending')-Number(listState(a)?.code==='pending'));
     const groups=view==='recommend'&&recommendGrouping==='project'?projectGroups(ordered):null;

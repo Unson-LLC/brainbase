@@ -182,8 +182,12 @@ function getCurrentEntity(index: EntityIndex, type: EntityType, id: string): Ent
       return index.orgs.get(id) || index.orgs.get(resolveOrgId(index, id) || '');
     case 'brand':
       return index.brands.get(id) || index.brands.get(resolveBrandId(index, id) || '');
-    case 'raci':
-      return index.raci.get(id);
+    case 'raci': {
+      const direct = index.raci.get(id);
+      if (direct) return direct;
+      const byOrg = Array.from(index.raci.values()).filter(raci => raci.org_id === id);
+      return byOrg.length === 1 ? byOrg[0] : undefined;
+    }
     case 'app':
       return index.apps.get(id);
     case 'customer':
@@ -376,6 +380,7 @@ function searchableFields(entity: ResolvableEntity): Array<{ field: string; valu
   addField('person_id', record.person_id);
   addField('authority_scope', record.authority_scope);
   addField('org', record.org);
+  addField('org_id', record.org_id);
   addField('org_tags', record.org_tags);
   addField('orgs', record.orgs);
   addField('projects', record.projects);
@@ -415,7 +420,7 @@ function fieldWeight(field: string, exact: boolean): number {
   if (field === 'name') return exact ? 100 : 85;
   if (field === 'aliases') return exact ? 95 : 80;
   if (['id', 'term', 'title'].includes(field)) return exact ? 90 : 75;
-  if (['role', 'role_code', 'person_id', 'org', 'org_tags', 'orgs', 'projects', 'project', 'project_id', 'decider'].includes(field)) return exact ? 70 : 55;
+  if (['role', 'role_code', 'person_id', 'org', 'org_id', 'org_tags', 'orgs', 'projects', 'project', 'project_id', 'decider'].includes(field)) return exact ? 70 : 55;
   if (['source', 'source_path', 'legacy_source_path', 'path', 'tags'].includes(field)) return exact ? 60 : 45;
   return exact ? 40 : 25;
 }
@@ -707,17 +712,23 @@ export function getContextForTopic(index: EntityIndex, topic: string): {
           if (org) related.push(org);
         }
       }
-      // Get RACI for related orgs (new format: RACI is per-org, not per-project)
+      // Get RACI for related orgs (supports both single and multiple RACIs per org)
       for (const orgTag of primary.orgs) {
         const orgId = resolveOrgId(index, orgTag);
         if (orgId) {
-          const raci = index.raci.get(orgId);
-          if (raci && !related.includes(raci)) related.push(raci);
+          for (const raci of index.raci.values()) {
+            if ((raci.id === orgId || raci.org_id === orgId) && !related.includes(raci)) {
+              related.push(raci);
+            }
+          }
         }
       }
       // Legacy: try project_id based RACI
-      const legacyRaci = index.raci.get(primary.project_id);
-      if (legacyRaci && !related.includes(legacyRaci)) related.push(legacyRaci);
+      for (const raci of index.raci.values()) {
+        if ((raci.id === primary.project_id || raci.project_id === primary.project_id) && !related.includes(raci)) {
+          related.push(raci);
+        }
+      }
     } else if (primary.type === 'person') {
       // Get person's projects
       for (const projectId of primary.projects) {
@@ -746,8 +757,11 @@ export function getContextForTopic(index: EntityIndex, topic: string): {
         }
       }
       // Get RACI for this org
-      const raci = index.raci.get(primary.org_id);
-      if (raci) related.push(raci);
+      for (const raci of index.raci.values()) {
+        if ((raci.id === primary.org_id || raci.org_id === primary.org_id) && !related.includes(raci)) {
+          related.push(raci);
+        }
+      }
     }
   }
 
