@@ -1082,3 +1082,479 @@ export function workspaceSearchBand(doc, { root, query, filters, sort, reset, on
     destroy() { filter.destroy(); reset?.removeEventListener('click', clear); sortReset.removeEventListener('click', resetSort); sort?.trigger.removeEventListener('click', sortClick); sort?.trigger.removeEventListener('keydown', sortClick); },
   };
 }
+
+/* ---------------------------------------------------------------------------
+ * Shared UI refresh parts (UI刷新 01): DecisionReceipt, JudgmentChip,
+ * ScopeBadge, ImpactPreview, UndoToast, ProjectMonogram and NavBadge.
+ * Hosts keep data, navigation and mutation state; these builders draw the
+ * required states with shared tokens and CSS classes only.
+ * ------------------------------------------------------------------------- */
+
+function workspaceLineIcon(doc, className, d, viewBox = '0 0 24 24') {
+  const create = tag => typeof doc.createElementNS === 'function'
+    ? doc.createElementNS('http://www.w3.org/2000/svg', tag)
+    : doc.createElement(tag);
+  const svg = create('svg');
+  svg.setAttribute('class', className);
+  svg.setAttribute('viewBox', viewBox);
+  svg.setAttribute('aria-hidden', 'true');
+  const path = create('path');
+  path.setAttribute('d', d);
+  svg.append(path);
+  return svg;
+}
+
+function workspaceDestination(options = {}) {
+  const nested = options.destination && typeof options.destination === 'object' ? options.destination : {};
+  const href = [options.href, nested.href]
+    .find(value => typeof value === 'string' && value.trim())?.trim() ?? '';
+  const dataTarget = [options.dataTarget, options['data-target'], options.target,
+    nested.dataTarget, nested['data-target'], nested.target]
+    .find(value => typeof value === 'string' && value.trim())?.trim() ?? '';
+  return { href, dataTarget, present: Boolean(href || dataTarget) };
+}
+
+function workspaceDestinationControl(doc, { href, dataTarget, text, className, onClick }) {
+  if (href) {
+    const link = el(doc, 'a', { className, text, attrs: { href } });
+    if (typeof onClick === 'function') link.addEventListener('click', onClick);
+    return link;
+  }
+  const button = el(doc, 'button', { className, text, attrs: { type: 'button', 'data-target': dataTarget } });
+  if (typeof onClick === 'function') button.addEventListener('click', onClick);
+  return button;
+}
+
+/** ProjectMonogram: a 16/20px initial monogram, optionally with a lock mark. */
+export function workspaceProjectMonogram(doc, { name = '', icon, monogram = false, size = 20, restricted = false, label } = {}) {
+  const pixel = size === 16 || size === '16' || size === 'sm' || size === 'xs' ? 16 : 20;
+  const displayName = typeof name === 'string' && name.trim() ? name.trim() : 'プロジェクト';
+  const registered = !monogram && workspaceValidProjectIcon(icon);
+  let node;
+  if (registered) {
+    node = el(doc, 'span', {
+      className: `bb-project-monogram is-${pixel} is-registered`,
+      attrs: {
+        'data-size': String(pixel),
+        role: 'img',
+        'aria-label': `${label || displayName}のアイコン${restricted ? '（公開範囲限定）' : ''}`,
+        title: `${label || displayName}のアイコン`,
+      },
+    });
+    node.append(el(doc, 'img', { attrs: { src: icon, alt: '', 'aria-hidden': 'true' } }));
+  } else {
+    node = el(doc, 'span', {
+      className: `bb-project-monogram is-${pixel}`,
+      attrs: {
+        'data-initial': workspaceProjectInitial(name),
+        'data-size': String(pixel),
+        role: 'img',
+        'aria-label': `${label || displayName}${restricted ? '（公開範囲限定）' : ''}`,
+        title: label || displayName,
+      },
+    });
+  }
+  if (restricted) {
+    toggleWorkspaceClass(node, 'is-restricted', true);
+    node.setAttribute('data-restricted', 'true');
+    const lock = el(doc, 'span', {
+      className: 'bb-project-monogram-lock',
+      attrs: { 'aria-label': '公開範囲限定', title: '公開範囲限定' },
+    });
+    lock.append(workspaceLineIcon(doc, 'bb-project-monogram-lock-icon', 'M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z'));
+    node.append(lock);
+  }
+  return node;
+}
+
+/** NavBadge: number-only navigation count with 0 hidden and 99+ capped. */
+export function workspaceNavBadge(doc, countOrOptions, maybeOptions = {}) {
+  const options = countOrOptions && typeof countOrOptions === 'object' ? countOrOptions : maybeOptions;
+  const raw = countOrOptions && typeof countOrOptions === 'object' ? countOrOptions.count : countOrOptions;
+  const numeric = Number(raw);
+  const count = Number.isFinite(numeric) ? Math.max(0, Math.floor(numeric)) : 0;
+  const display = count > 99 ? '99+' : String(count);
+  const ariaLabel = options.ariaLabel ?? options.label ?? (count > 99 ? '99件以上' : `${count}件`);
+  const badge = el(doc, 'span', {
+    className: options.className || 'bb-ws-nav-badge',
+    text: display,
+    attrs: { 'aria-label': ariaLabel, 'data-count': display },
+  });
+  if (count === 0) {
+    badge.hidden = true;
+    badge.setAttribute('hidden', '');
+    badge.setAttribute('data-empty', 'true');
+  }
+  return badge;
+}
+
+/** ScopeBadge: 個人メモ / プロジェクト / 全社, plus the 確かめ待ち state. */
+export function workspaceScopeBadge(doc, options = {}) {
+  const nested = options.scope && typeof options.scope === 'object' ? options.scope : null;
+  const rawScope = nested
+    ? (nested.scope ?? nested.type ?? 'project')
+    : (typeof options.scope === 'string' ? options.scope : (options.scopeType ?? 'project'));
+  let scope = 'project';
+  if (['personal', 'memo', 'private'].includes(rawScope)) scope = 'personal';
+  else if (['company', 'organization', 'org', 'all'].includes(rawScope)) scope = 'company';
+  const projectName = String(nested?.projectName ?? nested?.name ?? nested?.label
+    ?? options.projectName ?? options.name ?? options.label ?? '').trim();
+  const pending = nested?.state === 'pending' || nested?.pending === true
+    || options.scopeState === 'pending' || options.pending === true || options.state === 'pending';
+  const root = el(doc, 'span', {
+    className: `bb-ws-scope-badge is-${scope}${pending ? ' is-pending' : ''}`,
+    attrs: { 'data-scope': scope, 'data-state': pending ? 'pending' : 'ready' },
+  });
+  const label = scope === 'personal' ? '個人メモ' : scope === 'company' ? '全社' : (projectName || 'プロジェクト');
+  if (scope === 'personal') {
+    root.append(workspaceLineIcon(doc, 'bb-ws-scope-badge-icon', 'M14.5 9.5a4 4 0 1 1-2.8-2.8M12 12l-8 8m3-3 2 2m1-4 2 2'));
+    root.append(el(doc, 'span', { className: 'bb-ws-scope-badge-label', text: label }));
+  } else if (scope === 'company') {
+    root.append(workspaceLineIcon(doc, 'bb-ws-scope-badge-icon', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c2.5 2.5 2.5 15.5 0 18M3 12h18'));
+    root.append(el(doc, 'span', { className: 'bb-ws-scope-badge-label', text: label }));
+  } else {
+    root.append(workspaceProjectMonogram(doc, {
+      name: projectName || label,
+      icon: nested?.icon ?? nested?.projectIcon ?? options.projectIcon ?? options.icon,
+      size: 16,
+      restricted: nested?.restricted ?? options.restricted,
+    }));
+    root.append(el(doc, 'span', { className: 'bb-ws-scope-badge-label', text: label }));
+  }
+  if (pending) {
+    root.append(el(doc, 'span', {
+      className: 'bb-ws-scope-badge-state',
+      text: '確かめ待ち',
+      attrs: { 'aria-label': '確かめ待ち', title: '確かめ待ち' },
+    }));
+  }
+  root.setAttribute('title', pending ? `${label}・確かめ待ち` : label);
+  return root;
+}
+
+const WORKSPACE_ICON_BYTES = 256 * 1024;
+const WORKSPACE_ICON_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const WORKSPACE_ICON_DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]*={0,2})$/u;
+
+function workspaceIconBase64Byte(payload, index) {
+  const group = Math.floor(index / 3) * 4;
+  const a = WORKSPACE_ICON_ALPHABET.indexOf(payload[group]);
+  const b = WORKSPACE_ICON_ALPHABET.indexOf(payload[group + 1]);
+  const c = payload[group + 2] === '=' ? 0 : WORKSPACE_ICON_ALPHABET.indexOf(payload[group + 2]);
+  const d = payload[group + 3] === '=' ? 0 : WORKSPACE_ICON_ALPHABET.indexOf(payload[group + 3]);
+  const first = (a << 2) | (b >> 4);
+  const second = ((b & 0x0f) << 4) | (c >> 2);
+  const third = ((c & 0x03) << 6) | d;
+  const offset = index % 3;
+  return offset === 0 ? first : offset === 1 ? second : third;
+}
+
+function workspaceValidProjectIcon(value) {
+  if (typeof value !== 'string') return false;
+  const match = WORKSPACE_ICON_DATA_URL.exec(value);
+  if (!match) return false;
+  const [, mimeType, payload] = match;
+  if (!payload || payload.length % 4 !== 0) return false;
+  const padding = payload.endsWith('==') ? 2 : payload.endsWith('=') ? 1 : 0;
+  const meaningful = payload.length - padding;
+  if (meaningful === 0) return false;
+  const last = WORKSPACE_ICON_ALPHABET.indexOf(payload[meaningful - 1]);
+  if (last < 0) return false;
+  if (padding === 1 && (last & 0x03) !== 0) return false;
+  if (padding === 2 && (last & 0x0f) !== 0) return false;
+  const bytes = (payload.length / 4) * 3 - padding;
+  if (bytes <= 0 || bytes > WORKSPACE_ICON_BYTES) return false;
+  const byte = index => workspaceIconBase64Byte(payload, index);
+  if (mimeType === 'image/png') {
+    return bytes >= 8 && byte(0) === 0x89 && byte(1) === 0x50 && byte(2) === 0x4e && byte(3) === 0x47
+      && byte(4) === 0x0d && byte(5) === 0x0a && byte(6) === 0x1a && byte(7) === 0x0a;
+  }
+  if (mimeType === 'image/jpeg') {
+    return bytes >= 4 && byte(0) === 0xff && byte(1) === 0xd8 && byte(2) === 0xff
+      && byte(bytes - 2) === 0xff && byte(bytes - 1) === 0xd9;
+  }
+  return bytes >= 12 && byte(0) === 0x52 && byte(1) === 0x49 && byte(2) === 0x46 && byte(3) === 0x46
+    && byte(8) === 0x57 && byte(9) === 0x45 && byte(10) === 0x42 && byte(11) === 0x50;
+}
+
+function workspaceProjectInitial(name) {
+  const text = typeof name === 'string' ? name.trim() : '';
+  return [...text][0]?.toUpperCase() ?? 'P';
+}
+
+const RECEIPT_STATE_LABELS = Object.freeze({
+  recording: '記録中',
+  recorded: '記録済み',
+  skipped: '記録しない',
+  failed: '記録失敗',
+});
+
+function receiptStatus(options = {}) {
+  const raw = String(options.status ?? options.state ?? 'recorded').toLowerCase();
+  if (['recording', 'pending', 'loading'].includes(raw)) return 'recording';
+  if (['skipped', 'not-recorded', 'not_recorded', 'notrecorded', 'dont-record', 'dont_record'].includes(raw)) return 'skipped';
+  if (['failed', 'error'].includes(raw)) return 'failed';
+  return 'recorded';
+}
+
+/** DecisionReceipt: one line after a decision, with its record states. */
+export function workspaceDecisionReceipt(doc, options = {}) {
+  const destination = workspaceDestination(options);
+  if (!destination.present) return null;
+  const status = receiptStatus(options);
+  const root = el(doc, 'div', {
+    className: `bb-ws-decision-receipt is-${status}`,
+    attrs: { role: status === 'failed' ? 'alert' : 'status', 'data-state': status },
+  });
+  root.append(el(doc, 'span', { className: 'bb-ws-decision-receipt-title', text: '判断に記録' }));
+  const summary = options.summary ?? options.judgment ?? options.judgmentText ?? options.text ?? '';
+  if (String(summary).trim()) {
+    root.append(el(doc, 'span', { className: 'bb-ws-decision-receipt-summary', text: String(summary) }));
+  }
+  root.append(workspaceScopeBadge(doc, {
+    scope: options.scope,
+    scopeType: options.scopeType,
+    projectName: options.projectName ?? options.project,
+    projectIcon: options.projectIcon ?? options.icon,
+    scopeState: options.scopeState,
+    pending: options.pending,
+    restricted: options.restricted,
+  }));
+  const version = options.version;
+  const reuseCount = options.reuseCount ?? options.reuse;
+  if ((version !== undefined && version !== null && version !== '')
+    || (reuseCount !== undefined && reuseCount !== null && reuseCount !== '')) {
+    const meta = el(doc, 'span', { className: 'bb-ws-decision-receipt-meta' });
+    if (version !== undefined && version !== null && version !== '') {
+      meta.append(el(doc, 'span', { className: 'bb-ws-decision-receipt-version', text: `版 ${version}` }));
+    }
+    if (reuseCount !== undefined && reuseCount !== null && reuseCount !== '') {
+      meta.append(el(doc, 'span', { className: 'bb-ws-decision-receipt-reuse', text: `再利用 ${reuseCount}回` }));
+    }
+    root.append(meta);
+  }
+  root.append(el(doc, 'span', {
+    className: 'bb-ws-decision-receipt-state',
+    text: RECEIPT_STATE_LABELS[status],
+  }));
+  root.append(workspaceDestinationControl(doc, {
+    href: destination.href,
+    dataTarget: destination.dataTarget,
+    text: '判断で開く',
+    className: 'bb-ws-decision-receipt-open',
+    onClick: options.onOpen ?? options.onNavigate,
+  }));
+  if (status === 'skipped') {
+    const restore = workspaceButton(doc, {
+      text: '戻す',
+      variant: 'quiet',
+      onClick: options.onUndo ?? options.onRestore ?? options.onReturn,
+    });
+    toggleWorkspaceClass(restore, 'bb-ws-decision-receipt-restore', true);
+    root.append(restore);
+  } else if (status === 'failed') {
+    const retry = workspaceButton(doc, {
+      text: '再試行',
+      variant: 'quiet',
+      onClick: options.onRetry,
+    });
+    toggleWorkspaceClass(retry, 'bb-ws-decision-receipt-retry', true);
+    root.append(retry);
+  } else if (status === 'recorded') {
+    const skip = workspaceButton(doc, {
+      text: '記録しない',
+      variant: 'quiet',
+      onClick: options.onSkip ?? options.onDontRecord ?? options.onSkipRecord,
+    });
+    toggleWorkspaceClass(skip, 'bb-ws-decision-receipt-skip', true);
+    root.append(skip);
+  }
+  return root;
+}
+
+function judgmentStatus(options = {}) {
+  if (options.conflict === true || options.conflicted === true) return 'conflict';
+  if (options.expired === true || options.stale === true) return 'expired';
+  const raw = String(options.status ?? options.state ?? 'normal').toLowerCase();
+  if (['conflict', 'conflicted', 'mismatch', 'out-of-sync'].includes(raw)) return 'conflict';
+  if (['expired', 'stale', 'outdated', 'old'].includes(raw)) return 'expired';
+  return 'normal';
+}
+
+/** JudgmentChip: short judgment name with version and conflict/expired states. */
+export function workspaceJudgmentChip(doc, options = {}) {
+  const destination = workspaceDestination(options);
+  if (!destination.present) return null;
+  const status = judgmentStatus(options);
+  const rawName = String(options.name ?? options.label ?? options.judgment ?? '').trim();
+  const characters = [...rawName];
+  const truncated = characters.length > 12;
+  const displayName = truncated ? `${characters.slice(0, 12).join('')}…` : rawName;
+  const tag = destination.href ? 'a' : 'button';
+  const attrs = destination.href
+    ? { href: destination.href }
+    : { type: 'button', 'data-target': destination.dataTarget };
+  const root = el(doc, tag, {
+    className: `bb-ws-judgment-chip is-${status}${truncated ? ' is-truncated' : ''}`,
+    attrs: { ...attrs, 'data-state': status, ...(rawName ? { title: rawName } : {}) },
+  });
+  root.append(workspaceLineIcon(doc, 'bb-ws-judgment-chip-icon', 'M12 3l7 7-7 7-7-7zM9 10h6'));
+  root.append(el(doc, 'span', { className: 'bb-ws-judgment-chip-name', text: displayName }));
+  if (options.version !== undefined && options.version !== null && options.version !== '') {
+    root.append(el(doc, 'span', { className: 'bb-ws-judgment-chip-version', text: `版 ${options.version}` }));
+  }
+  if (status === 'conflict') {
+    root.append(el(doc, 'span', { className: 'bb-ws-judgment-chip-conflict', text: '判断と食い違い' }));
+  }
+  if (status === 'expired') {
+    root.append(el(doc, 'span', { className: 'bb-ws-judgment-chip-new', text: '新版を見る' }));
+  }
+  const onClick = options.onOpen ?? options.onClick ?? options.onNavigate;
+  if (typeof onClick === 'function') root.addEventListener('click', onClick);
+  return root;
+}
+
+function impactStatus(options = {}) {
+  const raw = String(options.status ?? options.state ?? 'affected').toLowerCase();
+  if (['calculating', 'loading', 'pending', '計算中'].includes(raw)) return 'calculating';
+  if (['none', 'no-impact', 'no_impact', 'noimpact', 'empty', '影響なし'].includes(raw)) return 'none';
+  if (['failed', 'error', '取得失敗'].includes(raw)) return 'failed';
+  return 'affected';
+}
+
+function appendImpactRow(doc, root, label, value) {
+  if (value === undefined || value === null || value === '') return;
+  const row = el(doc, 'div', { className: 'bb-ws-impact-preview-row' });
+  row.append(
+    el(doc, 'span', { className: 'bb-ws-impact-preview-row-label', text: label }),
+    el(doc, 'span', { className: 'bb-ws-impact-preview-row-value', text: String(value) }),
+  );
+  root.append(row);
+}
+
+/** ImpactPreview: inline preview directly below an action row (never a modal). */
+export function workspaceImpactPreview(doc, options = {}) {
+  const status = impactStatus(options);
+  const labels = { calculating: '計算中', none: '影響なし', affected: '影響あり', failed: '取得失敗' };
+  const root = el(doc, 'section', {
+    className: `bb-ws-impact-preview is-${status}`,
+    attrs: { 'aria-label': '影響の確認', 'data-state': status, 'data-presentation': 'inline' },
+  });
+  const header = el(doc, 'div', { className: 'bb-ws-impact-preview-header' });
+  if (status === 'calculating') {
+    header.append(el(doc, 'span', { className: 'bb-ws-impact-preview-spinner', attrs: { 'aria-hidden': 'true' } }));
+  }
+  header.append(el(doc, 'span', { className: 'bb-ws-impact-preview-status', text: labels[status] }));
+  root.append(header);
+  const before = options.before ?? options.oldValue ?? '';
+  const after = options.after ?? options.newValue ?? '';
+  if (before !== '' || after !== '') {
+    const diff = el(doc, 'div', { className: 'bb-ws-impact-preview-diff' });
+    diff.append(
+      el(doc, 'span', { className: 'bb-ws-impact-preview-label', text: '旧' }),
+      el(doc, 'span', { className: 'bb-ws-impact-preview-old', text: before === '' ? 'なし' : String(before) }),
+      el(doc, 'span', { className: 'bb-ws-impact-preview-arrow', text: '→', attrs: { 'aria-hidden': 'true' } }),
+      el(doc, 'span', { className: 'bb-ws-impact-preview-label', text: '新' }),
+      el(doc, 'span', { className: 'bb-ws-impact-preview-new', text: after === '' ? 'なし' : String(after) }),
+    );
+    root.append(diff);
+  }
+  const audience = options.audience ?? options.who ?? options.visibleTo;
+  const audienceText = Array.isArray(audience) ? audience.join('、') : audience;
+  appendImpactRow(doc, root, '見えるようになる人', audienceText);
+  const aiCount = options.aiCount ?? options.agentCount ?? options.agents;
+  appendImpactRow(doc, root, '適用される AI', aiCount === undefined || aiCount === null ? aiCount : `${aiCount}`);
+  const pendingCount = options.pendingCount ?? options.pending;
+  appendImpactRow(doc, root, '保留中の処理', pendingCount === undefined || pendingCount === null ? pendingCount : `${pendingCount}件`);
+  if (status === 'failed') {
+    const reason = options.reason ?? options.failureReason ?? '影響を取得できませんでした。';
+    root.append(el(doc, 'p', { className: 'bb-ws-impact-preview-reason', text: `理由: ${reason}` }));
+  }
+  const actions = el(doc, 'div', { className: 'bb-ws-impact-preview-actions' });
+  const confirm = workspaceButton(doc, {
+    text: options.confirmLabel ?? '確定',
+    variant: 'primary',
+    onClick: options.onConfirm,
+    disabled: status === 'failed' || status === 'calculating' || options.confirmDisabled === true,
+  });
+  toggleWorkspaceClass(confirm, 'bb-ws-impact-preview-confirm', true);
+  actions.append(confirm);
+  root.append(actions);
+  return root;
+}
+
+export const WORKSPACE_UNDO_TOAST_DURATION = 6000;
+
+function undoToastStatus(options = {}) {
+  const raw = String(options.status ?? options.state ?? 'visible').toLowerCase();
+  if (['undone', 'done', 'reverted', '取り消し済み'].includes(raw)) return 'undone';
+  if (['failed', 'error', '取り消し失敗'].includes(raw)) return 'failed';
+  return 'visible';
+}
+
+/** UndoToast: bottom-left non-blocking toast, 6 seconds, dismiss-integrated. */
+export function workspaceUndoToast(doc, options = {}) {
+  const status = undoToastStatus(options);
+  const canUndo = !(options.undoable === false || options.sent === true
+    || options.nonUndoable === true || options.mode === 'sent' || options.undoMode === 'none');
+  const root = el(doc, 'div', {
+    className: `bb-ws-undo-toast is-${status}`,
+    attrs: { role: 'status', 'aria-live': 'polite', 'data-state': status },
+  });
+  const message = options.message ?? options.text ?? '';
+  if (String(message).trim()) {
+    root.append(el(doc, 'span', { className: 'bb-ws-undo-toast-message', text: String(message) }));
+  }
+  if (status === 'undone') {
+    root.append(el(doc, 'span', { className: 'bb-ws-undo-toast-state', text: '元に戻しました' }));
+  } else if (status === 'failed') {
+    root.append(el(doc, 'span', { className: 'bb-ws-undo-toast-state', text: '元に戻せませんでした' }));
+  }
+  const destination = workspaceDestination(options);
+  if (destination.present) {
+    root.append(workspaceDestinationControl(doc, {
+      href: destination.href,
+      dataTarget: destination.dataTarget,
+      text: '判断で開く',
+      className: 'bb-ws-undo-toast-open',
+      onClick: options.onOpen ?? options.onNavigate,
+    }));
+  }
+  if (status === 'visible' && canUndo) {
+    const undo = workspaceButton(doc, {
+      text: '元に戻す',
+      variant: 'quiet',
+      onClick: options.onUndo,
+    });
+    toggleWorkspaceClass(undo, 'bb-ws-undo-toast-undo', true);
+    root.append(undo);
+  } else if (status === 'failed' && canUndo) {
+    const retry = workspaceButton(doc, {
+      text: '再試行',
+      variant: 'quiet',
+      onClick: options.onUndo,
+    });
+    toggleWorkspaceClass(retry, 'bb-ws-undo-toast-retry', true);
+    root.append(retry);
+  }
+  let timer = null;
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const duration = Number.isFinite(options.duration) ? Math.max(0, Number(options.duration)) : WORKSPACE_UNDO_TOAST_DURATION;
+  if (status === 'visible' && options.autoDismiss !== false) {
+    timer = setTimeout(() => {
+      timer = null;
+      workspaceDismissNotification(root, () => options.onTimeout?.());
+    }, duration);
+  }
+  root.dismiss = () => {
+    clearTimer();
+    return workspaceDismissNotification(root, () => options.onDismiss?.());
+  };
+  root.destroy = clearTimer;
+  return root;
+}
