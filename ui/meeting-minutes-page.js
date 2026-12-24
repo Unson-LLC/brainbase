@@ -18,6 +18,15 @@ const SORTS = [
   { value: 'updated-desc', label: '議事録の更新が新しい順' },
 ];
 const n = (doc, tag, cls, text, attrs) => element(doc, tag, { className: cls, text, attrs });
+// The loaded-list note shared by the list and the table page. With a server search the
+// continuation holds more matches and only the other filters are limited to loaded rows.
+export function listCountNote(nextCursor, searching) {
+  if (!nextCursor) return '';
+  return searching
+    ? '（一致した会議の続きあり・タブや期間などの絞り込みは読込済みの会議が対象）'
+    : '（続きあり・絞り込みは読込済みの会議が対象）';
+}
+
 export function minutesDay(value) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return '';
@@ -62,7 +71,7 @@ export function minutesConfirmation(doc, value) {
 }
 
 export function createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
-  hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, listState,
+  hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, serverSearchActive = () => false, listState,
   versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping,
   initialView, onViewChange }) {
   const explicitInitialView = normalizeView(initialView);
@@ -332,7 +341,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const head=n(doc,'div','mp-table-head');for(const label of ['日付','時刻','会議','確認','プロジェクト','参加した人','版'])head.append(n(doc,'span','',label));
     listPane.append(head,rows);motion.play();
     if(!canCreate())appendCreateUnavailable(listPane);
-    const countNote=n(doc,'p','mp-count',`${ordered.length}件${state.nextCursor?'（続きあり・絞り込みは読込済みの会議が対象）':''}`);listPane.append(countNote);
+    const countNote=n(doc,'p','mp-count',`${ordered.length}件${listCountNote(state.nextCursor,serverSearchActive())}`);listPane.append(countNote);
     if(!ordered.length&&!state.listError)listPane.append(n(doc,'p','bb-minutes-empty',state.loading?'会議一覧を読み込んでいます。':'条件に合う会議はありません。'));
     return ordered;
   }
