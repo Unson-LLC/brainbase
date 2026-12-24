@@ -1172,14 +1172,21 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(provenanceSummary({ sourceKind: 'constructor', reference: { status: 'none' } }).kind).toBe('constructor');
   });
 
-  it('says 役割: 未登録 for a company membership without a role from a host that answers roles, and not for an older host', async () => {
+  it('shows a role line for a company membership only when a role is recorded (BB-220)', async () => {
     const { root } = await bffView({}, {
       edges: [link('person-tanaka', 'member_of', 'org-globex')],
-      edgeExtra: (edge) => (edge.counterpart.id === 'org-globex' ? { role: null, roleCode: null } : { role: null, roleCode: 'CTO' }),
+      edgeExtra: (edge) => (edge.counterpart.id === 'org-globex' ? { role: null, roleCode: null, reason: null } : { role: null, roleCode: 'CTO' }),
     });
-    const companies = visibleText(section(root, '所属（会社）'));
-    expect(companies).toContain('役割: CTO');
-    expect(companies).toContain('役割: 未登録');
+    const companies = section(root, '所属（会社）');
+    const rows = findAll(companies, (node) => node.className?.split(' ').includes('bb-pc-relation')).map(visibleText);
+    const recorded = rows.find((text) => text.includes('Acme'));
+    const blank = rows.find((text) => text.includes('Globex'));
+    expect(recorded).toContain('役割: CTO');
+    // Without a role the row keeps its reason and source, and only drops the role line.
+    expect(blank).not.toContain('役割');
+    expect(blank).toContain('理由: 未登録');
+    expect(blank).toContain('出典: ');
+    expect(visibleText(companies)).not.toContain('役割: 未登録');
     await api.close(); api = null;
     const older = await bffView({});
     expect(visibleText(section(older.root, '所属（会社）'))).not.toContain('役割');

@@ -1370,14 +1370,12 @@ export function createPeopleAndCompaniesView({
   }
 
   /**
-   * 役割: the recorded role, else the role code.  A host that answers roles
-   * (it sends `roleCode`) gets 役割: 未登録 for a membership without one; an
-   * older host's answer shows no role line, as before.
+   * 役割: the recorded role, else the role code.  A membership without either
+   * shows no role line, whether or not the host sends `roleCode`.
    */
   function roleLine(edge, roleLabel) {
     const role = roleLabel(edge.role) ?? textOrNull(edge.roleCode);
-    if (role) return `役割: ${role}`;
-    return Object.hasOwn(edge, 'roleCode') ? '役割: 未登録' : null;
+    return role ? `役割: ${role}` : null;
   }
 
   /** 理由 only when the host answers it: a recorded reason, or 未登録 when it says there is none. */
