@@ -61,7 +61,7 @@ async function setup(overrides: Record<string, unknown> = { allow_non_git: true 
 
 describe('allow_non_git: a turn outside git', () => {
   it('is sent from its first event to Stop with the configured project and no repository', async () => {
-    const t = await setup({ allow_non_git: true, project_code: 'growin' });
+    const t = await setup({ allow_non_git: true, project_code: 'sample-project' });
     expect(await t.run('UserPromptSubmit', t.folder)).toEqual({
       hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: 'turn_ref: fixture' },
     });
@@ -69,7 +69,7 @@ describe('allow_non_git: a turn outside git', () => {
     await t.run('Stop', t.folder);
     expect(t.events()).toEqual(['UserPromptSubmit', 'PostToolUse', 'Stop']);
     for (const { headers } of t.sent) {
-      expect(headers['x-brainbase-project-code']).toBe('growin');
+      expect(headers['x-brainbase-project-code']).toBe('sample-project');
       expect(headers).not.toHaveProperty('x-brainbase-repository');
     }
   });
