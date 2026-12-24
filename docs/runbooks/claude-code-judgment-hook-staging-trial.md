@@ -51,7 +51,7 @@
 
    projectが2つ以上ある人は`--project <project>`を足します。特定のリポジトリだけを記録したいときは`--repositories github.com/<owner>/<名前>`を足します。複数ならカンマで区切ります。名前だけや`<owner>/<名前>`では登録できません。同じ名前の別のリポジトリまで記録しないためです。足さなければ、gitのリポジトリの中で動くClaude Codeのターンはすべて記録されます。`--repositories`に空の値を渡すと、登録できません。名前の末尾の`.git`は、originのURLと同じく1つだけ取ります。名前そのものが`.git`で終わる自前のGitサーバーのリポジトリは、`--repositories <host>/<owner>/<名前>.git`のように、末尾に`.git`をもう1つ足して書きます。設定ファイルに保存した名前は、読み直しても変わりません。先に`--dry-run`をつけると、足すフックと外す登録、フックの設定ファイルの中身だけを表示します。Claude Codeの設定のほかの部分（`env`など）は表示しません。秘密の値がログに残らないようにするためです。
 
-   Hostに送るリポジトリ名も`github.com/<owner>/<名前>`の形です（originのURLから作ります）。originのURLは、`git remote get-url origin`と同じくgitに聞きます。`insteadOf`による書き換えも、gitの全体の設定も効きます。gitが入っていないときや、gitがこのフォルダーを扱えないときは、何も送らずに`judgment_repository_unresolved`の警告を出します。ホスト名は大文字と小文字を区別しません。パスは、`github.com`では区別せず小文字にそろえ、ほかのホストでは区別します。自前のGitサーバーでは、`--repositories`にoriginと同じ大文字・小文字で書きます。ターンの途中で別のリポジトリに移ると、そのあとの記録は送りません。ターンの途中で`--repositories`からそのリポジトリを外したときも、そのあとの記録と回答は送りません（設定は記録のたびに読み直します）。originのないリポジトリでは、ターンを始めたチェックアウトの中だけを同じターンとして扱います。gitの外での記録は送りません。
+   Hostに送るリポジトリ名も`github.com/<owner>/<名前>`の形です（originのURLから作ります）。originのURLは、`git remote get-url origin`と同じくgitに聞きます。`insteadOf`による書き換えも、gitの全体の設定も効きます。gitが入っていないときや、gitがこのフォルダーを扱えないときは、何も送らずに`judgment_repository_unresolved`の警告を出します。ホスト名は大文字と小文字を区別しません。パスは、`github.com`では区別せず小文字にそろえ、ほかのホストでは区別します。自前のGitサーバーでは、`--repositories`にoriginと同じ大文字・小文字で書きます。ターンの途中で別のリポジトリに移ると、そのあとの記録は送りません。ターンの途中で`--repositories`からそのリポジトリを外したときも、そのあとの記録と回答は送りません（設定は記録のたびに読み直します）。originのないリポジトリでは、ターンを始めたチェックアウトの中だけを同じターンとして扱います。gitの外での記録は送りません（設定ファイルに`"allow_non_git": true`があるときは送り、ターンを始めたフォルダーの中だけを同じターンとして扱います）。
 
    ポート番号つきのURL（`ssh://git@git.example.com:2222/...`など）や、パスに`~`を含むリポジトリは、Hostがリポジトリとprojectの対応表で引けません。`--project`をつけずに登録したときは、そのリポジトリの記録を送らず、`judgment_repository_unmappable`の警告を出します。本人の所属先のprojectに、違うprojectの記録が入らないようにするためです。そのリポジトリも記録したいときは、`--project <project>`つきで登録します。
 
@@ -87,7 +87,7 @@ Claude Codeの画面に`⚠️ Brainbase判断フック:`で始まる警告が�
 - `judgment_hook_http_403_project_not_authorized`: 指定したprojectに権限がない。運用する側にprojectと権限を確かめてもらう。
 - `judgment_hook_http_503_judgment_project_lookup_failed`: Hostのリポジトリ対応の検索に失敗した。何も記録されていない。もう一度依頼を送る。
 - `judgment_hook_unreachable`、`judgment_hook_timeout`: `<MCP>`に届かない。URLとネットワークを確かめる。
-- `judgment_turn_repository_changed`: ターンの途中で別のリポジトリに移った。回答は送っていない。次の依頼は元のリポジトリで送る。
+- `judgment_turn_repository_changed`: ターンの途中で別のリポジトリまたはフォルダーに移った。回答は送っていない。次の依頼は元のリポジトリで送る。
 - `judgment_repository_unmappable`: ポート番号つきのURLなど、Hostがprojectを引けない形のリポジトリ。手順4を`--project <project>`つきでやり直す。
 - `judgment_repository_unidentified`: originのURLからホスト・所有者・名前を読み取れない。手順4を`--project <project>`つきでやり直す。
 - `judgment_turn_login_changed`: ターンの途中でログインし直した。そのターンの残りは送っていない。次の依頼から新しいログインで送る。
