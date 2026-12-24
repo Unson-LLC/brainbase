@@ -233,7 +233,8 @@ describe('UI refresh shared parts: DecisionReceipt', () => {
     expect(byClass(receipt, 'bb-ws-scope-badge').length).toBe(1);
     expect(byClass(receipt, 'bb-ws-decision-receipt-version')[0].textContent).toBe('版 3');
     expect(byClass(receipt, 'bb-ws-decision-receipt-reuse')[0].textContent).toBe('再利用 2回');
-    expect(byClass(receipt, 'bb-ws-decision-receipt-state')[0].textContent).toBe('記録済み');
+    expect(byClass(receipt, 'bb-ws-decision-receipt-state')).toHaveLength(0);
+    expect(byClass(receipt, 'bb-ws-decision-receipt-check')[0].attributes['aria-hidden']).toBe('true');
     const open = byClass(receipt, 'bb-ws-decision-receipt-open')[0];
     expect(open.tagName).toBe('A');
     expect(open.attributes.href).toBe('/judgment/42');
@@ -248,11 +249,8 @@ describe('UI refresh shared parts: DecisionReceipt', () => {
 
   it('uses a data-target button when only data-target is provided, and allows omitting the summary', () => {
     const opened = [];
-    const receipt = workspaceDecisionReceipt(doc, { status: 'recording', dataTarget: 'judgment:7', onOpen: () => opened.push('open') });
-    expect(receipt).not.toBeNull();
-    expect(receipt.className).toContain('is-recording');
+    const receipt = workspaceDecisionReceipt(doc, { status: 'recorded', dataTarget: 'judgment:7', onOpen: () => opened.push('open') });
     expect(byClass(receipt, 'bb-ws-decision-receipt-summary')).toHaveLength(0);
-    expect(byClass(receipt, 'bb-ws-decision-receipt-state')[0].textContent).toBe('記録中');
     const open = byClass(receipt, 'bb-ws-decision-receipt-open')[0];
     expect(open.tagName).toBe('BUTTON');
     expect(open.attributes['data-target']).toBe('judgment:7');
@@ -260,7 +258,21 @@ describe('UI refresh shared parts: DecisionReceipt', () => {
     expect(opened).toEqual(['open']);
   });
 
-  it('draws the skipped state with a struck label and 戻す', () => {
+  it('offers 判断で開く only once recorded, and needs no destination before that', () => {
+    for (const status of ['recording', 'failed', 'skipped']) {
+      for (const destination of [{}, { href: '/judgment/1' }]) {
+        const receipt = workspaceDecisionReceipt(doc, { status, summary: '判断の文', ...destination });
+        expect(receipt.className).toContain(`is-${status}`);
+        expect(text(receipt)).not.toContain('判断で開く');
+        expect(byClass(receipt, 'bb-ws-decision-receipt-check')).toHaveLength(0);
+      }
+    }
+    const recording = workspaceDecisionReceipt(doc, { status: 'recording' });
+    expect(byClass(recording, 'bb-ws-decision-receipt-title')[0].textContent).toBe('判断に記録');
+    expect(byClass(recording, 'bb-ws-decision-receipt-state')[0].textContent).toBe('記録中');
+  });
+
+  it('titles the skipped state 記録しない and offers only 戻す', () => {
     const undone = [];
     const receipt = workspaceDecisionReceipt(doc, {
       status: 'skipped',
@@ -269,8 +281,9 @@ describe('UI refresh shared parts: DecisionReceipt', () => {
       onUndo: () => undone.push('undo'),
     });
     expect(receipt.className).toContain('is-skipped');
-    expect(byClass(receipt, 'bb-ws-decision-receipt-state')[0].textContent).toBe('記録しない');
-    expect(buttonNamed(receipt, '記録しない')).toBeUndefined();
+    expect(byClass(receipt, 'bb-ws-decision-receipt-title')[0].textContent).toBe('記録しない');
+    expect(byClass(receipt, 'bb-ws-decision-receipt-state')).toHaveLength(0);
+    expect(buttons(receipt).map(text)).toEqual(['戻す']);
     const undo = buttonNamed(receipt, '戻す');
     expect(undo).toBeTruthy();
     undo.click();
@@ -320,7 +333,7 @@ describe('UI refresh shared parts: JudgmentChip', () => {
     expect(opened).toEqual(['open']);
   });
 
-  it('adds the orange conflict label 判断と食い違い', () => {
+  it('adds the warning-colored conflict label 判断と食い違い', () => {
     const chip = workspaceJudgmentChip(doc, { name: '案内を優先する', version: 2, status: 'conflict', dataTarget: 'j:1' });
     expect(chip.tagName).toBe('BUTTON');
     expect(chip.className).toContain('is-conflict');
@@ -446,6 +459,18 @@ describe('UI refresh shared parts: UndoToast', () => {
     failed.destroy();
   });
 
+  it('closes the undone state after 6 seconds but keeps a failed undo open', () => {
+    vi.useFakeTimers();
+    const docNode = new FakeDocument();
+    const undone = workspaceUndoToast(docNode, { status: 'undone', message: '片付ける' });
+    const failed = workspaceUndoToast(docNode, { status: 'failed', message: '片付ける' });
+    docNode.body.append(undone, failed);
+    vi.advanceTimersByTime(5999);
+    expect(undone.classList.contains('is-dismissing')).toBe(false);
+    vi.runAllTimers();
+    expect(docNode.body.children).toEqual([failed]);
+  });
+
   it('dismisses after 6 seconds through workspaceDismissNotification and cleans up timers', () => {
     vi.useFakeTimers();
     const timedOut = [];
@@ -514,6 +539,22 @@ describe('UI refresh shared parts: tokens, CSS and wording contract', () => {
     expect(cssBlock).toMatch(/\.bb-project-icon\.bb-project-monogram\.is-16\{?[\s\S]*?width:\s*16px/);
     expect(cssBlock).toMatch(/\.bb-ws-undo-toast\s*\{[^}]*position:\s*fixed;[^}]*left:/);
     expect(cssBlock).toMatch(/\.bb-ws-scope-badge\.is-company\s*\{[^}]*border-inline-start-width:\s*var\(--bb-axis-width\)/);
+  });
+
+  it('follows the reviewed DESIGN.md colors, frames and text sizes', () => {
+    const rule = (selector) => {
+      const start = cssBlock.indexOf(`\n${selector} {`);
+      expect(start, selector).toBeGreaterThan(-1);
+      return cssBlock.slice(start, cssBlock.indexOf('}', start));
+    };
+    expect(rule('.bb-ws-judgment-chip-conflict')).toContain('color: var(--bb-color-warning)');
+    const receipt = rule('.bb-ws-decision-receipt');
+    expect(receipt).toContain('border-block: 1px solid var(--bb-color-border)');
+    expect(receipt).not.toMatch(/border:|border-inline|border-radius|background/);
+    expect(rule('.bb-ws-scope-badge.is-company')).not.toContain('border-color:');
+    const small = [...cssBlock.matchAll(/([^{}]+)\{[^}]*font-size:\s*(\d+(?:\.\d+)?)px/g)]
+      .filter(([, selector, size]) => Number(size) < 12 && !selector.includes('.bb-project-monogram'));
+    expect(small.map(([, selector]) => selector.trim())).toEqual([]);
   });
 
   it('does not expose internal terms in the new part copy', () => {

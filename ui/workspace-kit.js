@@ -1090,6 +1090,8 @@ export function workspaceSearchBand(doc, { root, query, filters, sort, reset, on
  * required states with shared tokens and CSS classes only.
  * ------------------------------------------------------------------------- */
 
+const WORKSPACE_LOCK_ICON = 'M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z';
+
 function workspaceLineIcon(doc, className, d, viewBox = '0 0 24 24') {
   const create = tag => typeof doc.createElementNS === 'function'
     ? doc.createElementNS('http://www.w3.org/2000/svg', tag)
@@ -1161,7 +1163,7 @@ export function workspaceProjectMonogram(doc, { name = '', icon, monogram = fals
       className: 'bb-project-monogram-lock',
       attrs: { 'aria-label': '公開範囲限定', title: '公開範囲限定' },
     });
-    lock.append(workspaceLineIcon(doc, 'bb-project-monogram-lock-icon', 'M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z'));
+    lock.append(workspaceLineIcon(doc, 'bb-project-monogram-lock-icon', WORKSPACE_LOCK_ICON));
     node.append(lock);
   }
   return node;
@@ -1207,7 +1209,7 @@ export function workspaceScopeBadge(doc, options = {}) {
   });
   const label = scope === 'personal' ? '個人メモ' : scope === 'company' ? '全社' : (projectName || 'プロジェクト');
   if (scope === 'personal') {
-    root.append(workspaceLineIcon(doc, 'bb-ws-scope-badge-icon', 'M14.5 9.5a4 4 0 1 1-2.8-2.8M12 12l-8 8m3-3 2 2m1-4 2 2'));
+    root.append(workspaceLineIcon(doc, 'bb-ws-scope-badge-icon', WORKSPACE_LOCK_ICON));
     root.append(el(doc, 'span', { className: 'bb-ws-scope-badge-label', text: label }));
   } else if (scope === 'company') {
     root.append(workspaceLineIcon(doc, 'bb-ws-scope-badge-icon', 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c2.5 2.5 2.5 15.5 0 18M3 12h18'));
@@ -1282,10 +1284,9 @@ function workspaceProjectInitial(name) {
   return [...text][0]?.toUpperCase() ?? 'P';
 }
 
+// Only the states the title cannot say; recorded has a check, skipped its own title.
 const RECEIPT_STATE_LABELS = Object.freeze({
   recording: '記録中',
-  recorded: '記録済み',
-  skipped: '記録しない',
   failed: '記録失敗',
 });
 
@@ -1297,16 +1298,25 @@ function receiptStatus(options = {}) {
   return 'recorded';
 }
 
-/** DecisionReceipt: one line after a decision, with its record states. */
+/**
+ * DecisionReceipt: one line after a decision, with its record states.
+ * Only a recorded judgment can be opened, so only that state needs a destination.
+ */
 export function workspaceDecisionReceipt(doc, options = {}) {
-  const destination = workspaceDestination(options);
-  if (!destination.present) return null;
   const status = receiptStatus(options);
+  const destination = workspaceDestination(options);
+  if (status === 'recorded' && !destination.present) return null;
   const root = el(doc, 'div', {
     className: `bb-ws-decision-receipt is-${status}`,
     attrs: { role: status === 'failed' ? 'alert' : 'status', 'data-state': status },
   });
-  root.append(el(doc, 'span', { className: 'bb-ws-decision-receipt-title', text: '判断に記録' }));
+  if (status === 'recorded') {
+    root.append(workspaceLineIcon(doc, 'bb-ws-decision-receipt-check', 'M5 12.5l4.5 4.5L19 7.5'));
+  }
+  root.append(el(doc, 'span', {
+    className: 'bb-ws-decision-receipt-title',
+    text: status === 'skipped' ? '記録しない' : '判断に記録',
+  }));
   const summary = options.summary ?? options.judgment ?? options.judgmentText ?? options.text ?? '';
   if (String(summary).trim()) {
     root.append(el(doc, 'span', { className: 'bb-ws-decision-receipt-summary', text: String(summary) }));
@@ -1333,17 +1343,21 @@ export function workspaceDecisionReceipt(doc, options = {}) {
     }
     root.append(meta);
   }
-  root.append(el(doc, 'span', {
-    className: 'bb-ws-decision-receipt-state',
-    text: RECEIPT_STATE_LABELS[status],
-  }));
-  root.append(workspaceDestinationControl(doc, {
-    href: destination.href,
-    dataTarget: destination.dataTarget,
-    text: '判断で開く',
-    className: 'bb-ws-decision-receipt-open',
-    onClick: options.onOpen ?? options.onNavigate,
-  }));
+  if (RECEIPT_STATE_LABELS[status]) {
+    root.append(el(doc, 'span', {
+      className: 'bb-ws-decision-receipt-state',
+      text: RECEIPT_STATE_LABELS[status],
+    }));
+  }
+  if (status === 'recorded') {
+    root.append(workspaceDestinationControl(doc, {
+      href: destination.href,
+      dataTarget: destination.dataTarget,
+      text: '判断で開く',
+      className: 'bb-ws-decision-receipt-open',
+      onClick: options.onOpen ?? options.onNavigate,
+    }));
+  }
   if (status === 'skipped') {
     const restore = workspaceButton(doc, {
       text: '戻す',
@@ -1545,7 +1559,8 @@ export function workspaceUndoToast(doc, options = {}) {
     }
   };
   const duration = Number.isFinite(options.duration) ? Math.max(0, Number(options.duration)) : WORKSPACE_UNDO_TOAST_DURATION;
-  if (status === 'visible' && options.autoDismiss !== false) {
+  // A failed undo stays until the user acts; every other state closes by itself.
+  if (status !== 'failed' && options.autoDismiss !== false) {
     timer = setTimeout(() => {
       timer = null;
       workspaceDismissNotification(root, () => options.onTimeout?.());

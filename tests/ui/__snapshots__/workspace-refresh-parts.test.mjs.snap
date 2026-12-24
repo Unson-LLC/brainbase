@@ -9,6 +9,27 @@ exports[`UI refresh shared parts: tokens, CSS and wording contract > keeps a sta
     },
     "children": [
       {
+        "attrs": {
+          "aria-hidden": "true",
+          "class": "bb-ws-decision-receipt-check",
+          "viewBox": "0 0 24 24",
+        },
+        "children": [
+          {
+            "attrs": {
+              "d": "M5 12.5l4.5 4.5L19 7.5",
+            },
+            "children": [],
+            "className": "",
+            "tag": "PATH",
+            "text": "",
+          },
+        ],
+        "className": "bb-ws-decision-receipt-check",
+        "tag": "SVG",
+        "text": "",
+      },
+      {
         "attrs": {},
         "children": [],
         "className": "bb-ws-decision-receipt-title",
@@ -75,13 +96,6 @@ exports[`UI refresh shared parts: tokens, CSS and wording contract > keeps a sta
         "className": "bb-ws-decision-receipt-meta",
         "tag": "SPAN",
         "text": "",
-      },
-      {
-        "attrs": {},
-        "children": [],
-        "className": "bb-ws-decision-receipt-state",
-        "tag": "SPAN",
-        "text": "記録済み",
       },
       {
         "attrs": {
@@ -452,7 +466,7 @@ exports[`UI refresh shared parts: tokens, CSS and wording contract > keeps a sta
         "children": [
           {
             "attrs": {
-              "d": "M14.5 9.5a4 4 0 1 1-2.8-2.8M12 12l-8 8m3-3 2 2m1-4 2 2",
+              "d": "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z",
             },
             "children": [],
             "className": "",

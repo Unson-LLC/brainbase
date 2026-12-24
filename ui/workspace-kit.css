@@ -1196,7 +1196,7 @@
   border-radius: var(--bb-radius-pill);
   padding: 0 5px;
   color: var(--bb-color-muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: var(--bb-font-weight-medium);
   line-height: 18px;
 }
@@ -1228,16 +1228,14 @@
   color: var(--bb-color-muted);
 }
 
+.bb-ws-scope-badge.is-pending {
+  border-color: var(--bb-color-warning);
+}
+
 .bb-ws-scope-badge.is-company {
-  border-style: solid;
-  border-color: var(--bb-color-action);
   border-inline-start-width: var(--bb-axis-width);
   border-inline-start-color: var(--bb-color-action);
   color: var(--bb-color-action);
-}
-
-.bb-ws-scope-badge.is-pending {
-  border-color: var(--bb-color-warning);
 }
 
 .bb-ws-scope-badge-icon {
@@ -1259,7 +1257,7 @@
   border-inline-start: 1px solid var(--bb-color-border);
   padding-inline-start: 6px;
   color: var(--bb-color-warning);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bb-ws-decision-receipt {
@@ -1269,13 +1267,22 @@
   gap: var(--bb-space-2);
   min-height: var(--bb-row-pitch);
   box-sizing: border-box;
-  border: 1px solid var(--bb-color-border);
-  border-radius: var(--bb-radius-sm);
-  padding: var(--bb-space-2) var(--bb-space-3);
-  background: var(--bb-color-panel);
+  border-block: 1px solid var(--bb-color-border);
+  padding-block: var(--bb-space-2);
   color: var(--bb-color-ink);
   font-size: 12px;
   line-height: 1.5;
+}
+
+.bb-ws-decision-receipt-check {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--bb-color-success);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .bb-ws-decision-receipt-title {
@@ -1293,16 +1300,16 @@
   flex-wrap: wrap;
   gap: var(--bb-space-2);
   color: var(--bb-color-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bb-ws-decision-receipt-state {
   color: var(--bb-color-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bb-ws-decision-receipt.is-skipped .bb-ws-decision-receipt-summary,
-.bb-ws-decision-receipt.is-skipped .bb-ws-decision-receipt-state {
+.bb-ws-decision-receipt.is-skipped .bb-ws-decision-receipt-version {
   text-decoration: line-through;
 }
 
@@ -1311,6 +1318,10 @@
 }
 
 .bb-ws-decision-receipt-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
   color: var(--bb-color-action);
   font-weight: var(--bb-font-weight-medium);
   text-decoration: underline;
@@ -1365,11 +1376,11 @@
 
 .bb-ws-judgment-chip-version {
   color: var(--bb-color-muted);
-  font-size: 11px;
+  font-size: 12px;
 }
 
 .bb-ws-judgment-chip-conflict {
-  color: var(--bb-color-review);
+  color: var(--bb-color-warning);
   font-weight: var(--bb-font-weight-medium);
 }
 
@@ -1503,6 +1514,10 @@
 }
 
 .bb-ws-undo-toast-open {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
   color: var(--bb-color-action);
   font-weight: var(--bb-font-weight-medium);
   text-decoration: underline;
