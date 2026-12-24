@@ -162,7 +162,7 @@ describe('UI refresh shared parts: NavBadge', () => {
     expect(many.attributes['aria-label']).toBe('123件以上');
   });
 
-  it('keeps the existing area-nav badge classes through the shared helper', () => {
+  it('accepts a host class name and label', () => {
     const navBadge = workspaceNavBadge(doc, 3, { className: 'bb-area-count', ariaLabel: '待っているもの3件' });
     expect(navBadge.className).toBe('bb-area-count');
     expect(navBadge.attributes['aria-label']).toBe('待っているもの3件');

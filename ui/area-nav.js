@@ -1,4 +1,4 @@
-import { workspaceNavBadge, workspaceTabList } from './workspace-kit.js';
+import { workspaceTabList } from './workspace-kit.js';
 /*
  * Area navigation shared by OSS Personal and the organization edition
  * (brainbase-project ledger D10).
@@ -153,9 +153,10 @@ export function createAreaNav({
   const screenHref = (screen) => screen.href ?? hrefFor(screen.id);
   const areaLabel = (area) => area.label ?? area.screens[0].label;
 
-  const countBadge = (count, ariaLabel, tab = false) => workspaceNavBadge(doc, count, {
+  const countBadge = (count, ariaLabel, tab = false) => makeElement(doc, 'span', {
     className: tab ? 'bb-area-count bb-ws-tab-count' : 'bb-area-count',
-    ariaLabel,
+    text: count,
+    attrs: { 'aria-label': ariaLabel },
   });
 
   const nav = makeElement(doc, 'nav', { className: 'bb-area-nav', attrs: { 'aria-label': label, 'data-contract-version': AREA_NAV_CONTRACT_VERSION } });
