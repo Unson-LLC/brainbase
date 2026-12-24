@@ -211,14 +211,16 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function project(meeting) {
     const root=n(doc,'span','mp-project');
     const context=projectContext?.(meeting);
+    const label=context?.label||'所属未確認';
     if(context?.icon)root.append(context.icon);
-    root.append(n(doc,'span','',context?.label||'所属未確認'));
+    root.append(n(doc,'span','',label,{title:label}));
     return {root,stripe:context?.stripe||'var(--bb-color-border)'};
   }
   function row(entry, { preview=false }={}) {
     const m=entry.meeting, p=project(m), day=minutesDay(m.scheduled_at);
     const time=day?new Intl.DateTimeFormat('ja-JP',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(m.scheduled_at)):'';
-    const title=n(doc,'strong','mp-title',m.title||'無題の会議');
+    const titleText=m.title||'無題の会議';
+    const title=n(doc,'strong','mp-title',titleText,{title:titleText});
     const names = (m.participant_ids ?? []).map(participantDisplay);
     const people = n(doc, 'span', 'mp-people', '', { 'aria-label': names.map(({ label }) => label).join('、') || '参加者の記録なし' });
     for (const { label, hint } of names.slice(0, 3)) {

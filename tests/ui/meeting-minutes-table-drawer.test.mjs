@@ -592,3 +592,49 @@ describe('meeting minutes table view fallback and URL sync wiring', () => {
     recView.ui.destroy();
   });
 });
+
+describe('meeting minutes list ellipsis tooltips and drawer header project', () => {
+  it('exposes full title attributes in list rows and keeps full project label in the detail drawer header', async () => {
+    const longTitle = '全社基盤アーキテクチャ刷新・議事録検索および権限境界レビュー定例ミーティング';
+    const longProject = '全社ナレッジ基盤・エンタープライズ権限統合プロジェクト';
+    const longMeeting = { meeting_id: 'm-long', title: longTitle, project_codes: ['p-long'], participant_ids: ['per_self'] };
+    const untitledMeeting = { meeting_id: 'm-empty', title: '', project_codes: [], participant_ids: ['per_self'] };
+    const longDetail = {
+      meeting: longMeeting,
+      minutes: [{ minutes_id: 'min-long', current_version_id: 'v-long', revision: 1 }],
+      versions: [{ version_id: 'v-long', minutes_id: 'min-long', body: '本文' }],
+    };
+    const { doc, ui } = mount({
+      initialView: 'all',
+      participantIdentities: () => ['per_self'],
+      meetingProject: m => (m.project_codes?.[0] === 'p-long' ? { label: longProject } : { label: '' }),
+      fetcher: async path => response(path.includes('?')
+        ? { absence_confirmed: true, meetings: [{ meeting: longMeeting, minutes: [] }, { meeting: untitledMeeting, minutes: [] }] }
+        : longDetail),
+    });
+    await flush();
+
+    const rows = doc.querySelectorAll('.mp-row');
+    expect(rows).toHaveLength(2);
+    const titleNode = rows[0].querySelector('.mp-title');
+    const projectLabelNode = rows[0].querySelector('.mp-project').children.at(-1);
+    expect(titleNode.textContent).toBe(longTitle);
+    expect(titleNode.getAttribute('title')).toBe(longTitle);
+    expect(projectLabelNode.textContent).toBe(longProject);
+    expect(projectLabelNode.getAttribute('title')).toBe(longProject);
+
+    const emptyTitleNode = rows[1].querySelector('.mp-title');
+    const emptyProjectLabelNode = rows[1].querySelector('.mp-project').children.at(-1);
+    expect(emptyTitleNode.textContent).toBe('無題の会議');
+    expect(emptyTitleNode.getAttribute('title')).toBe('無題の会議');
+    expect(emptyProjectLabelNode.textContent).toBe('所属未確認');
+    expect(emptyProjectLabelNode.getAttribute('title')).toBe('所属未確認');
+
+    await ui.openMeeting('m-long');
+    await flush();
+    const drawerProjectLabel = doc.querySelector('dialog .mp-detail-card .mp-card-meta .mp-project').children.at(-1);
+    expect(drawerProjectLabel.textContent).toBe(longProject);
+    expect(drawerProjectLabel.getAttribute('title')).toBe(longProject);
+    ui.destroy();
+  });
+});
