@@ -11,6 +11,7 @@ import type { TokenProvider } from '../../src/sources/graphapi-source.js';
 import { getGraphFetchTypes } from '../../src/indexer/ontology.js';
 import {
   buildIndex,
+  getContextForTopic,
   getEntitiesByType,
   getEntity,
   resolveEntities,
@@ -604,8 +605,127 @@ describe('GraphAPISource', () => {
       assert.ok(requestedTypes.includes('raci_assignment'));
       assert.strictEqual(racis.length, 1);
       assert.strictEqual(racis[0].type, 'raci');
-      assert.strictEqual(racis[0].id, 'example-company');
+      assert.strictEqual(racis[0].id, 'raci_example-company');
+      assert.strictEqual(racis[0].org_id, 'example-company');
       assert.deepStrictEqual(racis[0].products, ['Brainbase']);
+    });
+
+    it('keeps unique record ids for multiple active RACI entities sharing the same org_id and preserves org_id lookup compatibility', async () => {
+      const mockTokenManager = {
+        getToken: mock.fn(async () => 'mock-token'),
+        refresh: mock.fn(async () => {}),
+      } as unknown as TokenProvider;
+      const raciRows = [
+        {
+          entity_id: 'rac_acme_core',
+          entity_type: 'raci_assignment',
+          lifecycle_status: 'active',
+          payload: { org_id: 'org_acme', name: 'Acme Core RACI', role_code: 'A', authority_scope: 'core delivery' },
+        },
+        {
+          entity_id: 'rac_acme_ops',
+          entity_type: 'raci_assignment',
+          lifecycle_status: 'active',
+          payload: { org_id: 'org_acme', name: 'Acme Ops RACI', role_code: 'R', authority_scope: 'operations' },
+        },
+        {
+          entity_id: 'rac_acme_sales',
+          entity_type: 'raci_assignment',
+          lifecycle_status: 'active',
+          payload: { org_id: 'org_acme', name: 'Acme Sales RACI', role_code: 'C', authority_scope: 'sales handoff' },
+        },
+        {
+          entity_id: 'rac_beta_main',
+          entity_type: 'raci_assignment',
+          lifecycle_status: 'active',
+          payload: { org_id: 'org_beta', name: 'Beta Main RACI' },
+        },
+        {
+          entity_id: 'rac_gamma_standalone',
+          entity_type: 'raci_assignment',
+          lifecycle_status: 'active',
+          payload: { name: 'Gamma Standalone RACI' },
+        },
+      ];
+      const orgRows = [
+        { entity_id: 'org_acme', entity_type: 'org', lifecycle_status: 'active', payload: { org_id: 'org_acme', name: 'Acme Corp' } },
+        { entity_id: 'org_beta', entity_type: 'org', lifecycle_status: 'active', payload: { org_id: 'org_beta', name: 'Beta Corp' } },
+      ];
+      const mockFetch = mock.fn(async (url: string) => {
+        if (String(url).includes('/api/info/graph/edges')) {
+          return { ok: true, status: 200, json: async () => ({ records: [] }) };
+        }
+        const type = new URL(url).searchParams.get('type') || '';
+        const entities = type === 'raci_assignment' ? raciRows : type === 'org' ? orgRows : [];
+        return { ok: true, status: 200, json: async () => ({ entities }) };
+      });
+      global.fetch = mockFetch as any;
+
+      const source = new GraphAPISource('http://localhost:31013', mockTokenManager);
+      const index = await buildIndex(source);
+
+      const racis = await source.getRACIs();
+      assert.deepStrictEqual(
+        racis.map(r => [r.id, r.org_id]),
+        [
+          ['rac_acme_core', 'org_acme'],
+          ['rac_acme_ops', 'org_acme'],
+          ['rac_acme_sales', 'org_acme'],
+          ['rac_beta_main', 'org_beta'],
+          ['rac_gamma_standalone', 'rac_gamma_standalone'],
+        ],
+      );
+
+      const listed = getEntitiesByType(index, 'raci');
+      assert.strictEqual(listed.length, 5);
+      assert.deepStrictEqual(
+        listed.map(r => r.id).sort(),
+        ['rac_acme_core', 'rac_acme_ops', 'rac_acme_sales', 'rac_beta_main', 'rac_gamma_standalone'],
+      );
+
+      // Direct lookup by entity_id works for every RACI record.
+      assert.strictEqual(getEntity(index, 'raci', 'rac_acme_core')?.id, 'rac_acme_core');
+      assert.strictEqual(getEntity(index, 'raci', 'rac_acme_ops')?.id, 'rac_acme_ops');
+      assert.strictEqual(getEntity(index, 'raci', 'rac_acme_sales')?.id, 'rac_acme_sales');
+      assert.strictEqual(getEntity(index, 'raci', 'rac_beta_main')?.id, 'rac_beta_main');
+      assert.strictEqual(getEntity(index, 'raci', 'rac_gamma_standalone')?.id, 'rac_gamma_standalone');
+
+      // Backward-compatible lookup by org_id resolves when unique and stays ambiguous when multiple active RACIs share org_id.
+      assert.strictEqual(getEntity(index, 'raci', 'org_beta')?.id, 'rac_beta_main');
+      assert.strictEqual(getEntity(index, 'raci', 'org_acme'), undefined);
+
+      // resolve_entity returns all active RACIs for a shared org_id in deterministic order.
+      const resolvedBySharedOrg = resolveEntities(index, { query: 'org_acme', types: ['raci'] });
+      assert.deepStrictEqual(
+        resolvedBySharedOrg.candidates.map(c => c.entity_id),
+        ['rac_acme_core', 'rac_acme_ops', 'rac_acme_sales'],
+      );
+      assert.ok(resolvedBySharedOrg.candidates.every(c => c.matched_fields.includes('org_id')));
+
+      // resolve_entity also resolves a single org_id RACI and an individual record by entity_id.
+      const resolvedBySingleOrg = resolveEntities(index, { query: 'org_beta', types: ['raci'] });
+      assert.deepStrictEqual(resolvedBySingleOrg.candidates.map(c => c.entity_id), ['rac_beta_main']);
+
+      const resolvedByEntityId = resolveEntities(index, { query: 'rac_acme_ops', types: ['raci'] });
+      assert.deepStrictEqual(resolvedByEntityId.candidates.map(c => c.entity_id), ['rac_acme_ops']);
+      assert.ok(resolvedByEntityId.candidates[0]?.matched_fields.includes('id'));
+
+      // getContextForTopic collects all RACIs belonging to an org.
+      const acmeContext = getContextForTopic(index, 'org_acme');
+      assert.strictEqual(acmeContext.primary?.id, 'org_acme');
+      assert.deepStrictEqual(
+        acmeContext.related.filter(e => e.type === 'raci').map(e => e.id).sort(),
+        ['rac_acme_core', 'rac_acme_ops', 'rac_acme_sales'],
+      );
+
+      // Safe fallback when entity_id is empty: uses payload.org_id.
+      const fallbackRaci = source.convertEntity({
+        entity_id: '   ',
+        entity_type: 'raci_assignment',
+        payload: { org_id: 'org_fallback', name: 'Fallback RACI' },
+      });
+      assert.strictEqual(fallbackRaci.id, 'org_fallback');
+      assert.strictEqual((fallbackRaci as { org_id?: string }).org_id, 'org_fallback');
     });
   });
 

@@ -1339,11 +1339,13 @@ export class GraphAPISource implements EntitySource {
     // documents have none of these keys and keep their previous shape.
     const assignment = raciAssignmentFields(payload);
     const projectId = boundedString((entity as unknown as Record<string, unknown>).project_id);
+    const entityId = typeof entity.entity_id === 'string' ? entity.entity_id.trim() : '';
+    const orgId = typeof payload.org_id === 'string' ? payload.org_id.trim() : '';
     return {
-      id: (payload.org_id as string) || entity.entity_id,
+      id: entityId || orgId,
       filePath: `[Graph API: ${entity.entity_id}]`,
       type: 'raci',
-      org_id: (payload.org_id as string) || entity.entity_id,
+      org_id: orgId || entityId,
       name: (payload.name as string) || '',
       members: this.ensureArray(payload.members),
       positions,
