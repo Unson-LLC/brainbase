@@ -250,7 +250,7 @@ describe('MCP RACI assignment projection (Graph source)', () => {
       await call('get_entity', { type: 'raci', id: 'rac_nulls' }),
       await call('get_entity', { type: 'raci', id: 'rac_unassigned' }),
     ]);
-    expect(legacy).toMatchObject({ id: 'org_company', name: 'Legacy RACI', members: ['per_blue'] });
+    expect(legacy).toMatchObject({ id: 'rac_legacy', org_id: 'org_company', name: 'Legacy RACI', members: ['per_blue'] });
     expect(legacy.positions).toEqual([{ person: 'per_blue', assets: 'a', authority: 'b' }]);
     for (const record of [legacy, nulls]) {
       for (const key of ['role_code', 'person_id', 'authority_scope', 'project_id']) {
@@ -278,6 +278,61 @@ describe('MCP RACI assignment projection (Graph source)', () => {
     });
     expect(byPerson.candidates.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual(['rac_green_a']);
     expect(byPerson.candidates[0]).toMatchObject({ role_code: 'A', person_id: 'per_green', authority_scope: '判定の承認' });
+  });
+
+  it('list_entities, resolve_entity, and get_entity handle multiple active RACI entities under the same org_id without duplicate id errors', async () => {
+    const extra = [
+      {
+        id: 'rac_acme_core',
+        entity_type: 'raci_assignment',
+        lifecycle_status: 'active',
+        payload: { org_id: 'org_acme', name: 'Acme Core RACI', role_code: 'A', person_id: 'per_blue', authority_scope: 'core scope' },
+      },
+      {
+        id: 'rac_acme_ops',
+        entity_type: 'raci_assignment',
+        lifecycle_status: 'active',
+        payload: { org_id: 'org_acme', name: 'Acme Ops RACI', role_code: 'R', person_id: 'per_green', authority_scope: 'ops scope' },
+      },
+      {
+        id: 'rac_acme_sales',
+        entity_type: 'raci_assignment',
+        lifecycle_status: 'active',
+        payload: { org_id: 'org_acme', name: 'Acme Sales RACI', role_code: 'C', authority_scope: 'sales scope' },
+      },
+    ];
+    RACI.push(...(extra as typeof RACI));
+    try {
+      mockGraph();
+      const [listed, byOrg, byEntityId, coreEntity, opsEntity, ambiguousOrg, uniqueOrg] = await withClient(async call => [
+        await call('list_entities', { type: 'raci' }),
+        await call('resolve_entity', { query: 'org_acme', types: ['raci'] }),
+        await call('resolve_entity', { query: 'rac_acme_ops', types: ['raci'] }),
+        await call('get_entity', { type: 'raci', id: 'rac_acme_core' }),
+        await call('get_entity', { type: 'raci', id: 'rac_acme_ops' }),
+        await call('get_entity', { type: 'raci', id: 'org_acme' }),
+        await call('get_entity', { type: 'raci', id: 'org_company' }),
+      ]);
+      const acmeListed = listed.filter((item: { org_id: string }) => item.org_id === 'org_acme');
+      expect(acmeListed.map((item: { id: string }) => item.id).sort()).toEqual([
+        'rac_acme_core',
+        'rac_acme_ops',
+        'rac_acme_sales',
+      ]);
+      expect(byOrg.candidates.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual([
+        'rac_acme_core',
+        'rac_acme_ops',
+        'rac_acme_sales',
+      ]);
+      expect(byOrg.candidates.every((candidate: { matched_fields: string[] }) => candidate.matched_fields.includes('org_id'))).toBe(true);
+      expect(byEntityId.candidates.map((candidate: { entity_id: string }) => candidate.entity_id)).toEqual(['rac_acme_ops']);
+      expect(coreEntity).toMatchObject({ id: 'rac_acme_core', org_id: 'org_acme', role_code: 'A', authority_scope: 'core scope' });
+      expect(opsEntity).toMatchObject({ id: 'rac_acme_ops', org_id: 'org_acme', role_code: 'R', authority_scope: 'ops scope' });
+      expect(ambiguousOrg).toBeNull();
+      expect(uniqueOrg).toMatchObject({ id: 'rac_legacy', org_id: 'org_company', name: 'Legacy RACI' });
+    } finally {
+      for (const row of extra) RACI.splice(RACI.indexOf(row as typeof RACI[number]), 1);
+    }
   });
 });
 
