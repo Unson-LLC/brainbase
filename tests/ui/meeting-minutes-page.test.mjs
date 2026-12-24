@@ -91,7 +91,7 @@ vi.mock('../../ui/workspace-kit.js?capability=search-band-v1', () => {
       controls.boxes.push(ctl); return ctl;
     },
     workspaceFilterPopover: (doc, options) => ({ root: options.content, panel: make(doc, 'div'), setOpen() {}, destroy() {} }),
-    workspaceCardRow: (doc, options) => { const node = make(doc, 'div', { attrs: { 'data-key': options.key } }); node.key = options.key; return node; },
+    workspaceCardRow: (doc, options) => { const node = make(doc, 'div', { attrs: { 'data-key': options.key } }); node.key = options.key; node.cells = options.cells; return node; },
     workspaceRowMotion: () => ({ play() {}, capture() {} }),
     workspaceSettingsSection: (doc, options) => {
       const node = make(doc, 'section', { attrs: { 'aria-label': options.label } });
@@ -271,7 +271,13 @@ describe('meeting drawer presentation contract', () => {
       expect(css).not.toContain('見た目の実験');
       expect(css).not.toContain('mask:url');
     }
-    expect(read('meeting-minutes-page.css')).not.toContain('.mp-detail-tools');
+    const css = read('meeting-minutes-page.css');
+    expect(css).not.toContain('.mp-detail-tools');
+    expect(css).toMatch(/\.mp-title\s*\{[^}]*-webkit-line-clamp:2[^}]*\}/);
+    expect(css).toMatch(/\.mp-title\s*\{[^}]*white-space:normal[^}]*\}/);
+    expect(css).toMatch(/\.mp-project > :last-child\s*\{[^}]*-webkit-line-clamp:2[^}]*\}/);
+    expect(css).toMatch(/\.mp-project > :last-child\s*\{[^}]*white-space:normal[^}]*\}/);
+    expect(css).toMatch(/\.mp-detail-card \.mp-project > :last-child\s*\{[^}]*overflow:visible[^}]*white-space:normal[^}]*-webkit-line-clamp:unset[^}]*\}/);
   });
   it('keeps the pointer focus rule and the boxed field in the shared stylesheet', () => {
     const kit = read('workspace-kit.css');
@@ -487,5 +493,40 @@ describe('meeting page view fallback and URL sync callbacks', () => {
     controls.buttons.find(button => button.textContent === '日時なし 1').click();
     expect(h.tab('すべて').attributes['aria-selected']).toBe('true');
     expect(changes).toEqual([['all', { reason: 'user', previousView: 'recommend' }]]);
+  });
+});
+
+describe('meeting page title and project tooltip attributes', () => {
+  it('sets full title attributes on meeting title and project label cells including fallbacks', () => {
+    const longTitle = '2026年度Q4プロダクト戦略およびエンタープライズ導入ロードマップ最終合意定例ミーティング';
+    const longProject = 'エンタープライズ横断DX推進・顧客オンボーディング基盤刷新プロジェクト';
+    const h = pageHarness([], {
+      projectContext: meeting => (meeting.project_codes?.[0] === 'long-pj'
+        ? { label: longProject, icon: { tagName: 'SPAN', className: 'mp-project-initial', textContent: 'エ' } }
+        : { label: '' }),
+      initialEntries: [
+        { meeting: { meeting_id: 'm-long', title: longTitle, project_codes: ['long-pj'], participant_ids: ['self'] }, minutes: [documentRecord('m-long')] },
+        { meeting: { meeting_id: 'm-empty', title: '', project_codes: [], participant_ids: ['self'] }, minutes: [documentRecord('m-empty')] },
+      ],
+    });
+    h.tab('すべて').click();
+    const [longRow, emptyRow] = h.rows();
+    const longTitleCell = longRow.cells[2];
+    const longProjectCell = longRow.cells[4];
+    expect(longTitleCell.className).toBe('mp-title');
+    expect(longTitleCell.textContent).toBe(longTitle);
+    expect(longTitleCell.attributes.title).toBe(longTitle);
+    expect(longProjectCell.className).toBe('mp-project');
+    expect(longProjectCell.children).toHaveLength(2);
+    expect(longProjectCell.children[1].textContent).toBe(longProject);
+    expect(longProjectCell.children[1].attributes.title).toBe(longProject);
+
+    const emptyTitleCell = emptyRow.cells[2];
+    const emptyProjectCell = emptyRow.cells[4];
+    expect(emptyTitleCell.textContent).toBe('無題の会議');
+    expect(emptyTitleCell.attributes.title).toBe('無題の会議');
+    expect(emptyProjectCell.children).toHaveLength(1);
+    expect(emptyProjectCell.children[0].textContent).toBe('所属未確認');
+    expect(emptyProjectCell.children[0].attributes.title).toBe('所属未確認');
   });
 });
