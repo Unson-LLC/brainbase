@@ -6,6 +6,14 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.55 candidate — npm公開前
+
+同一 `org_id` 配下に複数の有効な RACI エンティティ（`raci_assignment`）が存在するとき、インデックス構築で重複 ID エラーとなり `list_entities` / `resolve_entity` が失敗する不具合を修正しました（#1627）。後方互換で、利用者操作は不要です。
+
+- `GraphAPISource.convertToRACI` で、RACI の `id` に固有レコード ID（`entity.entity_id`）を優先し、空または空白のみのときだけ `payload.org_id` へフォールバックするようにしました。`org_id` は引き続き `payload.org_id`（未設定時は `entity.entity_id`）を保持します。
+- `getEntity('raci', id)` は直接 ID 一致を優先しつつ、未一致時は有効な RACI のうち `org_id` が一意に一致する 1 件へフォールバックし、既存の単一 RACI 参照の互換性を維持します。
+- `resolve_entity` の検索対象に `org_id` を加え、`get_context` でも `org_id` / `project_id` に紐づく RACI を全件収集するようにしました。
+
 ## 0.52.54 candidate — npm公開前
 
 組織版ホストが、タスクの親子・依存を付け外しする MCP ツール `link_tasks` を公開するための契約を足しました。公開 API の削除・変更はなく、追加だけです。
