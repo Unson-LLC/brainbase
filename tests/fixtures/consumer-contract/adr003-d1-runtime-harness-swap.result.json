@@ -2,9 +2,9 @@
   "schema_version": "brainbase-adr003-d1-runtime-harness-swap.v1",
   "consumer_head": "b3540cbe0cd29832f74149b7c1827fcef7de0a18",
   "tarball": {
-    "file": "unson-brainbase-mcp-0.52.52.tgz",
-    "sha256": "5f178050563b108cd77c0d366609f30dd5882f1e4026147d1938043feb8a0151",
-    "version": "0.52.52"
+    "file": "unson-brainbase-mcp-0.52.53.tgz",
+    "sha256": "5828b16bb906932e7768d3b0c005dbaf2acf74dce80fba58336e35f00ee4d487",
+    "version": "0.52.53"
   },
   "swapped_files": [
     "mcp/brainbase/src/host-auth/http-auth.ts",

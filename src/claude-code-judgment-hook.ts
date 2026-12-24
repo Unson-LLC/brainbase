@@ -21,7 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getAccessTokenOfLogin, type AccessTokenOptions } from './brainbase-login.js';
 
 export const CLAUDE_CODE_HOOK_CONFIG_SCHEMA = 'brainbase-claude-code-judgment-hook-v1';
@@ -46,6 +46,14 @@ export interface ClaudeCodeHookConfig {
    * none.
    */
   repositories?: string[];
+  /**
+   * Also audit turns started in a folder outside git (an extracted zip, say).
+   * Omitted or anything but `true`: nothing is sent for them. They carry no
+   * repository, so the Host takes `project_code`, or the person's only
+   * project, and otherwise answers `judgment_project_unresolved`. A
+   * `repositories` list still limits the audit to the listed repositories.
+   */
+  allow_non_git?: boolean;
   /**
    * The one registration this config belongs to: a random id, also carried
    * by the registered command, and the Claude Code settings file that holds
@@ -99,6 +107,8 @@ interface TurnState {
    * repository without an origin remote; later events must match it.
    */
   checkout?: string | null;
+  /** The folder the turn was opened in, outside git; later events must be in it. */
+  directory?: string | null;
   /** Where the turn's events go; a config that changes mid-turn stops them. */
   destination?: string;
   /** The hook registration that opened the turn. Older state cannot verify it. */
@@ -167,6 +177,7 @@ export function parseClaudeCodeHookConfig(text: string): ClaudeCodeHookConfig | 
     ...(typeof value.project_code === 'string' && value.project_code ? { project_code: value.project_code } : {}),
     // An empty list stays empty: it audits no repository, it never means all.
     ...(repositories ? { repositories } : {}),
+    ...(value.allow_non_git === true ? { allow_non_git: true } : {}),
   };
 }
 
@@ -353,6 +364,8 @@ export interface RepositoryScope {
   repository: string | null;
   /** Real path of the checkout's shared git directory; null outside git. */
   checkout: string | null;
+  /** Outside git, the real path of the folder; absent in git or when it cannot be resolved. */
+  directory?: string;
   /** In git, but git could not tell the origin: nothing is sent for it. */
   unresolved?: boolean;
   /**
@@ -365,7 +378,13 @@ export interface RepositoryScope {
 
 export function resolveRepositoryScope(cwd: string, env: NodeJS.ProcessEnv = process.env): RepositoryScope {
   const root = findGitRoot(cwd);
-  if (!root) return { inGit: false, repository: null, checkout: null };
+  if (!root) {
+    try {
+      return { inGit: false, repository: null, checkout: null, directory: realpathSync(resolve(cwd)) };
+    } catch {
+      return { inGit: false, repository: null, checkout: null };
+    }
+  }
   const commonDir = gitCommonDir(root);
   let checkout: string | null = null;
   try {
@@ -388,7 +407,9 @@ function eventRepository(payload: ClaudeCodeHookPayload, env: NodeJS.ProcessEnv)
 }
 
 function isAuditedRepository(scope: RepositoryScope, config: ClaudeCodeHookConfig): boolean {
-  if (!scope.inGit || scope.unresolved) return false;
+  if (scope.unresolved) return false;
+  // A folder that cannot be resolved may be in any repository: never sent.
+  if (!scope.inGit && (config.allow_non_git !== true || !scope.directory)) return false;
   // Sent without a repository, the Host would put the records in the
   // person's only project, which need not be the one this origin works for.
   if (scope.unidentified && !config.project_code) return false;
@@ -398,10 +419,15 @@ function isAuditedRepository(scope: RepositoryScope, config: ClaudeCodeHookConfi
 
 // A later event belongs to the turn only when it runs in the repository the
 // turn was opened in: the same host/owner/name, or, for a repository without
-// one, the same checkout. Outside git nothing belongs to a turn. The turn's
+// one, the same checkout, or, for a turn opened outside git, a folder outside
+// git at or below the one it was opened in. The turn's
 // repository, not the event's, is sent.
 function sameScope(state: TurnState, scope: RepositoryScope): boolean {
-  if (!scope.inGit) return false;
+  if (!scope.inGit) {
+    if (typeof state.directory !== 'string' || !scope.directory) return false;
+    const path = relative(state.directory, scope.directory);
+    return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+  }
   if (typeof state.repository === 'string') return state.repository === scope.repository;
   return scope.repository === null && typeof state.checkout === 'string' && state.checkout === scope.checkout;
 }
@@ -754,6 +780,7 @@ function unannouncedTurn(payload: ClaudeCodeHookPayload, context: Context): Clau
       recent_prompt_ids: recentPrompts(previous),
       repository: context.scope.repository,
       checkout: context.scope.checkout,
+      directory: context.scope.directory ?? null,
       destination: destinationOf(context),
     });
   } catch {
@@ -786,6 +813,7 @@ async function handleUserPromptSubmit(payload: ClaudeCodeHookPayload, context: C
     recent_prompt_ids: recentPrompts(previous),
     repository: context.scope.repository,
     checkout: context.scope.checkout,
+    directory: context.scope.directory ?? null,
     destination: destinationOf(context),
     registration_id: context.config.registration.id,
   };
@@ -874,7 +902,7 @@ async function handleStop(payload: ClaudeCodeHookPayload, context: Context): Pro
   if (!state) return unannouncedTurn(payload, context);
   if (state.start_status !== 'started') return {};
   if (!sameScope(state, context.scope)) {
-    return warning('ターンの途中で別のリポジトリに移ったため、回答を送らずに監査未完了のまま終了します（judgment_turn_repository_changed）。');
+    return warning('ターンの途中で別のリポジトリまたはフォルダーに移ったため、回答を送らずに監査未完了のまま終了します（judgment_turn_repository_changed）。');
   }
   if (!sameDestinationAndRegistration(state, context)) {
     return warning('ターンの途中で判断フックの登録または送り先が変わったため、回答を送らずに監査未完了のまま終了します（judgment_turn_destination_changed）。');
