@@ -18,8 +18,7 @@ import {
 } from './knowledge-lookup.js';
 import {
   handleGraphRetrievalToolCall,
-  retrieveGraphEntity,
-  retrieveGraphEntityWithMembership,
+  retrieveGraphEntityForLookup,
 } from './tools/graph-retrieval.js';
 import { getPublicType } from './entity-indexer.js';
 import { BODY_EVIDENCE_FIELDS } from './retrieval/evidence.js';
@@ -132,9 +131,7 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
         ? withLookupFields(result)
         : toolError('unavailable', 'brainbase_knowledge_lookup_unavailable', 'Graph retrieval action was not handled', []);
     },
-    read: async (input) => (getPublicType(input.entity_type) === 'person'
-      ? retrieveGraphEntityWithMembership
-      : retrieveGraphEntity)({
+    read: async (input) => retrieveGraphEntityForLookup({
       id: input.entity_id,
       type: input.entity_type,
       required_fields: input.required_fields,
@@ -203,8 +200,29 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
           }
         }
       }
+      // Relation-derived fields. A complete read that found nothing answers the
+      // question with an empty list; a refused or cut-off read stays missing.
+      const confirmedEmpty: string[] = [];
+      const confirmEmpty = (field: string, status: unknown) => {
+        if (status !== 'none' || body[field] !== undefined) return;
+        body[field] = [];
+        confirmedEmpty.push(field);
+      };
+      if (isRecord(raw.projectRoles)) {
+        confirmEmpty('project_memberships', raw.projectRoles.status);
+        confirmEmpty('raci_roles', raw.projectRoles.raci_status);
+      }
+      if (isRecord(raw.relatedOrgs)) {
+        if (Array.isArray(raw.relatedOrgs.orgs) && raw.relatedOrgs.orgs.length > 0) body.related_orgs = raw.relatedOrgs.orgs;
+        else {
+          const recorded = graphEntity.payload.related_orgs;
+          if (Array.isArray(recorded) && recorded.length > 0 && recorded.every(isNonEmptyString)) body.related_orgs = recorded;
+          else confirmEmpty('related_orgs', raw.relatedOrgs.status);
+        }
+      }
       return {
         body,
+        ...(confirmedEmpty.length > 0 ? { confirmed_empty_fields: confirmedEmpty } : {}),
         ...(typeof body.type === 'string' ? { entity_type: body.type } : {}),
       };
     },

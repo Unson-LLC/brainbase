@@ -14,6 +14,8 @@ export interface GraphPersonProjectRoles {
   status: 'resolved' | 'none' | 'unavailable';
   memberships: PersonProjectMembership[];
   raci_roles: PersonRaciRole[];
+  /** Exact lookup reads only: `none` when a complete read found no current role. */
+  raci_status?: 'resolved' | 'none' | 'unavailable';
 }
 
 function text(value: unknown): string | undefined {
