@@ -22,7 +22,7 @@ PlaudとTactiqの公式MCPから、指定した期間の会議の一覧と、各
 
 ### 一覧 `listMeetings({ provider, callTool, since, until })`
 
-- Plaud：`list_files` を `date_from`・`date_to`（`YYYY-MM-DD`、サーバーの時間帯）で呼ぶ。時間帯の差で端の会議が落ちないよう、日付は前後1日広げて問い合わせ、`start_at` で `[since, until]` に絞る。時間帯の無い `start_at` は `plaudUtcOffsetMinutes`（既定 +540）の時刻とみなす。返った件数がページの大きさ未満になるまで `page` を送る。
+- Plaud：`list_files` を `date_from`・`date_to`（`YYYY-MM-DD`、サーバーの時間帯）で呼ぶ。時間帯の差で端の会議が落ちないよう、日付は前後1日広げて問い合わせ、`start_at` で `[since, until]` に絞る。時間帯の無い `start_at` は UTC として扱う（Plaud の `list_files` は時差印なしの UTC を返す）。別の時間帯で返す環境では `plaudUtcOffsetMinutes`（既定 0）で明示する。返った件数がページの大きさ未満になるまで `page` を送る。
 - Tactiq：`search_meetings` を `dateFrom`・`dateTo` で呼ぶ。返った件数が上限（50件）に達した期間は二つに分けて取り直す。分けられない短さ（1分）でも上限に達したら `complete: false` とする。同じ会議は1件にまとめる。
 - 失敗は空の一覧にせず、`{ status: 'failed', failure }` で返す。
 
