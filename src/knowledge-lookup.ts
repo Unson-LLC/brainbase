@@ -267,7 +267,7 @@ export const KNOWLEDGE_LOOKUP_ALLOWED_FIELD_ROOTS = new Set([
 ]);
 
 const FORBIDDEN_FIELD_ROOTS = new Set(['payload', 'filePath', 'retrieval_evidence', '__proto__', 'constructor', 'prototype']);
-const PERSON_TEXT_FALLBACK_FIELDS = new Set(['content', 'description', 'summary']);
+const TEXT_FALLBACK_FIELDS = new Set(['content', 'description', 'summary']);
 const DEFAULT_ENTITY_TYPES = ['decision', 'project', 'org', 'app', 'philosophy', 'glossary_term', 'document', 'person', 'brand'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -931,7 +931,7 @@ async function runRead(input: CommonInput, action: KnowledgeLookupAction, deps: 
   if (projected.entityType === 'person') {
     const fieldSet = new Set(projected.fields);
     const missingTextFields = action.required_fields.filter(
-      (field) => PERSON_TEXT_FALLBACK_FIELDS.has(field) && !fieldSet.has(field),
+      (field) => TEXT_FALLBACK_FIELDS.has(field) && !fieldSet.has(field),
     );
     if (missingTextFields.length > 0) {
       const profileSummary = buildPersonProfileSummary(projected.body);
@@ -942,6 +942,20 @@ async function runRead(input: CommonInput, action: KnowledgeLookupAction, deps: 
         }
         projected.fields = [...fieldSet].sort();
       }
+    }
+  }
+  // An organization records one text about itself, under any of these names.
+  if (projected.entityType === 'org') {
+    const text = [...TEXT_FALLBACK_FIELDS].map((field) => projected.body[field])
+      .find((value) => typeof value === 'string' && value.trim() !== '');
+    if (text !== undefined) {
+      const fieldSet = new Set(projected.fields);
+      for (const field of action.required_fields) {
+        if (!TEXT_FALLBACK_FIELDS.has(field) || fieldSet.has(field)) continue;
+        projected.body[field] = text;
+        fieldSet.add(field);
+      }
+      projected.fields = [...fieldSet].sort();
     }
   }
   const evidenceFields = boundedEvidenceFields(projected.fields, action.required_fields);

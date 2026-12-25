@@ -200,14 +200,22 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
           }
         }
       }
-      // Relation-derived fields. A complete read that found nothing answers the
-      // question with an empty list; a refused or cut-off read stays missing.
+      // List fields. A complete read that found nothing answers the question
+      // with an empty list; a refused or cut-off read stays missing.
       const confirmedEmpty: string[] = [];
       const confirmEmpty = (field: string, status: unknown) => {
         if (status !== 'none' || body[field] !== undefined) return;
         body[field] = [];
         confirmedEmpty.push(field);
       };
+      // Aliases live on the record itself, so reading the record settles them.
+      // A value in another shape stays missing: it was recorded, not read.
+      const recordedAliases = graphEntity.payload.aliases;
+      if (Array.isArray(body.aliases) && body.aliases.length === 0
+        && (recordedAliases === undefined || recordedAliases === null || recordedAliases === ''
+          || (Array.isArray(recordedAliases) && recordedAliases.length === 0))) {
+        confirmedEmpty.push('aliases');
+      }
       if (isRecord(raw.projectRoles)) {
         confirmEmpty('project_memberships', raw.projectRoles.status);
         confirmEmpty('raci_roles', raw.projectRoles.raci_status);

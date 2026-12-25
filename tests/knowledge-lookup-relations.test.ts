@@ -17,6 +17,7 @@ const ENTITIES: Row[] = [
   ORG,
   { id: 'org_lab', entity_type: 'org', project_code: 'alpha', payload: { name: 'Lab Org' } },
   { id: 'org_alone', entity_type: 'org', project_code: 'alpha', payload: { name: 'Alone Org' } },
+  { id: 'org_odd', entity_type: 'org', project_code: 'alpha', payload: { name: 'Odd Org', aliases: { ja: 'Odd' } } },
   { id: 'org_hidden', entity_type: 'org', project_code: 'secret', payload: { name: 'Hidden Org' } },
   { id: 'org_ended', entity_type: 'org', project_code: 'alpha', lifecycle_status: 'retired', payload: { name: 'Ended Org' } },
   { id: 'ent_alpha', entity_type: 'project', project_id: 'scope_alpha', project_code: 'alpha', payload: { code: 'alpha', name: 'Alpha' } },
@@ -152,6 +153,23 @@ describe('organization lookup returns related organizations', () => {
 });
 
 describe('lookup evidence contract', () => {
+  it.each([['org', 'org_main'], ['person', 'per_a']])('answers required aliases with an empty list when the %s record has none', async (type, id) => {
+    const { data } = await lookup(type, id, ['name', 'aliases']);
+    expect(data).toMatchObject({ outcome: 'retrieved', missing_fields: [], body: { aliases: [] } });
+  });
+
+  it('answers a required organization summary with the recorded text, and only when there is one', async () => {
+    const { data } = await lookup('org', 'org_main', ['name', 'content', 'summary']);
+    expect(data).toMatchObject({ outcome: 'retrieved', missing_fields: [], body: { summary: 'Partner.' } });
+    const { data: bare } = await lookup('org', 'org_lab', ['name', 'summary']);
+    expect(bare).toMatchObject({ outcome: 'incomplete', missing_fields: ['summary'] });
+  });
+
+  it('keeps aliases missing when the recorded value cannot be read', async () => {
+    const { data } = await lookup('org', 'org_odd', ['name', 'aliases']);
+    expect(data).toMatchObject({ outcome: 'incomplete', missing_fields: ['aliases'] });
+  });
+
   const run = (projection: ReturnType<KnowledgeLookupDependencies['projectEntity']>, requiredFields: string[]) =>
     handleKnowledgeLookupToolCall('brainbase_knowledge_lookup', {
       question: 'Synthetic question', target_hint: 'Synthetic', required_fields: requiredFields,
