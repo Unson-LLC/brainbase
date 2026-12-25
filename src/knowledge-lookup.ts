@@ -234,6 +234,18 @@ export const KNOWLEDGE_LOOKUP_ALLOWED_FIELD_ROOTS = new Set([
   'tags',
   'path',
   'role',
+  'bio',
+  'department',
+  'raci_roles',
+  'project_memberships',
+  'membership_roles',
+  'sources',
+  'org_ids',
+  'org_source',
+  'org_note',
+  'membership_status',
+  'project_membership_status',
+  'source_status',
   'orgType',
   'canonical',
   'term',
@@ -250,6 +262,7 @@ export const KNOWLEDGE_LOOKUP_ALLOWED_FIELD_ROOTS = new Set([
 ]);
 
 const FORBIDDEN_FIELD_ROOTS = new Set(['payload', 'filePath', 'retrieval_evidence', '__proto__', 'constructor', 'prototype']);
+const PERSON_TEXT_FALLBACK_FIELDS = new Set(['content', 'description', 'summary']);
 const DEFAULT_ENTITY_TYPES = ['decision', 'project', 'org', 'app', 'philosophy', 'glossary_term', 'document', 'person', 'brand'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -629,6 +642,89 @@ function publicProjection(raw: Record<string, unknown>, projection: KnowledgeLoo
   return { body, entityType, fields: [...fields].sort() };
 }
 
+function nonEmptyStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+}
+
+/**
+ * Build a factual text summary for a person entity solely from already-projected
+ * public fields. Returns null unless the person carries a substantive bio or
+ * both an identity (name/display_name) and at least one substantive profile
+ * attribute, so minimal or empty person records remain incomplete.
+ */
+function buildPersonProfileSummary(body: Record<string, unknown>): string | null {
+  const bio = typeof body.bio === 'string' && body.bio.trim() ? body.bio.trim() : undefined;
+  const identity = typeof body.name === 'string' && body.name.trim()
+    ? body.name.trim()
+    : typeof body.display_name === 'string' && body.display_name.trim()
+      ? body.display_name.trim()
+      : undefined;
+
+  const attributes: string[] = [];
+  if (typeof body.org === 'string' && body.org.trim()) attributes.push(`Organization: ${body.org.trim()}`);
+  if (typeof body.department === 'string' && body.department.trim()) attributes.push(`Department: ${body.department.trim()}`);
+  if (typeof body.title === 'string' && body.title.trim()) attributes.push(`Title: ${body.title.trim()}`);
+  if (typeof body.role === 'string' && body.role.trim()) attributes.push(`Role: ${body.role.trim()}`);
+
+  if (Array.isArray(body.membership_roles)) {
+    const roles = body.membership_roles.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const orgName = typeof entry.org_name === 'string' ? entry.org_name.trim() : '';
+      const role = typeof entry.role === 'string' ? entry.role.trim() : '';
+      if (!role) return [];
+      return [orgName ? `${orgName}: ${role}` : role];
+    });
+    if (roles.length > 0) attributes.push(`Membership Roles: ${roles.join(', ')}`);
+  }
+
+  const projects = nonEmptyStringList(body.projects);
+  if (projects.length > 0) attributes.push(`Projects: ${projects.join(', ')}`);
+
+  if (Array.isArray(body.project_memberships)) {
+    const memberships = body.project_memberships.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const label = (typeof entry.project_code === 'string' && entry.project_code.trim())
+        || (typeof entry.project_name === 'string' && entry.project_name.trim())
+        || (typeof entry.project_id === 'string' && entry.project_id.trim())
+        || '';
+      return label ? [label] : [];
+    });
+    if (memberships.length > 0) attributes.push(`Project Memberships: ${memberships.join(', ')}`);
+  }
+
+  if (Array.isArray(body.raci_roles)) {
+    const raci = body.raci_roles.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const roleCode = typeof entry.role_code === 'string' ? entry.role_code.trim() : '';
+      if (!roleCode) return [];
+      const project = (typeof entry.project_code === 'string' && entry.project_code.trim())
+        || (typeof entry.project_id === 'string' && entry.project_id.trim())
+        || '';
+      const scope = typeof entry.authority_scope === 'string' && entry.authority_scope.trim()
+        ? ` (${entry.authority_scope.trim()})`
+        : '';
+      return [project ? `${project}:${roleCode}${scope}` : `${roleCode}${scope}`];
+    });
+    if (raci.length > 0) attributes.push(`RACI: ${raci.join(', ')}`);
+  }
+
+  const aliases = nonEmptyStringList(body.aliases);
+  if (aliases.length > 0) attributes.push(`Aliases: ${aliases.join(', ')}`);
+
+  if (!bio && (!identity || attributes.length === 0)) return null;
+
+  const parts: string[] = [];
+  if (identity) parts.push(identity);
+  parts.push(...attributes);
+  if (bio) parts.push(bio);
+  const summary = parts.join(' / ').trim();
+  if (!summary) return null;
+  return summary.length > MAX_TEXT_LENGTH ? summary.slice(0, MAX_TEXT_LENGTH) : summary;
+}
+
 function requiredMissing(requiredFields: string[], availableFields: string[]): string[] {
   const available = new Set(availableFields);
   return requiredFields.filter((field) => !available.has(field));
@@ -810,6 +906,22 @@ async function runRead(input: CommonInput, action: KnowledgeLookupAction, deps: 
     };
   }
   const projected = publicProjection(raw, projection);
+  if (projected.entityType === 'person') {
+    const fieldSet = new Set(projected.fields);
+    const missingTextFields = action.required_fields.filter(
+      (field) => PERSON_TEXT_FALLBACK_FIELDS.has(field) && !fieldSet.has(field),
+    );
+    if (missingTextFields.length > 0) {
+      const profileSummary = buildPersonProfileSummary(projected.body);
+      if (profileSummary) {
+        for (const field of missingTextFields) {
+          projected.body[field] = profileSummary;
+          fieldSet.add(field);
+        }
+        projected.fields = [...fieldSet].sort();
+      }
+    }
+  }
   const reference: KnowledgeLookupReference = {
     id: String(raw.id ?? raw.entity_id),
     entity_type: projected.entityType,

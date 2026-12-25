@@ -89,9 +89,15 @@ export interface MembershipRole {
 export interface Person extends BaseEntity {
   type: 'person';
   name: string;
+  /** Optional display name recorded on the person (Graph `payload.display_name`). */
+  display_name?: string;
   role: string;
   /** Job title as recorded on the person (Graph `payload.title`); kept separate from `role`. */
   title?: string;
+  /** Optional department recorded on the person (Graph `payload.department`). */
+  department?: string;
+  /** Optional biography recorded on the person (Graph `payload.bio`). */
+  bio?: string;
   /**
    * Display affiliation. For Graph sources, active `member_of` org names win;
    * otherwise the recorded text, see `org_source`.
