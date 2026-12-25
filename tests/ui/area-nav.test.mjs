@@ -171,6 +171,16 @@ describe('area navigation (ledger D10, stage 2)', () => {
     expect(text(tab('tasks'))).toBe('タスク');
   });
 
+  it('shows a zero and a count over 99 on tabs exactly as given', () => {
+    const { nav } = build();
+    nav.show('tasks');
+    nav.setCount('tasks', 0).setCount('meeting-triage', 150);
+    const badge = (id) => nav.tabs.children.find((entry) => entry.attributes['data-screen-tab'] === id)
+      .children.find((child) => child.className.includes('bb-area-count'));
+    expect([text(badge('tasks')), Boolean(badge('tasks').hidden)]).toEqual(['0', false]);
+    expect([text(badge('meeting-triage')), Boolean(badge('meeting-triage').hidden)]).toEqual(['150', false]);
+  });
+
   it('selects a screen from its tab', () => {
     const { nav, selected } = build();
     nav.show('projects');

@@ -1,0 +1,573 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`UI refresh shared parts: tokens, CSS and wording contract > keeps a stable DOM snapshot of the seven shared parts 1`] = `
+{
+  "decisionReceipt": {
+    "attrs": {
+      "data-state": "recorded",
+      "role": "status",
+    },
+    "children": [
+      {
+        "attrs": {
+          "aria-hidden": "true",
+          "class": "bb-ws-decision-receipt-check",
+          "viewBox": "0 0 24 24",
+        },
+        "children": [
+          {
+            "attrs": {
+              "d": "M5 12.5l4.5 4.5L19 7.5",
+            },
+            "children": [],
+            "className": "",
+            "tag": "PATH",
+            "text": "",
+          },
+        ],
+        "className": "bb-ws-decision-receipt-check",
+        "tag": "SVG",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-decision-receipt-title",
+        "tag": "SPAN",
+        "text": "判断に記録",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-decision-receipt-summary",
+        "tag": "SPAN",
+        "text": "案内を優先する。",
+      },
+      {
+        "attrs": {
+          "data-scope": "project",
+          "data-state": "ready",
+          "title": "Atlas導入",
+        },
+        "children": [
+          {
+            "attrs": {
+              "aria-label": "Atlas導入",
+              "data-initial": "A",
+              "data-size": "16",
+              "role": "img",
+              "title": "Atlas導入",
+            },
+            "children": [],
+            "className": "bb-project-monogram is-16",
+            "tag": "SPAN",
+            "text": "",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-scope-badge-label",
+            "tag": "SPAN",
+            "text": "Atlas導入",
+          },
+        ],
+        "className": "bb-ws-scope-badge is-project",
+        "tag": "SPAN",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-decision-receipt-version",
+            "tag": "SPAN",
+            "text": "版 3",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-decision-receipt-reuse",
+            "tag": "SPAN",
+            "text": "再利用 2回",
+          },
+        ],
+        "className": "bb-ws-decision-receipt-meta",
+        "tag": "SPAN",
+        "text": "",
+      },
+      {
+        "attrs": {
+          "href": "/judgment/42",
+        },
+        "children": [],
+        "className": "bb-ws-decision-receipt-open",
+        "tag": "A",
+        "text": "判断で開く",
+      },
+      {
+        "attrs": {
+          "type": "button",
+        },
+        "children": [],
+        "className": "bb-ws-button is-quiet bb-ws-decision-receipt-skip",
+        "tag": "BUTTON",
+        "text": "記録しない",
+      },
+    ],
+    "className": "bb-ws-decision-receipt is-recorded",
+    "tag": "DIV",
+    "text": "",
+  },
+  "impactPreview": {
+    "attrs": {
+      "aria-label": "影響の確認",
+      "data-presentation": "inline",
+      "data-state": "affected",
+    },
+    "children": [
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-status",
+            "tag": "SPAN",
+            "text": "影響あり",
+          },
+        ],
+        "className": "bb-ws-impact-preview-header",
+        "tag": "DIV",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-label",
+            "tag": "SPAN",
+            "text": "旧",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-old",
+            "tag": "SPAN",
+            "text": "個人メモ",
+          },
+          {
+            "attrs": {
+              "aria-hidden": "true",
+            },
+            "children": [],
+            "className": "bb-ws-impact-preview-arrow",
+            "tag": "SPAN",
+            "text": "→",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-label",
+            "tag": "SPAN",
+            "text": "新",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-new",
+            "tag": "SPAN",
+            "text": "プロジェクト",
+          },
+        ],
+        "className": "bb-ws-impact-preview-diff",
+        "tag": "DIV",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-row-label",
+            "tag": "SPAN",
+            "text": "見えるようになる人",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-row-value",
+            "tag": "SPAN",
+            "text": "佐藤さん、開発チーム",
+          },
+        ],
+        "className": "bb-ws-impact-preview-row",
+        "tag": "DIV",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-row-label",
+            "tag": "SPAN",
+            "text": "適用される AI",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-row-value",
+            "tag": "SPAN",
+            "text": "3",
+          },
+        ],
+        "className": "bb-ws-impact-preview-row",
+        "tag": "DIV",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-row-label",
+            "tag": "SPAN",
+            "text": "保留中の処理",
+          },
+          {
+            "attrs": {},
+            "children": [],
+            "className": "bb-ws-impact-preview-row-value",
+            "tag": "SPAN",
+            "text": "2件",
+          },
+        ],
+        "className": "bb-ws-impact-preview-row",
+        "tag": "DIV",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [
+          {
+            "attrs": {
+              "type": "button",
+            },
+            "children": [],
+            "className": "bb-ws-button is-primary bb-ws-impact-preview-confirm",
+            "tag": "BUTTON",
+            "text": "確定",
+          },
+        ],
+        "className": "bb-ws-impact-preview-actions",
+        "tag": "DIV",
+        "text": "",
+      },
+    ],
+    "className": "bb-ws-impact-preview is-affected",
+    "tag": "SECTION",
+    "text": "",
+  },
+  "judgmentChip": {
+    "attrs": {
+      "data-state": "conflict",
+      "href": "/judgment/9",
+      "title": "クライアントへの返答案内を優先する",
+    },
+    "children": [
+      {
+        "attrs": {
+          "aria-hidden": "true",
+          "class": "bb-ws-judgment-chip-icon",
+          "viewBox": "0 0 24 24",
+        },
+        "children": [
+          {
+            "attrs": {
+              "d": "M12 3l7 7-7 7-7-7zM9 10h6",
+            },
+            "children": [],
+            "className": "",
+            "tag": "PATH",
+            "text": "",
+          },
+        ],
+        "className": "bb-ws-judgment-chip-icon",
+        "tag": "SVG",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-judgment-chip-name",
+        "tag": "SPAN",
+        "text": "クライアントへの返答案内…",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-judgment-chip-version",
+        "tag": "SPAN",
+        "text": "版 7",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-judgment-chip-conflict",
+        "tag": "SPAN",
+        "text": "判断と食い違い",
+      },
+    ],
+    "className": "bb-ws-judgment-chip is-conflict is-truncated",
+    "tag": "A",
+    "text": "",
+  },
+  "monogram": {
+    "attrs": {
+      "aria-label": "Atlas導入（公開範囲限定）",
+      "data-initial": "A",
+      "data-restricted": "true",
+      "data-size": "20",
+      "role": "img",
+      "title": "Atlas導入",
+    },
+    "children": [
+      {
+        "attrs": {
+          "aria-label": "公開範囲限定",
+          "title": "公開範囲限定",
+        },
+        "children": [
+          {
+            "attrs": {
+              "aria-hidden": "true",
+              "class": "bb-project-monogram-lock-icon",
+              "viewBox": "0 0 24 24",
+            },
+            "children": [
+              {
+                "attrs": {
+                  "d": "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z",
+                },
+                "children": [],
+                "className": "",
+                "tag": "PATH",
+                "text": "",
+              },
+            ],
+            "className": "bb-project-monogram-lock-icon",
+            "tag": "SVG",
+            "text": "",
+          },
+        ],
+        "className": "bb-project-monogram-lock",
+        "tag": "SPAN",
+        "text": "",
+      },
+    ],
+    "className": "bb-project-monogram is-20 is-restricted",
+    "tag": "SPAN",
+    "text": "",
+  },
+  "monogramImage": {
+    "attrs": {
+      "aria-label": "Atlas導入のアイコン",
+      "data-size": "16",
+      "role": "img",
+      "title": "Atlas導入のアイコン",
+    },
+    "children": [
+      {
+        "attrs": {
+          "alt": "",
+          "aria-hidden": "true",
+          "src": "data:image/png;base64,iVBORw0KGgo=",
+        },
+        "children": [],
+        "className": "",
+        "tag": "IMG",
+        "text": "",
+      },
+    ],
+    "className": "bb-project-monogram is-16 is-registered",
+    "tag": "SPAN",
+    "text": "",
+  },
+  "navBadge": {
+    "attrs": {
+      "aria-label": "99件以上",
+      "data-count": "99+",
+    },
+    "children": [],
+    "className": "bb-ws-nav-badge",
+    "tag": "SPAN",
+    "text": "99+",
+  },
+  "scopeCompany": {
+    "attrs": {
+      "data-scope": "company",
+      "data-state": "ready",
+      "title": "全社",
+    },
+    "children": [
+      {
+        "attrs": {
+          "aria-hidden": "true",
+          "class": "bb-ws-scope-badge-icon",
+          "viewBox": "0 0 24 24",
+        },
+        "children": [
+          {
+            "attrs": {
+              "d": "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 0c2.5 2.5 2.5 15.5 0 18M3 12h18",
+            },
+            "children": [],
+            "className": "",
+            "tag": "PATH",
+            "text": "",
+          },
+        ],
+        "className": "bb-ws-scope-badge-icon",
+        "tag": "SVG",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-scope-badge-label",
+        "tag": "SPAN",
+        "text": "全社",
+      },
+    ],
+    "className": "bb-ws-scope-badge is-company",
+    "tag": "SPAN",
+    "text": "",
+  },
+  "scopePersonal": {
+    "attrs": {
+      "data-scope": "personal",
+      "data-state": "ready",
+      "title": "個人メモ",
+    },
+    "children": [
+      {
+        "attrs": {
+          "aria-hidden": "true",
+          "class": "bb-ws-scope-badge-icon",
+          "viewBox": "0 0 24 24",
+        },
+        "children": [
+          {
+            "attrs": {
+              "d": "M8 11V8a4 4 0 0 1 8 0v3M6 11h12v9H6z",
+            },
+            "children": [],
+            "className": "",
+            "tag": "PATH",
+            "text": "",
+          },
+        ],
+        "className": "bb-ws-scope-badge-icon",
+        "tag": "SVG",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-scope-badge-label",
+        "tag": "SPAN",
+        "text": "個人メモ",
+      },
+    ],
+    "className": "bb-ws-scope-badge is-personal",
+    "tag": "SPAN",
+    "text": "",
+  },
+  "scopeProject": {
+    "attrs": {
+      "data-scope": "project",
+      "data-state": "pending",
+      "title": "Atlas導入・確かめ待ち",
+    },
+    "children": [
+      {
+        "attrs": {
+          "aria-label": "Atlas導入",
+          "data-initial": "A",
+          "data-size": "16",
+          "role": "img",
+          "title": "Atlas導入",
+        },
+        "children": [],
+        "className": "bb-project-monogram is-16",
+        "tag": "SPAN",
+        "text": "",
+      },
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-scope-badge-label",
+        "tag": "SPAN",
+        "text": "Atlas導入",
+      },
+      {
+        "attrs": {
+          "aria-label": "確かめ待ち",
+          "title": "確かめ待ち",
+        },
+        "children": [],
+        "className": "bb-ws-scope-badge-state",
+        "tag": "SPAN",
+        "text": "確かめ待ち",
+      },
+    ],
+    "className": "bb-ws-scope-badge is-project is-pending",
+    "tag": "SPAN",
+    "text": "",
+  },
+  "undoToast": {
+    "attrs": {
+      "aria-live": "polite",
+      "data-state": "visible",
+      "role": "status",
+    },
+    "children": [
+      {
+        "attrs": {},
+        "children": [],
+        "className": "bb-ws-undo-toast-message",
+        "tag": "SPAN",
+        "text": "「片付ける」を実行しました。",
+      },
+      {
+        "attrs": {
+          "href": "/judgment/5",
+        },
+        "children": [],
+        "className": "bb-ws-undo-toast-open",
+        "tag": "A",
+        "text": "判断で開く",
+      },
+      {
+        "attrs": {
+          "type": "button",
+        },
+        "children": [],
+        "className": "bb-ws-button is-quiet bb-ws-undo-toast-undo",
+        "tag": "BUTTON",
+        "text": "元に戻す",
+      },
+    ],
+    "className": "bb-ws-undo-toast is-visible",
+    "tag": "DIV",
+    "text": "",
+  },
+}
+`;

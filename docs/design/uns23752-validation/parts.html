@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>共通部品 7 点の見本</title>
+<link rel="stylesheet" href="../../../ui/brainbase-tokens.css">
+<link rel="stylesheet" href="../../../ui/workspace-kit.css">
+<style>
+  body { margin: 0; padding: 24px 16px; background: var(--bb-color-paper); color: var(--bb-color-ink); font-family: "Noto Sans CJK JP", "Noto Sans JP", sans-serif; }
+  main { max-width: 1120px; margin: auto; }
+  h1 { font-size: 20px; }
+  h2 { margin: 32px 0 8px; font-size: 15px; }
+  .case { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 4px 16px; align-items: center; padding: 8px 0; }
+  .case > p { margin: 0; color: var(--bb-color-muted); font-size: 12px; }
+  .stage { min-width: 0; }
+  /* 固定配置のトーストを、見本の枠の左下に並べるための入れ物 */
+  .toast { position: relative; height: 200px; transform: translate(0); }
+  @media (max-width: 600px) { .case { grid-template-columns: minmax(0, 1fr); } }
+</style>
+<main><h1>共通部品 7 点の見本（全状態）</h1></main>
+<script type="module">
+  import * as kit from '../../../ui/workspace-kit.js';
+  const main = document.querySelector('main');
+  const long = '取引先からの問い合わせには当日中に一次回答を返し、確認に時間がかかる場合は回答できる見込みの日時と担当者を必ず添える。金額や契約条件に関わる内容は、担当者だけで判断せず、過去の決定と照らし合わせてから返答し、返答した内容と理由を記録として残しておくこと。'.slice(0, 120);
+  const section = (title, cases, stageClass = '') => {
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    main.append(heading);
+    for (const [name, node] of cases) {
+      const row = document.createElement('div');
+      row.className = 'case';
+      const label = document.createElement('p');
+      label.textContent = name;
+      const stage = document.createElement('div');
+      stage.className = `stage ${stageClass}`;
+      if (node) stage.append(node); else stage.textContent = '（描画しない）';
+      row.append(label, stage);
+      main.append(row);
+    }
+  };
+  const d = document;
+  const receipt = { summary: '来週は顧客案内を優先する。', scope: 'project', projectName: 'Atlas導入', version: 3, reuseCount: 2, href: '#judgment' };
+  section('DecisionReceipt', [
+    ['記録済み', kit.workspaceDecisionReceipt(d, receipt)],
+    ['記録中', kit.workspaceDecisionReceipt(d, { ...receipt, status: 'recording' })],
+    ['記録失敗', kit.workspaceDecisionReceipt(d, { ...receipt, status: 'failed' })],
+    ['記録しない', kit.workspaceDecisionReceipt(d, { ...receipt, status: 'skipped' })],
+    ['個人メモ・ボタン遷移', kit.workspaceDecisionReceipt(d, { ...receipt, scope: 'personal', href: '', dataTarget: 'judgment:1' })],
+    ['全社・120 文字', kit.workspaceDecisionReceipt(d, { ...receipt, scope: 'company', summary: long })],
+    ['記録しない・120 文字', kit.workspaceDecisionReceipt(d, { ...receipt, status: 'skipped', summary: long })],
+    ['遷移先なし', kit.workspaceDecisionReceipt(d, { ...receipt, href: '' })],
+  ]);
+  const chip = { name: '案内を優先する', version: 7, href: '#judgment' };
+  section('JudgmentChip', [
+    ['通常', kit.workspaceJudgmentChip(d, chip)],
+    ['食い違い', kit.workspaceJudgmentChip(d, { ...chip, status: 'conflict' })],
+    ['期限切れ', kit.workspaceJudgmentChip(d, { ...chip, status: 'expired' })],
+    ['120 文字', kit.workspaceJudgmentChip(d, { ...chip, name: long, status: 'conflict' })],
+    ['遷移先なし', kit.workspaceJudgmentChip(d, { ...chip, href: '' })],
+  ]);
+  section('ScopeBadge', [
+    ['個人メモ', kit.workspaceScopeBadge(d, { scope: 'personal' })],
+    ['プロジェクト', kit.workspaceScopeBadge(d, { scope: 'project', projectName: 'Atlas導入' })],
+    ['公開範囲限定', kit.workspaceScopeBadge(d, { scope: 'project', projectName: 'Atlas導入', restricted: true })],
+    ['全社', kit.workspaceScopeBadge(d, { scope: 'company' })],
+    ['個人メモ・確かめ待ち', kit.workspaceScopeBadge(d, { scope: 'personal', pending: true })],
+    ['プロジェクト・確かめ待ち', kit.workspaceScopeBadge(d, { scope: 'project', projectName: 'Atlas導入', pending: true })],
+    ['全社・確かめ待ち', kit.workspaceScopeBadge(d, { scope: 'company', pending: true })],
+    ['120 文字', kit.workspaceScopeBadge(d, { scope: 'project', projectName: long })],
+  ]);
+  const impact = { before: '個人メモ', after: 'プロジェクト', audience: ['佐藤さん', '開発チーム'], aiCount: 3, pendingCount: 2 };
+  section('ImpactPreview', [
+    ['計算中', kit.workspaceImpactPreview(d, { status: 'calculating' })],
+    ['影響なし', kit.workspaceImpactPreview(d, { status: 'none' })],
+    ['影響あり', kit.workspaceImpactPreview(d, impact)],
+    ['取得失敗', kit.workspaceImpactPreview(d, { status: 'failed', reason: '通信できませんでした' })],
+    ['120 文字', kit.workspaceImpactPreview(d, { ...impact, before: long, after: long })],
+  ]);
+  const toast = { message: '「片付ける」を実行しました。', href: '#judgment', autoDismiss: false };
+  section('UndoToast', [
+    ['表示中', kit.workspaceUndoToast(d, toast)],
+    ['取り消し済み', kit.workspaceUndoToast(d, { ...toast, status: 'undone', message: '「片付ける」', href: '' })],
+    ['取り消し失敗', kit.workspaceUndoToast(d, { ...toast, status: 'failed', message: '「片付ける」', href: '' })],
+    ['取り消せない操作', kit.workspaceUndoToast(d, { ...toast, message: '送信しました。', sent: true })],
+    ['120 文字', kit.workspaceUndoToast(d, { ...toast, message: long })],
+  ], 'toast');
+  const png = (() => {
+    const canvas = Object.assign(document.createElement('canvas'), { width: 20, height: 20 });
+    const context = canvas.getContext('2d');
+    context.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bb-color-success');
+    context.fillRect(0, 0, 20, 20);
+    return canvas.toDataURL('image/png');
+  })();
+  section('ProjectMonogram', [
+    ['20px', kit.workspaceProjectMonogram(d, { name: 'Atlas導入' })],
+    ['16px', kit.workspaceProjectMonogram(d, { name: 'Atlas導入', size: 16 })],
+    ['20px・公開範囲限定', kit.workspaceProjectMonogram(d, { name: '雲孫', restricted: true })],
+    ['登録済みの画像', kit.workspaceProjectMonogram(d, { name: 'Atlas導入', icon: png })],
+  ]);
+  section('NavBadge', [
+    ['0 件（隠す）', kit.workspaceNavBadge(d, 0)],
+    ['5 件', kit.workspaceNavBadge(d, 5)],
+    ['120 件', kit.workspaceNavBadge(d, 120)],
+  ]);
+  document.documentElement.dataset.ready = 'true';
+</script>
+</html>
