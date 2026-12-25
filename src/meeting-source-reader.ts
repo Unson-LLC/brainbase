@@ -179,7 +179,7 @@ export async function listMeetings(input: {
   if (since > until) throw new RangeError('since must not be after until');
   try {
     if (input.provider === 'plaud') {
-      return await listPlaud(input.callTool, since, until, input.plaudUtcOffsetMinutes ?? 540, input.plaudPageSize ?? 50);
+      return await listPlaud(input.callTool, since, until, input.plaudUtcOffsetMinutes ?? 0, input.plaudPageSize ?? 50);
     }
     return await listTactiq(input.callTool, since, until);
   } catch (error) {
@@ -637,7 +637,7 @@ function parseInstant(value: string, label: string): number {
   return ms;
 }
 
-/** Plaud times without an offset are server-local; interpret them with the given offset. */
+/** Plaud `list_files` returns offset-less times in UTC; interpret them with the given offset (default 0 = UTC). */
 function parseLocalInstant(value: string, utcOffsetMinutes: number): number {
   if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return Date.parse(value);
   const ms = Date.parse(`${value.replace(' ', 'T')}Z`);

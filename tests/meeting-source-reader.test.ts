@@ -78,8 +78,8 @@ describe('meeting source reader: Plaud', () => {
   });
 
   it('pages the date-filtered list to the end and keeps meetings at the window edges (AC-02)', async () => {
-    // 2026-09-01T00:30 JST = 2026-08-31T15:30Z: inside a window that starts at 2026-08-31T15:00Z,
-    // but on the previous UTC date. Widening the server-local dates keeps it.
+    // With an explicit +540 offset, 2026-09-01T00:30 JST = 2026-08-31T15:30Z: inside a window that starts
+    // at 2026-08-31T15:00Z, but on the previous UTC date. Widening the server-local dates keeps it.
     const files = [
       { id: 'edge-start', name: 'Early', start_at: '2026-09-01T00:30:00' },
       ...Array.from({ length: 23 }, (_, i) => ({ id: `mid-${i}`, name: `Mid ${i}`, start_at: `2026-09-0${(i % 5) + 2}T10:00:00` })),
@@ -94,7 +94,7 @@ describe('meeting source reader: Plaud', () => {
     });
 
     const result = await listMeetings({
-      provider: 'plaud', callTool, since: '2026-08-31T15:00:00.000Z', until: '2026-09-08T00:00:00.000Z', plaudPageSize: 10,
+      provider: 'plaud', callTool, since: '2026-08-31T15:00:00.000Z', until: '2026-09-08T00:00:00.000Z', plaudPageSize: 10, plaudUtcOffsetMinutes: 540,
     });
 
     expect(calls.map((call) => call.args.page)).toEqual([1, 2, 3]);
@@ -108,6 +108,33 @@ describe('meeting source reader: Plaud', () => {
     expect(ids).not.toContain('too-early');
     expect(ids).toHaveLength(25);
     expect(result.meetings.find((m) => m.externalId === 'edge-start')?.startedAt).toBe('2026-08-31T15:30:00.000Z');
+  });
+
+  describe('offset-less start_at handling', () => {
+    const listOne = async (startAt: string, offset?: number) => {
+      const { callTool } = recorder(() => textResult({ data: [{ id: 'f1', name: '2026-12-25 12:23:36', start_at: startAt }] }));
+      const result = await listMeetings({
+        provider: 'plaud', callTool, since: '2026-12-24T00:00:00.000Z', until: '2026-12-26T00:00:00.000Z',
+        ...(offset === undefined ? {} : { plaudUtcOffsetMinutes: offset }),
+      });
+      if (result.status !== 'ok') throw new Error('expected ok');
+      return result.meetings[0]?.startedAt;
+    };
+
+    it('treats an offset-less start_at as UTC by default', async () => {
+      expect(await listOne('2026-12-25T03:23:36')).toBe('2026-12-25T03:23:36.000Z');
+      expect(await listOne('2026-12-25 03:23:36')).toBe('2026-12-25T03:23:36.000Z');
+    });
+
+    it('still honors an explicit plaudUtcOffsetMinutes', async () => {
+      expect(await listOne('2026-12-25T12:23:36', 540)).toBe('2026-12-25T03:23:36.000Z');
+    });
+
+    it('does not apply the offset to start_at values that carry a zone', async () => {
+      expect(await listOne('2026-12-25T03:23:36Z')).toBe('2026-12-25T03:23:36.000Z');
+      expect(await listOne('2026-12-25T12:23:36+09:00')).toBe('2026-12-25T03:23:36.000Z');
+      expect(await listOne('2026-12-25T03:23:36Z', 540)).toBe('2026-12-25T03:23:36.000Z');
+    });
   });
 
   it('AC1 reads list_files and get_transcript answered inside the untrusted-data wrapper', async () => {

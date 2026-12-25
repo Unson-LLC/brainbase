@@ -50,7 +50,7 @@ import type {
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
-export const MEETING_SOURCE_LIST_REVISION = 2;
+export const MEETING_SOURCE_LIST_REVISION = 3;
 export const MEETING_SOURCE_RELIST_LOOKBACK_MS = 30 * DAY_MS;
 const PROVIDERS: readonly MeetingSourceProvider[] = ['plaud', 'tactiq'];
 const CAPABILITIES: readonly MeetingSourceCapability[] = ['meetings:list', 'transcript:read'];
