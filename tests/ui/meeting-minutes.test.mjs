@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
 import { createTableDocument } from './minutes-table-dom.mjs';
 
@@ -2339,5 +2339,224 @@ describe('meeting participant names', () => {
     } finally {
       view.destroy();
     }
+  });
+});
+
+describe('meeting minutes UI opt-in server search (UNS-23980)', () => {
+  const LIST = '/api/meeting-minutes';
+  const buttonNamed = (root, label) => findAll(root, node => node.tagName === 'BUTTON' && node.textContent === label);
+  const keywordOf = root => findAll(root, node => node.className.includes('bb-minutes-filter-keyword'))[0];
+  const titlesOf = root => findAll(root, node => node.className.includes('bb-minutes-meeting-item'))
+    .map(item => findAll(item, node => node.tagName === 'STRONG' || node.className.includes('title'))[0]?.textContent ?? collectText(item));
+  const type = (input, value, event = {}) => { input.value = value; input.listeners.get('input')(event); };
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  afterEach(() => { vi.useRealTimers(); });
+
+  function mountSearch(respond, options = {}) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const requests = [];
+    const root = new FakeElement('div');
+    const view = createMeetingMinutesUI({
+      root,
+      document: new FakeDocument(),
+      serverSearch: true,
+      fetcher: async (path) => {
+        const query = path.slice(LIST.length);
+        requests.push(query);
+        return respond(query);
+      },
+      ...options,
+    });
+    return { root, view, requests };
+  }
+
+  it('sends the keyword as query after a 300ms debounce and only once an IME composition ends', async () => {
+    const { root, view, requests } = mountSearch(query => jsonResponse(200, query === '?limit=50'
+      ? meetingList()
+      : { absence_confirmed: false, meetings: [{ meeting: meetingRecord('meeting-9', '古い会議'), minutes: [] }] }));
+    await settle();
+    expect(requests).toEqual(['?limit=50']);
+    const keyword = keywordOf(root);
+    expect(keyword.getAttribute('placeholder')).toBe('会議名・参加者・本文');
+
+    type(keyword, '予');
+    type(keyword, '予算');
+    await vi.advanceTimersByTimeAsync(299);
+    expect(requests).toEqual(['?limit=50']);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests).toEqual(['?limit=50', `?limit=50&query=${encodeURIComponent('予算')}`]);
+
+    keyword.listeners.get('compositionstart')();
+    type(keyword, '予算 か', { isComposing: true });
+    type(keyword, '予算 会議', { isComposing: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests).toHaveLength(2);
+    keyword.value = '予算 会議';
+    keyword.listeners.get('compositionend')();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests.at(-1)).toBe(`?limit=50&query=${encodeURIComponent('予算 会議')}`);
+    expect(view.state.searchQuery).toBe('予算 会議');
+
+    // Clearing the keyword reloads the plain list without query.
+    type(keyword, '');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests.at(-1)).toBe('?limit=50');
+    expect(view.state.searchQuery).toBe('');
+    view.destroy();
+  });
+
+  it('accepts absence_confirmed: false with next_cursor and keeps query on もっと見る', async () => {
+    const { root, view, requests } = mountSearch((query) => {
+      if (query === '?limit=50') return jsonResponse(200, meetingList());
+      if (query === '?limit=50&query=%E5%AE%9A%E4%BE%8B') {
+        return jsonResponse(200, { absence_confirmed: false, next_cursor: 'hit 2', meetings: [{ meeting: meetingRecord('hit-1', '定例A'), minutes: [] }] });
+      }
+      if (query === '?limit=50&query=%E5%AE%9A%E4%BE%8B&cursor=hit%202') {
+        return jsonResponse(200, { absence_confirmed: false, meetings: [{ meeting: meetingRecord('hit-2', '定例B'), minutes: [] }] });
+      }
+      throw new Error(`unexpected list request: ${query}`);
+    });
+    await settle();
+    type(keywordOf(root), '定例');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(view.state.listError).toBeNull();
+    expect(view.state.meetings.map(entry => entry.meeting.meeting_id)).toEqual(['hit-1']);
+    expect(view.state.nextCursor).toBe('hit 2');
+    expect(findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent)
+      .toBe('1件（一致した会議の続きあり・タブや期間などの絞り込みは読込済みの会議が対象）');
+    await buttonNamed(root, 'もっと見る')[0].listeners.get('click')();
+    expect(requests.at(-1)).toBe('?limit=50&query=%E5%AE%9A%E4%BE%8B&cursor=hit%202');
+    expect(view.state.meetings.map(entry => entry.meeting.meeting_id).sort()).toEqual(['hit-1', 'hit-2']);
+    expect(view.state.nextCursor).toBeNull();
+    expect(findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent).toBe('2件');
+    view.destroy();
+  });
+
+  it('still rejects a search answer whose absence_confirmed is not a boolean', async () => {
+    const { root, view } = mountSearch(query => jsonResponse(200, query === '?limit=50'
+      ? meetingList()
+      : { absence_confirmed: 'no', meetings: [] }));
+    await settle();
+    type(keywordOf(root), '定例');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(view.state.listError).toContain('会議一覧の形式を確認できません。');
+    view.destroy();
+  });
+
+  it('shows server hits whose title does not contain the keyword and still applies the other filters', async () => {
+    const bodyHit = { meeting: { ...meetingRecord('body-hit', '週次の打ち合わせ'), participant_ids: ['per_a'] }, minutes: [] };
+    const participantHit = { meeting: { ...meetingRecord('participant-hit', '月次の振り返り'), participant_ids: ['per_b'] }, minutes: [] };
+    const { root, view } = mountSearch(query => jsonResponse(200, query === '?limit=50'
+      ? meetingList()
+      : { absence_confirmed: false, meetings: [bodyHit, participantHit] }));
+    await settle();
+    type(keywordOf(root), '予算');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(view.state.meetings).toHaveLength(2);
+    const text = collectText(root);
+    expect(text).toContain('週次の打ち合わせ');
+    expect(text).toContain('月次の振り返り');
+    expect(text).not.toContain('条件に合う会議はありません。');
+    expect(findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent).toBe('2件');
+
+    // A host filter (e.g. a tab) is still applied on the matched page.
+    view.destroy();
+    const filtered = mountSearch(query => jsonResponse(200, query === '?limit=50'
+      ? meetingList()
+      : { absence_confirmed: false, meetings: [bodyHit, participantHit] }), {
+      hostFilters: [{ id: 'mine', label: '自分が出た会議', options: [{ value: '', label: 'すべて' }], value: 'on', matches: entry => entry.meeting.participant_ids.includes('per_a') }],
+    });
+    await settle();
+    type(keywordOf(filtered.root), '予算');
+    await vi.advanceTimersByTimeAsync(300);
+    const narrowed = collectText(filtered.root);
+    expect(narrowed).toContain('週次の打ち合わせ');
+    expect(narrowed).not.toContain('月次の振り返り');
+    filtered.view.destroy();
+  });
+
+  it('keeps the newest search result when an older answer arrives later', async () => {
+    const pending = new Map();
+    const { root, view, requests } = mountSearch((query) => {
+      if (query === '?limit=50') return jsonResponse(200, meetingList());
+      return new Promise(resolve => pending.set(query, resolve));
+    });
+    await settle();
+    const keyword = keywordOf(root);
+    type(keyword, '古い');
+    await vi.advanceTimersByTimeAsync(300);
+    type(keyword, '新しい');
+    await vi.advanceTimersByTimeAsync(300);
+    const olderQuery = `?limit=50&query=${encodeURIComponent('古い')}`;
+    const newerQuery = `?limit=50&query=${encodeURIComponent('新しい')}`;
+    expect(requests).toEqual(['?limit=50', olderQuery, newerQuery]);
+    pending.get(newerQuery)(jsonResponse(200, { absence_confirmed: false, meetings: [{ meeting: meetingRecord('newer', '新しい結果'), minutes: [] }] }));
+    await settle();
+    pending.get(olderQuery)(jsonResponse(200, { absence_confirmed: false, meetings: [{ meeting: meetingRecord('older', '古い結果'), minutes: [] }] }));
+    await settle();
+    expect(view.state.meetings.map(entry => entry.meeting.meeting_id)).toEqual(['newer']);
+    expect(view.state.searchQuery).toBe('新しい');
+    expect(view.state.loading).toBe(false);
+    view.destroy();
+  });
+
+  it('keeps the client-only keyword filter and absence_confirmed: true by default', async () => {
+    const requests = [];
+    const root = new FakeElement('div');
+    const view = createMeetingMinutesUI({ root, document: new FakeDocument(), fetcher: async (path) => {
+      requests.push(path);
+      return jsonResponse(200, { ...meetingList(), next_cursor: 'older' });
+    } });
+    await flush();
+    const keyword = keywordOf(root);
+    expect(keyword.getAttribute('placeholder')).toBe('会議名・議事録名');
+    expect(keyword.listeners.has('compositionstart')).toBe(false);
+    type(keyword, '本文にだけある語');
+    await new Promise(resolve => setTimeout(resolve, 350));
+    expect(requests).toEqual(['/api/meeting-minutes?limit=50']);
+    expect(collectText(root)).toContain('読み込んだ会議に条件に合うものはありません。');
+    expect(findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent).toBe('1件中0件（続きあり・絞り込みは読込済みの会議が対象）');
+    view.destroy();
+
+    const strictRoot = new FakeElement('div');
+    const strict = createMeetingMinutesUI({ root: strictRoot, document: new FakeDocument(), fetcher: async () => jsonResponse(200, { absence_confirmed: false, meetings: [] }) });
+    await flush();
+    expect(strict.state.listError).toContain('会議一覧の形式を確認できません。');
+    strict.destroy();
+  });
+
+  it('keeps body hits and the search count note on the table page', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const requests = [];
+    const doc = createTableDocument();
+    const root = doc.createElement('div');
+    doc.body.append(root);
+    const view = createMeetingMinutesUI({
+      root, document: doc, pagePresentation: 'table', serverSearch: true, initialView: 'all',
+      fetcher: async (path) => {
+        const query = path.slice(LIST.length);
+        requests.push(query);
+        if (query === '?limit=50') return jsonResponse(200, meetingList());
+        return jsonResponse(200, { absence_confirmed: false, next_cursor: 'more hits', meetings: [{ meeting: meetingRecord('body-hit', '週次の打ち合わせ'), minutes: [] }] });
+      },
+    });
+    await settle();
+    const keyword = doc.querySelector('.bb-minutes-filter-keyword');
+    keyword.value = '予算';
+    keyword.dispatchEvent({ type: 'input', bubbles: true });
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests.at(-1)).toBe(`?limit=50&query=${encodeURIComponent('予算')}`);
+    expect(doc.querySelector('.mp-count').textContent).toBe('1件（一致した会議の続きあり・タブや期間などの絞り込みは読込済みの会議が対象）');
+    expect(root.textContent).toContain('週次の打ち合わせ');
+    view.destroy();
+  });
+
+  it('cancels a pending search when the view is destroyed', async () => {
+    const { root, view, requests } = mountSearch(() => jsonResponse(200, meetingList()));
+    await settle();
+    type(keywordOf(root), '定例');
+    view.destroy();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(requests).toEqual(['?limit=50']);
   });
 });
