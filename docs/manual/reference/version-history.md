@@ -6,6 +6,14 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.56 candidate — npm公開前
+
+同一 PR で 3 件の修正が公開に含まれます（#1367・#1632・#1633）。後方互換で、利用者操作は不要です。ただし #1633 により Plaud 会議ソースは、時差印のない `start_at` を UTC として扱います。
+
+- #1367: タスクコメントの追記失敗時のフォールバック（`task_comment_unavailable`）を、読み取り時のフォールバック（`task_comments_unavailable`）から分離しました。入力検証で拒否された項目名を `TaskCommentArgumentError` の `field` として返します（未対応の入力キーやサーバー詳細は返しません）。
+- #1632: `person` エンティティの `bio` と構造化プロファイル（`org`・`role`・`department`・`project_memberships` など）を `retrieval_evidence` と `brainbase_knowledge_lookup` で扱えるようにしました。`person` 以外の本文証拠判定は従来どおり厳格で、名前だけ・空の `person` は引き続き不足扱いです。`email`・`payload`・`filePath` などは公開しません。
+- #1633: Plaud 会議の `startedAt` が 9 時間早く保存される不具合を修正しました。時差印なしの `start_at` を UTC として扱い（`plaudUtcOffsetMinutes` 既定 540 → 0）、`MEETING_SOURCE_LIST_REVISION` を 3 へ上げて、既存の接続は次回同期で一度だけ過去 30 日を再一覧します（取り込み済みは重複しません）。
+
 ## 0.52.55 candidate — npm公開前
 
 同一 `org_id` 配下に複数の有効な RACI エンティティ（`raci_assignment`）が存在するとき、インデックス構築で重複 ID エラーとなり `list_entities` / `resolve_entity` が失敗する不具合を修正しました（#1627）。後方互換で、利用者操作は不要です。
