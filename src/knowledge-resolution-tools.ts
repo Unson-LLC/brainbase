@@ -208,10 +208,12 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
         body[field] = [];
         confirmedEmpty.push(field);
       };
-      // Aliases live on the record itself, so reading the record settles them.
-      // A value in another shape stays missing: it was recorded, not read.
+      // An organization or person can also have aliases in separate alias
+      // entities; the read sets `aliasesComplete` only after covering those.
+      // A recorded value in another shape stays missing.
       const recordedAliases = graphEntity.payload.aliases;
-      if (Array.isArray(body.aliases) && body.aliases.length === 0
+      if ((raw.aliasesComplete === true || !['org', 'person'].includes(getPublicType(entityType)))
+        && Array.isArray(body.aliases) && body.aliases.length === 0
         && (recordedAliases === undefined || recordedAliases === null || recordedAliases === ''
           || (Array.isArray(recordedAliases) && recordedAliases.length === 0))) {
         confirmedEmpty.push('aliases');

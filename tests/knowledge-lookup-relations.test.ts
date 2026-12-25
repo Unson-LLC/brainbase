@@ -17,6 +17,11 @@ const ENTITIES: Row[] = [
   ORG,
   { id: 'org_lab', entity_type: 'org', project_code: 'alpha', payload: { name: 'Lab Org' } },
   { id: 'org_alone', entity_type: 'org', project_code: 'alpha', payload: { name: 'Alone Org' } },
+  { id: 'org_aliased', entity_type: 'org', project_code: 'alpha', payload: { name: 'Aliased Org' } },
+  { id: 'org_legacy', entity_type: 'org_alias', project_code: 'alpha', payload: { canonical_entity_id: 'org_aliased' } },
+  { id: 'org_retired_alias', entity_type: 'org_alias', project_code: 'alpha', lifecycle_status: 'retired', payload: { canonical_entity_id: 'org_main' } },
+  { id: 'per_aliased', entity_type: 'person', project_code: 'alpha', payload: { name: 'Aliased Person' } },
+  { id: 'per_legacy', entity_type: 'person_alias', project_code: 'alpha', payload: { canonical_entity_id: 'per_aliased' } },
   { id: 'org_odd', entity_type: 'org', project_code: 'alpha', payload: { name: 'Odd Org', aliases: { ja: 'Odd' } } },
   { id: 'org_hidden', entity_type: 'org', project_code: 'secret', payload: { name: 'Hidden Org' } },
   { id: 'org_ended', entity_type: 'org', project_code: 'alpha', lifecycle_status: 'retired', payload: { name: 'Ended Org' } },
@@ -153,7 +158,22 @@ describe('organization lookup returns related organizations', () => {
 });
 
 describe('lookup evidence contract', () => {
-  it.each([['org', 'org_main'], ['person', 'per_a']])('answers required aliases with an empty list when the %s record has none', async (type, id) => {
+  it.each([['org', 'org_aliased', 'org_legacy'], ['person', 'per_aliased', 'per_legacy']])('returns %s aliases recorded as separate alias entities', async (type, id, alias) => {
+    const { data } = await lookup(type, id, ['name', 'aliases']);
+    expect(data).toMatchObject({ outcome: 'retrieved', missing_fields: [], body: { aliases: [alias] } });
+  });
+
+  it('keeps aliases missing when alias entities are refused or cut off, and retryable when the read fails', async () => {
+    const fail = (response: () => Response) => lookup('org', 'org_main', ['name', 'aliases'], url => isEntityList(url, 'org_alias') ? response() : undefined);
+    const full = Array.from({ length: 500 }, (_, index) => ({ id: `alias_${index}`, entity_type: 'org_alias', project_code: 'alpha', payload: { canonical_entity_id: 'org_x' } }));
+    for (const response of [() => new Response('{}', { status: 403 }), () => Response.json({ records: full })]) {
+      const { data } = await fail(response);
+      expect(data).toMatchObject({ outcome: 'incomplete', missing_fields: ['aliases'], coverage: 'partial' });
+    }
+    expect((await fail(() => new Response('{}', { status: 503 }))).result.status).toBe('unavailable');
+  });
+
+  it.each([['org', 'org_main'], ['person', 'per_a'], ['project', 'ent_alpha']])('answers required aliases with an empty list when the %s record has none', async (type, id) => {
     const { data } = await lookup(type, id, ['name', 'aliases']);
     expect(data).toMatchObject({ outcome: 'retrieved', missing_fields: [], body: { aliases: [] } });
   });

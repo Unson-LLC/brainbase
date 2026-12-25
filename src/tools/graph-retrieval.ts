@@ -2,7 +2,7 @@ import { getPublicType, getStorageType, isActiveLifecycle } from '../entity-inde
 import { authenticateProject, toolError, type AuthenticatedApiDependencies, type AuthenticatedProjectContext, type ToolResult } from '../host-tools/authenticated-api-tool.js';
 import { retrieveGraph, type Embedder, type GraphNode, type GraphEdge, type RetrievalPlan } from '../retrieval/engine.js';
 import {
-  applyPersonMembership, GRAPH_EDGE_PAGE_LIMIT, GRAPH_ENTITY_PAGE_LIMIT, GraphAPISource, GraphSourceUnavailableError,
+  applyPersonMembership, mergeGraphAliasPointers, GRAPH_EDGE_PAGE_LIMIT, GRAPH_ENTITY_PAGE_LIMIT, GraphAPISource, GraphSourceUnavailableError,
   isActiveGraphEdge, isWithinRecordedValidity, type GraphEntity,
 } from '../sources/graphapi-source.js';
 import { applyPersonProjectRoles, type GraphPersonProjectRoles } from '../sources/graph-project-roles.js';
@@ -509,6 +509,29 @@ async function readRelatedOrgs(org: GraphNode, deps: GraphRetrievalDependencies,
 }
 
 /**
+ * Aliases recorded as separate `org_alias` / `person_alias` entities, merged
+ * as the snapshot index merges them. An incomplete read cannot prove "none".
+ */
+async function readAliases(entity: GraphNode, publicType: string, deps: GraphRetrievalDependencies, auth: AuthenticatedProjectContext,
+  project: Record<string, string>, deadline: AbortSignal): Promise<{ entity: GraphNode; complete: boolean }> {
+  const aliasType = `${publicType}_alias`;
+  const found = await readableRows(rows(deps, auth, 'entities', { ...project, type: aliasType, limit: String(GRAPH_ENTITY_PAGE_LIMIT) }, deadline));
+  const aliases = (found ?? []).map(node)
+    .filter(row => row.entity_type === aliasType && (!row.project_code || auth.scope.includes(row.project_code))
+      && (!project.project || row.project_code === project.project))
+    .map(row => ({ ...row, entity_id: row.id }) as unknown as GraphEntity);
+  const [merged] = mergeGraphAliasPointers([{ ...entity, entity_id: entity.id } as unknown as GraphEntity], aliases);
+  return { entity: { ...entity, payload: merged.payload }, complete: found !== null && found.length < GRAPH_ENTITY_PAGE_LIMIT };
+}
+
+function lookupReadFailure(error: unknown, scope: string[]): ToolResult {
+  const message = error instanceof Error ? error.message : 'Graph relation retrieval failed';
+  const code = error instanceof RetrievalError || error instanceof GraphSourceUnavailableError ? error.code : 'graph_retrieval_engine_unavailable';
+  const httpStatus = error instanceof RetrievalError ? error.httpStatus : error instanceof GraphSourceUnavailableError ? error.status : undefined;
+  return toolError(httpStatus !== undefined && httpStatus < 500 ? 'error' : 'unavailable', code, message, scope, httpStatus);
+}
+
+/**
  * Exact read for `brainbase_knowledge_lookup`: the same identity read, plus the
  * relation-derived fields its contract accepts for the type (a person's project
  * memberships and RACI roles, an organization's related organizations).
@@ -523,26 +546,31 @@ export async function retrieveGraphEntityForLookup(args: Record<string, unknown>
     ? await retrieveGraphEntityWithMembership(args, deps)
     : await retrieveGraphEntity(args, deps);
   const fields = LOOKUP_RELATION_FIELDS[publicType];
-  const entity = base.status === 'ok' && isRecord(base.data) ? base.data.entity as GraphNode | null : null;
-  if (!fields || !entity) return base;
+  const found = base.status === 'ok' && isRecord(base.data) ? base.data.entity as GraphNode | null : null;
+  if (!fields || !found) return base;
   const auth = await authenticateProject({ project_code: args.project }, deps, { principalOverridesHost: true });
   if ('status' in auth) return auth;
   const project: Record<string, string> = typeof args.project === 'string' ? { project: args.project } : {};
   const deadline = AbortSignal.timeout(45000);
+  const requires = (names: readonly string[]) => Array.isArray(args.required_fields)
+    && args.required_fields.some(field => typeof field === 'string' && names.includes(field.split('.')[0]));
+  let entity: GraphNode & { aliasesComplete?: boolean } = found;
+  if (requires(['aliases'])) {
+    try {
+      const aliases = await readAliases(found, publicType, deps, auth, project, deadline);
+      entity = { ...aliases.entity, aliasesComplete: aliases.complete };
+    } catch (error) { return lookupReadFailure(error, auth.scope); }
+  }
+  const aliasesPartial = entity.aliasesComplete === false;
   try {
     const { partial, ...extra } = publicType === 'person'
       ? await readPersonProjectRoles(entity, deps, auth, project, deadline)
         .then(({ roles, partial }) => ({ projectRoles: roles, partial }))
       : await readRelatedOrgs(entity, deps, auth, project, deadline)
         .then(({ related, partial }) => ({ relatedOrgs: related, partial }));
-    return { ...base, data: { ...base.data as Record<string, unknown>, entity: { ...entity, ...extra }, ...(partial ? { coverage: 'partial' } : {}) } };
+    return { ...base, data: { ...base.data as Record<string, unknown>, entity: { ...entity, ...extra }, ...(partial || aliasesPartial ? { coverage: 'partial' } : {}) } };
   } catch (error) {
-    const required = Array.isArray(args.required_fields)
-      && args.required_fields.some(field => typeof field === 'string' && fields.includes(field.split('.')[0]));
-    if (!required) return { ...base, data: { ...base.data as Record<string, unknown>, coverage: 'partial' } };
-    const message = error instanceof Error ? error.message : 'Graph relation retrieval failed';
-    const code = error instanceof RetrievalError || error instanceof GraphSourceUnavailableError ? error.code : 'graph_retrieval_engine_unavailable';
-    const httpStatus = error instanceof RetrievalError ? error.httpStatus : error instanceof GraphSourceUnavailableError ? error.status : undefined;
-    return toolError(httpStatus !== undefined && httpStatus < 500 ? 'error' : 'unavailable', code, message, auth.scope, httpStatus);
+    if (requires(fields)) return lookupReadFailure(error, auth.scope);
+    return { ...base, data: { ...base.data as Record<string, unknown>, entity, coverage: 'partial' } };
   }
 }
