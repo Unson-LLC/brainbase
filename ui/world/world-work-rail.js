@@ -570,7 +570,7 @@ export function cityPulseChips(doc, pulse) {
   return pulse ? pulseChips(doc, pulse) : null;
 }
 
-const NARROW_QUERY = '(max-width: 640px)';
+const NARROW_QUERY = '(max-width: 760px)';
 
 export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnterCity, onFold } = {}) {
   const node = el(doc, 'section', { className: 'bb-world-pulse', attrs: { 'aria-label': 'いまの動き' } });
@@ -592,6 +592,7 @@ export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnt
   try {
     const stored = globalThis.localStorage?.getItem('brainbase.world.pulse.folded');
     if (stored === '1') folded = true;
+    else if (stored === '0') folded = false;
   } catch {
     // Without storage the default for the screen width stands.
   }
