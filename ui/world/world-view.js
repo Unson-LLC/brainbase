@@ -36,7 +36,7 @@
  */
 
 import { createScene, webglSupport, STATE_LABELS, GAP_SHORT_TEXT } from './world-scene.js';
-import { changesSince, cityMeasures, districtChanges, districtPulse, districtSnapshot, districtStage, groupJudgmentPlaces, UNPLACED_REASON_TEXT, worldPulse } from './world-placement.js';
+import { changesSince, cityMeasures, districtChanges, districtPulse, districtSnapshot, districtStage, groupJudgmentPlaces, isRegisteredKind, UNPLACED_REASON_TEXT, worldPulse } from './world-placement.js';
 import { createDistrictView, DISTRICT_LEGEND } from './world-district.js';
 import { createWorldCanvasUI, SKY_MODES, skyModeLabel, skyModeIconSvg } from './world-canvas-ui.js';
 import { workCanvasNotes } from './world-canvas-notes.js';
@@ -1691,7 +1691,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     scene = createScene({
       doc, stage, labelsLayer, reducedMotion, onPick, onClear: clearAll, onEscape: goUp,
       kindEntry, statusPhase, statusText, isFinished,
-      hasKind: (kind) => worldVocabulary.kinds.some((entry) => entry.key === kind),
+      hasKind: (kind) => isRegisteredKind(worldVocabulary.kinds, kind),
       onSign: (business, code) => showSignMeaning(business ?? knownBusinesses.find((entry) => entry.code === code) ?? null),
     });
     scene.setSky(SKY_MODES[skyIndex].value);
