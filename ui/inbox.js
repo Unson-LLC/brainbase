@@ -311,6 +311,7 @@ export function createInboxUI({
   undoWindowMs: undoWindowMsOption = 0,
   doneShownMs: doneShownMsOption = 1100,
   timers: timersOption,
+  waitingTabLabel: waitingTabLabelOption,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   if (!port || typeof port.readInbox !== 'function' || typeof port.setDisposition !== 'function') {
@@ -322,6 +323,7 @@ export function createInboxUI({
   const readNow = () => (typeof now === 'function' ? now() : now);
   const layout = ['today', 'cards'].includes(layoutOption) ? layoutOption : 'tabs';
   const cards = layout === 'cards';
+  const waitingTabLabel = typeof waitingTabLabelOption === 'string' && waitingTabLabelOption.trim() ? waitingTabLabelOption : '対応待ち';
   const instanceId = `bb-inbox-${++inboxInstance}`;
   const undoWindowMs = Number.isFinite(undoWindowMsOption) && undoWindowMsOption > 0 ? undoWindowMsOption : 0;
   const doneShownMs = Number.isFinite(doneShownMsOption) && doneShownMsOption >= 0 ? doneShownMsOption : 1100;
@@ -422,8 +424,8 @@ export function createInboxUI({
     if (typeof onCount === 'function') onCount(counted);
     const words = said ?? state.said;
     state.said = null;
-    if (words) announce(counted.count === null ? words : `${words}。対応待ち ${counted.count}件`);
-    else if (lastAnnouncedCount !== null && counted.count !== null && counted.count !== lastAnnouncedCount) announce(`対応待ち ${counted.count}件`);
+    if (words) announce(counted.count === null ? words : `${words}。${waitingTabLabel} ${counted.count}件`);
+    else if (lastAnnouncedCount !== null && counted.count !== null && counted.count !== lastAnnouncedCount) announce(`${waitingTabLabel} ${counted.count}件`);
     if (counted.count !== null) lastAnnouncedCount = counted.count;
   }
 
@@ -701,7 +703,7 @@ export function createInboxUI({
     const tablist = el(doc, 'div', { className: 'bb-inbox-tabs', attrs: { role: 'tablist', 'aria-label': '受信箱' } });
     workspaceTabStrip(tablist, { memoryKey: `${instanceId}-tabs`, appearance: 'prominent' });
     const definitions = [
-      ['waiting', '対応待ち', { tab: 'waiting', view: 'waiting' }],
+      ['waiting', waitingTabLabel, { tab: 'waiting', view: 'waiting' }],
       ['notices', 'お知らせ', { tab: 'notices', view: 'waiting' }],
       ['later', '保留', { tab: 'waiting', view: 'later' }],
       ['cleared', '対応済', { tab: 'waiting', view: 'cleared' }],
@@ -791,7 +793,7 @@ export function createInboxUI({
         if (state.focus?.itemId === item.id && state.focus.target === 'row-later') focusTarget = laterButton;
         controls.append(laterButton,
           workspaceButton(doc, { text: '対応済', variant: 'quiet', disabled: running, onClick: () => void dispose(item, { state: 'cleared', revision: item.revision ?? null }, '対応済にできませんでした') }));
-      } else controls.append(workspaceButton(doc, { text: '再開', variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, '対応待ちに戻せませんでした') }));
+      } else controls.append(workspaceButton(doc, { text: '再開', variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, `${waitingTabLabel}に戻せませんでした`) }));
     }
     summary.append(controls); card.append(summary);
     if (state.laterOpen === item.id && !running) card.append(renderLaterMenu(item));
@@ -879,7 +881,7 @@ export function createInboxUI({
   function renderTabs(waitingCount) {
     const bar = el(doc, 'div', { className: 'bb-inbox-tabs', attrs: { role: 'tablist', 'aria-label': '受信箱' } });
     workspaceTabStrip(bar, { memoryKey: 'inbox-tabs' });
-    for (const [id, label] of [['waiting', '対応待ち'], ['notices', 'お知らせ']]) {
+    for (const [id, label] of [['waiting', waitingTabLabel], ['notices', 'お知らせ']]) {
       const selected = state.route.tab === id;
       const tab = el(doc, 'button', {
         className: `bb-inbox-tab${selected ? ' is-selected' : ''}`,
@@ -1003,7 +1005,7 @@ export function createInboxUI({
       }
       if (running) controls.append(el(doc, 'span', { className: 'bb-inbox-running', text: '送っています' }));
     } else {
-      controls.append(workspaceButton(doc, { text: '対応待ちに戻す', variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, '対応待ちに戻せませんでした') }));
+      controls.append(workspaceButton(doc, { text: `${waitingTabLabel}に戻す`, variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, `${waitingTabLabel}に戻せませんでした`) }));
     }
     row.append(controls);
     if (state.laterOpen === item.id && !running) row.append(renderLaterMenu(item));
@@ -1108,7 +1110,7 @@ export function createInboxUI({
 
   function renderSet(shown, which) {
     const view = el(doc, 'div', { className: 'bb-inbox-set' });
-    view.append(workspaceButton(doc, { text: '対応待ちへ', variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
+    view.append(workspaceButton(doc, { text: `${waitingTabLabel}へ`, variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
     view.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: which === 'later' ? 'あとで' : '片付けた' }));
     const rows = which === 'later'
       ? shown.later.toSorted((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))

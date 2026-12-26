@@ -73,6 +73,7 @@ async function mount(options = {}) {
     undoWindowMs: options.undoWindowMs,
     doneShownMs: options.doneShownMs,
     timers: options.timers,
+    waitingTabLabel: options.waitingTabLabel,
     onRouteChange: (route) => { routes.push(route); view.applyRoute(route); },
     onNavigate: (href) => navigations.push(href),
     onCount: (count) => counts.push(count),
@@ -1417,4 +1418,26 @@ it('keeps card action and filter buttons growable with min-height', () => {
     expect(rules[0]).toMatch(new RegExp(`min-height\\s*:\\s*var\\(${token}\\)`, 'u'));
     expect(rules[0]).not.toMatch(/(?:^|;)\s*height\s*:/u);
   }
+});
+
+describe('waitingTabLabel option', () => {
+  const tabsOf = (root) => findAll(root, (n) => n.attributes?.role === 'tab').map((n) => n.textContent);
+  const announcerOf = (root) => findAll(root, (node) => String(node.className).includes('bb-inbox-announcer'))[0];
+
+  it.each([undefined, '', '   ', 42])('keeps 対応待ち when waitingTabLabel is %j', async (waitingTabLabel) => {
+    const tabs = tabsOf((await mount({ waitingTabLabel })).root);
+    expect(tabs[0]).toBe('対応待ち');
+    const cards = tabsOf((await mount({ waitingTabLabel, layout: 'cards' })).root);
+    expect(cards).toEqual(['対応待ち', 'お知らせ', '保留', '対応済']);
+  });
+
+  it.each(['tabs', 'cards'])('uses a custom label for tabs and announcements in %s layout', async (layout) => {
+    const { root } = await mount({ waitingTabLabel: '要判断', layout });
+    expect(tabsOf(root)[0]).toBe('要判断');
+    expect(tabsOf(root)).not.toContain('対応待ち');
+    if (layout === 'cards') return;
+    buttonIn(rowsOf(root).find((node) => node.attributes['data-inbox-item'] === 'task-a'), '片付けた').dispatch('click');
+    await waitFor(() => /^要判断 \d+件$/u.test(announcerOf(root).textContent));
+    expect(text(root)).not.toContain('対応待ち');
+  });
 });
