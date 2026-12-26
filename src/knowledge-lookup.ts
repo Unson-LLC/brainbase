@@ -83,6 +83,11 @@ export interface KnowledgeLookupReadData {
 export interface KnowledgeLookupProjection {
   readonly body: Record<string, unknown>;
   readonly entity_type?: string;
+  /**
+   * Fields whose value is an empty list because the host read the whole source
+   * and found nothing. Only these empty lists count as retrieved evidence.
+   */
+  readonly confirmed_empty_fields?: readonly string[];
 }
 
 export type KnowledgeLookupProjectEntity =
@@ -262,7 +267,7 @@ export const KNOWLEDGE_LOOKUP_ALLOWED_FIELD_ROOTS = new Set([
 ]);
 
 const FORBIDDEN_FIELD_ROOTS = new Set(['payload', 'filePath', 'retrieval_evidence', '__proto__', 'constructor', 'prototype']);
-const PERSON_TEXT_FALLBACK_FIELDS = new Set(['content', 'description', 'summary']);
+const TEXT_FALLBACK_FIELDS = new Set(['content', 'description', 'summary']);
 const DEFAULT_ENTITY_TYPES = ['decision', 'project', 'org', 'app', 'philosophy', 'glossary_term', 'document', 'person', 'brand'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -639,6 +644,10 @@ function publicProjection(raw: Record<string, unknown>, projection: KnowledgeLoo
   if (!body.type && entityType !== 'unknown') body.type = entityType;
   const fields = new Set<string>();
   for (const [key, value] of Object.entries(body)) flattenFields(value, key, fields);
+  for (const field of projection.confirmed_empty_fields ?? []) {
+    const value = body[field];
+    if (Array.isArray(value) && value.length === 0) fields.add(field);
+  }
   return { body, entityType, fields: [...fields].sort() };
 }
 
@@ -723,6 +732,19 @@ function buildPersonProfileSummary(body: Record<string, unknown>): string | null
   const summary = parts.join(' / ').trim();
   if (!summary) return null;
   return summary.length > MAX_TEXT_LENGTH ? summary.slice(0, MAX_TEXT_LENGTH) : summary;
+}
+
+/**
+ * The continuation host rejects a reference with more evidence paths than this,
+ * so a person on many projects must not list every nested path.
+ */
+const MAX_EVIDENCE_FIELDS = 1_000;
+
+function boundedEvidenceFields(fields: string[], requiredFields: string[]): string[] {
+  if (fields.length <= MAX_EVIDENCE_FIELDS) return fields;
+  const required = new Set(requiredFields);
+  const rank = (field: string) => required.has(field) ? 0 : field.split('.').length;
+  return [...fields].sort((left, right) => rank(left) - rank(right)).slice(0, MAX_EVIDENCE_FIELDS).sort();
 }
 
 function requiredMissing(requiredFields: string[], availableFields: string[]): string[] {
@@ -909,7 +931,7 @@ async function runRead(input: CommonInput, action: KnowledgeLookupAction, deps: 
   if (projected.entityType === 'person') {
     const fieldSet = new Set(projected.fields);
     const missingTextFields = action.required_fields.filter(
-      (field) => PERSON_TEXT_FALLBACK_FIELDS.has(field) && !fieldSet.has(field),
+      (field) => TEXT_FALLBACK_FIELDS.has(field) && !fieldSet.has(field),
     );
     if (missingTextFields.length > 0) {
       const profileSummary = buildPersonProfileSummary(projected.body);
@@ -922,16 +944,31 @@ async function runRead(input: CommonInput, action: KnowledgeLookupAction, deps: 
       }
     }
   }
+  // An organization records one text about itself, under any of these names.
+  if (projected.entityType === 'org') {
+    const text = [...TEXT_FALLBACK_FIELDS].map((field) => projected.body[field])
+      .find((value) => typeof value === 'string' && value.trim() !== '');
+    if (text !== undefined) {
+      const fieldSet = new Set(projected.fields);
+      for (const field of action.required_fields) {
+        if (!TEXT_FALLBACK_FIELDS.has(field) || fieldSet.has(field)) continue;
+        projected.body[field] = text;
+        fieldSet.add(field);
+      }
+      projected.fields = [...fieldSet].sort();
+    }
+  }
+  const evidenceFields = boundedEvidenceFields(projected.fields, action.required_fields);
   const reference: KnowledgeLookupReference = {
     id: String(raw.id ?? raw.entity_id),
     entity_type: projected.entityType,
-    evidence_fields: projected.fields,
+    evidence_fields: evidenceFields,
   };
   const missingFields = requiredMissing(action.required_fields, projected.fields);
   return success(input, action, retrieval.scope.project_codes, {
     outcome: missingFields.length > 0 ? 'incomplete' : 'retrieved',
     references: [reference],
-    available_fields: projected.fields,
+    available_fields: evidenceFields,
     missing_fields: missingFields,
     coverage: coverageOf(data.coverage) === 'unknown' ? 'complete' : coverageOf(data.coverage),
     body: projected.body,
