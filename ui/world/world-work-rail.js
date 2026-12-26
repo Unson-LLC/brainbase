@@ -570,6 +570,8 @@ export function cityPulseChips(doc, pulse) {
   return pulse ? pulseChips(doc, pulse) : null;
 }
 
+const NARROW_QUERY = '(max-width: 640px)';
+
 export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnterCity, onFold } = {}) {
   const node = el(doc, 'section', { className: 'bb-world-pulse', attrs: { 'aria-label': 'いまの動き' } });
   const top = el(doc, 'div', { className: 'bb-world-pulse-top' });
@@ -580,11 +582,18 @@ export function createPulsePanel(doc, { onWorld, onCity, onStreet, onSite, onEnt
   node.append(top, body);
   // Pointer activity in the panel must never start the map's drag or picking gesture underneath.
   for (const name of ['pointerdown', 'pointerup', 'click', 'dblclick', 'wheel']) node.addEventListener?.(name, (event) => event.stopPropagation?.());
+  // Narrow screens start folded to the title bar (a stored choice still wins); wide screens start open.
   let folded = false;
   try {
-    folded = globalThis.localStorage?.getItem('brainbase.world.pulse.folded') === '1';
+    folded = globalThis.matchMedia?.(NARROW_QUERY)?.matches === true;
   } catch {
     folded = false;
+  }
+  try {
+    const stored = globalThis.localStorage?.getItem('brainbase.world.pulse.folded');
+    if (stored === '1') folded = true;
+  } catch {
+    // Without storage the default for the screen width stands.
   }
   function applyFold() {
     node.classList.toggle('is-folded', folded);
