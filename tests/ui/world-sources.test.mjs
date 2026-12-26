@@ -31,7 +31,7 @@ describe('world-view exports after moving the host reads out', () => {
   });
 
   it('is served by the local web host with the view', () => {
-    expect(createWorldExtension().uiFiles).toContain('world-sources.js');
+    expect(createWorldExtension().uiFiles).toEqual(expect.arrayContaining(['world-sources.js', 'world-scene.js']));
   });
 });
 
