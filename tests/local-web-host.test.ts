@@ -305,6 +305,15 @@ describe('local web host protections', () => {
         expect((await fetch(`${base}/ui/${imported}`)).status, `${file} -> ${imported}`).toBe(200);
       }
     }
+    // The judgment history parts sit one folder down, so their imports resolve against that folder.
+    for (const nested of ['judgment-history/normalize.js', 'judgment-history/references.js']) {
+      const source = await (await fetch(`${base}/ui/${nested}`)).text();
+      expect(source.length, nested).toBeGreaterThan(0);
+      for (const [, imported] of source.matchAll(/from '([^']+)'/gu)) {
+        const url = new URL(imported, `${base}/ui/${nested}`);
+        expect((await fetch(url)).status, `${nested} -> ${imported}`).toBe(200);
+      }
+    }
     // The create form sits one folder down, so its imports resolve against that folder.
     const createForm = await (await fetch(`${base}/ui/meeting-minutes/create-form.js`)).text();
     for (const [, imported] of createForm.matchAll(/from '([^']+)'/gu)) {
