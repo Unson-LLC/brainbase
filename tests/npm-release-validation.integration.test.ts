@@ -6,7 +6,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
-const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 120_000;
+// Each of four attempts can call both the bulk and quick audit endpoints.
+// Allow 120s for requests, 7s for backoff and 23s for npm startup and packing.
+const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 150_000;
 const temporaryRoots: string[] = [];
 
 it('retries only audit endpoint failures with bounded backoff', async () => {
@@ -96,7 +98,7 @@ describe('npm release validation evidence', () => {
       env: environment
     });
 
-    expect(await auditProduction(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=10000']))).toMatch(/found 0 vulnerabilities/u);
+    expect(await auditProduction(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=15000']))).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
     const artifact = await createReleaseArtifact(root, evidenceRoot, currentVersion, sha, execute);
