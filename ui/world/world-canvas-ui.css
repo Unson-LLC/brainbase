@@ -334,7 +334,21 @@
 .bb-world-canvas-ui .bb-world-canvas-task.is-open { visibility: visible; pointer-events: auto; }
 
 @media (max-width: 900px) {
-  .bb-world-canvas-ui .bb-world-canvas-quests { top: 70px; left: 12px; max-width: calc(100% - 40px); }
+  /* The notice and the quests share one column here. They stay in flow, so the quests start below the notice
+     however many lines it wraps to. Everything else in this layer is absolute and keeps its own place. */
+  .bb-world-canvas-ui {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    padding-top: 70px;
+  }
+  .bb-world-canvas-ui .bb-world-canvas-context,
+  .bb-world-canvas-ui .bb-world-canvas-quests { position: relative; inset: auto; flex: none; }
+  .bb-world-canvas-ui .bb-world-canvas-context {
+    align-self: flex-end;
+    margin: calc(var(--bb-world-toolbar-top) + 50px - 70px) var(--bb-world-right-inset) 8px 0;
+  }
+  .bb-world-canvas-ui .bb-world-canvas-quests { margin-left: 12px; max-width: calc(100% - 40px); }
 }
 @media (max-width: 460px) {
   .bb-world-canvas-ui {
@@ -344,7 +358,7 @@
   }
   .bb-world-canvas-ui .bb-world-canvas-toolbar { grid-template-columns: auto minmax(0, 1fr) 34px; }
   .bb-world-canvas-ui .bb-world-canvas-context {
-    top: calc(var(--bb-world-toolbar-top) + 46px);
+    margin-top: calc(var(--bb-world-toolbar-top) + 46px - 70px);
     width: calc(100% - var(--bb-world-right-inset) - 4px);
     max-width: calc(100% - var(--bb-world-right-inset));
     padding: 5px 8px;
