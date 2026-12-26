@@ -299,7 +299,7 @@ describe('local web host protections', () => {
     }
     expect((await fetch(`${base}/app.js`)).status).toBe(200);
     // Every module a served part imports is served too, or the page cannot start.
-    for (const file of ['local-web-shell.js', 'meeting-minutes.js', 'value-proof-review.js', 'objective-editor.js', 'world-model-view.js', 'personal-memory.js', 'personal-memory-http-port.js']) {
+    for (const file of ['local-web-shell.js', 'judgment-history.js', 'meeting-minutes.js', 'value-proof-review.js', 'objective-editor.js', 'world-model-view.js', 'personal-memory.js', 'personal-memory-http-port.js']) {
       const source = await (await fetch(`${base}/ui/${file}`)).text();
       for (const [, imported] of source.matchAll(/from '\.\/([^']+)'/gu)) {
         expect((await fetch(`${base}/ui/${imported}`)).status, `${file} -> ${imported}`).toBe(200);

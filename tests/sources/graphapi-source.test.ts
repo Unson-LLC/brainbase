@@ -181,6 +181,44 @@ describe('GraphAPISource', () => {
     assert.strictEqual(products[0].content, '保守運用契約に基づいて稼働中。');
   });
 
+  it('fetches the Foundation extension types in the startup snapshot', async () => {
+    const mockTokenManager = {
+      getToken: mock.fn(async () => 'mock-token'),
+      refresh: mock.fn(async () => {}),
+    } as unknown as TokenProvider;
+    const foundationTypes = ['objective', 'variable', 'model', 'constraint'];
+    const mockFetch = mock.fn(async (url: string) => {
+      const parsed = new URL(url);
+      const type = parsed.searchParams.get('type');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          entities: parsed.pathname === '/api/info/graph/entities' && type && ['objective', 'model'].includes(type)
+            ? [{ entity_id: `${type}_example`, entity_type: type, payload: { name: `Example ${type}` } }]
+            : [],
+        }),
+      };
+    });
+    global.fetch = mockFetch as any;
+
+    const source = new GraphAPISource('http://localhost:31013', mockTokenManager);
+    await source.initialize();
+    const requested = mockFetch.mock.calls
+      .map(call => new URL(call.arguments[0]))
+      .filter(url => url.pathname === '/api/info/graph/entities')
+      .map(url => url.searchParams.get('type'));
+    for (const type of foundationTypes) assert.ok(requested.includes(type), type);
+
+    const objectives = await source.getExtensionEntities('objective');
+    assert.deepStrictEqual(objectives.map(item => [item.id, item.name]), [['objective_example', 'Example objective']]);
+    assert.strictEqual((await source.getExtensionEntities('constraint')).length, 0);
+    const index = await buildIndex(source);
+    const resolved = resolveEntities(index, { query: 'model_example', types: ['model'] });
+    assert.deepStrictEqual(resolved.unsupported_types, []);
+    assert.strictEqual(resolved.candidates[0]?.entity_id, 'model_example');
+  });
+
   it('searches the Graph API on demand for extension entities beyond the startup snapshot', async () => {
     const mockTokenManager = {
       getToken: mock.fn(async () => 'mock-token'),

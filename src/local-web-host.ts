@@ -115,6 +115,7 @@ export const LOCAL_WEB_FOUNDATION_BODY_LIMIT_BYTES = 64 * 1024;
 export const LOCAL_WEB_PROVENANCE_SOURCE_ID = 'brainbase-local-web';
 
 const CANONICAL_FILES = ['graph.json', 'relationships.json', 'personal-kg.jsonl', 'decisions.jsonl'] as const;
+const JUDGMENT_HISTORY_NORMALIZER = 'judgment-history/normalize.js';
 const BASE_UI_FILES = ['brainbase-tokens.css', 'local-web-shell.js', 'local-web-shell.css', 'workspace-kit.js', 'workspace-kit.css', 'native-scrollbars.js', 'native-scrollbars.css', 'area-nav.js', 'area-nav.css'] as const;
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
   '.js': 'text/javascript; charset=utf-8',
@@ -399,7 +400,7 @@ export function createValueProofModule(context: LocalWebModuleContext): LocalWeb
     // legacy assets listed as well: the old public UI export remains a
     // supported compatibility route for downstream consumers.
     // judgment-history.js imports the shared surface cache and write intent modules.
-    uiFiles: ['judgment-history.js', 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
+    uiFiles: ['judgment-history.js', JUDGMENT_HISTORY_NORMALIZER, 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
     handle: handler
   };
 }
@@ -1270,7 +1271,8 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
   for (const file of [...BASE_UI_FILES, ...modules.flatMap((module) => module.uiFiles)]) {
     const extension = file.slice(file.lastIndexOf('.'));
     const type = CONTENT_TYPES[extension];
-    const nestedCoreFile = file === 'meeting-minutes/normalize.js'
+    const nestedCoreFile = file === JUDGMENT_HISTORY_NORMALIZER
+      || file === 'meeting-minutes/normalize.js'
       || file === 'meeting-minutes/create-form.js'
       || file === 'people-and-companies/model.js'
       || file === 'people-and-companies/detail-page.js';
