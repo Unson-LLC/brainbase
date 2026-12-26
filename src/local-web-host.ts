@@ -1107,6 +1107,7 @@ export function createGraphWebModule(context: LocalWebModuleContext): LocalWebMo
       'graph-ontology-view.css',
       'people-and-companies-view.js',
       'people-and-companies/model.js',
+      'people-and-companies/detail-page.js',
       'people-and-companies-view.css'
     ],
     handle: handler
@@ -1271,7 +1272,8 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
     const type = CONTENT_TYPES[extension];
     const nestedCoreFile = file === 'meeting-minutes/normalize.js'
       || file === 'meeting-minutes/create-form.js'
-      || file === 'people-and-companies/model.js';
+      || file === 'people-and-companies/model.js'
+      || file === 'people-and-companies/detail-page.js';
     if (!type || (!nestedCoreFile && !validExtensionFile(file))) {
       throw new TypeError(`Unsupported UI file ${file}`);
     }
