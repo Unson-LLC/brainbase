@@ -884,7 +884,7 @@ function appendVersionActionExtensions(doc, section, {
     if (tablePage) section.insertBefore(meta, content); else section.append(meta);
     if (tablePage && versions.length >= 2) {
       versionBox?.destroy();
-      versionBox = workspaceCombobox(doc, {
+      versionBox = workspaceKit.workspaceCombobox(doc, {
         label: '版', appearance: 'compact', searchable: false, showHints: false, showCount: false,
         value: selected?.version_id,
         options: [...versions].reverse().map(v => ({ value: v.version_id, label: `${versionLabel(versions,v)}${v.version_id===latest?.version_id?'（最新）':''}` })),
