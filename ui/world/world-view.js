@@ -41,8 +41,13 @@ import { createDistrictView, DISTRICT_LEGEND } from './world-district.js';
 import { createWorldCanvasUI, SKY_MODES, skyModeLabel, skyModeIconSvg } from './world-canvas-ui.js';
 import { workCanvasNotes } from './world-canvas-notes.js';
 import { canvasTexture, drawFacade, FACADE_SIZES, FACADE_UNITS, gableRoof, hashUnit, muted, paintVertices, roundedPlate, valueNoise } from './world-scenery.js';
-import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks, normalizeWorldAgents, expireWorldAgent, placeWorldAgents, worldAgentAvatar, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
+import { WORK_STATES, cityPulseChips, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSign, workSignBlocks, workSigns, workSiteBlocks, expireWorldAgent, placeWorldAgents, worldAgentAvatar, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
 import { exitLegend, exitsRailBlock, normalizeBusinessExits } from './world-exits.js';
+import {
+  endsSession, readJson, rejectionEndsSession,
+  readMemoryStatus, readWaitingQueues, readWorldAgents,
+  WORLD_AGENTS_READ_TIMEOUT_MS, fetchWorldAgents, worldBusinessesPath,
+} from './world-sources.js';
 import {
   CITY_RING, PLAZA_RADIUS, layoutCities,
   focusIdsFor, liveSites, purposeOf,
@@ -65,6 +70,8 @@ import { createSurfaceCache } from '../../surface-cache.js';
 export const WORLD_VIEW_CONTRACT_VERSION = 'brainbase.world-view.v0';
 /** Optional full-canvas presentation; the standard host contract remains unchanged. */
 export const WORLD_CANVAS_PRESENTATION_VERSION = 'brainbase.world-canvas.v1';
+// The host reads moved to world-sources.js; their public names stay exported from here.
+export { WORLD_AGENTS_READ_TIMEOUT_MS, fetchWorldAgents, worldBusinessesPath };
 
 let legendPanelSequence = 0;
 
@@ -92,30 +99,6 @@ const isFinished = (status) => statusPhase(status) === 'finished';
 const SECTION_TEXT = Object.freeze({ needs_human: 'あなたに戻した', blocked: '止まった', continued: '聞かずに進めた', other: 'その他' });
 const BASIS_TEXT = Object.freeze({ repository: '作業したリポジトリがこの事業に登録されている', code: '作業したリポジトリ名がこの事業のコードと同じ' });
 const statusText = (status) => (status ? statusEntry(status)?.label ?? status : '未記録');
-
-async function readJson(fetcher, path) {
-  try {
-    const response = await fetcher(path);
-    if (!response.ok) return { ok: false, error: `HTTP ${response.status}`, status: response.status };
-    return { ok: true, data: await response.json() };
-  } catch (error) {
-    // An injected fetcher may reject with the HTTP status it got: keep it, so a 401/403 is read as
-    // the end of the session like a response answering 401/403 (INV-1).
-    const status = rejectionStatus(error);
-    const failure = { ok: false, error: error instanceof Error ? error.message : 'request_failed' };
-    return status ? { ...failure, error: `HTTP ${status}`, status } : failure;
-  }
-}
-
-/** The HTTP status a rejected read carries (`error.status` or `error.response.status`), or null. */
-function rejectionStatus(error) {
-  const status = error?.status ?? error?.response?.status;
-  return Number.isInteger(status) && status > 0 ? status : null;
-}
-
-const endsSession = (result) => result?.status === 401 || result?.status === 403;
-/** A host reader (agents, memory, queues, exits) that rejected with 401/403 ends the session too (INV-1). */
-const rejectionEndsSession = (error) => endsSession({ status: rejectionStatus(error) });
 
 /** Lay out cities using the vocabulary from the current businesses response. */
 export function layoutWorld(businesses) {
@@ -1636,6 +1619,29 @@ function addressSelection() {
   };
 }
 
+/** The scope a local single-owner host reads under when it names none. */
+export const WORLD_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+const WORLD_STALE_TEXT = '最新の内容を読み込めませんでした。描いているのは前回読み込んだ内容で、最新ではありません。';
+const WORLD_NEWER_TEXT = '描いているのは前回読み込んだ内容です。新しい内容を読み込みました。この画面を開き直すと、新しい内容で描きます。';
+const WORLD_INVALIDATED_TEXT = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、描いていた世界を消しました。もう一度開いてください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、描いていた世界を消しました。もう一度開いてください。',
+});
+
+/**
+ * The read cache of the world's sources for one scope.  A host that wants the world drawn at
+ * once on a revisit keeps it and passes it as `surface`, then disposes it when the
+ * organization or the session changes.
+ */
+export function createWorldSurface(scope = WORLD_LOCAL_SCOPE, { window: host } = {}) {
+  return createSurfaceCache(scope, { window: host });
+}
+
+/** 判断の履歴 in the local web (it was 今日, `#today`, until 2026-10-11; the shell still opens old links). */
+function defaultJudgmentHref(decisionAttemptId) {
+  return decisionAttemptId ? `#value-proofs?decision=${encodeURIComponent(decisionAttemptId)}` : '#value-proofs';
+}
+
 /**
  * @param {object} options
  * @param {(project: { id: string, code?: string | null }) => string} [options.projectHref] Where a business or
@@ -1663,115 +1669,6 @@ function addressSelection() {
  *   A part that is null was not read and is shown as unknown, never as zero.  Without it the world says 未接続.
  * @typedef {{ status: string, night?: object | null, candidates?: object | null, review_href?: string }} MemoryStatusAnswer
  */
-async function readMemoryStatus(memoryStatus, onSessionEnd = null) {
-  if (typeof memoryStatus !== 'function') return { status: 'not_connected' };
-  try {
-    const answer = await memoryStatus();
-    return answer && typeof answer === 'object' ? answer : { status: 'failed', reason: 'invalid_answer' };
-  } catch (error) {
-    if (rejectionEndsSession(error)) onSessionEnd?.();
-    return { status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' };
-  }
-}
-
-/**
- * @param {() => (WaitingQueuesAnswer | Promise<WaitingQueuesAnswer>)} [options.waitingQueues] Other queues of things
- *   the owner decides, listed next to the waiting judgments (story-world-waiting-queues-v1, ledger P17 / D9).  The
- *   world knows nothing about them beyond `{ status: 'available', queues: [{ id, label, count, href, link_label? }] }`.
- *   A queue with zero is not shown; an unreadable one is never shown as zero.  `href` must be `https:` or a link
- *   inside the host (`/…`, `?…`); others get no link.  Without it the world is drawn exactly as before.
- * @typedef {{ status: string, reason?: string, queues?: object[] }} WaitingQueuesAnswer
- */
-async function readWaitingQueues(waitingQueues, onSessionEnd = null) {
-  if (typeof waitingQueues !== 'function') return null;
-  try {
-    const answer = await waitingQueues();
-    return answer && typeof answer === 'object' ? answer : { status: 'failed', reason: 'invalid_answer' };
-  } catch (error) {
-    if (rejectionEndsSession(error)) onSessionEnd?.();
-    return { status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' };
-  }
-}
-
-/**
- * @param {() => (object | null | Promise<object | null>)} [options.worldAgents] The AI agents a host projects onto
- *   the world (story-world-agents-step1-v1): a `world-agents.v1` answer (see `WorldAgentsResponse` in
- *   world-extension).  Without it, or when it answers null (the host's feature flag is off or it has no such
- *   projection, e.g. a 404), the world is drawn exactly as before.  A failed read is said as 稼働未確認, never 0.
- */
-async function readWorldAgents(worldAgents, { timeoutMs = WORLD_AGENTS_READ_TIMEOUT_MS, onSessionEnd = null } = {}) {
-  if (typeof worldAgents !== 'function') return null;
-  let timer = null;
-  try {
-    // A read that never answers is said as unconfirmed after a while, never left as nothing (P9).
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), timeoutMs); });
-    const read = Promise.resolve().then(() => worldAgents());
-    // A 401/403 ends the session even when it comes after the timeout (INV-1): the agents' read is not a
-    // failure to draw as 稼働未確認 while the world of the ended session stays on the screen and in the cache.
-    read.catch((error) => { if (rejectionEndsSession(error)) onSessionEnd?.(); });
-    return normalizeWorldAgents(await Promise.race([read, timeout]));
-  } catch (error) {
-    return normalizeWorldAgents({ status: 'failed', reason: error instanceof Error ? error.message : 'request_failed' });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** How long the optional agents' read may take before it is said as unconfirmed (the world never waits for it). */
-export const WORLD_AGENTS_READ_TIMEOUT_MS = 15000;
-/** The scope a local single-owner host reads under when it names none. */
-export const WORLD_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
-const WORLD_STALE_TEXT = '最新の内容を読み込めませんでした。描いているのは前回読み込んだ内容で、最新ではありません。';
-const WORLD_NEWER_TEXT = '描いているのは前回読み込んだ内容です。新しい内容を読み込みました。この画面を開き直すと、新しい内容で描きます。';
-const WORLD_INVALIDATED_TEXT = Object.freeze({
-  'session-invalidated': 'ログインの状態が変わったため、描いていた世界を消しました。もう一度開いてください。',
-  'scope-invalidated': '別の画面で表示の範囲が変わったため、描いていた世界を消しました。もう一度開いてください。',
-});
-
-/**
- * The read cache of the world's sources for one scope.  A host that wants the world drawn at
- * once on a revisit keeps it and passes it as `surface`, then disposes it when the
- * organization or the session changes.
- */
-export function createWorldSurface(scope = WORLD_LOCAL_SCOPE, { window: host } = {}) {
-  return createSurfaceCache(scope, { window: host });
-}
-
-/**
- * The path of the world's businesses.  `?include_test=1` on the page (an owner checking the display filter)
- * is forwarded to the API, so the filtered projects are drawn too; without it the path is unchanged.
- */
-export function worldBusinessesPath(search = globalThis.location?.search ?? '') {
-  let value = null;
-  try {
-    value = new URLSearchParams(search ?? '').get('include_test');
-  } catch {
-    value = null;
-  }
-  const on = value !== null && !['', '0', 'false', 'no', 'off'].includes(value.trim().toLowerCase());
-  return on ? '/api/extensions/world/businesses?include_test=1' : '/api/extensions/world/businesses';
-}
-
-/**
- * A `worldAgents` for a host that serves the projection at `path` (an organization web's
- * `GET /api/extensions/world/agents`): 404 means the host has none (null: the world stays as before);
- * any other failure is thrown, so the world says the agents are unconfirmed.
- */
-export function fetchWorldAgents(fetcher, path = '/api/extensions/world/agents') {
-  return async () => {
-    const response = await fetcher(path);
-    if (response.status === 404) return null;
-    // The status is kept on the error, so a 401/403 ends the session like the world's other reads (INV-1).
-    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
-    return response.json();
-  };
-}
-
-/** 判断の履歴 in the local web (it was 今日, `#today`, until 2026-10-11; the shell still opens old links). */
-function defaultJudgmentHref(decisionAttemptId) {
-  return decisionAttemptId ? `#value-proofs?decision=${encodeURIComponent(decisionAttemptId)}` : '#value-proofs';
-}
-
 export function createWorldView({ root, rail, page, presentation = 'standard', document: explicitDocument, fetcher, projectHref = (project) => `#projects?project=${encodeURIComponent(project.id)}`, taskHref = null, judgmentHref = defaultJudgmentHref, selection = addressSelection(), businessExits = null, memoryStatus = null, waitingQueues = null, worldAgents = null, scope = WORLD_LOCAL_SCOPE, surface: hostSurface, surfaceWindow }) {
   const exitsEnabled = typeof businessExits === 'function';
   /** The agents' projection once read: null while the host gives none (then nothing about agents is drawn). */
