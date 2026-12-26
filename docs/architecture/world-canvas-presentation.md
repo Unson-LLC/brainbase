@@ -8,6 +8,7 @@ The host gives the root a definite available height and width, loads `world-view
 
 The package remains the sole renderer implementation. A host serving an explicit asset allowlist must include the existing World files plus:
 
+- `world-scene.js` (imported by `world-view.js`)
 - `world-canvas-ui.js`
 - `world-canvas-ui.css` (imported by `world-view.css`)
 - `world-canvas-notes.js`

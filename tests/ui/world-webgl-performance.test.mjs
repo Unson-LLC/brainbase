@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
 vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
 vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
+import { webglSupport } from '../../ui/world/world-scene.js';
 import { createWorldView } from '../../ui/world/world-view.js';
 import { FakeDocument, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 
@@ -50,5 +51,35 @@ describe('WebGL that would only run in software', () => {
     const app = mount(() => null);
     await waitFor(() => app.root.querySelector('.bb-world-fallback') !== null);
     expect(app.root.textContent).toContain('この環境では3Dを表示できないため、一覧で出しています。');
+  });
+});
+
+describe('world scene WebGL detection', () => {
+  const strict = { failIfMajorPerformanceCaveat: true };
+
+  it.each(['webgl2', 'webgl'])('accepts accelerated %s without probing software rendering', (supported) => {
+    const getContext = vi.fn((kind) => kind === supported ? {} : null);
+    expect(webglSupport({ createElement: () => ({ getContext }) })).toBe('ok');
+    expect(getContext.mock.calls).toEqual(supported === 'webgl2'
+      ? [['webgl2', strict]]
+      : [['webgl2', strict], ['webgl', strict]]);
+  });
+
+  it('detects software-only WebGL 1 on a fresh canvas after both strict probes fail', () => {
+    const first = vi.fn(() => null);
+    const fallback = vi.fn((kind) => kind === 'webgl' ? {} : null);
+    const createElement = vi.fn()
+      .mockReturnValueOnce({ getContext: first })
+      .mockReturnValueOnce({ getContext: fallback });
+
+    expect(webglSupport({ createElement })).toBe('slow');
+    expect(first.mock.calls).toEqual([['webgl2', strict], ['webgl', strict]]);
+    expect(fallback.mock.calls).toEqual([['webgl2'], ['webgl']]);
+  });
+
+  it('reports no support when the browser blocks context creation', () => {
+    const getContext = vi.fn(() => { throw new Error('Blocked'); });
+    expect(webglSupport({ createElement: () => ({ getContext }) })).toBe('none');
+    expect(getContext).toHaveBeenCalledWith('webgl2', strict);
   });
 });

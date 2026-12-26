@@ -2,7 +2,7 @@ import { THREE, MapControls } from './world-vendor.js';
 import { cityMeasures, cityPulse, districtLots, skyAt } from './world-placement.js';
 import { canvasTexture, drawFacade, FACADE_SIZES, FACADE_UNITS, gableRoof, hashUnit, muted, paintVertices, roundedPlate, valueNoise } from './world-scenery.js';
 import {
-  WORK_STATES, cityPulseChips, workSign, workSigns, worldAgentAvatar, worldAgentStateText, WORLD_AGENT_LOOKS,
+  cityPulseChips, workSign, workSigns, worldAgentAvatar, worldAgentStateText, WORLD_AGENT_LOOKS,
 } from './world-work-rail.js';
 import { PLAZA_RADIUS, isWaiting, rowLabel } from './world-model.js';
 import { makeWorkspaceElement as el } from '../../workspace-kit.js';
@@ -40,7 +40,6 @@ export function webglSupport(doc) {
 const RECENT_MS = 24 * 60 * 60 * 1000;
 const AGENT_NAME_ZOOM = 1.35;
 const LABEL_PRIORITY = Object.freeze({ selected: 0, plaza: 1, city: 2, sector: 3, judgment: 4, engagement: 5, site: 6 });
-const WORK_COLORS = Object.freeze(Object.fromEntries(WORK_STATES.map((state) => [state.key, state.color])));
 export const GAP_SHORT_TEXT = Object.freeze({
   assignee_unlinked_mentioned: '担当欄に未接続（本文に人物）',
   assignee_unrecorded: '担当の記録なし',
