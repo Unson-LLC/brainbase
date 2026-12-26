@@ -1110,6 +1110,7 @@ export function createGraphWebModule(context: LocalWebModuleContext): LocalWebMo
       'people-and-companies-view.js',
       'people-and-companies/model.js',
       'people-and-companies/detail-page.js',
+      'people-and-companies/directory-workspace.js',
       'people-and-companies-view.css'
     ],
     handle: handler
@@ -1277,7 +1278,8 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
       || file === 'meeting-minutes/create-form.js'
       || file === 'meeting-minutes/detail-view.js'
       || file === 'people-and-companies/model.js'
-      || file === 'people-and-companies/detail-page.js';
+      || file === 'people-and-companies/detail-page.js'
+      || file === 'people-and-companies/directory-workspace.js';
     if (!type || (!nestedCoreFile && !validExtensionFile(file))) {
       throw new TypeError(`Unsupported UI file ${file}`);
     }
