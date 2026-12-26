@@ -261,7 +261,8 @@ describe('meeting page waiting tab across pages', () => {
 describe('meeting drawer presentation contract', () => {
   const read = path => readFileSync(new URL(`../../ui/${path}`, import.meta.url), 'utf8');
   it('names the drawer view instead of inferring it from content, and keeps no catalog overrides', () => {
-    const source = read('meeting-minutes.js');
+    // The create form moved to meeting-minutes/create-form.js; the screen and the form together keep the contract.
+    const source = read('meeting-minutes.js') + read('meeting-minutes/create-form.js');
     for (const call of ["setDrawerView('detail')", "setDrawerView(editing ? 'edit' : 'detail')", "setDrawerView('create')"]) expect(source).toContain(call);
     expect(source).toContain("setAttribute('data-minutes-drawer', view)");
     expect(source).toContain("workspaceActionIcon(doc, 'more')");
