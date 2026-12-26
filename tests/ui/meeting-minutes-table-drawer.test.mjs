@@ -638,3 +638,29 @@ describe('meeting minutes list ellipsis tooltips and drawer header project', () 
     ui.destroy();
   });
 });
+
+describe('meeting minutes table drawer multiple versions', () => {
+  it('opens the table drawer for a meeting with two or more versions', async () => {
+    const twoVersionDetail = {
+      meeting: { meeting_id: 'mt-1', title: '会議', participant_ids: [] },
+      minutes: [{ minutes_id: 'm', current_version_id: 'v2', revision: 2 }],
+      versions: [
+        { version_id: 'v1', minutes_id: 'm', body: '第1版の本文', created_at: '2026-10-06T00:00:00.000Z' },
+        { version_id: 'v2', minutes_id: 'm', body: '第2版の本文', created_at: '2026-10-06T01:00:00.000Z' },
+      ],
+    };
+    const { doc, ui } = mount({
+      fetcher: async path => response(path.includes('?')
+        ? { absence_confirmed: true, meetings: [twoVersionDetail] }
+        : twoVersionDetail),
+    });
+    await flush();
+    await ui.openMeeting('mt-1');
+    await flush();
+    const text = doc.querySelector('dialog .bb-minutes-detail-pane').textContent;
+    expect(text).not.toContain('会議詳細を読み込めませんでした');
+    expect(text).toContain('第2版の本文');
+    expect(doc.querySelector('dialog .bb-ws-combobox-trigger')).toBeTruthy();
+    ui.destroy();
+  });
+});
