@@ -463,3 +463,38 @@ describe('書きかけの置き場', () => {
     expect(drafts.get('q1').values.content).toBe('税込で');
   });
 });
+
+describe('waitingLabel', () => {
+  const emptyResult = () => ok({ items: [] });
+
+  it.each([[undefined], [''], ['   '], [42]])('未指定・空・非文字列(%j)のときは対応待ちのまま', async (waitingLabel) => {
+    const page = await mount({ waitingLabel, result: emptyResult() });
+    expect(page.text()).toContain('対応待ちはありません');
+    expect(page.text()).toContain('対応待ち');
+    expect(page.text()).not.toContain('要判断');
+  });
+
+  it('要判断を指定すると、タブ・空の文言・読み上げ・外れた文言がすべて要判断になる', async () => {
+    const empty = await mount({ waitingLabel: '要判断', result: emptyResult() });
+    expect(empty.text()).toContain('要判断はありません');
+    expect(empty.text()).not.toContain('対応待ち');
+
+    const page = await mount({ waitingLabel: '要判断' });
+    expect(page.text()).toContain('要判断');
+    expect(page.text()).not.toContain('対応待ち');
+    expect(page.cards()).toContain('q1');
+
+    const sent = await answered({ waitingLabel: '要判断' });
+    sent.box.result = ok({ items: ITEMS.filter((entry) => entry.id !== 'q1') });
+    await sent.timers.run(8000);
+    await settle();
+    expect(sent.text()).toMatch(/要判断 \d+件/u);
+    expect(sent.text()).not.toContain('対応待ち');
+
+    const conflict = await answered({ waitingLabel: '要判断', runAction: vi.fn(async () => ({ status: 'conflict', message: 'ほかで先に答えています。' })) });
+    conflict.box.result = ok({ items: ITEMS.filter((entry) => entry.id !== 'q1') });
+    await conflict.timers.run(8000);
+    expect(conflict.text()).toContain('要判断から外れています');
+    expect(conflict.text()).not.toContain('対応待ち');
+  });
+});
