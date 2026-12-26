@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -15,6 +15,9 @@ it.each([
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
     writeFileSync(join(dir, file), readFileSync(new URL(`../../ui/${file}`, import.meta.url)));
+    if (file === 'judgment-history.js') {
+      cpSync(new URL('../../ui/judgment-history/', import.meta.url), join(dir, 'judgment-history'), { recursive: true });
+    }
     // Shared modules the screens import directly (judgment-history: W2-0B-4).
     for (const shared of ['surface-cache.js', 'optimistic-action.js']) {
       writeFileSync(join(dir, shared), readFileSync(new URL(`../../ui/${shared}`, import.meta.url)));
