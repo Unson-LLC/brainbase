@@ -166,7 +166,7 @@ describe('world district growth: counted from evidenced outcomes, compared with 
 describe('「世界のいま」枠: 狭い幅での初期折りたたみ', () => {
   const withMedia = (narrow, run) => {
     const original = globalThis.matchMedia;
-    globalThis.matchMedia = (query) => ({ matches: narrow && /max-width:\s*640px/.test(query) });
+    globalThis.matchMedia = (query) => ({ matches: narrow && /max-width:\s*760px/.test(query) });
     try { return run(); } finally { globalThis.matchMedia = original; }
   };
   const toggleOf = (panel) => findAll(panel.node, (n) => String(n.className ?? '').includes('bb-world-pulse-fold'))[0];
@@ -182,6 +182,17 @@ describe('「世界のいま」枠: 狭い幅での初期折りたたみ', () =>
     });
   });
 
+  const withStored = (value, run) => {
+    const original = globalThis.localStorage;
+    globalThis.localStorage = { getItem: () => value };
+    try { return run(); } finally { globalThis.localStorage = original; }
+  };
+  it.each([['0', 'true'], ['1', 'false'], [null, 'false']])('狭い幅で保存値が %s のとき aria-expanded は %s', (stored, expanded) => {
+    withMedia(true, () => withStored(stored, () => {
+      expect(toggleOf(createPulsePanel(doc)).getAttribute('aria-expanded')).toBe(expanded);
+    }));
+  });
+
   it('デスクトップ幅では従来どおり開いて始まる', () => {
     withMedia(false, () => {
       const toggle = toggleOf(createPulsePanel(doc));
@@ -191,7 +202,7 @@ describe('「世界のいま」枠: 狭い幅での初期折りたたみ', () =>
 
   it('狭い幅のCSSは左下のメニューボタン(56〜72px)より上に置く', () => {
     const css = readFileSync(new URL('../../ui/world/world-view.css', import.meta.url), 'utf8');
-    const block = css.match(/@media \(max-width: 640px\) \{[^}]*\.bb-world-pulse[\s\S]*?\n\}/)[0];
+    const block = css.match(/@media \(max-width: 760px\) \{[^}]*\.bb-world-pulse[\s\S]*?\n\}/)[0];
     const bottoms = [...block.matchAll(/\.bb-world-pulse[^{]*\{[^}]*bottom:\s*(\d+)px/g)].map((m) => Number(m[1]));
     expect(bottoms.length).toBeGreaterThan(0);
     for (const bottom of bottoms) expect(bottom).toBeGreaterThanOrEqual(80);
