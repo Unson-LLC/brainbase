@@ -156,7 +156,7 @@ describe('the agents in the world scene', () => {
     expect(by.late.children[0].visible).toBe(true);
     expect(by.lost.children[0].visible).toBe(true);
     expect(by.dev.children[0].visible).toBe(false);
-    const source = readFileSync(new URL('../../ui/world/world-view.js', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../../ui/world/world-scene.js', import.meta.url), 'utf8');
     expect(source).not.toMatch(/SphereGeometry\(0\.1[,)]/);
     expect(source.slice(source.indexOf('const agentPins'), source.indexOf('function addAgents'))).not.toMatch(/\binnerHTML\b/);
     const railSource = readFileSync(new URL('../../ui/world/world-work-rail.js', import.meta.url), 'utf8');
