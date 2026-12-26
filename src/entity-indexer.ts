@@ -428,6 +428,10 @@ export const EXTENSION_ENTITY_TYPES = [
   'initiative',
   'publication',
   'press_mention',
+  'objective',
+  'variable',
+  'model',
+  'constraint',
 ] as const;
 
 export type CoreEntityType = typeof CORE_ENTITY_TYPES[number];
@@ -456,6 +460,10 @@ export const ENTITY_TYPE_REGISTRY: EntityTypeRegistration[] = [
   { type: 'initiative', category: 'extension', displayName: 'Initiative', description: 'Cross-project program or strategic initiative.', defaultSearch: false },
   { type: 'publication', category: 'extension', displayName: 'Publication', description: 'Publication profile record.', defaultSearch: false },
   { type: 'press_mention', category: 'extension', displayName: 'Press Mention', description: 'Press mention profile record.', defaultSearch: false },
+  { type: 'objective', category: 'extension', displayName: 'Objective', description: 'Foundation objective: an outcome the organization is steering toward.', defaultSearch: false },
+  { type: 'variable', category: 'extension', displayName: 'Variable', description: 'Foundation variable: a measurable or observable quantity in the world model.', defaultSearch: false },
+  { type: 'model', category: 'extension', displayName: 'Model', description: 'Foundation model: a causal or explanatory world-model record.', defaultSearch: false },
+  { type: 'constraint', category: 'extension', displayName: 'Constraint', description: 'Foundation constraint: a rule or limit that bounds decisions.', defaultSearch: false },
 ];
 
 export const EXTENSION_ENTITY_TYPE_SET = new Set<string>(EXTENSION_ENTITY_TYPES);

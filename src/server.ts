@@ -1359,8 +1359,21 @@ export function createGraphMcpServer({ index, retrieval, tools = [], ...options 
         },
         handler: () => graphToolResult(getExtensionTypeRegistrations()),
       },
-      indexedTool('list_extension_entities', 'List entities of an extension Graph type.', { type: textSchema },
-        (snapshot, args) => getExtensionEntitiesByType(snapshot, z.string().min(1).parse(args.type))),
+      {
+        definition: {
+          name: 'list_extension_entities',
+          description: 'List entities of an extension Graph type. An unregistered type fails with unsupported_extension_type.',
+          inputSchema: { type: 'object', properties: { type: textSchema }, required: ['type'] },
+        },
+        async handler(args) {
+          const type = z.string().min(1).parse(args.type);
+          const snapshot = await index.read();
+          // A registered type with no records lists as empty; an unregistered type is
+          // reported explicitly so "zero entities" and "cannot read" stay distinct.
+          if (!snapshot.extensions.has(type)) return unsupportedExtensionTypeResult(type, [...snapshot.extensions.keys()]);
+          return graphToolResult(getExtensionEntitiesByType(snapshot, type));
+        },
+      },
       {
         definition: {
           name: 'resolve_entity',
@@ -1434,6 +1447,19 @@ function graphSearchTool(retrieval: GraphRetrievalDependencies): LocalMcpRuntime
 
 function graphToolResult(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value, null, 2) }] };
+}
+
+function unsupportedExtensionTypeResult(type: string, registeredTypes: string[]) {
+  const body = {
+    status: 'unsupported',
+    error: {
+      code: 'unsupported_extension_type',
+      message: `Extension type "${type}" is not registered.`,
+      type,
+      registered_types: registeredTypes,
+    },
+  };
+  return { isError: true, content: [{ type: 'text' as const, text: JSON.stringify(body, null, 2) }] };
 }
 
 /** Serve version metadata from an explicitly authorized host route. */
