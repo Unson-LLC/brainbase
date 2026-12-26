@@ -1002,7 +1002,7 @@ describe('meeting minutes page review', () => {
       expect(row.children.map((child) => child.className)).toEqual(['bb-minutes-item-title', 'bb-minutes-item-line']);
     }
     const css = readFileSync(new URL('../../ui/meeting-minutes.css', import.meta.url), 'utf8');
-    const source = readFileSync(new URL('../../ui/meeting-minutes.js', import.meta.url), 'utf8');
+    const source = readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url), 'utf8');
     const tokens = readFileSync(new URL('../../ui/brainbase-tokens.css', import.meta.url), 'utf8');
     expect(css).toContain('var(--bb-color-brand-indigo)');
     expect(css).toContain('minmax(340px, 380px)');

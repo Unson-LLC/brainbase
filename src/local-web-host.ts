@@ -454,6 +454,8 @@ export function createMeetingMinutesModule(context: LocalWebModuleContext): Loca
     id: 'meeting-minutes',
     uiFiles: [
       'meeting-minutes.js',
+      'meeting-minutes-page.js',
+      'meeting-minutes/normalize.js',
       'meeting-minutes.css',
       'meeting-minutes-storage.js',
       'meeting-minutes-storage.css',
@@ -1266,7 +1268,10 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
   for (const file of [...BASE_UI_FILES, ...modules.flatMap((module) => module.uiFiles)]) {
     const extension = file.slice(file.lastIndexOf('.'));
     const type = CONTENT_TYPES[extension];
-    if (!type || (file !== 'people-and-companies/model.js' && !validExtensionFile(file))) throw new TypeError(`Unsupported UI file ${file}`);
+    const nestedCoreFile = file === 'meeting-minutes/normalize.js' || file === 'people-and-companies/model.js';
+    if (!type || (!nestedCoreFile && !validExtensionFile(file))) {
+      throw new TypeError(`Unsupported UI file ${file}`);
+    }
     uiFiles.set(`/ui/${file}`, { type, root: uiDir, file });
   }
   for (const extension of extensions) {
