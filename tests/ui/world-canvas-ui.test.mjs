@@ -450,6 +450,20 @@ describe('scoped presentation contract', () => {
     expect(css).toContain('gap: 8px');
     expect(css).not.toMatch(/(^|\n)(?:body|:root|#world-shell)\s*\{/u);
   });
+  it('stacks the quests under the wrapping notice on a narrow canvas and leaves the wide layout alone', () => {
+    const { stage } = mount({ width: 390 });
+    const parts = [...stage.querySelector('.bb-world-canvas-ui').children].map((node) => node.className);
+    expect(parts.indexOf('bb-world-canvas-quests')).toBe(parts.indexOf('bb-world-canvas-context') + 1);
+    const start = css.indexOf('@media (max-width: 900px) {');
+    const narrow = css.slice(start, css.indexOf('@media (max-width: 460px) {')).replace(/\s+/gu, ' ');
+    expect(narrow).toContain('display: flex; flex-direction: column;');
+    expect(narrow).toContain('.bb-world-canvas-ui .bb-world-canvas-context, .bb-world-canvas-ui .bb-world-canvas-quests { position: relative; inset: auto; flex: none; }');
+    // A fixed offset cannot follow a notice that wraps, so neither one may be pinned by top again.
+    expect(css.slice(start)).not.toMatch(/\.bb-world-canvas-(?:context|quests) \{[^}]*[\s;{]top:/u);
+    const wide = css.slice(0, start).replace(/\s+/gu, ' ');
+    expect(wide).toContain('.bb-world-canvas-quests { position: absolute; top: 16px; left: 16px;');
+    expect(wide).toContain('.bb-world-canvas-context { position: absolute; top: calc(var(--bb-world-toolbar-top) + 50px);');
+  });
   it('gives compact help, noninteractive single-line warnings and reduced-motion transitions', () => {
     const { stage } = mount({ reducedMotion: true });
     expect(stage.querySelector('.bb-world-canvas-ui').classList.contains('is-reduced-motion')).toBe(true);
