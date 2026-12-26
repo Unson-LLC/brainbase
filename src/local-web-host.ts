@@ -116,6 +116,7 @@ export const LOCAL_WEB_PROVENANCE_SOURCE_ID = 'brainbase-local-web';
 
 const CANONICAL_FILES = ['graph.json', 'relationships.json', 'personal-kg.jsonl', 'decisions.jsonl'] as const;
 const JUDGMENT_HISTORY_NORMALIZER = 'judgment-history/normalize.js';
+const JUDGMENT_HISTORY_REFERENCES = 'judgment-history/references.js';
 const BASE_UI_FILES = ['brainbase-tokens.css', 'local-web-shell.js', 'local-web-shell.css', 'workspace-kit.js', 'workspace-kit.css', 'native-scrollbars.js', 'native-scrollbars.css', 'area-nav.js', 'area-nav.css'] as const;
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
   '.js': 'text/javascript; charset=utf-8',
@@ -400,7 +401,7 @@ export function createValueProofModule(context: LocalWebModuleContext): LocalWeb
     // legacy assets listed as well: the old public UI export remains a
     // supported compatibility route for downstream consumers.
     // judgment-history.js imports the shared surface cache and write intent modules.
-    uiFiles: ['judgment-history.js', JUDGMENT_HISTORY_NORMALIZER, 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
+    uiFiles: ['judgment-history.js', JUDGMENT_HISTORY_NORMALIZER, JUDGMENT_HISTORY_REFERENCES, 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
     handle: handler
   };
 }
@@ -458,6 +459,7 @@ export function createMeetingMinutesModule(context: LocalWebModuleContext): Loca
       'meeting-minutes-page.js',
       'meeting-minutes/normalize.js',
       'meeting-minutes/create-form.js',
+      'meeting-minutes/detail-view.js',
       'meeting-minutes.css',
       'meeting-minutes-storage.js',
       'meeting-minutes-storage.css',
@@ -1109,6 +1111,7 @@ export function createGraphWebModule(context: LocalWebModuleContext): LocalWebMo
       'people-and-companies-view.js',
       'people-and-companies/model.js',
       'people-and-companies/detail-page.js',
+      'people-and-companies/directory-workspace.js',
       'people-and-companies-view.css'
     ],
     handle: handler
@@ -1272,10 +1275,13 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
     const extension = file.slice(file.lastIndexOf('.'));
     const type = CONTENT_TYPES[extension];
     const nestedCoreFile = file === JUDGMENT_HISTORY_NORMALIZER
+      || file === JUDGMENT_HISTORY_REFERENCES
       || file === 'meeting-minutes/normalize.js'
       || file === 'meeting-minutes/create-form.js'
+      || file === 'meeting-minutes/detail-view.js'
       || file === 'people-and-companies/model.js'
-      || file === 'people-and-companies/detail-page.js';
+      || file === 'people-and-companies/detail-page.js'
+      || file === 'people-and-companies/directory-workspace.js';
     if (!type || (!nestedCoreFile && !validExtensionFile(file))) {
       throw new TypeError(`Unsupported UI file ${file}`);
     }
