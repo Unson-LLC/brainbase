@@ -40,7 +40,14 @@ describe('CanonicalTaskUnavailableRepository boundary', () => {
 
   it('does not advertise a readiness requirement', () => {
     const repository = new CanonicalTaskUnavailableRepository() as unknown as Record<string, unknown>;
+    expect('requiresReadiness' in repository).toBe(false);
     expect(repository.requiresReadiness).toBeUndefined();
+  });
+
+  it('exposes every expected method as a callable on the prototype', () => {
+    for (const method of METHODS) {
+      expect(typeof CanonicalTaskUnavailableRepository.prototype[method]).toBe('function');
+    }
   });
 
   for (const method of METHODS) {
@@ -104,6 +111,15 @@ describe('CanonicalTaskUnavailableRepository boundary', () => {
     const first = captureThrow(() => repository.get());
     const second = captureThrow(() => repository.get());
     expect(first).not.toBe(second);
+  });
+
+  it('creates a fresh error object on every call for every method', () => {
+    for (const method of METHODS) {
+      const repository = new CanonicalTaskUnavailableRepository();
+      const first = captureThrow(() => call(repository, method));
+      const second = captureThrow(() => call(repository, method));
+      expect(first).not.toBe(second);
+    }
   });
 
   it('adds no fields beyond code and status to the error', () => {
