@@ -8,6 +8,14 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## Candidate — v0.52.59（npm公開前）
+
+9 件の変更が公開に含まれます（#1642〜#1650）。公開 API・公開 export の削除や変更はありません。通常の利用では操作は不要ですが、登録されていない型を `list_extension_entities` に渡している場合と、`ui/` のファイルを自前のホストから個別に配信している場合は、下の説明を確認してください。
+
+- #1650: 幅900px以下で世界の画面を開くと、確認の帯が「現在、選べる事業を確認できません」の案内に重なる不具合を直しました。帯は案内のすぐ下に並びます。901px以上の表示は変わりません。
+- #1646: `objective`・`variable`・`model`・`constraint` を拡張型として登録しました。`list_extension_types`・`list_extension_entities` と、型を指定した `resolve_entity` から読めます。既定の検索対象は変わりません。`list_extension_entities` に登録されていない型を渡すと、空の一覧ではなく `unsupported_extension_type` のエラーを返します。
+- #1642・#1643・#1644・#1645・#1647・#1648・#1649: 議事録・世界・人と会社・判断の履歴の画面部品を、小さなモジュールに分けました。挙動は変わりません。同梱のローカル Web ホストは新しいファイルも配信します。自前のホストで配信するファイルを列挙している場合は、`meeting-minutes/normalize.js`・`meeting-minutes/create-form.js`・`people-and-companies/model.js`・`people-and-companies/detail-page.js`・`judgment-history/normalize.js`・`world/world-model.js`・`world/world-sources.js` を追加してください。
+
 ## Candidate — v0.52.58（npm公開前）
 
 1 件の修正が公開に含まれます（#1640）。後方互換で、利用者操作は不要です。
