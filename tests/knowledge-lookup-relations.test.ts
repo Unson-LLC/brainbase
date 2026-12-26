@@ -1,5 +1,5 @@
 /**
- * Item 5827 (BB-131): a lookup read returns the relation-derived fields its
+ * A lookup read returns the relation-derived fields its
  * contract accepts. All rows are synthetic; no network, no real data.
  */
 import { describe, expect, it } from 'vitest';
@@ -38,7 +38,7 @@ const ENTITIES: Row[] = [
 const EDGES = [
   { id: 'e_member', from_id: 'per_a', to_id: 'ent_alpha', rel_type: 'member_of', payload: { source: 'roster' } },
   { id: 'e_assigned', from_id: 'rac_edge', to_id: 'per_a', rel_type: 'assigned_to', payload: {} },
-  // The other organization records the edge, as BAAO Labs -> BAAO does.
+  // The other organization records the edge (e.g. subsidiary -> parent).
   { id: 'e_lab', from_id: 'org_lab', to_id: 'org_main', rel_type: 'related_to', payload: { role: 'Subsidiary' } },
   { id: 'e_project', from_id: 'org_main', to_id: 'ent_beta', rel_type: 'related_to', payload: { role: 'Partner' } },
   { id: 'e_hidden', from_id: 'org_hidden', to_id: 'org_main', rel_type: 'related_to', payload: {} },
