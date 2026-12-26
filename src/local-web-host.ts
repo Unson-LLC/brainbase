@@ -457,6 +457,7 @@ export function createMeetingMinutesModule(context: LocalWebModuleContext): Loca
       'meeting-minutes.js',
       'meeting-minutes-page.js',
       'meeting-minutes/normalize.js',
+      'meeting-minutes/create-form.js',
       'meeting-minutes.css',
       'meeting-minutes-storage.js',
       'meeting-minutes-storage.css',
@@ -1272,6 +1273,7 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
     const type = CONTENT_TYPES[extension];
     const nestedCoreFile = file === JUDGMENT_HISTORY_NORMALIZER
       || file === 'meeting-minutes/normalize.js'
+      || file === 'meeting-minutes/create-form.js'
       || file === 'people-and-companies/model.js'
       || file === 'people-and-companies/detail-page.js';
     if (!type || (!nestedCoreFile && !validExtensionFile(file))) {

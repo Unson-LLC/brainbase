@@ -9,6 +9,7 @@ it('loads a new lazy minutes screen after the unqualified old kit is already cac
   try {
     mkdirSync(join(dir, 'meeting-minutes'));
     writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
@@ -56,6 +57,7 @@ it('loads the minutes screen after a page module without listCountNote is alread
     expect(oldPage).not.toBe(page);
     mkdirSync(join(dir, 'meeting-minutes'));
     writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'meeting-minutes-page.js'), oldPage);
     writeFileSync(join(dir, 'fresh-page.txt'), page);
