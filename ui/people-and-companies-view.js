@@ -105,7 +105,6 @@ import {
   personOrgNote,
   normalizeEntityDetail,
   orgNoteText,
-  projectText,
 } from './people-and-companies/model.js';
 
 export {
