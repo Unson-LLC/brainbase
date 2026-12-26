@@ -5,12 +5,23 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
 vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
 vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
+import { readFileSync } from 'node:fs';
 import { projectWorldWork } from '../../src/world-extension.js';
-import { workCityBlocks, workGrowthBlock, workPickBlock, workSignText, workSiteBlocks } from '../../ui/world/world-work-rail.js';
+import { createPulsePanel, workCityBlocks, workGrowthBlock, workPickBlock, workSignText, workSiteBlocks } from '../../ui/world/world-work-rail.js';
 import { districtChanges, districtSnapshot, districtStage } from '../../ui/world/world-placement.js';
 import { FakeDocument, collectText, findAll, visibleText } from './graph-ui-harness.mjs';
 
 const doc = new FakeDocument();
+// The harness' nodes carry no classList; the pulse panel toggles `is-folded` on its own node.
+const createElement = doc.createElement.bind(doc);
+doc.createElement = (...args) => {
+  const node = createElement(...args);
+  if (!node.classList) {
+    const names = new Set();
+    node.classList = { toggle: (name, on) => { if (on) names.add(name); else names.delete(name); }, contains: (name) => names.has(name) };
+  }
+  return node;
+};
 const NOW = new Date('2026-10-06T03:00:00.000Z');
 const business = { id: 'hotel-sample', code: 'hotel-sample', name: 'Sample', summary: 'Hotel Sampleの支援', purpose: null };
 const work = projectWorldWork({
@@ -149,5 +160,40 @@ describe('world district growth: counted from evidenced outcomes, compared with 
     const text = visibleText(workGrowthBlock(doc, { stage: districtStage(work.sites), changes }));
     expect(text).toContain('前回（');
     expect(text).toContain('家が建った（完了）　1件');
+  });
+});
+
+describe('「世界のいま」枠: 狭い幅での初期折りたたみ', () => {
+  const withMedia = (narrow, run) => {
+    const original = globalThis.matchMedia;
+    globalThis.matchMedia = (query) => ({ matches: narrow && /max-width:\s*640px/.test(query) });
+    try { return run(); } finally { globalThis.matchMedia = original; }
+  };
+  const toggleOf = (panel) => findAll(panel.node, (n) => String(n.className ?? '').includes('bb-world-pulse-fold'))[0];
+
+  it('390px級の狭い幅では見出しだけで始まり、押すと開閉できる', () => {
+    withMedia(true, () => {
+      const panel = createPulsePanel(doc);
+      const toggle = toggleOf(panel);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(panel.node.classList.contains('is-folded')).toBe(true);
+      toggle.dispatch('click');
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    });
+  });
+
+  it('デスクトップ幅では従来どおり開いて始まる', () => {
+    withMedia(false, () => {
+      const toggle = toggleOf(createPulsePanel(doc));
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    });
+  });
+
+  it('狭い幅のCSSは左下のメニューボタン(56〜72px)より上に置く', () => {
+    const css = readFileSync(new URL('../../ui/world/world-view.css', import.meta.url), 'utf8');
+    const block = css.match(/@media \(max-width: 640px\) \{[^}]*\.bb-world-pulse[\s\S]*?\n\}/)[0];
+    const bottoms = [...block.matchAll(/\.bb-world-pulse[^{]*\{[^}]*bottom:\s*(\d+)px/g)].map((m) => Number(m[1]));
+    expect(bottoms.length).toBeGreaterThan(0);
+    for (const bottom of bottoms) expect(bottom).toBeGreaterThanOrEqual(80);
   });
 });

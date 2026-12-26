@@ -934,6 +934,8 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
     plantTrees();
     placeLamps();
     for (const { kind, angle } of sectors) {
+      // A kind with no registered name would print its raw key (e.g. 'other') on the ground: leave it unlabelled.
+      if (kind != null && !worldVocabulary.kinds.some((entry) => entry.key === kind)) continue;
       addLabel(kindEntry(kind).label, new THREE.Vector3(Math.cos(angle) * 21, 0.2, Math.sin(angle) * 21), 'is-sector', { priority: LABEL_PRIORITY.sector });
     }
   }
