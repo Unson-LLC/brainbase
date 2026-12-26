@@ -305,11 +305,13 @@ describe('local web host protections', () => {
         expect((await fetch(`${base}/ui/${imported}`)).status, `${file} -> ${imported}`).toBe(200);
       }
     }
-    // The create form sits one folder down, so its imports resolve against that folder.
-    const createForm = await (await fetch(`${base}/ui/meeting-minutes/create-form.js`)).text();
-    for (const [, imported] of createForm.matchAll(/from '([^']+)'/gu)) {
-      const url = new URL(imported, `${base}/ui/meeting-minutes/create-form.js`);
-      expect((await fetch(url)).status, `meeting-minutes/create-form.js -> ${imported}`).toBe(200);
+    // The create form and detail view sit one folder down, so their imports resolve against that folder.
+    for (const nested of ['meeting-minutes/create-form.js', 'meeting-minutes/detail-view.js']) {
+      const source = await (await fetch(`${base}/ui/${nested}`)).text();
+      for (const [, imported] of source.matchAll(/from '([^']+)'/gu)) {
+        const url = new URL(imported, `${base}/ui/${nested}`);
+        expect((await fetch(url)).status, `${nested} -> ${imported}`).toBe(200);
+      }
     }
     for (const path of ['/ui/outcome-knowledge.js', '/ui/judgment-view.js', '/ui/', '/../package.json', '/ui/%2e%2e/package.json', '/ui/..%2Fpackage.json']) {
       expect((await fetch(`${base}${path}`)).status, path).toBe(404);
