@@ -160,6 +160,7 @@ export function createInboxQueueUI({
   resultShownMs = 6000,
   hasBottomControl = false,
   timers = { set: (fn, ms) => globalThis.setTimeout(fn, ms), clear: (id) => globalThis.clearTimeout(id) },
+  waitingLabel: waitingLabelOption,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   if (typeof port?.readInbox !== 'function' || typeof port.setDisposition !== 'function') throw new TypeError('port is required');
@@ -167,6 +168,7 @@ export function createInboxQueueUI({
   if (typeof doc?.createElement !== 'function') throw new Error('document_unavailable');
   const view = doc.defaultView ?? globalThis;
   const id = `bb-inbox-queue-${++queueInstance}`;
+  const waitingLabel = typeof waitingLabelOption === 'string' && waitingLabelOption.trim() ? waitingLabelOption.trim() : '対応待ち';
 
   const tabOf = (route) => (route?.tab === 'notices' ? 'notices' : route?.view === 'later' ? 'later' : 'waiting');
   const state = {
@@ -214,7 +216,7 @@ export function createInboxQueueUI({
       : { count: null, unreadable: [] };
     onCount?.(counted);
     const changed = lastCount !== null && counted.count !== null && counted.count !== lastCount;
-    const words = [said, counted.count !== null && (said || changed) ? `対応待ち ${counted.count}件` : null].filter(Boolean);
+    const words = [said, counted.count !== null && (said || changed) ? `${waitingLabel} ${counted.count}件` : null].filter(Boolean);
     if (words.length) announcer.textContent = words.join('。');
     if (counted.count !== null) lastCount = counted.count;
   }
@@ -277,10 +279,10 @@ export function createInboxQueueUI({
       const gone = !item && kindWasRead(unsent.kind);
       const wasSending = ['sending', 'left_sending'].includes(unsent.state);
       const words = unsent.state === 'left_failed'
-        ? `${unsent.message}${gone ? 'この件は、対応待ちから外れています。' : ''}`
+        ? `${unsent.message}${gone ? `この件は、${waitingLabel}から外れています。` : ''}`
         : wasSending
-        ? `「${unsent.label}」を送った結果を確かめられていません。${gone ? '対応待ちからは外れています。' : item ? 'まだ対応待ちにあります。' : ''}`
-        : `「${unsent.label}」は、送る前に画面を離れたので送っていません。${gone ? 'この件は、対応待ちから外れています。' : ''}`;
+        ? `「${unsent.label}」を送った結果を確かめられていません。${gone ? `${waitingLabel}からは外れています。` : item ? `まだ${waitingLabel}にあります。` : ''}`
+        : `「${unsent.label}」は、送る前に画面を離れたので送っていません。${gone ? `この件は、${waitingLabel}から外れています。` : ''}`;
       tell(item ?? { id: entry.itemId, title: unsent.title }, words, gone ? entry.values : null);
       if (gone) drafts.remove(entry.itemId);
       else drafts.set(entry.itemId, { unsent: null });
@@ -397,7 +399,7 @@ export function createInboxQueueUI({
     const definite = ['unavailable', 'cancelled'].includes(result?.status);
     if (!definite) await load();
     if (state.destroyed) return;
-    tell(item, `${failureText(action, result)}${!definite && !findItem(item.id) && kindWasRead(item.kind) ? 'この件は、対応待ちから外れています。' : ''}`, input.values);
+    tell(item, `${failureText(action, result)}${!definite && !findItem(item.id) && kindWasRead(item.kind) ? `この件は、${waitingLabel}から外れています。` : ''}`, input.values);
     render();
     reportCount();
   }
@@ -701,7 +703,7 @@ export function createInboxQueueUI({
     const bar = el(doc, 'div', { className: 'bb-inbox-queue-toolbar' });
     const strip = el(doc, 'div', { className: 'bb-inbox-tabs', attrs: { role: 'tablist', 'aria-label': '受信箱' } });
     workspaceTabStrip(strip, { memoryKey: `${id}-tabs`, appearance: 'prominent' });
-    for (const [tab, label] of [['waiting', '対応待ち'], ['notices', 'お知らせ'], ['later', '保留']]) {
+    for (const [tab, label] of [['waiting', waitingLabel], ['notices', 'お知らせ'], ['later', '保留']]) {
       const selected = state.tab === tab;
       const button = el(doc, 'button', { className: `bb-inbox-tab${selected ? ' is-selected' : ''}`, text: label,
         attrs: { id: `${id}-tab-${tab}`, type: 'button', role: 'tab', 'aria-selected': String(selected), 'aria-controls': `${id}-panel`, 'data-key': `tab-${tab}` } });
@@ -767,7 +769,7 @@ export function createInboxQueueUI({
         : (left, right) => (timeOf(right.receivedAt) ?? 0) - (timeOf(left.receivedAt) ?? 0))));
     }
     if (!items.length && !problems.length) {
-      panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: { waiting: '対応待ちはありません', notices: 'お知らせはありません', later: '保留はありません' }[state.tab] }));
+      panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: { waiting: `${waitingLabel}はありません`, notices: 'お知らせはありません', later: '保留はありません' }[state.tab] }));
     }
     const uncollected = (state.result.uncollected ?? []).filter(textOf);
     if (state.tab === 'waiting' && uncollected.length) {
