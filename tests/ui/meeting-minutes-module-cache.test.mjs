@@ -41,3 +41,34 @@ it('loads a new lazy minutes screen after the unqualified old kit is already cac
     expect(result.status).toBe(0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+it('loads the minutes screen after a page module without listCountNote is already cached', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minutes-page-module-cache-'));
+  try {
+    const page = readFileSync(new URL('../../ui/meeting-minutes-page.js', import.meta.url), 'utf8');
+    // The old module keeps every other export, so only the added name is missing.
+    const oldPage = page.replace('export function listCountNote(', 'function listCountNote(');
+    expect(oldPage).not.toBe(page);
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(dir, 'meeting-minutes-page.js'), oldPage);
+    writeFileSync(join(dir, 'fresh-page.txt'), page);
+    for (const file of ['workspace-kit.js', 'meeting-minutes.js']) {
+      writeFileSync(join(dir, file), readFileSync(new URL(`../../ui/${file}`, import.meta.url)));
+    }
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import assert from 'node:assert/strict';
+      const old = await import('./meeting-minutes-page.js');
+      assert.equal(old.listCountNote, undefined);
+      writeFileSync('meeting-minutes-page.js', readFileSync('fresh-page.txt'));
+      const minutes = await import('./meeting-minutes.js');
+      assert.equal(typeof minutes.createMeetingMinutesUI, 'function');
+      assert.equal((await import('./meeting-minutes-page.js')).listCountNote, undefined);
+      const fresh = await import('./meeting-minutes-page.js?capability=list-count-note-v1');
+      assert.equal(typeof fresh.listCountNote, 'function');
+    `], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);

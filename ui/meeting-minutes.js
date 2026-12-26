@@ -16,7 +16,8 @@
 import * as workspaceKit from './workspace-kit.js?capability=search-band-v1';
 const { workspaceActionIcon, workspaceSearchBand, workspaceCompactToolbar, workspaceCombobox, workspaceDetailDrawer } = workspaceKit;
 
-import { createMinutesPage, isWithdrawnMeetingEntry, listCountNote, minutesListState, minutesDateCell, minutesConfirmation } from './meeting-minutes-page.js';
+// Likewise, an open tab may hold a page module cached from before listCountNote existed.
+import { createMinutesPage, isWithdrawnMeetingEntry, listCountNote, minutesListState, minutesDateCell, minutesConfirmation } from './meeting-minutes-page.js?capability=list-count-note-v1';
 
 export const MEETING_MINUTES_UI_CONTRACT_VERSION = 'brainbase.meeting-minutes-ui.v1';
 
