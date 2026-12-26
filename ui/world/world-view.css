@@ -1077,7 +1077,7 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
 .bb-world-labels.is-street-mode .bb-world-site-actors { display: flex; margin: 2px 0 0; }
 .bb-world-labels.is-street-mode .bb-world-site-actor-state { display: inline; }
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   /* Above the host's fixed メニュー button (bottom-left, ~56-72px): the folded bar must never cover it. */
   .bb-world-pulse { left: 8px; width: min(300px, calc(100% - 16px)); max-height: 46%; }
   .bb-world--canvas .bb-world-pulse, .bb-world-pulse { bottom: 84px; }

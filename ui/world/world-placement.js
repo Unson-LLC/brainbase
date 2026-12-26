@@ -604,3 +604,11 @@ export function worldPulse(businesses, summaries) {
   const read = rows.filter((row) => row.pulse);
   return { rows, read: read.length, active: read.filter((row) => row.pulse.in_progress > 0).length };
 }
+
+/**
+ * Whether a kind has a registered display name (configured or from the graph).
+ * A kind that only carries its raw value (`label_source: 'value'`) would print that key on the ground.
+ */
+export function isRegisteredKind(kinds, kind) {
+  return (kinds ?? []).some((entry) => entry.key === kind && entry.label_source !== 'value');
+}

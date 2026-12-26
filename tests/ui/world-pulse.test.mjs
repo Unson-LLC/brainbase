@@ -89,3 +89,16 @@ test('the world orders businesses by work in progress; unread work is not zero',
   assert.equal(world.read, 2);
   assert.equal(world.active, 1);
 });
+
+test('isRegisteredKind: 登録済みの日本語ラベルだけを地面の札に出し、値だけの種別は隠す', async () => {
+  const { isRegisteredKind } = await import('../../ui/world/world-placement.js');
+  const kinds = [
+    { key: 'saas', label: 'SaaS', label_source: 'config' },
+    { key: 'media', label: 'メディア', label_source: 'graph' },
+    { key: 'other', label: 'other', label_source: 'value' },
+  ];
+  assert.equal(isRegisteredKind(kinds, 'saas'), true);
+  assert.equal(isRegisteredKind(kinds, 'media'), true);
+  assert.equal(isRegisteredKind(kinds, 'other'), false);
+  assert.equal(isRegisteredKind(kinds, 'missing'), false);
+});

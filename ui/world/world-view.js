@@ -36,7 +36,7 @@
  */
 
 import { THREE, MapControls } from './world-vendor.js';
-import { changesSince, cityMeasures, cityPulse, districtChanges, districtLots, districtPulse, districtSnapshot, districtStage, groupJudgmentPlaces, skyAt, UNPLACED_REASON_TEXT, worldPulse } from './world-placement.js';
+import { changesSince, cityMeasures, cityPulse, districtChanges, districtLots, districtPulse, districtSnapshot, districtStage, groupJudgmentPlaces, isRegisteredKind, skyAt, UNPLACED_REASON_TEXT, worldPulse } from './world-placement.js';
 import { createDistrictView, DISTRICT_LEGEND } from './world-district.js';
 import { createWorldCanvasUI, SKY_MODES, skyModeLabel, skyModeIconSvg } from './world-canvas-ui.js';
 import { workCanvasNotes } from './world-canvas-notes.js';
@@ -935,7 +935,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
     placeLamps();
     for (const { kind, angle } of sectors) {
       // A kind with no registered name would print its raw key (e.g. 'other') on the ground: leave it unlabelled.
-      if (kind != null && !worldVocabulary.kinds.some((entry) => entry.key === kind)) continue;
+      if (kind != null && !isRegisteredKind(worldVocabulary.kinds, kind)) continue;
       addLabel(kindEntry(kind).label, new THREE.Vector3(Math.cos(angle) * 21, 0.2, Math.sin(angle) * 21), 'is-sector', { priority: LABEL_PRIORITY.sector });
     }
   }
