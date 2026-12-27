@@ -6,6 +6,20 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.60 candidate — npm公開前
+
+7 件の変更が公開に含まれます（#1655・#1657〜#1659・#1662〜#1664）。後方互換で、利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の 4 ファイルを配信対象へ足す必要があります。
+
+- #1664: Canonical Task に実行モード契約 `execution_mode`（`agent_executable` / `record_only`、既定値 `agent_executable`）を追加しました。契約型・正規化関数・PostgreSQL スキーマ（`contracts/canonical-task/store-schema.sql`）・サービス・MCP タスクツール（`create_task` / `update_task`）で受け付け・検証・保存・更新に対応します。省略時は従来どおり `agent_executable` を維持します。
+- #1655・#1658・#1659・#1662: 議事録・人と会社・判断履歴・世界の画面コードを別モジュールへ分ける内部整理です。従来の公開名と動作は維持しています。この整理で `ui/` に次の 4 ファイルが増え、うち `meeting-minutes/`・`people-and-companies/`・`judgment-history/` の 3 ファイルは同梱のローカル Web ホスト（`src/local-web-host.ts`、判断履歴は `src/value-proof-review-http.ts` も含む）の配信列挙へ追加し、`world/world-scene.js` は `src/world-extension.ts` の配信対象へ追加しました。
+
+  - `meeting-minutes/detail-view.js`
+  - `people-and-companies/directory-workspace.js`
+  - `judgment-history/references.js`
+  - `world/world-scene.js`
+
+- #1657・#1663: 本番ソースファイルの行数上限を検証するラチェット検査（`npm run check:file-line-ratchet`）と高変更頻度ファイルの参考レポートを追加し、PR の CI テストワークフローへ組み込みました。公開 API や実行時の動作には影響しません。
+
 ## 0.52.59 candidate — npm公開前
 
 12 件の変更が公開に含まれます（#1642〜#1650・#1652・#1653・#1656）。利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の 7 ファイルを配信対象へ足す必要があります。また #1646 により、`list_extension_entities` は登録されていない型を渡すと `unsupported_extension_type` を返します。
