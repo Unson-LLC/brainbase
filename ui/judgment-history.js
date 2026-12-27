@@ -28,29 +28,52 @@ const {
 } = workspaceKit;
 import { createSurfaceCache, surfaceScopeKey } from './surface-cache.js';
 import { createOptimisticAction } from './optimistic-action.js';
+import {
+  NORMAL_ENTRYPOINTS,
+  NORMAL_ENTRYPOINT_LABELS,
+  PERIODS,
+  aggregateJudgmentHistory,
+  canonicalJson,
+  isRecord,
+  normalEntrypoint,
+  normalizeFeedbackEvent,
+  normalizeJudgmentHistoryHome,
+  normalizeNormalRecord,
+  outcomeConfirmed,
+  partitionJudgmentHistoryRows,
+  text,
+} from './judgment-history/normalize.js';
+import {
+  JUDGMENT_HISTORY_KIND,
+  PERSONAL_KNOWLEDGE_KIND,
+  REFERENCE_AVAILABILITY_DETAIL,
+  appendJudgmentBasis,
+  appendOwnerJudgment,
+  appendReferenceList,
+  describeJudgmentBasis,
+  judgmentReferenceKind,
+  makeOwnerJudgmentBadge,
+  makeReferenceSummary,
+  parseJudgmentFrameUsage,
+  personalMemoryExcerpt,
+  referenceKindLabel,
+  referenceLabel,
+} from './judgment-history/references.js';
 
+export { aggregateJudgmentHistory, normalizeJudgmentHistoryHome, partitionJudgmentHistoryRows };
+export { isUnsummarizedJudgmentRow } from './judgment-history/normalize.js';
+export { describeJudgmentBasis, judgmentReferenceKind, parseJudgmentFrameUsage };
 export const JUDGMENT_HISTORY_UI_CONTRACT_VERSION = 'brainbase.judgment-history-ui.v1';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const PERIODS = Object.freeze({ week: 'week', past30days: 'past30days', all: 'all' });
+// Friendly aliases for consumers that describe the operation as a projection.
+export const projectJudgmentHistory = aggregateJudgmentHistory;
+export const deriveJudgmentHistory = aggregateJudgmentHistory;
+
 const PERIOD_LABELS = Object.freeze({ week: '今週', past30days: '過去30日', all: '全期間' });
-const SECTION_KEYS = Object.freeze(['needs_human', 'blocked', 'continued', 'other']);
-const NORMAL_ENTRYPOINTS = Object.freeze(['codex', 'claude_code', 'mana', 'company_os', 'unknown']);
-// Where the judgment was made.  "company_os" is the organization server's own
-// runs, so it is named after what the person sees rather than the module.
-const NORMAL_ENTRYPOINT_LABELS = Object.freeze({
-  codex: 'Codex',
-  claude_code: 'Claude Code',
-  mana: 'Mana',
-  company_os: '組織のBrainbase',
-  unknown: '記録元が不明',
-});
 // The filter names the organization source a little more fully than a row.
 const NORMAL_ENTRYPOINT_FILTER_LABELS = Object.freeze({
   company_os: '組織のBrainbase（自動の判断）',
 });
-const FEEDBACK_KINDS = Object.freeze(['feedback', 'result', 'correction']);
 const FEEDBACK_KIND_LABELS = Object.freeze({
   feedback: 'メモ',
   result: '良かった',
@@ -63,26 +86,6 @@ const FEEDBACK_ANSWERS = Object.freeze([
   { value: 'good', kind: 'result', outcomeStatus: 'confirmed', label: '良かった', placeholder: '気づいたことがあれば書いてください（任意）', fallbackSummary: '良かった' },
   { value: 'fix', kind: 'correction', outcomeStatus: 'confirmed', label: '直すところがある', placeholder: 'どこを、どう直すかを書いてください', fallbackSummary: null },
   { value: 'unsure', kind: 'feedback', outcomeStatus: null, label: 'まだ分からない', placeholder: '分かったら確かめたいことを書いてください（任意）', fallbackSummary: 'まだ結果を確かめていない' },
-]);
-const REFERENCE_KIND_LABELS = Object.freeze({
-  philosophy: '哲学',
-  objective: '目的',
-  model: '世界モデル',
-  problem_snapshot: '問題の記録',
-  evidence: '根拠の記録',
-  judgment_history: '読んだ過去判断',
-});
-// Graph ids carry their type as a fixed prefix.  This is read only when the
-// record left `kind` empty; an unknown prefix stays "その他".
-const REFERENCE_ID_PREFIXES = Object.freeze([
-  ['fnd_philosophy_', 'philosophy'],
-  ['fnd_unson_philosophy_', 'philosophy'],
-  ['phi_', 'philosophy'],
-  ['fnd_objective_', 'objective'],
-  ['fnd_unson_objective_', 'objective'],
-  ['obj_', 'objective'],
-  ['fnd_model_', 'model'],
-  ['fnd_unson_model_', 'model'],
 ]);
 const MISSING_FIELD_LABELS = Object.freeze({
   entrypoint: '記録元',
@@ -97,71 +100,6 @@ const MISSING_FIELD_LABELS = Object.freeze({
   'execution.result_summary': '実行の結果',
   'execution.outcome_status': '結果を確かめたか',
 });
-
-function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function text(value) {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') {
-    if (typeof value === 'number' && !Number.isFinite(value)) return JSON.stringify(null);
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) return `[${value.map((entry) => canonicalJson(entry)).join(',')}]`;
-  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
-}
-
-function feedbackKind(value) {
-  const candidate = text(value).toLowerCase();
-  return FEEDBACK_KINDS.includes(candidate) ? candidate : null;
-}
-
-function normalizeFeedbackEvent(value, fallbackRecordId) {
-  if (!isRecord(value)) return null;
-  const eventId = text(value.event_id ?? value.eventId ?? value.id);
-  const recordId = text(value.record_id ?? value.recordId ?? fallbackRecordId);
-  const kind = feedbackKind(value.kind ?? value.type);
-  if (!eventId || !recordId || !kind || !isRecord(value.content)) return null;
-  return {
-    recordId,
-    eventId,
-    kind,
-    content: value.content,
-    recordedAt: text(value.recorded_at ?? value.recordedAt) || null,
-    saved: value.saved === true,
-    storageStatus: text(value.storage_status ?? value.storageStatus ?? value.save_status).toLowerCase() || null,
-  };
-}
-
-function normalizeFeedbackEvents(value, fallbackRecordId) {
-  if (!isRecord(value)) return [];
-  const candidates = [
-    value.feedback_events,
-    value.feedback,
-    isRecord(value.feedback) ? value.feedback.events : undefined,
-    value.events,
-    value.appended_events,
-    value.event,
-    value.feedback_event,
-  ];
-  const collection = candidates.find((candidate) => Array.isArray(candidate))
-    ?? candidates.find((candidate) => isRecord(candidate));
-  if (!collection) return [];
-  const entries = Array.isArray(collection) ? collection : [collection];
-  const seen = new Set();
-  const result = [];
-  for (const candidate of entries) {
-    const event = normalizeFeedbackEvent(candidate, fallbackRecordId);
-    if (!event || seen.has(event.eventId)) continue;
-    seen.add(event.eventId);
-    result.push(event);
-  }
-  return result;
-}
 
 function findFirst(node, predicate) {
   if (!node) return null;
@@ -202,671 +140,6 @@ function attributeValue(node, name) {
   return attributes[name] ?? null;
 }
 
-function nonNegativeInteger(value) {
-  return Number.isInteger(value) && value >= 0 ? value : null;
-}
-
-function timestamp(value) {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const ms = Date.parse(value);
-  return Number.isFinite(ms) ? ms : null;
-}
-
-function normalizeCoverage(coverage, status) {
-  const source = isRecord(coverage) ? coverage : {};
-  const state = text(source.status ?? source.state).toLowerCase();
-  const complete = source.complete !== false && state !== 'partial' && state !== 'unknown';
-  const saved = nonNegativeInteger(source.saved ?? source.read ?? source.count);
-  const rejected = nonNegativeInteger(source.rejected ?? source.rejected_count);
-  const total = nonNegativeInteger(source.total);
-  const storage = text(source.storage).toLowerCase() || null;
-  const sources = Array.isArray(source.sources)
-    ? source.sources.filter(isRecord).map((entry) => ({
-      entrypoint: text(entry.entrypoint) || 'unknown',
-      status: text(entry.status) || 'unknown',
-      reason: text(entry.reason) || null,
-    }))
-    : [];
-  return {
-    saved,
-    rejected,
-    total,
-    storage,
-    sources,
-    latestRecordedAt: text(source.latest_recorded_at ?? source.latestRecordedAt) || null,
-    possiblyStalled: source.possibly_stalled === true || source.possiblyStalled === true,
-    complete: status !== 'partial' && complete,
-    reason: text(source.reason ?? source.message) || null,
-    state: state || (status === 'partial' ? 'partial' : 'complete'),
-  };
-}
-
-function normalEntrypoint(value) {
-  const candidate = text(value).toLowerCase();
-  return NORMAL_ENTRYPOINTS.includes(candidate) ? candidate : 'unknown';
-}
-
-function normalizeNormalReference(value) {
-  if (!isRecord(value)) return null;
-  const ref = text(value.ref ?? value.entity_id ?? value.id);
-  if (!ref) return null;
-  return {
-    ref,
-    id: ref,
-    kind: text(value.kind) || null,
-    version: text(value.version ?? value.revision) || null,
-    digest: text(value.digest) || null,
-    why: text(value.why) || null,
-    usage: text(value.usage) || null,
-    availability: text(value.availability).toLowerCase() || 'unknown',
-    label: text(value.label ?? value.name) || null,
-  };
-}
-
-function normalizeNormalAlternative(value) {
-  if (!isRecord(value)) return null;
-  const adopted = typeof value.adopted === 'boolean' ? value.adopted : null;
-  return {
-    label: text(value.label ?? value.summary ?? value.option) || null,
-    evaluation: text(value.evaluation ?? value.impact ?? value.reason) || null,
-    adoption: text(value.adoption ?? value.adoption_status ?? value.selected) || null,
-    adopted,
-  };
-}
-
-function normalizeNormalRecord(value) {
-  if (!isRecord(value)) return null;
-  const recordId = text(value.record_id);
-  const recordedAt = text(value.recorded_at);
-  if (!recordId || timestamp(recordedAt) === null) return null;
-  const judgment = isRecord(value.judgment) ? value.judgment : {};
-  const execution = isRecord(value.execution) ? value.execution : {};
-  const invalidFields = [];
-  const normalizeCollection = (value, field, normalize) => {
-    if (value === null || value === undefined) return null;
-    if (!Array.isArray(value)) {
-      invalidFields.push(field);
-      return null;
-    }
-    const normalized = value.map(normalize);
-    if (normalized.some((entry) => entry === null)) invalidFields.push(field);
-    return normalized.filter(Boolean);
-  };
-  const selectedReferences = normalizeCollection(judgment.selected_references, 'judgment.selected_references', normalizeNormalReference);
-  const alternatives = normalizeCollection(judgment.alternatives, 'judgment.alternatives', normalizeNormalAlternative);
-  const missingFields = Array.isArray(value.missing_fields)
-    ? value.missing_fields.map((field) => text(field)).filter(Boolean)
-    : [];
-  for (const field of invalidFields) {
-    if (!missingFields.includes(field)) missingFields.push(field);
-  }
-  return {
-    record: value,
-    recordId,
-    entrypoint: normalEntrypoint(value.entrypoint),
-    recordedAt,
-    projectCode: value.project_code === null || value.project_code === undefined ? null : text(value.project_code) || null,
-    turnRef: value.turn_ref === null || value.turn_ref === undefined ? null : text(value.turn_ref) || null,
-    judgment,
-    execution,
-    selectedReferences,
-    alternatives,
-    feedbackEvents: normalizeFeedbackEvents(value, recordId),
-    missingFields,
-    invalidFields,
-  };
-}
-
-function normalizeNormalFilters(filters) {
-  if (!isRecord(filters)) return { period: null, project: null, entrypoint: null, projects: [], entrypoints: [] };
-  const normalizeOptions = (value) => {
-    if (!Array.isArray(value)) return [];
-    return value.map((entry) => {
-      if (typeof entry === 'string') return { value: entry, label: entry };
-      if (!isRecord(entry)) return null;
-      const option = text(entry.value ?? entry.code ?? entry.project ?? entry.entrypoint ?? entry.id);
-      return option ? { value: option, label: text(entry.label) || option } : null;
-    }).filter(Boolean);
-  };
-  const projects = normalizeOptions(filters.projects ?? filters.project_options ?? filters.projectCodes);
-  const entrypoints = normalizeOptions(filters.entrypoints ?? filters.entrypoint_options)
-    .filter((entry) => NORMAL_ENTRYPOINTS.includes(entry.value));
-  return {
-    period: text(filters.period) || null,
-    project: filters.project === null || filters.project === undefined ? null : text(filters.project) || null,
-    entrypoint: filters.entrypoint === null || filters.entrypoint === undefined ? null : normalEntrypoint(filters.entrypoint),
-    projects,
-    entrypoints,
-  };
-}
-
-function normalizePagination(pagination) {
-  if (!isRecord(pagination)) return { nextCursor: null, previousCursor: null, limit: null, hasNext: false };
-  const nextCursor = text(pagination.next_cursor ?? pagination.nextCursor) || null;
-  const previousCursor = text(pagination.previous_cursor ?? pagination.previousCursor) || null;
-  const limit = nonNegativeInteger(pagination.limit);
-  return {
-    nextCursor,
-    previousCursor,
-    limit,
-    hasNext: pagination.has_next === true || pagination.hasNext === true || Boolean(nextCursor),
-  };
-}
-
-function isNormalHistoryPayload(payload) {
-  return payload?.contract_version === 'brainbase.judgment-history.v1'
-    || Array.isArray(payload?.records)
-    || isRecord(payload?.record);
-}
-
-function isProof(value) {
-  return isRecord(value)
-    && text(value.intent_id)
-    && text(value.decision_attempt_id)
-    && timestamp(value.recorded_at) !== null
-    && isRecord(value.interruption)
-    && isRecord(value.decision);
-}
-
-function normalizeSectionItems(sections) {
-  if (!isRecord(sections)) return null;
-  const result = [];
-  let rawCount = 0;
-  let invalidCount = 0;
-  for (const key of SECTION_KEYS) {
-    if (!Object.prototype.hasOwnProperty.call(sections, key) || !Array.isArray(sections[key])) return null;
-    const entries = sections[key];
-    rawCount += entries.length;
-    for (const item of entries) {
-      const proof = isRecord(item) && isProof(item.proof) ? item.proof : isProof(item) ? item : null;
-      if (!proof) {
-        invalidCount += 1;
-        continue;
-      }
-      result.push({
-        section: text(item?.section) || key,
-        proof,
-      });
-    }
-  }
-  return { items: result, rawCount, invalidCount };
-}
-
-/**
- * Validate the small public read model used by the history screen.
- *
- * Invalid records are ignored at the projection boundary.  A malformed home
- * response remains `invalid`, so the UI can explain that it could not read the
- * data instead of turning the situation into a reassuring zero.
- */
-export function normalizeJudgmentHistoryHome(payload) {
-  if (!isRecord(payload)) return { status: 'invalid', reason: 'response_not_object' };
-  if (isNormalHistoryPayload(payload)) {
-    const rawStatus = text(payload.status).toLowerCase();
-    if (!['available', 'partial', 'unavailable', 'error'].includes(rawStatus)) {
-      return { mode: 'normal', status: 'invalid', reason: 'unsupported_status' };
-    }
-    const coverage = normalizeCoverage(payload.coverage, rawStatus);
-    if (rawStatus === 'unavailable' || rawStatus === 'error') {
-      return {
-        mode: 'normal',
-        status: rawStatus,
-        contractVersion: text(payload.contract_version) || 'brainbase.judgment-history.v1',
-        coverage,
-        filters: normalizeNormalFilters(payload.filters),
-        pagination: normalizePagination(payload.pagination),
-        records: [],
-        reason: text(payload.reason ?? coverage.reason) || null,
-      };
-    }
-    if (!Array.isArray(payload.records)) return { mode: 'normal', status: 'invalid', reason: 'records_missing' };
-    const records = payload.records.map(normalizeNormalRecord).filter(Boolean);
-    const invalidRecordCount = records.filter((record) => record.invalidFields.length > 0).length;
-    const invalidCount = payload.records.length - records.length + invalidRecordCount;
-    const sourceGaps = coverage.sources.filter((source) => ['partial', 'unavailable'].includes(source.status));
-    const status = rawStatus === 'partial' || payload.isComplete === false || coverage.complete === false || invalidCount > 0 || sourceGaps.length > 0 ? 'partial' : 'available';
-    const reason = text(payload.reason ?? coverage.reason)
-      || sourceGaps.find((source) => source.reason)?.reason
-      || (invalidCount > 0 ? 'record_invalid' : null);
-    return {
-      mode: 'normal',
-      status,
-      contractVersion: text(payload.contract_version) || 'brainbase.judgment-history.v1',
-      coverage: { ...coverage, complete: status === 'available' && coverage.complete !== false },
-      filters: normalizeNormalFilters(payload.filters),
-      pagination: normalizePagination(payload.pagination),
-      records,
-      invalidCount,
-      reason,
-    };
-  }
-  if (payload.status === 'unavailable') {
-    return { mode: 'legacy', status: 'unavailable', root: text(payload.root) || null, reason: text(payload.reason) || 'judgment_journal_unavailable' };
-  }
-  if (payload.status !== 'available' && payload.status !== 'partial') {
-    return { mode: 'legacy', status: 'invalid', reason: 'unsupported_status' };
-  }
-  const sectionResult = normalizeSectionItems(payload.sections);
-  if (!sectionResult) return { mode: 'legacy', status: 'invalid', reason: 'sections_missing' };
-  const rawCoverage = isRecord(payload.coverage) ? payload.coverage : {};
-  const saved = nonNegativeInteger(rawCoverage.saved);
-  const rejectedCount = nonNegativeInteger(rawCoverage.rejected);
-  if (saved === null || rejectedCount === null) return { mode: 'legacy', status: 'invalid', reason: 'coverage_incomplete' };
-  const coverageState = text(rawCoverage.status ?? rawCoverage.state).toLowerCase();
-  const coverageMismatch = saved !== sectionResult.rawCount || rejectedCount !== (Array.isArray(payload.rejected) ? payload.rejected.length : 0);
-  const status = payload.status === 'partial' || payload.isComplete === false || rawCoverage.complete === false || coverageState === 'partial' || coverageState === 'unknown'
-    || rejectedCount > 0 || coverageMismatch || sectionResult.invalidCount > 0
-    ? 'partial'
-    : 'available';
-  const rejected = Array.isArray(payload.rejected)
-    ? payload.rejected.filter(isRecord).map((entry) => ({ file: text(entry.file) || null, reason: text(entry.reason) || 'record_rejected' }))
-    : [];
-  return {
-    mode: 'legacy',
-    status,
-    root: text(payload.root) || null,
-    coverage: { ...normalizeCoverage(rawCoverage, status), saved, rejected: rejectedCount },
-    items: sectionResult.items,
-    rejected,
-    invalidCount: sectionResult.invalidCount,
-  };
-}
-
-function jstDayStart(nowMs) {
-  const jst = new Date(nowMs + JST_OFFSET_MS);
-  return Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate()) - JST_OFFSET_MS;
-}
-
-function periodStart(period, nowMs) {
-  const today = jstDayStart(nowMs);
-  if (period === PERIODS.all) return Number.NEGATIVE_INFINITY;
-  if (period === PERIODS.week) {
-    const jst = new Date(today + JST_OFFSET_MS);
-    return today - jst.getUTCDay() * DAY_MS + (jst.getUTCDay() === 0 ? -6 * DAY_MS : DAY_MS);
-  }
-  return today - 29 * DAY_MS;
-}
-
-function referenceId(value) {
-  return text(value?.entity_id ?? value?.ref ?? value?.id ?? value?.entityId);
-}
-
-function referenceVersion(value) {
-  return text(value?.entity_version ?? value?.version ?? value?.revision ?? value?.source?.version) || null;
-}
-
-function addReference(map, candidate) {
-  if (!candidate.id) return;
-  const key = `${candidate.id}\u0000${candidate.version ?? ''}`;
-  const previous = map.get(key);
-  if (!previous) {
-    map.set(key, {
-      ...candidate,
-      applications: candidate.application ? [candidate.application] : [],
-      labels: candidate.label ? [candidate.label] : [],
-      kinds: [candidate.kind],
-    });
-    return;
-  }
-  // A basis entry may name the application while its inherited source only
-  // has a label.  Merge both so projection never loses useful context.
-  if (candidate.application && !previous.applications.includes(candidate.application)) previous.applications.push(candidate.application);
-  if (candidate.label && !previous.labels.includes(candidate.label)) previous.labels.push(candidate.label);
-  if (!previous.application && candidate.application) previous.application = candidate.application;
-  if (!previous.label && candidate.label) previous.label = candidate.label;
-  if (!previous.layer && candidate.layer) previous.layer = candidate.layer;
-  if (!previous.kinds.includes(candidate.kind)) previous.kinds.push(candidate.kind);
-  previous.kind = previous.kinds.length === 1 ? previous.kinds[0] : 'basis+inheritance';
-}
-
-function referencesForProof(proof) {
-  const map = new Map();
-  const decision = isRecord(proof.decision) ? proof.decision : {};
-  const basis = Array.isArray(decision.basis) ? decision.basis : [];
-  for (const entry of basis) {
-    if (!isRecord(entry)) continue;
-    const id = referenceId(entry);
-    const application = text(entry.application);
-    addReference(map, {
-      id,
-      version: referenceVersion(entry),
-      application: application || null,
-      label: application || id || '参照',
-      layer: text(entry.layer) || null,
-      kind: 'basis',
-    });
-  }
-  const inheritance = isRecord(decision.inheritance) ? decision.inheritance : {};
-  const sources = Array.isArray(inheritance.sources) ? inheritance.sources : [];
-  for (const entry of sources) {
-    if (!isRecord(entry)) continue;
-    const id = referenceId(entry);
-    const label = text(entry.label ?? entry.application);
-    addReference(map, {
-      id,
-      version: referenceVersion(entry),
-      application: label || null,
-      label: label || id || '継承した参照',
-      layer: text(entry.layer) || null,
-      kind: text(entry.kind) || 'inheritance',
-    });
-  }
-  return [...map.values()];
-}
-
-function proofSearchText(proof, references) {
-  const decision = isRecord(proof.decision) ? proof.decision : {};
-  const interruption = isRecord(proof.interruption) ? proof.interruption : {};
-  const humanDecision = isRecord(proof.human_decision) ? proof.human_decision : {};
-  const execution = isRecord(proof.execution) ? proof.execution : {};
-  const outcome = isRecord(proof.outcome) ? proof.outcome : {};
-  const options = Array.isArray(humanDecision.options) ? humanDecision.options : [];
-  const parts = [
-    proof.intent_id,
-    proof.decision_attempt_id,
-    proof.recorded_at,
-    interruption.resolution,
-    interruption.reason_code,
-    interruption.question_display_text,
-    interruption.human_reason,
-    decision.summary,
-    decision.work_impact,
-    humanDecision.question,
-    humanDecision.why_human,
-    ...options.flatMap((option) => (isRecord(option) ? [option.label, option.impact] : [])),
-    execution.summary,
-    outcome.summary,
-    ...references.flatMap((ref) => [
-      ref.id,
-      ref.version,
-      ref.application,
-      ref.label,
-      ...(ref.applications ?? []),
-      ...(ref.labels ?? []),
-      ref.layer,
-      ref.kind,
-    ]),
-  ];
-  return parts.filter(Boolean).join(' ').toLocaleLowerCase('ja-JP');
-}
-
-function sortItems(items) {
-  return [...items].sort((left, right) => {
-    const at = timestamp(right.proof.recorded_at) - timestamp(left.proof.recorded_at);
-    if (at !== 0) return at;
-    const attempt = text(right.proof.decision_attempt_id).localeCompare(text(left.proof.decision_attempt_id));
-    if (attempt !== 0) return attempt;
-    return text(right.proof.intent_id).localeCompare(text(left.proof.intent_id));
-  });
-}
-
-function normalizedPeriod(period) {
-  return Object.values(PERIODS).includes(period) ? period : PERIODS.past30days;
-}
-
-function normalizedNow(now) {
-  const candidate = now instanceof Date ? now.getTime() : new Date(now ?? Date.now()).getTime();
-  return Number.isFinite(candidate) ? candidate : Date.now();
-}
-
-function isDelegated(proof) {
-  return proof?.interruption?.resolution === 'continued_without_human' && Boolean(text(proof?.decision?.summary));
-}
-
-function normalReferenceSearchText(reference) {
-  if (!isRecord(reference)) return '';
-  return [
-    reference.ref,
-    reference.kind,
-    reference.version,
-    reference.digest,
-    reference.why,
-    reference.usage,
-    reference.availability,
-    reference.label,
-  ].filter(Boolean).join(' ');
-}
-
-function normalRecordSearchText(record) {
-  const judgment = isRecord(record.judgment) ? record.judgment : {};
-  const execution = isRecord(record.execution) ? record.execution : {};
-  const alternatives = Array.isArray(record.alternatives) ? record.alternatives : [];
-  const references = Array.isArray(record.selectedReferences) ? record.selectedReferences : [];
-  return [
-    record.recordId,
-    record.entrypoint,
-    NORMAL_ENTRYPOINT_LABELS[record.entrypoint],
-    record.projectCode,
-    record.turnRef,
-    record.recordedAt,
-    judgment.status,
-    judgment.summary,
-    judgment.reason,
-    execution.status,
-    execution.result_summary,
-    execution.outcome_status,
-    ...record.missingFields,
-    ...references.map(normalReferenceSearchText),
-    ...alternatives.flatMap((alternative) => [alternative.label, alternative.evaluation, alternative.adoption, alternative.adopted]),
-  ].filter(Boolean).join(' ').toLocaleLowerCase('ja-JP');
-}
-
-/**
- * A result counts as looked at when the record says so, or when a person
- * appended an answer that explicitly confirmed it.  Feedback events are
- * append-only and never rewrite `execution.outcome_status`, so both are read.
- */
-function outcomeConfirmed(record) {
-  if (text(record?.execution?.outcome_status).toLowerCase() === 'confirmed') return true;
-  const events = Array.isArray(record?.feedbackEvents) ? record.feedbackEvents : [];
-  return events.some((event) => text(event?.content?.outcome_status).toLowerCase() === 'confirmed');
-}
-
-function aggregateNormalJudgmentHistory(home,{ now = new Date(), period = PERIODS.past30days, query = '' } = {}) {
-  const empty = {
-    mode: 'normal',
-    rows: [],
-    stats: {
-      judgments: null,
-      references: null,
-      equivalent: null,
-      outcomes: null,
-      judgmentCount: null,
-      referenceCount: null,
-      equivalentJudgments: null,
-      confirmedOutcomes: null,
-    },
-    visibleCount: 0,
-    retrievedCount: 0,
-    countComplete: false,
-    totalCount: home.status === 'available' && home.coverage?.complete === true ? nonNegativeInteger(home.coverage?.total) : null,
-    period: normalizedPeriod(period),
-    query: text(query),
-    status: home.status,
-    coverage: home.coverage ?? null,
-    rejected: home.rejected ?? [],
-    reason: home.reason ?? null,
-    pagination: home.pagination ?? { nextCursor: null, previousCursor: null, limit: null, hasNext: false },
-    filters: home.filters ?? null,
-  };
-  if (home.status !== 'available' && home.status !== 'partial') return empty;
-  const nowMs = normalizedNow(now);
-  const start = periodStart(normalizedPeriod(period), nowMs);
-  const needle = text(query).toLocaleLowerCase('ja-JP');
-  const rows = [];
-  for (const record of home.records ?? []) {
-    const recorded = timestamp(record.recordedAt);
-    if (recorded === null || recorded < start || recorded > nowMs) continue;
-    const searchText = normalRecordSearchText(record);
-    if (needle && !searchText.includes(needle)) continue;
-    rows.push({
-      mode: 'normal',
-      key: record.recordId,
-      recordId: record.recordId,
-      recordedAt: record.recordedAt,
-      record: record.record,
-      entrypoint: record.entrypoint,
-      projectCode: record.projectCode,
-      turnRef: record.turnRef,
-      judgment: record.judgment,
-      execution: record.execution,
-      missingFields: record.missingFields,
-      alternatives: record.alternatives,
-      references: record.selectedReferences,
-      feedbackEvents: record.feedbackEvents,
-      searchText,
-    });
-  }
-  rows.sort((left, right) => {
-    const date = timestamp(right.recordedAt) - timestamp(left.recordedAt);
-    return date || right.recordId.localeCompare(left.recordId);
-  });
-  const references = new Map();
-  let referencesUnconfirmed = false;
-  for (const row of rows) {
-    if (row.references === null) {
-      referencesUnconfirmed = true;
-      continue;
-    }
-    for (const reference of row.references) {
-      const key = `${reference.ref}\u0000${reference.version ?? ''}\u0000${reference.digest ?? ''}`;
-      if (!references.has(key)) references.set(key, reference);
-    }
-  }
-  const metricsUnconfirmed = home.status === 'partial' && rows.length === 0;
-  // A page length is a retrieved count, never proof of the whole range.
-  const countComplete = home.status === 'available' && home.coverage?.complete === true
-    && nonNegativeInteger(home.coverage?.total) !== null && !needle;
-  const judgments = countComplete ? home.coverage.total : null;
-  const referenceCount = metricsUnconfirmed || referencesUnconfirmed ? null : references.size;
-  const confirmedOutcomes = metricsUnconfirmed
-    ? null
-    : rows.filter(outcomeConfirmed).length;
-  return {
-    ...empty,
-    rows,
-    stats: {
-      judgments,
-      references: referenceCount,
-      equivalent: judgments,
-      outcomes: confirmedOutcomes,
-      delegated: judgments,
-      judgmentCount: judgments,
-      referenceCount,
-      equivalentJudgments: judgments,
-      confirmedOutcomes,
-    },
-    visibleCount: rows.length,
-    retrievedCount: rows.length,
-    countComplete,
-    totalCount: home.status === 'available' && home.coverage?.complete === true ? nonNegativeInteger(home.coverage?.total) : null,
-  };
-}
-
-/**
- * Project a home read model into one newest-first judgment history.
- * `now`, `period` and `query` are options so the same data can be tested and
- * rendered consistently by a host.
- */
-export function aggregateJudgmentHistory(home, { now = new Date(), period = PERIODS.past30days, query = '' } = {}) {
-  const normalized = home?.mode === 'normal'
-    || (home?.items && (home.status === 'available' || home.status === 'partial'))
-    ? home
-    : normalizeJudgmentHistoryHome(home);
-  if (normalized.mode === 'normal') return aggregateNormalJudgmentHistory(normalized, { now, period, query });
-  const empty = {
-    rows: [],
-    stats: {
-      judgments: null,
-      references: null,
-      equivalent: null,
-      delegated: null,
-      judgmentCount: null,
-      referenceCount: null,
-      equivalentJudgments: null,
-    },
-    visibleCount: 0,
-    totalCount: 0,
-    period: normalizedPeriod(period),
-    query: text(query),
-    status: normalized.status,
-    coverage: normalized.coverage ?? null,
-    rejected: normalized.rejected ?? [],
-    reason: normalized.reason ?? null,
-  };
-  if (normalized.status !== 'available' && normalized.status !== 'partial') return empty;
-
-  const nowMs = normalizedNow(now);
-  const sorted = sortItems(normalized.items);
-  const latestByIntent = new Map();
-  for (const item of sorted) {
-    const recorded = timestamp(item.proof.recorded_at);
-    if (recorded === null) continue;
-    const intentId = text(item.proof.intent_id);
-    if (!intentId || latestByIntent.has(intentId)) continue;
-    latestByIntent.set(intentId, item);
-  }
-  const start = periodStart(normalizedPeriod(period), nowMs);
-  const needle = text(query).toLocaleLowerCase('ja-JP');
-  const rows = [];
-  for (const item of latestByIntent.values()) {
-    const recorded = timestamp(item.proof.recorded_at);
-    if (recorded === null || recorded < start || recorded > nowMs) continue;
-    const references = referencesForProof(item.proof);
-    const searchText = proofSearchText(item.proof, references);
-    if (needle && !searchText.includes(needle)) continue;
-    rows.push({
-      key: `${item.proof.intent_id}\u0000${item.proof.decision_attempt_id}`,
-      intentId: item.proof.intent_id,
-      decisionAttemptId: item.proof.decision_attempt_id,
-      recordedAt: item.proof.recorded_at,
-      proof: item.proof,
-      section: item.section,
-      delegated: isDelegated(item.proof),
-      references,
-      searchText,
-    });
-  }
-  rows.sort((left, right) => {
-    const date = timestamp(right.recordedAt) - timestamp(left.recordedAt);
-    return date || right.decisionAttemptId.localeCompare(left.decisionAttemptId);
-  });
-
-  const delegatedRows = rows.filter((row) => row.delegated);
-  const references = new Map();
-  for (const row of delegatedRows) {
-    for (const ref of row.references) {
-      const key = `${ref.id}\u0000${ref.version ?? ''}`;
-      if (!references.has(key)) references.set(key, ref);
-    }
-  }
-  // A partial read with no valid records cannot establish that the owner has
-  // zero judgments.  Keep the filtered rows empty, but leave the headline
-  // metrics unknown until the reader can confirm an empty result.
-  const metricsUnconfirmed = normalized.status === 'partial' && normalized.items.length === 0;
-  const judgments = metricsUnconfirmed ? null : delegatedRows.length;
-  const referenceCount = metricsUnconfirmed ? null : references.size;
-  return {
-    ...empty,
-    rows,
-    stats: {
-      judgments,
-      references: referenceCount,
-      equivalent: judgments,
-      delegated: judgments,
-      judgmentCount: judgments,
-      referenceCount,
-      equivalentJudgments: judgments,
-    },
-    visibleCount: rows.length,
-    totalCount: latestByIntent.size,
-  };
-}
-
-// Friendly aliases for consumers that describe the operation as a projection.
-export const projectJudgmentHistory = aggregateJudgmentHistory;
-export const deriveJudgmentHistory = aggregateJudgmentHistory;
-
 function formatDate(value) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return '日時未記録';
@@ -877,62 +150,6 @@ function formatDate(value) {
   } catch {
     return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
   }
-}
-
-function referenceLabel(ref) {
-  const label = text(ref?.label);
-  const id = text(ref?.id ?? ref?.ref);
-  if (!label || (id && label === id)) return '';
-  return label;
-}
-
-/** The kind of a reference in words, from its recorded kind, usage or id prefix. */
-function referenceKindLabel(ref) {
-  for (const key of [text(ref?.kind).toLowerCase(), text(ref?.usage).toLowerCase(), text(ref?.layer).toLowerCase()]) {
-    if (REFERENCE_KIND_LABELS[key]) return REFERENCE_KIND_LABELS[key];
-  }
-  const id = text(ref?.ref ?? ref?.id);
-  const prefix = REFERENCE_ID_PREFIXES.find(([candidate]) => id.startsWith(candidate));
-  return prefix ? REFERENCE_KIND_LABELS[prefix[1]] : 'その他の参照';
-}
-
-/** "哲学 2・目的 1" for references that only have an id. */
-function referenceKindCounts(references) {
-  const counts = new Map();
-  for (const ref of references) {
-    const kind = referenceKindLabel(ref);
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-  }
-  return [...counts].map(([kind, count]) => `${kind} ${count}`).join('・');
-}
-
-function makeReferenceSummary(doc, references, labels = null) {
-  if (references === null || references === undefined) return makeWorkspaceElement(doc, 'span', { className: 'bb-jh-unrecorded', text: '参照は記録されていません' });
-  // Personal KG records are summarized by the owner badge only, never by name.
-  // Past judgments read are not part of the frame and have no Graph name.
-  const shown = references.filter((ref) => ![PERSONAL_KNOWLEDGE_KIND, JUDGMENT_HISTORY_KIND].includes(judgmentReferenceKind(ref)));
-  if (!shown.length) {
-    return makeWorkspaceElement(doc, 'span', {
-      className: 'bb-jh-unrecorded',
-      text: references.length ? '判断の枠組みは記録されていません' : '参照はありません',
-    });
-  }
-  const labeled = [];
-  const unlabeled = [];
-  for (const ref of shown) {
-    const name = referenceDisplayName(ref, labels);
-    if (name.known) labeled.push(name.text);
-    else unlabeled.push(ref);
-  }
-  const wrap = makeWorkspaceElement(doc, 'span', { className: 'bb-jh-reference-summary' });
-  if (labeled.length) {
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: labeled.slice(0, 2).join('、') }));
-    if (labeled.length > 2) wrap.append(makeWorkspaceElement(doc, 'small', { text: `ほか${labeled.length - 2}件` }));
-  }
-  if (unlabeled.length) {
-    wrap.append(makeWorkspaceElement(doc, labeled.length ? 'small' : 'strong', { text: referenceKindCounts(unlabeled) }));
-  }
-  return wrap;
 }
 
 // Only a state that asks the person for something is shown in the list.
@@ -991,264 +208,6 @@ function makeDecisionSummary(doc, row) {
   return wrap;
 }
 
-// docs/specs/judgment-history-frame-basis.md: the shared kind/usage values.
-const FRAME_KINDS = Object.freeze(['philosophy', 'objective', 'model']);
-const FRAME_KIND_LABELS = Object.freeze({ philosophy: '哲学', objective: '目的', model: '世界モデル' });
-const FRAME_ROLE_LABELS = Object.freeze({
-  constraint: '守る制約として使った',
-  criterion: '照らした基準として使った',
-  prediction: '置いた予測として使った',
-});
-const FRAME_ROLE_DETAIL_LABELS = Object.freeze({
-  constraint: { satisfied: '守れた', violated: '反した', tension: 'ぶつかった' },
-  criterion: { satisfied: '満たした', violated: '満たさない', tension: '一部ぶつかる' },
-  prediction: { held: 'データで当たった', failed: 'データで外れた', unchecked: 'まだデータで確かめていない' },
-});
-const PERSONAL_KNOWLEDGE_KIND = 'personal_knowledge';
-// Past judgments the turn read.  The writer records only that they were read
-// (usage `consulted`), never that they were applied, so the screen says "read".
-const JUDGMENT_HISTORY_KIND = 'judgment_history';
-
-/** Kind of a selected reference: the recorded kind, or the Graph id prefix for older records. */
-export function judgmentReferenceKind(reference) {
-  const kind = text(reference?.kind);
-  if (kind) return kind;
-  const ref = text(reference?.ref ?? reference?.id);
-  return REFERENCE_ID_PREFIXES.find(([prefix]) => ref.startsWith(prefix))?.[1] ?? null;
-}
-
-/** Parse the shared usage value; values from other writers stay unparsed. */
-export function parseJudgmentFrameUsage(usage) {
-  const [role, detail = null, ...rest] = text(usage).split(':');
-  if (rest.length || !FRAME_ROLE_LABELS[role]) return null;
-  if (detail !== null && !FRAME_ROLE_DETAIL_LABELS[role][detail]) return null;
-  if (role === 'constraint' && detail === null) return null;
-  return { role, detail };
-}
-
-/**
- * Group one judgment's references into the frame it used and whether the
- * owner's Personal KG entered it.  "Not used" is claimed only for a writer
- * that records usage; anything else stays "unrecorded" (P9).
- */
-export function describeJudgmentBasis(references) {
-  const groups = { philosophy: [], objective: [], model: [] };
-  const others = [];
-  const history = [];
-  let personal = 0;
-  let usageRecorded = false;
-  for (const reference of Array.isArray(references) ? references : []) {
-    const kind = judgmentReferenceKind(reference);
-    if (kind === PERSONAL_KNOWLEDGE_KIND) {
-      personal += 1;
-      continue;
-    }
-    if (kind === JUDGMENT_HISTORY_KIND) {
-      history.push(reference);
-      continue;
-    }
-    const usage = parseJudgmentFrameUsage(reference?.usage);
-    if (FRAME_KINDS.includes(kind)) {
-      if (usage) usageRecorded = true;
-      groups[kind].push({ reference, usage });
-    } else {
-      others.push(reference);
-    }
-  }
-  const owner = personal > 0
-    ? { state: 'applied', count: personal }
-    : usageRecorded ? { state: 'not_applied', count: 0 } : { state: 'unrecorded', count: 0 };
-  return { groups, others, history, owner, recorded: Array.isArray(references) };
-}
-
-const OWNER_JUDGMENT_BADGES = Object.freeze({
-  applied: '本人の考えあり',
-  not_applied: '本人の考えなし',
-  unrecorded: '本人の考え：記録なし',
-});
-
-const REFERENCE_USAGE_LABELS = Object.freeze({ consulted: '読んだ' });
-
-// "recorded" is the normal case and "unknown" means nobody checked; neither
-// needs the person's attention, so only the two blocking states are shown.
-const REFERENCE_AVAILABILITY_LABELS = Object.freeze({
-  permission_denied: '開く権限がありません',
-  unavailable: '本文はもう残っていません',
-});
-const REFERENCE_AVAILABILITY_DETAIL = Object.freeze({
-  recorded: '開ける',
-  permission_denied: '開く権限がない',
-  unavailable: '本文がない',
-  unknown: '開けるか確かめていない',
-});
-
-function appendReferenceList(doc, references) {
-  if (references === null || references === undefined) return makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: '参照は記録されていません。' });
-  if (!references.length) return makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: '参照はありません。' });
-  const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-references' });
-  const list = makeWorkspaceElement(doc, 'ul', { className: 'bb-jh-reference-list' });
-  const bare = [];
-  for (const ref of references) {
-    const label = referenceLabel(ref);
-    const application = ref.application && ref.application !== ref.label && ref.application !== label ? ref.application : '';
-    const availability = REFERENCE_AVAILABILITY_LABELS[text(ref.availability)];
-    if (!label && !application && !ref.why && !ref.usage && !availability) {
-      bare.push(ref);
-      continue;
-    }
-    const item = makeWorkspaceElement(doc, 'li');
-    item.append(makeWorkspaceElement(doc, 'strong', { text: label || referenceKindLabel(ref) }));
-    if (label) item.append(makeWorkspaceElement(doc, 'small', { text: referenceKindLabel(ref) }));
-    if (application) item.append(makeWorkspaceElement(doc, 'span', { text: application }));
-    if (availability) item.append(makeWorkspaceElement(doc, 'span', { className: 'bb-jh-reference-availability', text: availability }));
-    if (ref.why) item.append(makeWorkspaceElement(doc, 'span', { text: `選んだ理由: ${ref.why}` }));
-    if (ref.usage && !REFERENCE_KIND_LABELS[text(ref.usage)]) item.append(makeWorkspaceElement(doc, 'span', { text: `使い方: ${REFERENCE_USAGE_LABELS[text(ref.usage)] ?? ref.usage}` }));
-    const alternateLabels = (ref.labels ?? []).filter((value) => value && value !== ref.label);
-    if (alternateLabels.length) item.append(makeWorkspaceElement(doc, 'span', { text: `別名: ${alternateLabels.join('、')}` }));
-    list.append(item);
-  }
-  if (list.children?.length) wrap.append(list);
-  if (bare.length) {
-    wrap.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-reference-kinds', text: referenceKindCounts(bare) }));
-  }
-  return wrap;
-}
-
-/** Name for a frame reference, resolved by the host under the viewer's current permission. */
-function referenceDisplayName(reference, labels) {
-  const recorded = referenceLabel(reference);
-  if (recorded) return { text: recorded, known: true };
-  const entry = labels?.get?.(text(reference?.ref ?? reference?.id));
-  if (entry?.status === 'found' && text(entry.label)) return { text: text(entry.label), known: true };
-  if (entry?.status === 'loading') return { text: '名前を確認中', known: false };
-  return { text: '名前を確かめられません', known: false };
-}
-
-function frameUsageText(usage) {
-  if (!usage) return '使い方の記録なし';
-  const detail = usage.detail ? FRAME_ROLE_DETAIL_LABELS[usage.role][usage.detail] : '';
-  return detail ? `${FRAME_ROLE_LABELS[usage.role]}・${detail}` : FRAME_ROLE_LABELS[usage.role];
-}
-
-function referenceWhy(doc, reference) {
-  const why = text(reference?.why);
-  return why ? makeWorkspaceElement(doc, 'span', { className: 'bb-jh-basis-why', text: `選んだ理由：${why}` }) : null;
-}
-
-function appendJudgmentBasis(doc, references, labels) {
-  const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-basis' });
-  if (references === null || references === undefined) {
-    wrap.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: '判断の枠組み（哲学・目的・世界モデル）の記録はありません。使っていないとは限りません。' }));
-    return wrap;
-  }
-  const basis = describeJudgmentBasis(references);
-  for (const kind of FRAME_KINDS) {
-    const section = makeWorkspaceElement(doc, 'section', { className: `bb-jh-basis-group is-${kind}` });
-    section.append(makeWorkspaceElement(doc, 'h4', { text: FRAME_KIND_LABELS[kind] }));
-    const entries = basis.groups[kind];
-    if (!entries.length) {
-      section.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: 'この判断では記録されていません。' }));
-    } else {
-      const list = makeWorkspaceElement(doc, 'ul', { className: 'bb-jh-basis-list' });
-      for (const { reference, usage } of entries) {
-        const item = makeWorkspaceElement(doc, 'li');
-        const name = referenceDisplayName(reference, labels);
-        item.append(makeWorkspaceElement(doc, 'strong', { className: name.known ? '' : 'bb-jh-unrecorded', text: name.text }));
-        item.append(makeWorkspaceElement(doc, 'span', {
-          className: `bb-jh-basis-usage${usage ? ` is-${usage.role}${usage.detail ? ` is-${usage.detail}` : ''}` : ' is-unrecorded'}`,
-          text: frameUsageText(usage),
-        }));
-        const why = referenceWhy(doc, reference);
-        if (why) item.append(why);
-        list.append(item);
-      }
-      section.append(list);
-    }
-    wrap.append(section);
-  }
-  if (basis.history.length) {
-    const section = makeWorkspaceElement(doc, 'section', { className: 'bb-jh-basis-group is-history' });
-    section.append(makeWorkspaceElement(doc, 'h4', { text: '読んだ過去判断' }));
-    section.append(makeWorkspaceElement(doc, 'p', { text: `この判断の前に、過去の判断を${basis.history.length}件読みました。` }));
-    section.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: '読んだことだけを記録しています。この判断にどう使ったかは記録していません。' }));
-    wrap.append(section);
-  }
-  if (basis.others.length) {
-    const section = makeWorkspaceElement(doc, 'section', { className: 'bb-jh-basis-group is-other' });
-    section.append(makeWorkspaceElement(doc, 'h4', { text: 'そのほかの参照' }));
-    const list = makeWorkspaceElement(doc, 'ul', { className: 'bb-jh-basis-list' });
-    for (const reference of basis.others) {
-      const item = makeWorkspaceElement(doc, 'li');
-      const name = referenceDisplayName(reference, labels);
-      item.append(makeWorkspaceElement(doc, 'strong', { className: name.known ? '' : 'bb-jh-unrecorded', text: name.text }));
-      item.append(makeWorkspaceElement(doc, 'small', { text: referenceKindLabel(reference) }));
-      const why = referenceWhy(doc, reference);
-      if (why) item.append(why);
-      list.append(item);
-    }
-    section.append(list);
-    wrap.append(section);
-  }
-  return wrap;
-}
-
-function personalMemoryExcerpt(value) {
-  const body = String(value ?? '').replace(/\s+/gu, ' ').trim();
-  return body.length > 60 ? `${body.slice(0, 60)}…` : body;
-}
-
-/**
- * The used memories the host resolved for this viewer: an opening and a link
- * to あなたの記憶.  Only the owner's host resolves them; without that, or when
- * the lookup failed, this stays the count only.
- */
-function ownerMemoryLinks(doc, references, memories) {
-  if (!(memories instanceof Map)) return null;
-  const found = [];
-  for (const reference of Array.isArray(references) ? references : []) {
-    if (judgmentReferenceKind(reference) !== PERSONAL_KNOWLEDGE_KIND) continue;
-    const entry = memories.get(text(reference?.ref));
-    if (entry?.status === 'found') found.push(entry);
-  }
-  if (found.length === 0) return null;
-  const list = makeWorkspaceElement(doc, 'ul', { className: 'bb-jh-owner-memories', attrs: { 'aria-label': '使った記憶' } });
-  for (const entry of found) {
-    const item = makeWorkspaceElement(doc, 'li');
-    item.append(makeWorkspaceElement(doc, 'a', { text: entry.excerpt, attrs: { href: entry.href } }));
-    list.append(item);
-  }
-  return list;
-}
-
-function appendOwnerJudgment(doc, references, memories = null) {
-  const { owner } = describeJudgmentBasis(references);
-  const wrap = makeWorkspaceElement(doc, 'div', { className: `bb-jh-owner is-${owner.state}` });
-  if (owner.state === 'applied') {
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: `あなたの判断の材料（個人KG）を${owner.count}件使いました。` }));
-    const links = ownerMemoryLinks(doc, references, memories);
-    if (links) {
-      wrap.append(makeWorkspaceElement(doc, 'p', { text: 'この判断には、あなたの考えが入っています。使った記憶はあなたにだけ見えています。' }), links);
-    } else {
-      wrap.append(makeWorkspaceElement(doc, 'p', { text: 'この判断には、あなたの考えが入っています。個人KGの中身はここには出しません。' }));
-    }
-  } else if (owner.state === 'not_applied') {
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: 'あなたの判断の材料（個人KG）は使っていません。' }));
-    wrap.append(makeWorkspaceElement(doc, 'p', { text: 'Graphの哲学・目的・世界モデルと、AIの判断で進めました。' }));
-  } else {
-    wrap.append(makeWorkspaceElement(doc, 'strong', { text: '個人KGを使ったかどうかは記録されていません。' }));
-    wrap.append(makeWorkspaceElement(doc, 'p', { className: 'bb-jh-unrecorded', text: 'この記録の書き手は使い方を残していません。使っていないとは限りません。' }));
-  }
-  return wrap;
-}
-
-function makeOwnerJudgmentBadge(doc, references) {
-  const { owner } = describeJudgmentBasis(references);
-  return makeWorkspaceElement(doc, 'span', {
-    className: `bb-jh-owner-badge is-${owner.state}`,
-    text: OWNER_JUDGMENT_BADGES[owner.state],
-  });
-}
-
 function evidenceIdentifier(entry) {
   const direct = text(entry);
   if (direct) return direct;
@@ -1298,7 +257,9 @@ function appendNormalAlternatives(doc, alternatives) {
 
 function normalExecutionLabel(execution) {
   const status = text(execution?.status).toLowerCase();
-  const labels = { pending: 'まだ実行していません', completed: '実行しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
+  // `completed` also covers answer-only turns (final.completion_status === 'complete'),
+  // so it must not claim that an external action was carried out.
+  const labels = { pending: 'まだ実行していません', completed: '完了しました', failed: '実行に失敗しました', held: '保留しています', cancelled: '取り消しました' };
   return labels[status] ?? '実行したかは記録されていません';
 }
 
@@ -1514,6 +475,72 @@ function appendNormalRecordDetails(doc, record, { onCopyReference, open = false,
   return details;
 }
 
+const RETRACT_ERROR_TEXT = '撤回できませんでした。記録はそのまま残っています。時間をおいてもう一度お試しください。';
+
+/**
+ * Owner-only logical retraction of one record. Drawn only when the host
+ * injects onRetractRecord (and canRetractRecord allows the record); without
+ * the port the detail stays exactly as before.
+ */
+function appendNormalRetraction(doc, retract) {
+  const wrap = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-retract' });
+  const phase = retract?.phase ?? 'idle';
+  if (phase === 'idle') {
+    wrap.append(workspaceButton(doc, {
+      text: 'この記録を撤回（履歴から非表示にする）',
+      variant: 'quiet',
+      attrs: { 'data-action': 'retract-judgment-record' },
+      onClick: () => retract.onOpen?.(),
+    }));
+    return wrap;
+  }
+  const busy = phase === 'submitting';
+  const titleId = `bb-jh-retract-title-${text(retract.recordId).replace(/[^A-Za-z0-9_-]/gu, '_')}`;
+  const confirm = makeWorkspaceElement(doc, 'section', {
+    className: 'bb-jh-retract-confirm',
+    attrs: { role: 'alertdialog', 'aria-modal': 'false', 'aria-labelledby': titleId },
+  });
+  confirm.append(makeWorkspaceElement(doc, 'h4', { text: 'この記録を撤回しますか', attrs: { id: titleId } }));
+  confirm.append(makeWorkspaceElement(doc, 'p', {
+    className: 'bb-jh-retract-note',
+    text: '撤回すると、この判断は判断の履歴に表示されなくなります。記録そのものは消さずに残し、撤回したことも記録します（論理撤回）。完全に削除するものではありません。',
+  }));
+  const reason = makeWorkspaceElement(doc, 'textarea', {
+    className: 'bb-jh-retract-reason',
+    attrs: { rows: 2, 'aria-label': '撤回の理由（任意）', placeholder: '例: テストで記録したため（任意）' },
+  });
+  reason.value = retract.reason ?? '';
+  if (busy) reason.setAttribute('disabled', '');
+  reason.addEventListener('input', (event) => retract.onReasonChange?.(event?.target?.value ?? reason.value));
+  const actions = makeWorkspaceElement(doc, 'div', { className: 'bb-jh-retract-actions' });
+  actions.append(
+    workspaceButton(doc, {
+      text: busy ? '撤回しています…' : '撤回する',
+      variant: 'primary',
+      disabled: busy,
+      attrs: { 'data-action': 'confirm-retract-judgment-record' },
+      onClick: () => retract.onConfirm?.({ reason }),
+    }),
+    workspaceButton(doc, {
+      text: 'やめる',
+      variant: 'quiet',
+      disabled: busy,
+      attrs: { 'data-action': 'cancel-retract-judgment-record' },
+      onClick: () => retract.onCancel?.(),
+    }),
+  );
+  confirm.append(reason, actions);
+  if (phase === 'error') {
+    confirm.append(makeWorkspaceElement(doc, 'p', {
+      className: 'bb-jh-retract-status is-error',
+      text: RETRACT_ERROR_TEXT,
+      attrs: { role: 'alert' },
+    }));
+  }
+  wrap.append(confirm);
+  return wrap;
+}
+
 function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
   if (!rail) return;
   rail.replaceChildren();
@@ -1571,6 +598,13 @@ function renderNormalRail(doc, rail, row, detail, onClose, options = {}) {
     onToggle: options.onRecordDetailsToggle,
   }));
   rail.append(workspaceRailBlock(doc, { title: '記録の範囲', content: range }));
+  if (options.retract) {
+    rail.append(workspaceRailBlock(doc, {
+      title: '記録の撤回',
+      className: 'bb-jh-retract-block',
+      content: appendNormalRetraction(doc, options.retract),
+    }));
+  }
 }
 
 function renderRail(doc, rail, row, detail, onClose, options = {}) {
@@ -1942,8 +976,8 @@ function formatCheckedAt(value) {
   }
 }
 
-function makeRows(doc, aggregate, selectedKey, onSelect, labels = null) {
-  return aggregate.rows.map((row) => ({
+function makeRows(doc, rows, selectedKey, onSelect, labels = null) {
+  return rows.map((row) => ({
     key: row.key,
     label: `${formatDate(row.recordedAt)} ${row.mode === 'normal' ? text(row.judgment?.summary) || '判断履歴' : text(row.proof?.decision?.summary) || '判断履歴'}`,
     selected: row.key === selectedKey,
@@ -2043,6 +1077,14 @@ export function createJudgmentHistoryUI({
   // A host passes it only to the owner; the 本人の考え block then shows the
   // opening of each used memory with a link to あなたの記憶.
   resolvePersonalMemory = null,
+  // Optional owner-only port: (record, { reason, signal }) -> Promise.
+  // A host passes it only to the record's owner. It must retract logically
+  // (hide from the history, keep the record); a rejection keeps the row.
+  // Without it no retraction control is drawn.
+  onRetractRecord = null,
+  // Optional predicate: record -> boolean. Narrows which records show the
+  // retraction control when onRetractRecord is present.
+  canRetractRecord = null,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = safeDocument(explicitDocument);
@@ -2076,6 +1118,7 @@ export function createJudgmentHistoryUI({
     detailGeneration: 0,
     focusSearch: false,
     lastFocusedKey: null,
+    diagnosticsOpen: false,
     pendingDecisionId: null,
     showSkeleton: false,
     slow: false,
@@ -2094,6 +1137,8 @@ export function createJudgmentHistoryUI({
   let drawerContent = null;
   let drawerKey = null;
   let suppressDrawerClose = false;
+  // One retraction confirmation at a time, for the selected record only.
+  let retractDraft = null;
   function disposeDrawer() {
     suppressDrawerClose = true;
     drawer?.dispose();
@@ -2376,6 +1421,7 @@ export function createJudgmentHistoryUI({
       detailRequests.delete(path);
     }
     state.detailGeneration++;
+    if (retractDraft?.phase !== 'submitting') retractDraft = null;
     state.selectedKey = null;
     state.selectedRow = null;
     state.detailPhase = 'idle';
@@ -2495,6 +1541,73 @@ export function createJudgmentHistoryUI({
     records[index] = { ...records[index], feedbackEvents: Array.isArray(feedbackEvents) ? feedbackEvents : [] };
     state.home = { ...state.home, records };
     state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    return true;
+  }
+
+  function retractable(row) {
+    if (typeof onRetractRecord !== 'function' || row?.mode !== 'normal' || !text(row.recordId)) return false;
+    if (typeof canRetractRecord !== 'function') return true;
+    try {
+      return canRetractRecord(retractRecordFor(row)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  function retractRecordFor(row) {
+    return state.details.get(row.recordId) ?? normalizeNormalRecord(row.record) ?? row;
+  }
+
+  // Remove a retracted record from the loaded list without reloading.
+  function removeRecordFromHome(recordId) {
+    state.details.delete(recordId);
+    state.feedbackDrafts.delete(recordId);
+    // Every cached page may still hold the record; keep only the updated one.
+    dropSnapshots();
+    if (state.home?.mode !== 'normal' || !Array.isArray(state.home.records)) return false;
+    const records = state.home.records.filter((record) => record.recordId !== recordId);
+    if (records.length === state.home.records.length) return false;
+    const coverage = state.home.coverage && Number.isInteger(state.home.coverage.total) && state.home.coverage.total > 0
+      ? { ...state.home.coverage, total: state.home.coverage.total - 1 }
+      : state.home.coverage;
+    state.home = { ...state.home, records, coverage };
+    state.aggregate = aggregateJudgmentHistory(state.home, { now: readNow(), period: state.period, query: state.query });
+    storeSnapshot(historyPath(normalizedBasePath), { home: state.home, checkedAt: state.checkedAt, activePath: state.activeBasePath });
+    return true;
+  }
+
+  async function submitRetraction(row, controls) {
+    if (!active() || !retractable(row) || state.selectedKey !== row.key
+        || retractDraft?.recordId !== row.recordId || retractDraft.phase === 'submitting') return false;
+    const reason = text(controls?.reason?.value ?? retractDraft.reason);
+    const signal = lifetime.signal;
+    retractDraft = { recordId: row.recordId, phase: 'submitting', reason };
+    render();
+    let result;
+    try {
+      result = await onRetractRecord(retractRecordFor(row), { reason: reason || null, signal });
+    } catch {
+      if (retractDraft?.recordId === row.recordId) retractDraft = { recordId: row.recordId, phase: 'error', reason };
+      if (active(signal)) render();
+      return false;
+    }
+    if (result === false || (isRecord(result) && result.ok === false)) {
+      if (retractDraft?.recordId === row.recordId) retractDraft = { recordId: row.recordId, phase: 'error', reason };
+      if (active(signal)) render();
+      return false;
+    }
+    if (retractDraft?.recordId === row.recordId) retractDraft = null;
+    if (!active(signal)) return true;
+    const removed = removeRecordFromHome(row.recordId);
+    if (state.selectedKey === row.key) {
+      clearSelection();
+      if (drawer) drawer.close();
+    }
+    if (!removed || (isRecord(result) && result.reload === true)) {
+      void load();
+      return true;
+    }
+    render();
     return true;
   }
 
@@ -2892,12 +2005,17 @@ export function createJudgmentHistoryUI({
     wrapper.append(summaryLine(doc, aggregate, {
       loading, retrievedCount: (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0,
     }));
-    const emptyText = loading ? '' : state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete)
-      ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
-      : 'この期間の判断履歴はありません。';
+    const retrievedForEmpty = (sourceHome?.mode === 'normal' ? sourceHome.records : sourceHome?.items)?.length ?? 0;
+    const countUnverified = state.home?.status === 'partial' || (normalMode() && !aggregate.countComplete);
+    const emptyText = loading ? '' : retrievedForEmpty > 0
+      // Records were retrieved but the period/search/filter matched none: do not claim nothing was retrieved.
+      ? `取得済みの${retrievedForEmpty}件のうち、現在の期間・検索条件に一致する判断履歴はありません。${countUnverified ? '全件数が未確認のため、未取得分を含めて0件とは確認できません。' : ''}`
+      : countUnverified
+        ? 'この期間に取得できた判断履歴はありません。全件数が未確認のため0件とは確認できません。'
+        : 'この期間の判断履歴はありません。';
     requestReferenceLabels(aggregate.rows);
     requestPersonalMemories(aggregate.rows);
-    const dataRows = makeRows(doc, aggregate, state.selectedKey, (key) => {
+    const onSelectRow = (key) => {
       if (!active(renderSignal)) return;
       if (state.selectedKey !== key) clearSelection();
       state.lastFocusedKey = key;
@@ -2906,13 +2024,21 @@ export function createJudgmentHistoryUI({
       state.selectedRow = selectedRow;
       if (selectedRow?.mode !== 'normal') render();
       if (selectedRow?.mode === 'normal') void loadDetail(selectedRow);
-    }, state.sourceReads);
+    };
+    // Rows without a judgment summary (reference-only turns) go to a collapsed
+    // diagnostics section so they do not bury the judgments in the main list.
+    const { main: mainRows, diagnostics: diagnosticRows } = partitionJudgmentHistoryRows(aggregate.rows);
+    const mainEmptyText = !loading && mainRows.length === 0 && diagnosticRows.length > 0
+      // Only unsummarized rows matched: say so instead of claiming nothing matched (keeps the #1597 wording consistent).
+      ? `判断の内容が記録された判断履歴はありません。判断の内容が記録されていない${diagnosticRows.length}件は下の「記録の診断（判断要約なし）」で確認できます。`
+      : emptyText;
+    const ledgerColumns = ['日時', '行った判断', '使った参照', '判断したAI'];
     const ledger = workspaceLedger(doc, {
       className: 'bb-jh-ledger',
       ariaLabel: '判断履歴',
-      columns: ['日時', '行った判断', '使った参照', '判断したAI'],
-      rows: dataRows,
-      empty: emptyText,
+      columns: ledgerColumns,
+      rows: makeRows(doc, mainRows, state.selectedKey, onSelectRow, state.sourceReads),
+      empty: mainEmptyText,
     });
     const rowsByKey = new Map(aggregate.rows.map((row) => [row.key, row]));
     const onCandidate = (event) => {
@@ -2923,6 +2049,40 @@ export function createJudgmentHistoryUI({
     ledger.addEventListener('pointerover', onCandidate);
     ledger.addEventListener('focusin', onCandidate);
     wrapper.append(ledger);
+    if (diagnosticRows.length > 0) {
+      if (diagnosticRows.some((row) => row.key === state.selectedKey)) state.diagnosticsOpen = true;
+      const diagnostics = makeWorkspaceElement(doc, 'details', {
+        className: 'bb-jh-diagnostics',
+        attrs: { 'data-section': 'unsummarized' },
+      });
+      diagnostics.open = Boolean(state.diagnosticsOpen);
+      if (diagnostics.open) diagnostics.setAttribute('open', '');
+      const toggle = makeWorkspaceElement(doc, 'summary', { className: 'bb-jh-diagnostics-summary' });
+      toggle.append(makeWorkspaceElement(doc, 'span', { text: '記録の診断（判断要約なし）' }));
+      toggle.append(makeWorkspaceElement(doc, 'span', {
+        className: 'bb-jh-diagnostics-count',
+        text: `${diagnosticRows.length}件`,
+        attrs: { 'aria-label': `判断要約なし ${diagnosticRows.length}件` },
+      }));
+      diagnostics.append(toggle);
+      diagnostics.append(makeWorkspaceElement(doc, 'p', {
+        className: 'bb-jh-diagnostics-note',
+        text: '判断の内容が記録されなかった会話です。調べるだけで判断をしなかった会話などが入ります。記録は消しておらず、選ぶと詳細を確認できます。',
+      }));
+      const diagnosticLedger = workspaceLedger(doc, {
+        className: 'bb-jh-ledger bb-jh-diagnostics-ledger',
+        ariaLabel: '記録の診断（判断要約なし）',
+        columns: ledgerColumns,
+        rows: makeRows(doc, diagnosticRows, state.selectedKey, onSelectRow, state.sourceReads),
+      });
+      diagnosticLedger.addEventListener('pointerover', onCandidate);
+      diagnosticLedger.addEventListener('focusin', onCandidate);
+      diagnostics.append(diagnosticLedger);
+      diagnostics.addEventListener('toggle', () => {
+        if (active(renderSignal)) state.diagnosticsOpen = Boolean(diagnostics.open);
+      });
+      wrapper.append(diagnostics);
+    }
     if (loading) wrapper.append(workspaceSkeleton(doc, { variant: 'table', count: 5, ariaLabel: '判断履歴を読み込み中' }));
     const pagination = (loading || state.phase === 'revalidating') ? null : paginationControls(doc, aggregate, () => {
       if (active(renderSignal) && aggregate.pagination?.nextCursor) {
@@ -2988,6 +2148,29 @@ export function createJudgmentHistoryUI({
         },
         labels: state.sourceReads,
         personalMemories: state.personalMemories,
+        ...(retractable(selected) ? {
+          retract: {
+            recordId: selected.recordId,
+            phase: retractDraft?.recordId === selected.recordId ? retractDraft.phase : 'idle',
+            reason: retractDraft?.recordId === selected.recordId ? retractDraft.reason : '',
+            onOpen: () => {
+              if (!active(renderSignal) || retractDraft?.phase === 'submitting') return;
+              retractDraft = { recordId: selected.recordId, phase: 'confirming', reason: '' };
+              render();
+            },
+            onReasonChange: (reason) => {
+              if (active(renderSignal) && retractDraft?.recordId === selected.recordId) retractDraft.reason = String(reason ?? '');
+            },
+            onCancel: () => {
+              if (!active(renderSignal) || retractDraft?.phase === 'submitting') return;
+              retractDraft = null;
+              render();
+            },
+            onConfirm: (controls) => {
+              if (active(renderSignal)) void submitRetraction(selected, controls);
+            },
+          },
+        } : {}),
       }
       : {};
     if (nativeDrawer) {
@@ -3210,6 +2393,7 @@ export function createJudgmentHistoryUI({
     state.pendingDecisionId = null;
     state.lastFocusedKey = null;
     state.feedbackDrafts.clear();
+    retractDraft = null;
     state.arrived = null;
     for (const map of [state.sourceReads, state.personalMemories]) {
       for (const [key, value] of map) if (value.status === 'loading') map.delete(key);

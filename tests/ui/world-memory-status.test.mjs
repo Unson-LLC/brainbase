@@ -90,4 +90,38 @@ describe('the world shows the memory loop (story-world-memory-status-v1)', () =>
     expect(text(root)).toContain('昨夜の記憶の整理：済み');
     expect(memoryLinks(root)[0].getAttribute('href')).toBe('/memory');
   });
+
+  describe('night states', () => {
+    const night = async (value) => {
+      const { root } = mount({ memoryStatus: async () => ({ status: 'available', night: value, candidates: { count: 0 } }) }, 'standard');
+      await waitFor(() => text(root).includes('昨夜の記憶の整理'));
+      return root;
+    };
+    const lineOf = (root) => findAll(root, (node) => node.classList?.contains('bb-world-hud-line') && String(node.textContent).includes('昨夜の記憶の整理'))[0];
+
+    it('shows not_applicable as a plain notice, not a failed night', async () => {
+      const root = await night({ status: 'not_applicable' });
+      const line = lineOf(root);
+      expect(line.textContent).toContain('昨夜の記憶の整理：この組織では対象外。');
+      expect(line.classList.contains('is-info')).toBe(true);
+      expect(line.classList.contains('is-attention')).toBe(false);
+      expect(line.classList.contains('is-warning')).toBe(false);
+      expect(text(root)).not.toContain('整理できなかった夜');
+      expect(text(root)).not.toContain('読めない');
+    });
+
+    it('keeps missing as an attention night that did not run', async () => {
+      const root = await night({ status: 'missing' });
+      const line = lineOf(root);
+      expect(line.textContent).toContain('動いていない（整理できなかった夜）');
+      expect(line.classList.contains('is-attention')).toBe(true);
+    });
+
+    it.each([[null], [{ status: 'something_new' }]])('keeps %j unreadable as a warning', async (value) => {
+      const root = await night(value);
+      const line = lineOf(root);
+      expect(line.textContent).toContain('昨夜の記憶の整理：読めない。');
+      expect(line.classList.contains('is-warning')).toBe(true);
+    });
+  });
 });

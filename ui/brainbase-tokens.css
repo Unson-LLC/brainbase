@@ -98,6 +98,13 @@
   --bb-knowledge-type-procedure: color-mix(in srgb, var(--bb-color-action) 70%, var(--bb-color-mint) 30%);
   --bb-knowledge-type-term: color-mix(in srgb, var(--bb-color-action) 60%, var(--bb-color-danger) 40%);
   --bb-knowledge-type-policy: color-mix(in srgb, var(--bb-color-success) 70%, var(--bb-color-action) 30%);
+  --bb-inbox-target: 44px;
+  --bb-inbox-queue-row-height: 52px;
+  --bb-inbox-queue-radius: 12px;
+  --bb-inbox-queue-title-size: 14.5px;
+  --bb-inbox-queue-weight: 600;
+  --bb-inbox-sheet-width: 430px;
+  --bb-inbox-sheet-radius: 20px;
   --bb-inbox-approval-stripe: var(--bb-color-review);
   --bb-inbox-task-stripe: #2563eb;
   --bb-inbox-border-subtle: #ebf0f2;

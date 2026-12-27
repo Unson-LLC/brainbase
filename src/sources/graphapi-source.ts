@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { extractEvidence, hasSubstantiveValue } from '../retrieval/evidence.js';
+import { extractEntityEvidence, extractEvidence, hasSubstantiveValue } from '../retrieval/evidence.js';
 import { membershipEvidence, readSourceReference, sourceStatus } from '../retrieval/source-reference.js';
 import type { MembershipEvidence } from '../retrieval/source-reference.js';
 /**
@@ -1232,7 +1232,10 @@ export class GraphAPISource implements EntitySource {
     // The stored org is free text from older writers and is not type-checked
     // upstream, so only a string can be compared with the canonical names.
     const recordedOrgText = typeof payload.org === 'string' ? payload.org.trim() : '';
+    const displayName = boundedString(payload.display_name);
     const title = boundedString(payload.title);
+    const department = boundedString(payload.department);
+    const bio = typeof payload.bio === 'string' && payload.bio.trim() ? payload.bio : undefined;
     const membership = entity.membership;
     const orgNames = membership?.status === 'resolved'
       ? membership.org_ids.map((id, index) => membership.org_names[index] || id)
@@ -1249,8 +1252,11 @@ export class GraphAPISource implements EntitySource {
       filePath: `[Graph API: ${entity.entity_id}]`,
       type: 'person',
       name: (payload.name as string) || '',
+      ...(displayName ? { display_name: displayName } : {}),
       role: (payload.role as string) || '',
       ...(title ? { title } : {}),
+      ...(department ? { department } : {}),
+      ...(bio ? { bio } : {}),
       org,
       org_source: orgNames.length > 0 ? 'member_of' : recordedOrg ? 'payload' : 'none',
       org_ids: membership?.status === 'resolved' ? [...membership.org_ids] : [],
@@ -1272,8 +1278,8 @@ export class GraphAPISource implements EntitySource {
       projects: this.ensureArray(payload.projects),
       aliases: this.ensureArray(payload.aliases),
       status: (payload.status as string) || 'active',
-      content: (payload.bio as string) || this.contentFromPayload(payload),
-      retrieval_evidence: extractEvidence(payload),
+      content: bio || this.contentFromPayload(payload),
+      retrieval_evidence: extractEntityEvidence(payload, 'person'),
       updated: entity.updated_at,
       ...graphMetadata(entity),
     };
@@ -1339,11 +1345,13 @@ export class GraphAPISource implements EntitySource {
     // documents have none of these keys and keep their previous shape.
     const assignment = raciAssignmentFields(payload);
     const projectId = boundedString((entity as unknown as Record<string, unknown>).project_id);
+    const entityId = typeof entity.entity_id === 'string' ? entity.entity_id.trim() : '';
+    const orgId = typeof payload.org_id === 'string' ? payload.org_id.trim() : '';
     return {
-      id: (payload.org_id as string) || entity.entity_id,
+      id: entityId || orgId,
       filePath: `[Graph API: ${entity.entity_id}]`,
       type: 'raci',
-      org_id: (payload.org_id as string) || entity.entity_id,
+      org_id: orgId || entityId,
       name: (payload.name as string) || '',
       members: this.ensureArray(payload.members),
       positions,

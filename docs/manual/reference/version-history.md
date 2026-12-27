@@ -6,6 +6,109 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.59 candidate — npm公開前
+
+12 件の変更が公開に含まれます（#1642〜#1650・#1652・#1653・#1656）。利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の 7 ファイルを配信対象へ足す必要があります。また #1646 により、`list_extension_entities` は登録されていない型を渡すと `unsupported_extension_type` を返します。
+
+- #1646: `objective`・`variable`・`model`・`constraint` の 4 つを拡張型として登録しました。`list_extension_types`・`list_extension_entities`・`resolve_entity`（`types` 指定時）から読めます。`list_extension_entities` に登録されていない型を渡すと、`isError: true` と登録済みの型の一覧を伴う `unsupported_extension_type` を返し、登録済みで 0 件の型は従来どおり空の配列を返します。コア型の一覧と既定の検索対象は変わらず、新しい MCP ツールはありません。
+- #1652: 受信箱キューの共通 UI `createInboxQueueUI` に、任意オプション `waitingLabel` を追加しました。非空文字列のときだけ、タブ見出し・件数の読み上げ・「〜から外れています」「まだ〜にあります」・空のときの文言を差し替えます。省略時の表示は従来どおり `対応待ち` です。
+- #1650: 世界の画面を幅 900px 以下で開くと、確認の帯が「現在、選べる事業を確認できません」の案内に重なって読めない不具合を直しました。CSS のみの修正です。
+- #1653・#1656: 世界の画面で、狭い幅の「いまの動き」枠を既定で畳み、固定メニューと重ならない位置に上げました。保存した枠の開閉は優先され、日本語名が未登録の種別の札は表示しません。760px 以下に限るのは枠の折りたたみと位置で、未登録種別の札を隠す変更は画面幅によらず効きます。
+- #1642・#1643・#1644・#1645・#1647・#1648・#1649: 議事録・世界・人と会社・判断履歴の画面コードを別モジュールへ分ける内部整理です。従来の公開名と動作は維持しています。この整理で `ui/` に次の 7 ファイルが増え、うち `meeting-minutes/`・`people-and-companies/`・`judgment-history/` の 5 ファイルは、同梱のローカル Web ホスト（`src/local-web-host.ts`・`src/value-proof-review-http.ts`）の配信列挙へ追加しました。`world/` の 2 ファイルはこの列挙の対象外です。拡張機能のパス制限は変更していません。
+
+  - `meeting-minutes/normalize.js`・`meeting-minutes/create-form.js`
+  - `people-and-companies/model.js`・`people-and-companies/detail-page.js`
+  - `judgment-history/normalize.js`
+  - `world/world-model.js`・`world/world-sources.js`
+
+## 0.52.58 candidate — npm公開前
+
+1 件の修正が公開に含まれます（#1640）。後方互換で、利用者操作は不要です。
+
+- #1640: 0.52.56 以前の画面部品を読み込んだままのタブで、議事録の画面が開かない不具合を直しました。議事録の画面は `meeting-minutes-page.js` を別名（`meeting-minutes-page.js?capability=list-count-note-v1`）で読み込み、古いタブに残った部品とは別の部品として扱います。
+
+## 0.52.57 candidate — npm公開前
+
+3 件の変更が公開に含まれます（#1629・#1637・#1638）。後方互換で、利用者操作は不要です。
+
+- #1629: 議事録一覧の共通 UI に、オプトインのサーバー検索 `serverSearch: true` を追加しました。キーワードを `query` として一覧 API へ送り、読み込み済みの 50 件より古い会議も探せます。検索の応答は `absence_confirmed` が `false` でも受け付け、タブ・期間・参加者などの絞り込みは読み込んだ検索結果に対して画面側で適用します。指定しない、または `false` のときの動作は従来どおりです。
+- #1637: `brainbase_knowledge_lookup` が、人物の案件所属（`project_memberships`）と RACI（`raci_roles`）、組織の関連組織（`related_orgs`、両方向）を返すようにしました。記録に別名がない場合の `aliases` と、別の項目名で登録された組織の本文は、不足と数えません。権限拒否やページ上限に達した読み取りは、引き続き不足として返します。人物と組織の read では、Graph API の読み取り回数が増えます。
+- #1638: 受信箱の共通 UI `createInboxUI` に、最初のタブの表示名を差し替えるオプション `waitingLabel` を追加しました。省略時の表示は従来どおり `対応待ち` です。
+
+## 0.52.56 candidate — npm公開前
+
+同一 PR で 3 件の修正が公開に含まれます（#1367・#1632・#1633）。後方互換で、利用者操作は不要です。ただし #1633 により Plaud 会議ソースは、時差印のない `start_at` を UTC として扱います。
+
+- #1367: タスクコメントの追記失敗時のフォールバック（`task_comment_unavailable`）を、読み取り時のフォールバック（`task_comments_unavailable`）から分離しました。入力検証で拒否された項目名を `TaskCommentArgumentError` の `field` として返します（未対応の入力キーやサーバー詳細は返しません）。
+- #1632: `person` エンティティの `bio` と構造化プロファイル（`org`・`role`・`department`・`project_memberships` など）を `retrieval_evidence` と `brainbase_knowledge_lookup` で扱えるようにしました。`person` 以外の本文証拠判定は従来どおり厳格で、名前だけ・空の `person` は引き続き不足扱いです。`email`・`payload`・`filePath` などは公開しません。
+- #1633: Plaud 会議の `startedAt` が 9 時間早く保存される不具合を修正しました。時差印なしの `start_at` を UTC として扱い（`plaudUtcOffsetMinutes` 既定 540 → 0）、`MEETING_SOURCE_LIST_REVISION` を 3 へ上げて、既存の接続は次回同期で一度だけ過去 30 日を再一覧します（取り込み済みは重複しません）。
+
+## 0.52.55 candidate — npm公開前
+
+同一 `org_id` 配下に複数の有効な RACI エンティティ（`raci_assignment`）が存在するとき、インデックス構築で重複 ID エラーとなり `list_entities` / `resolve_entity` が失敗する不具合を修正しました（#1627）。後方互換で、利用者操作は不要です。
+
+- `GraphAPISource.convertToRACI` で、RACI の `id` に固有レコード ID（`entity.entity_id`）を優先し、空または空白のみのときだけ `payload.org_id` へフォールバックするようにしました。`org_id` は引き続き `payload.org_id`（未設定時は `entity.entity_id`）を保持します。
+- `getEntity('raci', id)` は直接 ID 一致を優先しつつ、未一致時は有効な RACI のうち `org_id` が一意に一致する 1 件へフォールバックし、既存の単一 RACI 参照の互換性を維持します。
+- `resolve_entity` の検索対象に `org_id` を加え、`get_context` でも `org_id` / `project_id` に紐づく RACI を全件収集するようにしました。
+
+## 0.52.54 candidate — npm公開前
+
+組織版ホストが、タスクの親子・依存を付け外しする MCP ツール `link_tasks` を公開するための契約を足しました。公開 API の削除・変更はなく、追加だけです。
+
+- `@unson/brainbase-mcp/canonical-task-relation-tools` で、`link_tasks` のツール定義、リクエスト変換、レスポンス検証を公開します。種類は `parent`（親）と `blocks`（先に終わらせるタスク）、操作は `add` と `remove` です。
+- OSS のローカル MCP サーバーのツール一覧は変わりません。Bot 用のツール許可リストにも入れていません。
+
+## 0.52.53 candidate — npm公開前
+
+非 git フォルダーで起動した Claude Code でも、判断フックを使えるようにする設定を足しました。既定の動きは変わりません。公開 API の削除・変更はなく、追加だけです。
+
+- Claude Code 判断フック（`claude-code-judgment-hook`）の設定ファイルに、省略できる `allow_non_git` を足しました。`true` のときだけ、git の外（zip の展開先など）で始めたターンも Host へ送ります。省略時はこれまでどおり送りません。
+- git の外のターンはリポジトリ名を送りません。送り先のプロジェクトは `project_code`、無ければ本人の唯一のプロジェクトになり、どちらでも決まらなければ Host の理由（`judgment_project_unresolved`）を警告に出します。
+- ターンの途中で別のフォルダーや git リポジトリへ移ったときは、続きを送りません。`repositories` で対象を絞っているときは、git の外を送りません。
+
+## 0.52.52 candidate — npm公開前
+
+人と会社の画面（`ui/people-and-companies-view.js`）の「所属（会社）」で、役割が未入力の行に「役割: 未登録」を出さないようにしました。公開 API の変更はありません。
+
+- 会社所属の役割は、登録済みのときだけ「役割: CTO」のように出します。未入力なら、ホストが `roleCode` を返すかどうかにかかわらず役割の行を出しません。理由と出典の表示はこれまでどおりです。
+- 「関わるプロジェクト・役割（RACI）」の表示は変わりません。RACI の行で役割や責任範囲が欠けているときは、これまでどおり「未登録」と出します。
+
+## 0.52.51 candidate — npm公開前
+
+画面の表示を2点直し、議事録一覧に省略できる設定を2つ足しました。実行コードの変更は `ui/` だけです。公開 API の削除・変更はなく、追加だけです。
+
+- 議事録一覧で「おすすめ」に当たる会議が0件のとき、最初の表示を自動で「すべて」に切り替えます。会議そのものが0件のときと、利用者がタブを選んだ後は切り替えません（#1614）。
+- `createMeetingMinutesUI` に `initialView`（最初に開くタブ）と `onViewChange`（タブが変わったときの通知）を足しました。ホストはこれで URL とタブを同期できます。`initialView` を渡すと、上の自動切り替えは働きません（#1614）。
+- 知識一覧（Directory）の列見出しと各行のセルを、読み上げソフトに表として伝えます。行の選択はタイトルのボタン1つで行い、種類の別名は表示前にそろえます。共通フィルタの選択肢は、控えめなボタンの見た目になります（#1369）。
+
+## 0.52.50 candidate — npm公開前
+
+画面の表示を4点直しました。実行コードの変更は `ui/` の表示だけで、公開 API の変更はありません。
+
+- 判断履歴の詳細で、回答だけで終わった記録の実行状態を「実行しました」ではなく「完了しました」と出します。外部の操作が走ったように読めていました（#1606・#1609）。
+- 判断履歴で、判断要約が空の記録（参照だけのターン）を、主の一覧ではなく折りたたんだ「記録の診断（判断要約なし）」に移しました。記録そのものは変わらず、選ぶと同じ詳細を開けます。そうした記録しか一致しないときは、履歴が空とは言わずその旨を出します（#1607）。
+- 夜の記憶整理が `not_applicable` のとき、World の記憶状態にふつうの案内として出します（#1613）。
+- スマホ幅で、プロジェクトのタブ列が折り返したときに、タブ帯の高さが戻らない表示崩れを直しました（#1612）。
+
+このほかは単体テストの追加です（#1536・#1436・#1445・#1443・#1604・#1549・#1548・#1616）。
+
+## 0.52.49 candidate — npm公開前
+
+受信箱の「待たせている順」の形（`ui/inbox-queue.js`）を2点直しました。使っていないホストへの影響はありません。
+
+- 行に、無くなる時刻 `expiresAt` を渡せるようにしました（任意）。その時刻以後までは「あとで」に選べません。選べる時刻が1つも無ければ、保留にできないことを伝えます。省略した場合と、`dueAt` だけの行はこれまでどおりです（#1599）。
+- 送っている途中に画面を離れ、その後に失敗が分かった場合、次に開いたときに分かった理由を出すようにしました。これまでは「送った結果を確かめられていません」と出ていました（#1595）。
+
+画面の表示も2点直しました（#1597）。プロジェクトの出典が `[object Object]` と出ることがあったのを、読める名前で出します。判断履歴で、取得済みの履歴があるのに検索の一致が0件のとき、「取得できた履歴はありません」と出ないようにしました。
+
+このほかは単体テストの追加です（#1571・#1466・#1532・#1550・#1589・#1551）。
+
+## 0.52.48 candidate — npm公開前
+
+Judgment Host に、呼び出し側が選ぶディレクトリへ判断ジャーナルの読み書きと端末内の判断履歴の読み取りを限定する `journalScope` を追加しました（`runJudgmentHost`・`processJudgmentHook`・`readJudgmentFinalArtifact`・`createLocalJudgmentHistorySource` の任意オプション、`resolveScopedJudgmentJournalRoot` と型 `JudgmentJournalScope` を `judgment-host` から公開）。`journalScope` を省略した場合は従来のジャーナルを使います。指定した値が不正、または対象が存在しない場合は処理を止めます。フックの入力から値を取り出すことはありません。`company-os-evaluation` に、評価の記録と検証を呼び出し側のトランザクションで永続化する `createTransactionalCompanyOsEvaluationStore` と、その port 型（`CompanyOsEvaluationPersistence`・`CompanyOsEvaluationTransaction`・`TransactionalEvaluationRequest`）を追加しました。既存の評価ストアの挙動は変えていません。依存の `hono` を 4.13.18 から 4.13.28 へ更新しました（GHSA-fchq-xxfc-3c5m の対応）。リリース検証（`npm run release:validate`）は、`npm audit` の取得に失敗したときだけ最大 3 回再試行します。指摘がある場合や取得失敗が続く場合は従来どおり止まります。そのほかの変更は、単体テストの追加とテスト用スクリプトの調整です。
+
+受信箱の共通部品に、待たせている順に並べて、その場で決められる形（`ui/inbox-queue.js`、`@unson/brainbase-mcp/ui/inbox-queue`）を追加しました。ホストが選んだときだけ使い、既存の `createInboxUI` の見た目と動きは変わりません。使い方は `docs/specs/inbox-queue.md` にあります（#1593）。
+
 ## 0.52.47 candidate — npm公開前
 
 ワークスペースの共通スタイル（`ui/workspace-kit.css`）に、2 段の同意画面で使う `.bb-ws-consent*` 系の CSS クラスを追加しました。必須・任意の区画とバッジ、チェック行、アクション行、狭い画面での表示に対応します。既存のクラスは変更していません。同意の保存や判定は含まず、利用側が実装します。

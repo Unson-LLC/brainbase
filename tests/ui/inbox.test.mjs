@@ -72,6 +72,7 @@ async function mount(options = {}) {
     undoWindowMs: options.undoWindowMs,
     doneShownMs: options.doneShownMs,
     timers: options.timers,
+    ...(Object.hasOwn(options, 'waitingLabel') ? { waitingLabel: options.waitingLabel } : {}),
     onRouteChange: (route) => { routes.push(route); view.applyRoute(route); },
     onNavigate: (href) => navigations.push(href),
     onCount: (count) => counts.push(count),
@@ -1249,4 +1250,73 @@ it('cards retain the kind in the urgent badge as well as the deadline warning', 
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
   expect(badge.textContent).toBe('利用申請・期限切れ');
+});
+
+describe('waitingLabel（最初のタブの表示名）', () => {
+  const announcerOf = (root) => findAll(root, (node) => String(node.className).includes('bb-inbox-announcer'))[0];
+  const tabsOf = (root) => findAll(root, (node) => node.attributes?.role === 'tab');
+  const rowOf = (root, id) => rowsOf(root).find((node) => node.attributes['data-inbox-item'] === id);
+  const emptyPort = () => fakePort({ readInbox: vi.fn(async () => okResult({ items: [] })) });
+
+  for (const [name, options] of [['省略', {}], ['空文字', { waitingLabel: '' }], ['空白だけ', { waitingLabel: '  ' }], ['文字列でない', { waitingLabel: 42 }]]) {
+    it(`${name}のときは従来どおり「対応待ち」と出す`, async () => {
+      const port = fakePort();
+      const { root, routes } = await mount({ ...options, port });
+      expect(collectText(tabsOf(root)[0])).toBe('対応待ち17');
+      buttonIn(rowOf(root, 'task-b'), '片付けた').dispatch('click');
+      await waitFor(() => announcerOf(root).textContent === '対応待ち 16件');
+      buttonIn(root, '片付けた 1件').dispatch('click');
+      expect(routes.at(-1)).toEqual({ tab: 'waiting', view: 'cleared' });
+      expect(buttonIn(root, '対応待ちへ')).toBeTruthy();
+      expect(buttonIn(rowOf(root, 'task-b'), '対応待ちに戻す')).toBeTruthy();
+      const empty = await mount({ ...options, port: emptyPort() });
+      expect(text(empty.root)).toContain('待っているものはありません。');
+      const cards = await mount({ ...options, layout: 'cards', port: emptyPort() });
+      expect(tabsOf(cards.root).map((node) => node.textContent)).toEqual(['対応待ち', 'お知らせ', '保留', '対応済']);
+      expect(text(cards.root)).toContain('待っているものはありません。');
+    });
+  }
+
+  it('指定した名前をタブ・読み上げ・戻す操作・失敗の文・空の一覧に揃える', async () => {
+    let failRestore = false;
+    const port = fakePort({
+      setDisposition: vi.fn(async (_id, change) => (failRestore && change.state === 'open' ? { status: 'unavailable', reason: 'forbidden' } : { status: 'ok' })),
+    });
+    const { root } = await mount({ waitingLabel: '要判断', port });
+    expect(collectText(tabsOf(root)[0])).toBe('要判断17');
+    buttonIn(rowOf(root, 'task-b'), '片付けた').dispatch('click');
+    await waitFor(() => announcerOf(root).textContent === '要判断 16件');
+    buttonIn(root, '片付けた 1件').dispatch('click');
+    expect(buttonIn(root, '対応待ちへ')).toBeUndefined();
+    expect(buttonIn(root, '要判断へ')).toBeTruthy();
+    failRestore = true;
+    buttonIn(rowOf(root, 'task-b'), '要判断に戻す').dispatch('click');
+    await waitFor(() => text(root).includes('要判断に戻せませんでした'));
+    expect(text(root)).not.toContain('対応待ち');
+
+    const empty = await mount({ waitingLabel: '要判断', port: emptyPort() });
+    expect(text(empty.root)).toContain('要判断の項目はありません。');
+    expect(text(empty.root)).not.toContain('待っているものはありません');
+  });
+
+  it('cards のタブ・再開の失敗の文・空の一覧も指定した名前に揃える', async () => {
+    const port = fakePort({ runAction: vi.fn(), setDisposition: vi.fn(async (_id, change) => (change.state === 'open' ? { status: 'unavailable', reason: 'forbidden' } : { status: 'ok' })) });
+    const { root } = await mount({ waitingLabel: '要判断', layout: 'cards', port });
+    expect(tabsOf(root).map((node) => node.textContent)).toEqual(['要判断', 'お知らせ', '保留', '対応済']);
+    buttonIn(rowOf(root, 'task-a'), '対応済').dispatch('click');
+    tabsOf(root)[3].dispatch('click');
+    buttonIn(rowOf(root, 'task-a'), '再開').dispatch('click');
+    await waitFor(() => text(root).includes('要判断に戻せませんでした'));
+    expect(text(root)).not.toContain('対応待ち');
+    const empty = await mount({ waitingLabel: '要判断', layout: 'cards', port: emptyPort() });
+    expect(text(empty.root)).toContain('要判断の項目はありません。');
+  });
+
+  it('today の読み上げも指定した名前を使う', async () => {
+    const port = fakePort({ readInbox: vi.fn(async () => todayResult()), runAction: vi.fn(async () => ({ status: 'ok' })) });
+    const { root } = await mount({ waitingLabel: '要判断', layout: 'today', port });
+    expect(text(root)).not.toContain('対応待ち');
+    buttonIn(rowOf(root, 'approve-a'), '承認').dispatch('click');
+    await waitFor(() => announcerOf(root).textContent === '「承認」を実行しました。要判断 7件');
+  });
 });

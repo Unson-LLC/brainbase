@@ -524,3 +524,143 @@ describe('議事録詳細の文字起こし', () => {
     ui.destroy();
   });
 });
+
+describe('meeting minutes table view fallback and URL sync wiring', () => {
+  const tabOf = (doc, label) => doc.querySelectorAll('button[role=tab]').find(button => button.textContent.startsWith(label));
+  const otherOnlyList = {
+    absence_confirmed: true,
+    meetings: [{
+      meeting: { meeting_id: 'm-other', title: '他メンバーの会議', project_codes: ['p1'], participant_ids: [] },
+      minutes: [{ minutes_id: 'min-1', current_version_id: 'v1', revision: 1 }],
+      current_version_states: [{ minutes_id: 'min-1', version_id: 'v1', status: 'confirmed' }],
+    }],
+  };
+
+  it('auto-falls back to all on initial async load and notifies onViewChange once, then respects clicking recommend', async () => {
+    const changes = [];
+    const { doc, ui } = mount({
+      participantIdentities: () => ['per_self'],
+      onViewChange: (nextView, meta) => changes.push([nextView, meta]),
+      fetcher: async path => response(path.includes('?') ? otherOnlyList : detail),
+    });
+    await flush();
+    expect(tabOf(doc, 'すべて').getAttribute('aria-selected')).toBe('true');
+    expect(tabOf(doc, 'おすすめ').getAttribute('aria-selected')).toBe('false');
+    expect(doc.querySelectorAll('.mp-row')).toHaveLength(1);
+    expect(changes).toEqual([['all', { reason: 'auto-fallback', previousView: 'recommend' }]]);
+
+    tabOf(doc, 'おすすめ').click();
+    expect(tabOf(doc, 'おすすめ').getAttribute('aria-selected')).toBe('true');
+    expect(doc.querySelectorAll('.mp-row')).toHaveLength(0);
+    expect(changes).toEqual([
+      ['all', { reason: 'auto-fallback', previousView: 'recommend' }],
+      ['recommend', { reason: 'user', previousView: 'all' }],
+    ]);
+
+    await ui.refresh({ quiet: true });
+    await flush();
+    expect(tabOf(doc, 'おすすめ').getAttribute('aria-selected')).toBe('true');
+    expect(changes).toHaveLength(2);
+    ui.destroy();
+  });
+
+  it('passes initialView all and recommend through createMeetingMinutesUI', async () => {
+    const allChanges = [];
+    const allView = mount({
+      initialView: 'all',
+      participantIdentities: () => ['per_self'],
+      onViewChange: (nextView, meta) => allChanges.push([nextView, meta]),
+      fetcher: async path => response(path.includes('?') ? otherOnlyList : detail),
+    });
+    await flush();
+    expect(tabOf(allView.doc, 'すべて').getAttribute('aria-selected')).toBe('true');
+    expect(allView.doc.querySelectorAll('.mp-row')).toHaveLength(1);
+    expect(allChanges).toEqual([]);
+    allView.ui.destroy();
+
+    const recChanges = [];
+    const recView = mount({
+      initialView: 'recommend',
+      participantIdentities: () => ['per_self'],
+      onViewChange: (nextView, meta) => recChanges.push([nextView, meta]),
+      fetcher: async path => response(path.includes('?') ? otherOnlyList : detail),
+    });
+    await flush();
+    expect(tabOf(recView.doc, 'おすすめ').getAttribute('aria-selected')).toBe('true');
+    expect(recView.doc.querySelectorAll('.mp-row')).toHaveLength(0);
+    expect(recChanges).toEqual([]);
+    recView.ui.destroy();
+  });
+});
+
+describe('meeting minutes list ellipsis tooltips and drawer header project', () => {
+  it('exposes full title attributes in list rows and keeps full project label in the detail drawer header', async () => {
+    const longTitle = '全社基盤アーキテクチャ刷新・議事録検索および権限境界レビュー定例ミーティング';
+    const longProject = '全社ナレッジ基盤・エンタープライズ権限統合プロジェクト';
+    const longMeeting = { meeting_id: 'm-long', title: longTitle, project_codes: ['p-long'], participant_ids: ['per_self'] };
+    const untitledMeeting = { meeting_id: 'm-empty', title: '', project_codes: [], participant_ids: ['per_self'] };
+    const longDetail = {
+      meeting: longMeeting,
+      minutes: [{ minutes_id: 'min-long', current_version_id: 'v-long', revision: 1 }],
+      versions: [{ version_id: 'v-long', minutes_id: 'min-long', body: '本文' }],
+    };
+    const { doc, ui } = mount({
+      initialView: 'all',
+      participantIdentities: () => ['per_self'],
+      meetingProject: m => (m.project_codes?.[0] === 'p-long' ? { label: longProject } : { label: '' }),
+      fetcher: async path => response(path.includes('?')
+        ? { absence_confirmed: true, meetings: [{ meeting: longMeeting, minutes: [] }, { meeting: untitledMeeting, minutes: [] }] }
+        : longDetail),
+    });
+    await flush();
+
+    const rows = doc.querySelectorAll('.mp-row');
+    expect(rows).toHaveLength(2);
+    const titleNode = rows[0].querySelector('.mp-title');
+    const projectLabelNode = rows[0].querySelector('.mp-project').children.at(-1);
+    expect(titleNode.textContent).toBe(longTitle);
+    expect(titleNode.getAttribute('title')).toBe(longTitle);
+    expect(projectLabelNode.textContent).toBe(longProject);
+    expect(projectLabelNode.getAttribute('title')).toBe(longProject);
+
+    const emptyTitleNode = rows[1].querySelector('.mp-title');
+    const emptyProjectLabelNode = rows[1].querySelector('.mp-project').children.at(-1);
+    expect(emptyTitleNode.textContent).toBe('無題の会議');
+    expect(emptyTitleNode.getAttribute('title')).toBe('無題の会議');
+    expect(emptyProjectLabelNode.textContent).toBe('所属未確認');
+    expect(emptyProjectLabelNode.getAttribute('title')).toBe('所属未確認');
+
+    await ui.openMeeting('m-long');
+    await flush();
+    const drawerProjectLabel = doc.querySelector('dialog .mp-detail-card .mp-card-meta .mp-project').children.at(-1);
+    expect(drawerProjectLabel.textContent).toBe(longProject);
+    expect(drawerProjectLabel.getAttribute('title')).toBe(longProject);
+    ui.destroy();
+  });
+});
+
+describe('meeting minutes table drawer multiple versions', () => {
+  it('opens the table drawer for a meeting with two or more versions', async () => {
+    const twoVersionDetail = {
+      meeting: { meeting_id: 'mt-1', title: '会議', participant_ids: [] },
+      minutes: [{ minutes_id: 'm', current_version_id: 'v2', revision: 2 }],
+      versions: [
+        { version_id: 'v1', minutes_id: 'm', body: '第1版の本文', created_at: '2026-10-06T00:00:00.000Z' },
+        { version_id: 'v2', minutes_id: 'm', body: '第2版の本文', created_at: '2026-10-06T01:00:00.000Z' },
+      ],
+    };
+    const { doc, ui } = mount({
+      fetcher: async path => response(path.includes('?')
+        ? { absence_confirmed: true, meetings: [twoVersionDetail] }
+        : twoVersionDetail),
+    });
+    await flush();
+    await ui.openMeeting('mt-1');
+    await flush();
+    const text = doc.querySelector('dialog .bb-minutes-detail-pane').textContent;
+    expect(text).not.toContain('会議詳細を読み込めませんでした');
+    expect(text).toContain('第2版の本文');
+    expect(doc.querySelector('dialog .bb-ws-combobox-trigger')).toBeTruthy();
+    ui.destroy();
+  });
+});

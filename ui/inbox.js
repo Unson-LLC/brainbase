@@ -33,6 +33,7 @@ export const INBOX_GROUP_LABELS = Object.freeze({
 });
 const GROUPS = Object.keys(INBOX_GROUP_LABELS);
 const TABS = ['waiting', 'notices'];
+const DEFAULT_WAITING_LABEL = '対応待ち';
 const VIEWS = ['waiting', 'later', 'cleared'];
 let inboxInstance = 0;
 
@@ -55,7 +56,8 @@ const REASON_LABELS = Object.freeze({
   response_invalid: '応答の形が正しくありません',
 });
 
-function reasonText(reason) {
+/** A reason code in the viewer's words, with the code beside it for support. */
+export function inboxReasonText(reason) {
   const code = String(reason ?? 'unknown');
   return REASON_LABELS[code] ? `${REASON_LABELS[code]}（${code}）` : code;
 }
@@ -112,7 +114,7 @@ export function sortInboxItems(items) {
 }
 
 /** The disposition that still applies to an item now: same revision, and a later not yet passed. */
-function activeDisposition(item, dispositions, now) {
+export function activeInboxDisposition(item, dispositions, now) {
   const disposition = dispositions.get(item.id);
   if (!disposition) return null;
   if ((disposition.revision ?? null) !== (item.revision ?? null)) return null;
@@ -145,7 +147,7 @@ export function countInboxWaiting(result, now = new Date()) {
   if (result?.status !== 'ok') return { count: null, unreadable: [] };
   const dispositions = dispositionMap(result.dispositions);
   const count = readableItems(result)
-    .filter((item) => !activeDisposition(item, dispositions, now))
+    .filter((item) => !activeInboxDisposition(item, dispositions, now))
     .reduce((sum, item) => sum + unitsOf(item), 0);
   const unreadable = (result.sources ?? []).filter((source) => source.status === 'unavailable').map((source) => source.label);
   return { count, unreadable };
@@ -227,19 +229,20 @@ export function withLocalInboxDispositions(reader, store) {
       return store.set(itemId, change);
     },
   };
-  if (typeof reader.runAction === 'function') port.runAction = (itemId, actionId) => reader.runAction(itemId, actionId);
+  if (typeof reader.runAction === 'function') port.runAction = (...args) => reader.runAction(...args);
+  if (typeof reader.readMaterial === 'function') port.readMaterial = (itemId) => reader.readMaterial(itemId);
   if (typeof reader.readNotices === 'function') port.readNotices = () => reader.readNotices();
   return port;
 }
 
-function formatShort(value) {
+export function inboxShortTime(value) {
   const time = timeOf(value);
   if (time === null) return null;
   const date = new Date(time);
   return `${date.getMonth() + 1}/${date.getDate()} ${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`;
 }
 
-function relativeTime(value, now) {
+export function inboxRelativeTime(value, now) {
   const time = timeOf(value);
   if (time === null) return null;
   const minutes = Math.floor((now.getTime() - time) / 60_000);
@@ -248,7 +251,7 @@ function relativeTime(value, now) {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}時間前`;
   const days = Math.floor(hours / 24);
-  return days < 30 ? `${days}日前` : formatShort(value);
+  return days < 30 ? `${days}日前` : inboxShortTime(value);
 }
 
 function waitingDays(value, now) {
@@ -273,7 +276,7 @@ export function inboxDueLabel(value, now = new Date()) {
     const minutes = Math.ceil(left / 60_000);
     return { state: 'soon', text: minutes < 60 ? `期限まであと${minutes}分` : `期限まであと${Math.floor(minutes / 60)}時間` };
   }
-  return { state: 'later', text: `期限 ${formatShort(value)}` };
+  return { state: 'later', text: `期限 ${inboxShortTime(value)}` };
 }
 
 /** The named facts of a row (依頼・対象 …), in the host's order; anything without both words is left out. */
@@ -301,6 +304,7 @@ export function createInboxUI({
   undoWindowMs: undoWindowMsOption = 0,
   doneShownMs: doneShownMsOption = 1100,
   timers: timersOption,
+  waitingLabel: waitingLabelOption,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   if (!port || typeof port.readInbox !== 'function' || typeof port.setDisposition !== 'function') {
@@ -315,6 +319,10 @@ export function createInboxUI({
   const instanceId = `bb-inbox-${++inboxInstance}`;
   const undoWindowMs = Number.isFinite(undoWindowMsOption) && undoWindowMsOption > 0 ? undoWindowMsOption : 0;
   const doneShownMs = Number.isFinite(doneShownMsOption) && doneShownMsOption >= 0 ? doneShownMsOption : 1100;
+  // The first tab's name (対応待ち by default). A host may name it otherwise; the
+  // same name is then used wherever the screen speaks of that tab.
+  const waitingLabel = typeof waitingLabelOption === 'string' && waitingLabelOption.trim() ? waitingLabelOption.trim() : DEFAULT_WAITING_LABEL;
+  const waitingEmptyText = waitingLabel === DEFAULT_WAITING_LABEL ? '待っているものはありません。' : `${waitingLabel}の項目はありません。`;
   const timers = {
     set: typeof timersOption?.set === 'function' ? timersOption.set : (fn, ms) => globalThis.setTimeout(fn, ms),
     clear: typeof timersOption?.clear === 'function' ? timersOption.clear : (id) => globalThis.clearTimeout(id),
@@ -391,7 +399,7 @@ export function createInboxUI({
     if (!state.result) return { count: null, unreadable: [] };
     const current = readNow();
     const base = countInboxWaiting({ ...state.result, dispositions: [...state.dispositions.values()] }, current);
-    if (cards && base.count !== null) base.count = cardItems().filter(item => !activeDisposition(item, state.dispositions, current)).reduce((sum, item) => sum + unitsOf(item), 0);
+    if (cards && base.count !== null) base.count = cardItems().filter(item => !activeInboxDisposition(item, state.dispositions, current)).reduce((sum, item) => sum + unitsOf(item), 0);
     // Rows waiting to be sent, sent, or showing their result are not waiting any more.
     const gone = new Set([...state.pending.keys(), ...state.sent, ...state.done.keys()]);
     if (gone.size === 0 || base.count === null) return base;
@@ -400,7 +408,7 @@ export function createInboxUI({
     for (const id of gone) {
       const row = rows.get(id);
       if (!row) continue;
-      if (activeDisposition(row, state.dispositions, current)) continue;
+      if (activeInboxDisposition(row, state.dispositions, current)) continue;
       count -= unitsOf(row);
     }
     return { count: Math.max(0, count), unreadable: base.unreadable };
@@ -412,8 +420,8 @@ export function createInboxUI({
     if (typeof onCount === 'function') onCount(counted);
     const words = said ?? state.said;
     state.said = null;
-    if (words) announce(counted.count === null ? words : `${words}。対応待ち ${counted.count}件`);
-    else if (lastAnnouncedCount !== null && counted.count !== null && counted.count !== lastAnnouncedCount) announce(`対応待ち ${counted.count}件`);
+    if (words) announce(counted.count === null ? words : `${words}。${waitingLabel} ${counted.count}件`);
+    else if (lastAnnouncedCount !== null && counted.count !== null && counted.count !== lastAnnouncedCount) announce(`${waitingLabel} ${counted.count}件`);
     if (counted.count !== null) lastAnnouncedCount = counted.count;
   }
 
@@ -503,7 +511,7 @@ export function createInboxUI({
     if (state.destroyed || result?.status === 'ok') return;
     if (previous) state.dispositions.set(item.id, previous);
     else state.dispositions.delete(item.id);
-    setNotice(`${failureTitle}。理由: ${reasonText(result?.reason ?? 'response_invalid')}。`);
+    setNotice(`${failureTitle}。理由: ${inboxReasonText(result?.reason ?? 'response_invalid')}。`);
     render();
     reportCount();
   }
@@ -529,7 +537,7 @@ export function createInboxUI({
       await showDone(item, action);
       return;
     }
-    setNotice(`「${action.label}」を実行できませんでした。理由: ${reasonText(result?.reason ?? 'response_invalid')}。`, owner);
+    setNotice(`「${action.label}」を実行できませんでした。理由: ${inboxReasonText(result?.reason ?? 'response_invalid')}。`, owner);
     render();
   }
 
@@ -572,7 +580,7 @@ export function createInboxUI({
       await load();
       return;
     }
-    setNotice(`「${entry.action.label}」を実行できませんでした。理由: ${reasonText(result?.reason ?? 'response_invalid')}。`, { itemId: entry.item.id, actionId: entry.action.id });
+    setNotice(`「${entry.action.label}」を実行できませんでした。理由: ${inboxReasonText(result?.reason ?? 'response_invalid')}。`, { itemId: entry.item.id, actionId: entry.action.id });
     render();
     reportCount();
   }
@@ -691,7 +699,7 @@ export function createInboxUI({
     const tablist = el(doc, 'div', { className: 'bb-inbox-tabs', attrs: { role: 'tablist', 'aria-label': '受信箱' } });
     workspaceTabStrip(tablist, { memoryKey: `${instanceId}-tabs`, appearance: 'prominent' });
     const definitions = [
-      ['waiting', '対応待ち', { tab: 'waiting', view: 'waiting' }],
+      ['waiting', waitingLabel, { tab: 'waiting', view: 'waiting' }],
       ['notices', 'お知らせ', { tab: 'notices', view: 'waiting' }],
       ['later', '保留', { tab: 'waiting', view: 'later' }],
       ['cleared', '対応済', { tab: 'waiting', view: 'cleared' }],
@@ -753,10 +761,10 @@ export function createInboxUI({
     if (facts.length) metadata.append(renderFacts(facts));
     const meta = el(doc, 'div', { className: 'bb-inbox-meta' });
     if (due) meta.append(el(doc, 'span', { className: `bb-inbox-due${due.state === 'later' ? '' : ` is-${due.state}`}`, text: due.text }));
-    const received = relativeTime(item.receivedAt, readNow());
+    const received = inboxRelativeTime(item.receivedAt, readNow());
     if (received) meta.append(el(doc, 'span', { text: received }));
     const disposition = state.dispositions.get(item.id);
-    if (view === 'later' && disposition?.until) meta.append(el(doc, 'span', { text: `${formatShort(disposition.until)}まで保留` }));
+    if (view === 'later' && disposition?.until) meta.append(el(doc, 'span', { text: `${inboxShortTime(disposition.until)}まで保留` }));
     if (meta.children.length) metadata.append(meta);
     if (metadata.children.length) main.append(metadata);
     summary.append(main);
@@ -778,7 +786,7 @@ export function createInboxUI({
         if (state.focus?.itemId === item.id && state.focus.target === 'row-later') focusTarget = laterButton;
         controls.append(laterButton,
           workspaceButton(doc, { text: '対応済', variant: 'quiet', disabled: running, onClick: () => void dispose(item, { state: 'cleared', revision: item.revision ?? null }, '対応済にできませんでした') }));
-      } else controls.append(workspaceButton(doc, { text: '再開', variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, '対応待ちに戻せませんでした') }));
+      } else controls.append(workspaceButton(doc, { text: '再開', variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, `${waitingLabel}に戻せませんでした`) }));
     }
     summary.append(controls); card.append(summary);
     if (state.laterOpen === item.id && !running) card.append(renderLaterMenu(item));
@@ -852,7 +860,7 @@ export function createInboxUI({
       unknown.forEach(item => list.append(renderCard(item, which))); section.append(list);
       problems.forEach(source => section.append(sourceLine(source))); panel.append(section);
     }
-    if (!any) panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: state.filter !== 'all' ? '該当する項目はありません。' : which === 'later' ? '保留した項目はありません。' : which === 'cleared' ? '対応済の項目はありません。' : '待っているものはありません。' }));
+    if (!any) panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: state.filter !== 'all' ? '該当する項目はありません。' : which === 'later' ? '保留した項目はありません。' : which === 'cleared' ? '対応済の項目はありません。' : waitingEmptyText }));
     if (which === 'waiting') {
       const uncollected = (state.result.uncollected ?? []).filter(textOf);
       if (uncollected.length) panel.append(el(doc, 'p', { className: 'bb-inbox-uncollected', text: `まだ集めていない種類があります（${uncollected.join('・')}）。件数には入っていません。` }));
@@ -863,7 +871,7 @@ export function createInboxUI({
   function renderTabs(waitingCount) {
     const bar = el(doc, 'div', { className: 'bb-inbox-tabs', attrs: { role: 'tablist', 'aria-label': '受信箱' } });
     workspaceTabStrip(bar, { memoryKey: 'inbox-tabs' });
-    for (const [id, label] of [['waiting', '対応待ち'], ['notices', 'お知らせ']]) {
+    for (const [id, label] of [['waiting', waitingLabel], ['notices', 'お知らせ']]) {
       const selected = state.route.tab === id;
       const tab = el(doc, 'button', {
         className: `bb-inbox-tab${selected ? ' is-selected' : ''}`,
@@ -922,7 +930,7 @@ export function createInboxUI({
       meta.append(el(doc, 'span', {
         className: `bb-inbox-due${due.state === 'later' ? '' : ` is-${due.state}`}`,
         text: due.text,
-        attrs: { title: due.state === 'later' ? undefined : `期限 ${formatShort(item.dueAt)}` },
+        attrs: { title: due.state === 'later' ? undefined : `期限 ${inboxShortTime(item.dueAt)}` },
       }));
     }
     if (layout === 'today') {
@@ -931,15 +939,15 @@ export function createInboxUI({
         meta.append(el(doc, 'span', {
           className: `bb-inbox-wait${days > 3 ? ' is-long' : ''}`,
           text: days === 0 ? '今日' : `待ち ${days}日`,
-          attrs: { title: formatShort(item.receivedAt) ?? undefined },
+          attrs: { title: inboxShortTime(item.receivedAt) ?? undefined },
         }));
       }
     } else {
-      const received = relativeTime(item.receivedAt, readNow());
-      if (received) meta.append(el(doc, 'span', { text: received, attrs: { title: formatShort(item.receivedAt) ?? undefined } }));
+      const received = inboxRelativeTime(item.receivedAt, readNow());
+      if (received) meta.append(el(doc, 'span', { text: received, attrs: { title: inboxShortTime(item.receivedAt) ?? undefined } }));
     }
     const disposition = state.dispositions.get(item.id);
-    if (view === 'later' && disposition?.until) meta.append(el(doc, 'span', { className: 'bb-inbox-until', text: `${formatShort(disposition.until)}に戻ります` }));
+    if (view === 'later' && disposition?.until) meta.append(el(doc, 'span', { className: 'bb-inbox-until', text: `${inboxShortTime(disposition.until)}に戻ります` }));
     if (textOf(item.detail)) main.append(el(doc, 'p', { className: 'bb-inbox-detail', text: item.detail }));
     if (meta.children?.length !== 0) main.append(meta);
     row.append(main);
@@ -987,7 +995,7 @@ export function createInboxUI({
       }
       if (running) controls.append(el(doc, 'span', { className: 'bb-inbox-running', text: '送っています' }));
     } else {
-      controls.append(workspaceButton(doc, { text: '対応待ちに戻す', variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, '対応待ちに戻せませんでした') }));
+      controls.append(workspaceButton(doc, { text: `${waitingLabel}に戻す`, variant: 'quiet', onClick: () => void dispose(item, { state: 'open' }, `${waitingLabel}に戻せませんでした`) }));
     }
     row.append(controls);
     if (state.laterOpen === item.id && !running) row.append(renderLaterMenu(item));
@@ -998,14 +1006,14 @@ export function createInboxUI({
     if (source.status === 'not_connected') {
       return el(doc, 'p', { className: 'bb-inbox-source is-not-connected', text: `${source.label}は未接続です。` });
     }
-    return el(doc, 'p', { className: 'bb-inbox-source is-unavailable', text: `${source.label}を読めませんでした。理由: ${reasonText(source.reason)}。0件ではありません。`, attrs: { role: 'status' } });
+    return el(doc, 'p', { className: 'bb-inbox-source is-unavailable', text: `${source.label}を読めませんでした。理由: ${inboxReasonText(source.reason)}。0件ではありません。`, attrs: { role: 'status' } });
   }
 
   function partition(now) {
     const shown = { waiting: [], later: [], cleared: [] };
     for (const item of cards ? cardItems() : readableItems(state.result)) {
       if (state.pending.has(item.id) || state.sent.has(item.id)) continue;
-      const disposition = activeDisposition(item, state.dispositions, now);
+      const disposition = activeInboxDisposition(item, state.dispositions, now);
       shown[disposition ? disposition.state : 'waiting'].push(item);
     }
     return shown;
@@ -1031,7 +1039,7 @@ export function createInboxUI({
       view.append(section);
     }
     const allRead = sources.every((source) => source.status !== 'unavailable');
-    if (!anyContent && allRead) view.append(el(doc, 'p', { className: 'bb-inbox-empty', text: '待っているものはありません。' }));
+    if (!anyContent && allRead) view.append(el(doc, 'p', { className: 'bb-inbox-empty', text: waitingEmptyText }));
     const uncollected = (Array.isArray(state.result.uncollected) ? state.result.uncollected : []).filter(textOf);
     if (uncollected.length > 0) {
       view.append(el(doc, 'p', { className: 'bb-inbox-uncollected', text: `まだ集めていない種類があります（${uncollected.join('・')}）。件数には入っていません。` }));
@@ -1092,7 +1100,7 @@ export function createInboxUI({
 
   function renderSet(shown, which) {
     const view = el(doc, 'div', { className: 'bb-inbox-set' });
-    view.append(workspaceButton(doc, { text: '対応待ちへ', variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
+    view.append(workspaceButton(doc, { text: `${waitingLabel}へ`, variant: 'quiet', onClick: () => go({ view: 'waiting' }) }));
     view.append(el(doc, 'h2', { className: 'bb-inbox-group-title', text: which === 'later' ? 'あとで' : '片付けた' }));
     const rows = which === 'later'
       ? [...shown.later].sort((left, right) => (timeOf(state.dispositions.get(left.id)?.until) ?? 0) - (timeOf(state.dispositions.get(right.id)?.until) ?? 0))
@@ -1113,7 +1121,7 @@ export function createInboxUI({
     if (!notices || notices.phase === 'not_collected') {
       view.append(el(doc, 'p', { className: 'bb-inbox-uncollected', text: 'お知らせはまだ集めていません。AIに任せた仕事の終わり・議事録ができたこと・申請の結果は、これから集めます。' }));
     } else if (notices.phase === 'unavailable') {
-      view.append(workspaceErrorCard(doc, { title: 'お知らせを読めませんでした', message: `理由: ${reasonText(notices.reason)}。0件ではありません。`, open: true }));
+      view.append(workspaceErrorCard(doc, { title: 'お知らせを読めませんでした', message: `理由: ${inboxReasonText(notices.reason)}。0件ではありません。`, open: true }));
     } else if (notices.items.length === 0) {
       view.append(el(doc, 'p', { className: 'bb-inbox-empty', text: 'お知らせはありません。' }));
     }
@@ -1165,7 +1173,7 @@ export function createInboxUI({
     } else if (!isToday && state.route.tab === 'notices') {
       view.append(renderNotices());
     } else if (state.phase === 'error' && !shown) {
-      view.append(workspaceErrorCard(doc, { title: '受信箱を読めませんでした', message: `理由: ${reasonText(state.reason)}。0件ではありません。`, onRetry: () => void load(), open: true }));
+      view.append(workspaceErrorCard(doc, { title: '受信箱を読めませんでした', message: `理由: ${inboxReasonText(state.reason)}。0件ではありません。`, onRetry: () => void load(), open: true }));
     } else if (shown) {
       if (isToday) view.append(state.route.view === 'waiting' ? renderTodayWaiting(shown) : renderSet(shown, state.route.view));
       else view.append(state.route.view === 'waiting' ? renderWaiting(shown) : renderSet(shown, state.route.view));

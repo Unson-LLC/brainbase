@@ -57,6 +57,14 @@ function sourceLabel(source) {
   return firstText(source.label, source.name, source.authority, source.dataDir);
 }
 
+function sourceText(...values) {
+  for (const value of values) {
+    const text = typeof value === 'string' ? textOrNull(value) : sourceLabel(value) ?? (isRecord(value) ? firstText(value.sourcePath, value.path, value.sourceKind, value.kind) : null);
+    if (text) return text;
+  }
+  return null;
+}
+
 function normalizeContextItem(item) {
   if (!isRecord(item)) return null;
   const id = cleanId(item.id);
@@ -1143,7 +1151,7 @@ function detailDefinition(doc, item) {
     ['期限', item.dueAt ? denseDate(item.dueAt) : null],
     ['更新', item.updatedAt ? denseDate(item.updatedAt) : null],
     ['発生', item.eventAt ? denseDate(item.eventAt) : null],
-    ['出典', item.source ?? item.sourcePath ?? item.provenance],
+    ['出典', sourceText(item.source, item.sourcePath, item.provenance)],
   ]);
 }
 

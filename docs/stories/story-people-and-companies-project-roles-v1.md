@@ -29,7 +29,7 @@ BB-225（P0-PREQ 3-2）の OSS 共通UI分。組織版 BFF（`brainbase-organiza
 - [x] AC-04: `complete` で 0 件のときだけ「関わるプロジェクト・役割の記録はありません。」。`partial` / `unknown` / 状態なしは「一部を読み取れませんでした」と出し、0 件に見せない。形が不正なら表示できない旨を出し、ページの他の部分は残す。
 - [x] AC-05: `viewerRelation` の 5 状態を分けて出す。`self` は比較を出さない。`shared_projects` は同じ案件と両名の役割（欠けは「役割未登録」）。`no_shared_projects`・`viewer_unlinked`・`unavailable` はそれぞれ別の文言。未知の状態、空の `sharedProjects`、形の不正は「形式が不正」と出し、どの状態にも見せない。
 - [x] AC-05b（Codex R1）: `projectRoles` と比較の役割の `kind`、案件の出典の `sourceKind`（既知の出典の種類）・`sourceStatus`（`present` / `missing`）は、文字列かつ許可した値だけを受ける。配列や `constructor` のような値はその1ブロックだけを「形式が不正」とし、ページの他の部分と別のブロックは残す。描画中の想定外の失敗もそのブロックで止める。
-- [x] AC-05c（Codex R1）: 比較の役割に登録済みと未登録が混ざるときは「説明責任・役割未登録」のように未登録も出す。役割を答える BFF（`roleCode` を返す）の会社所属で役割が無ければ「役割: 未登録」。旧応答では役割の行を出さない。
+- [x] AC-05c（Codex R1）: 比較の役割に登録済みと未登録が混ざるときは「説明責任・役割未登録」のように未登録も出す。会社所属は、役割（`role`、無ければ `roleCode`）が登録済みのときだけ「役割: ○○」を出す。未入力なら、`roleCode` キーの有無にかかわらず役割の行を出さない（BB-220）。会社所属の理由・出典の表示は変えない。
 - [x] AC-06: 辺の `reason` があれば「理由: …」、`null` なら「理由: 未登録」。キーが無い旧応答では出さない。
 - [x] AC-07: 出典の `sourceStatus: 'missing'` は「出典: 未登録（組織のGraph記録）」。`organization_graph_record` の `sources` は許可したキー（`label`・`title`・`kind`・`ref`・`path`・`url`・`recorded_at`）だけを1行の文字で出す。日付は `recorded_at` だけから読み、`recordedAt` は使わない。URL は `http:` / `https:` だけ、リンクにはしない。URL は値全体を解析・正規化（非 ASCII はパーセントエンコード）してから、表示する文字列を切る。表示する値は、URL もそれ以外の値も、省略記号「…」を含めて1つあたり160字以内にする（160字以内ならそのまま。超えるときは159字以内に切って省略記号を付け、URL では境界にかかる `%XX` を丸ごと外す）。URL 以外の値の字数は Unicode のコードポイントで数え、絵文字などを途中で割らない。複数の値をつないだ行全体には別の上限を設けない。制御文字（C0 の U+0000〜U+001F、DEL の U+007F、C1 の U+0080〜U+009F）は、続いたものをまとめて1つの空白にする。入れ子や他のキーは出さない。
 - [ ] AC-08（BFF・配備後）: 権限外案件・期限切れ辺・別記録の本文が画面と BFF の JSON の両方に出ない。3-C の Claude Code 自然文と同じ対象で一致する。
@@ -75,7 +75,7 @@ BB-225（P0-PREQ 3-2）の OSS 共通UI分。組織版 BFF（`brainbase-organiza
 
 - `kind` は `raci_assignment` / `project_membership` / `participation` のどれか。
 - `projectRoles[].provenance.sourceKind` は `user_approved` / `migration` / `import` / `onboarding` / `organization_graph` のどれか（無しも可）。`sourceStatus` は `present` / `missing`。これ以外はその案件ブロック全体を「形式が不正」にする。
-- 会社所属の辺で役割を答えるときは `roleCode` キーを必ず付ける（無ければ `null`）。付いていれば役割の欠けを「役割: 未登録」と出す。
+- 会社所属の辺で役割を答えるときは `roleCode` キーを必ず付ける（無ければ `null`）。画面は登録済みのときだけ「役割: ○○」を出し、`role` も `roleCode` も無ければ役割の行を出さない。
 - `viewerRoles` / `targetRoles` の要素は役割の文字か `{ kind?, role?, roleCode? }`。
 - `viewerRelation.state` は `self` / `shared_projects` / `no_shared_projects` / `viewer_unlinked` / `unavailable` のどれか。`shared_projects` は1件以上。
 

@@ -40,6 +40,7 @@ describe('OSS共通UIの公開契約', () => {
       './ui/area-nav': './ui/area-nav.js',
       './ui/area-nav.css': './ui/area-nav.css',
       './ui/inbox': './ui/inbox.js',
+      './ui/inbox-queue': './ui/inbox-queue.js',
       './ui/inbox.css': './ui/inbox.css',
       './ui/local-web-shell': './ui/local-web-shell.js',
       './ui/local-web-shell.css': './ui/local-web-shell.css',

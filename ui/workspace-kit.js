@@ -853,7 +853,7 @@ export function workspaceSwitch(doc, { label, checked = false, disabled = false,
 
 /** One filter choice; callers retain selection and lifecycle ownership. */
 export function workspaceFilterOption(doc, { label, count, checked = false, disabled = false, role = 'radio', attrs = {}, onClick } = {}) {
-  const button = workspaceButton(doc, { attrs: { ...attrs, role, 'aria-checked': String(checked) }, disabled, onClick });
+  const button = workspaceButton(doc, { variant: 'quiet', attrs: { ...attrs, role, 'aria-checked': String(checked) }, disabled, onClick });
   button.className += ' bb-ws-filter-option';
   const check = el(doc, 'span', { className: 'bb-ws-filter-option-check', attrs: { 'aria-hidden': 'true' } });
   button.append(check, el(doc, 'span', { className: 'bb-ws-filter-option-label', text: `${label}${count === undefined || count === null ? '' : ' '}` }));

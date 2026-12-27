@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -7,6 +7,10 @@ import { expect, it } from 'vitest';
 it('loads a new lazy minutes screen after the unqualified old kit is already cached', () => {
   const dir = mkdtempSync(join(tmpdir(), 'minutes-module-cache-'));
   try {
+    mkdirSync(join(dir, 'meeting-minutes'));
+    writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), readFileSync(new URL('../../ui/meeting-minutes/detail-view.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
@@ -19,6 +23,9 @@ it('loads a new lazy minutes screen after the unqualified old kit is already cac
       assert.equal(old.oldKit, true);
       writeFileSync('workspace-kit.js', readFileSync('fresh-kit.txt'));
       const minutes = await import('./meeting-minutes.js');
+      assert.deepEqual(Object.keys(minutes), ['MEETING_MINUTES_UI_CONTRACT_VERSION', 'createMeetingMinutesUI', 'default']);
+      assert.equal(minutes.MEETING_MINUTES_UI_CONTRACT_VERSION, 'brainbase.meeting-minutes-ui.v1');
+      assert.equal(minutes.default, minutes.createMeetingMinutesUI);
       assert.equal(typeof minutes.createMeetingMinutesUI, 'function');
       assert.equal((await import('./workspace-kit.js')).oldKit, true);
       const fresh = await import('./workspace-kit.js?capability=search-band-v1');
@@ -41,3 +48,38 @@ it('loads a new lazy minutes screen after the unqualified old kit is already cac
     expect(result.status).toBe(0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+it('loads the minutes screen after a page module without listCountNote is already cached', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minutes-page-module-cache-'));
+  try {
+    const page = readFileSync(new URL('../../ui/meeting-minutes-page.js', import.meta.url), 'utf8');
+    // The old module keeps every other export, so only the added name is missing.
+    const oldPage = page.replace('export function listCountNote(', 'function listCountNote(');
+    expect(oldPage).not.toBe(page);
+    mkdirSync(join(dir, 'meeting-minutes'));
+    writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), readFileSync(new URL('../../ui/meeting-minutes/detail-view.js', import.meta.url)));
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    writeFileSync(join(dir, 'meeting-minutes-page.js'), oldPage);
+    writeFileSync(join(dir, 'fresh-page.txt'), page);
+    for (const file of ['workspace-kit.js', 'meeting-minutes.js']) {
+      writeFileSync(join(dir, file), readFileSync(new URL(`../../ui/${file}`, import.meta.url)));
+    }
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import assert from 'node:assert/strict';
+      const old = await import('./meeting-minutes-page.js');
+      assert.equal(old.listCountNote, undefined);
+      writeFileSync('meeting-minutes-page.js', readFileSync('fresh-page.txt'));
+      const minutes = await import('./meeting-minutes.js');
+      assert.equal(typeof minutes.createMeetingMinutesUI, 'function');
+      assert.equal((await import('./meeting-minutes-page.js')).listCountNote, undefined);
+      const fresh = await import('./meeting-minutes-page.js?capability=list-count-note-v1');
+      assert.equal(typeof fresh.listCountNote, 'function');
+    `], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);

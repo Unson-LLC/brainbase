@@ -1,6 +1,7 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { listTasksRequest, listTasksTool, readListTasksResponse } from '../canonical-task-list-tools.js';
 export { addTaskCommentTool, listTaskCommentsTool } from '../canonical-task-comment-tools.js';
+export { linkTasksTool } from '../canonical-task-relation-tools.js';
 
 /**
  * Canonical Task tools.

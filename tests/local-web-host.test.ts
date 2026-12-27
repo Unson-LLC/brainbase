@@ -299,10 +299,27 @@ describe('local web host protections', () => {
     }
     expect((await fetch(`${base}/app.js`)).status).toBe(200);
     // Every module a served part imports is served too, or the page cannot start.
-    for (const file of ['local-web-shell.js', 'value-proof-review.js', 'objective-editor.js', 'world-model-view.js', 'personal-memory.js', 'personal-memory-http-port.js']) {
+    for (const file of ['local-web-shell.js', 'judgment-history.js', 'meeting-minutes.js', 'value-proof-review.js', 'objective-editor.js', 'world-model-view.js', 'personal-memory.js', 'personal-memory-http-port.js']) {
       const source = await (await fetch(`${base}/ui/${file}`)).text();
       for (const [, imported] of source.matchAll(/from '\.\/([^']+)'/gu)) {
         expect((await fetch(`${base}/ui/${imported}`)).status, `${file} -> ${imported}`).toBe(200);
+      }
+    }
+    // The judgment history parts sit one folder down, so their imports resolve against that folder.
+    for (const nested of ['judgment-history/normalize.js', 'judgment-history/references.js']) {
+      const source = await (await fetch(`${base}/ui/${nested}`)).text();
+      expect(source.length, nested).toBeGreaterThan(0);
+      for (const [, imported] of source.matchAll(/from '([^']+)'/gu)) {
+        const url = new URL(imported, `${base}/ui/${nested}`);
+        expect((await fetch(url)).status, `${nested} -> ${imported}`).toBe(200);
+      }
+    }
+    // The create form and detail view sit one folder down, so their imports resolve against that folder.
+    for (const nested of ['meeting-minutes/create-form.js', 'meeting-minutes/detail-view.js']) {
+      const source = await (await fetch(`${base}/ui/${nested}`)).text();
+      for (const [, imported] of source.matchAll(/from '([^']+)'/gu)) {
+        const url = new URL(imported, `${base}/ui/${nested}`);
+        expect((await fetch(url)).status, `${nested} -> ${imported}`).toBe(200);
       }
     }
     for (const path of ['/ui/outcome-knowledge.js', '/ui/judgment-view.js', '/ui/', '/../package.json', '/ui/%2e%2e/package.json', '/ui/..%2Fpackage.json']) {

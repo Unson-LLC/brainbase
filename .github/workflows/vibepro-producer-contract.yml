@@ -12,7 +12,8 @@ permissions:
 jobs:
   producer-contract:
     name: Four public producer contract tests
-    runs-on: [self-hosted, Linux, X64, unson-ci-linux]
+    # No dependency install, services, containers, or secrets: fits the light runners.
+    runs-on: [self-hosted, Linux, X64, unson-ci-light]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -30,14 +31,22 @@ jobs:
         run: |
           set -euo pipefail
           git init "$RUNNER_TEMP/vibepro"
-          git -C "$RUNNER_TEMP/vibepro" remote add origin https://github.com/Unson-LLC/vibepro.git
-          if ! git -C "$RUNNER_TEMP/vibepro" fetch --depth 1 origin "$VIBEPRO_PIN"; then
+          cd "$RUNNER_TEMP/vibepro"
+          git remote add origin https://github.com/Unson-LLC/vibepro.git
+          # Avoid downloading the consumer's docs and audit artifacts on shared runners.
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git sparse-checkout set --cone src test
+          fetch_consumer() {
+            git "$@" fetch --depth 1 --filter=blob:none origin "$VIBEPRO_PIN" &&
+              git "$@" checkout --detach FETCH_HEAD
+          }
+          if ! fetch_consumer; then
             echo "::warning::VibePro fetch failed, retrying once over HTTP/1.1"
             sleep 5
-            git -C "$RUNNER_TEMP/vibepro" -c http.version=HTTP/1.1 fetch --depth 1 origin "$VIBEPRO_PIN"
+            fetch_consumer -c http.version=HTTP/1.1
           fi
-          git -C "$RUNNER_TEMP/vibepro" checkout --detach FETCH_HEAD
-          test "$(git -C "$RUNNER_TEMP/vibepro" rev-parse HEAD)" = "$VIBEPRO_PIN"
+          test "$(git rev-parse HEAD)" = "$VIBEPRO_PIN"
       - name: Verify tenant authorization boundary
         run: node --test scripts/vibepro-tenant-boundary.node.mjs
       - name: Run all four consumer contracts and reject skips

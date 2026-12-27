@@ -89,9 +89,15 @@ export interface MembershipRole {
 export interface Person extends BaseEntity {
   type: 'person';
   name: string;
+  /** Optional display name recorded on the person (Graph `payload.display_name`). */
+  display_name?: string;
   role: string;
   /** Job title as recorded on the person (Graph `payload.title`); kept separate from `role`. */
   title?: string;
+  /** Optional department recorded on the person (Graph `payload.department`). */
+  department?: string;
+  /** Optional biography recorded on the person (Graph `payload.bio`). */
+  bio?: string;
   /**
    * Display affiliation. For Graph sources, active `member_of` org names win;
    * otherwise the recorded text, see `org_source`.
@@ -422,6 +428,10 @@ export const EXTENSION_ENTITY_TYPES = [
   'initiative',
   'publication',
   'press_mention',
+  'objective',
+  'variable',
+  'model',
+  'constraint',
 ] as const;
 
 export type CoreEntityType = typeof CORE_ENTITY_TYPES[number];
@@ -450,6 +460,10 @@ export const ENTITY_TYPE_REGISTRY: EntityTypeRegistration[] = [
   { type: 'initiative', category: 'extension', displayName: 'Initiative', description: 'Cross-project program or strategic initiative.', defaultSearch: false },
   { type: 'publication', category: 'extension', displayName: 'Publication', description: 'Publication profile record.', defaultSearch: false },
   { type: 'press_mention', category: 'extension', displayName: 'Press Mention', description: 'Press mention profile record.', defaultSearch: false },
+  { type: 'objective', category: 'extension', displayName: 'Objective', description: 'Foundation objective: an outcome the organization is steering toward.', defaultSearch: false },
+  { type: 'variable', category: 'extension', displayName: 'Variable', description: 'Foundation variable: a measurable or observable quantity in the world model.', defaultSearch: false },
+  { type: 'model', category: 'extension', displayName: 'Model', description: 'Foundation model: a causal or explanatory world-model record.', defaultSearch: false },
+  { type: 'constraint', category: 'extension', displayName: 'Constraint', description: 'Foundation constraint: a rule or limit that bounds decisions.', defaultSearch: false },
 ];
 
 export const EXTENSION_ENTITY_TYPE_SET = new Set<string>(EXTENSION_ENTITY_TYPES);

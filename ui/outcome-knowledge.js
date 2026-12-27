@@ -192,6 +192,13 @@ function asArray(value) {
   return Array.isArray(value) ? value : null;
 }
 
+function directoryRecordType(value) {
+  const type = optionalText(value).trim().toLowerCase();
+  if (type === 'judgment') return 'decision';
+  if (type === 'document') return 'knowledge';
+  return type || 'unknown';
+}
+
 function typeLabel(value) {
   const normalized = optionalText(value).toLowerCase();
   return TYPE_LABELS[normalized] ?? text(value);
@@ -857,9 +864,11 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
     section.append(statusNotice({ state: 'unknown', detail: '結果の有無を確認できません。空の一覧とは扱いません。' }, { retry: true, onRetry: callbacks.onRetry }));
   } else {
     const rows = makeElement('div', { className: `knowledge-list-rows${callbacks.directory ? ' knowledge-directory-rows' : ''}` });
-    if (callbacks.directory) {
-      const headings = makeElement('div', { className: 'knowledge-directory-columns', attrs: { 'aria-hidden': 'true' } });
-      for (const text of ['種類', 'タイトル', 'プロジェクト', '更新日']) headings.append(makeElement('span', { text }));
+    if (callbacks.directory && collection.records.length) {
+      rows.setAttribute('role', 'table');
+      rows.setAttribute('aria-label', '知識・判断');
+      const headings = makeElement('div', { className: 'knowledge-directory-columns', attrs: { role: 'row' } });
+      for (const text of ['種類', 'タイトル', 'プロジェクト', '更新日']) headings.append(makeElement('span', { text, attrs: { role: 'columnheader' } }));
       rows.append(headings);
     }
     const hasSelectedId = callbacks.selectedId !== undefined && callbacks.selectedId !== null;
@@ -868,6 +877,24 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
       const title = knowledgeItemHeading(item);
       const row = makeElement('button', { className: 'knowledge-list-row', attrs: { type: 'button', 'aria-pressed': String(item.id === callbacks.selectedId), 'aria-controls': 'knowledge-selected-detail', title } });
       const main = makeElement('span', { className: 'knowledge-row-main' });
+      row.addEventListener('click', () => callbacks.onSelect?.(item));
+      if (callbacks.directory) {
+        const record = makeElement('div', { className: 'knowledge-directory-record', attrs: { role: 'row' } });
+        const type = directoryRecordType(item.type);
+        const titleCell = makeElement('div', { attrs: { role: 'cell' } });
+        main.append(makeElement('span', { className: 'knowledge-row-title', text: title }), makeElement('span', { className: 'knowledge-row-summary', text: item.summary || '' }));
+        if (item.lifecycle.status && item.lifecycle.status !== 'active') main.append(makeElement('span', { className: 'knowledge-row-state', text: lifecycleStatusLabel(item.lifecycle.status) }));
+        row.append(main);
+        titleCell.append(row);
+        record.append(
+          makeElement('span', { className: 'knowledge-row-type', text: Object.hasOwn(TYPE_LABELS, type) ? TYPE_LABELS[type] : text(item.type), attrs: { role: 'cell', 'data-record-type': type } }),
+          titleCell,
+          makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel), attrs: { role: 'cell' } }),
+          makeElement('span', { className: 'knowledge-row-updated', text: item.updated_at && !Number.isNaN(Date.parse(item.updated_at)) ? new Date(item.updated_at).toLocaleDateString('ja-JP', { ...(new Date(item.updated_at).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), month: 'numeric', day: 'numeric' }) : UNKNOWN, attrs: { role: 'cell', title: displayDateTime(item.updated_at) } }),
+        );
+        rows.append(record);
+        continue;
+      }
       const meta = makeElement('span', { className: 'knowledge-row-meta' });
       if (callbacks.showProject) meta.append(makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel) }));
       append(meta,
@@ -883,18 +910,8 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
         main,
         makeElement('span', { className: 'knowledge-row-chevron', text: '›', attrs: { 'aria-hidden': 'true' } }),
       );
-      if (callbacks.directory) {
-        main.replaceChildren(makeElement('span', { className: 'knowledge-row-title', text: title }), makeElement('span', { className: 'knowledge-row-summary', text: item.summary || '' }));
-        if (item.lifecycle.status && item.lifecycle.status !== 'active') main.append(makeElement('span', { className: 'knowledge-row-state', text: lifecycleStatusLabel(item.lifecycle.status) }));
-        row.replaceChildren(
-          makeElement('span', { className: 'knowledge-row-type', text: item.type === 'document' ? '知識' : item.type ? typeLabel(item.type) : UNKNOWN, attrs: { 'data-record-type': ({ judgment: 'decision', document: 'knowledge' })[optionalText(item.type).trim().toLowerCase()] || optionalText(item.type).trim().toLowerCase() || 'unknown' } }), main,
-          makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel) }),
-          makeElement('span', { className: 'knowledge-row-updated', text: item.updated_at && !Number.isNaN(Date.parse(item.updated_at)) ? new Date(item.updated_at).toLocaleDateString('ja-JP', { ...(new Date(item.updated_at).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), month: 'numeric', day: 'numeric' }) : UNKNOWN, attrs: { title: displayDateTime(item.updated_at) } }),
-        );
-      }
-      row.addEventListener('click', () => callbacks.onSelect?.(item));
       rows.append(row);
-      if (!callbacks.directory && hasSelectedId && item.id === callbacks.selectedId) {
+      if (hasSelectedId && item.id === callbacks.selectedId) {
         const jump = makeElement('a', {
           className: 'knowledge-detail-jump',
           text: '選択した知識の詳細へ',

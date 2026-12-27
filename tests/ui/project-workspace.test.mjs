@@ -248,6 +248,17 @@ describe('tabbed record explorer', () => {
     view.destroy();
   });
 
+  it('renders object-shaped provenance as readable text in the 出典と状態 panel, never [object Object]', () => {
+    const view = createProjectKnowledgeWorkspace({ document: new FakeDocument(), detail: recordDetail(), context: recordContext(), detailPresentation: 'tabs' });
+    view.setTab('graph'); view.select('record-a');
+    const open = findAll(section(view.element, '選択した記録'), node => node.tagName === 'DETAILS' && node.open);
+    const text = collectText(open[0]);
+    expect(text).toContain('出典と状態');
+    expect(text).not.toContain('[object Object]');
+    expect(text).toContain('import');
+    view.destroy();
+  });
+
   it('preserves materials without record IDs as selectable evidence without Graph reads or invented IDs', async () => {
     const materials = [{ title: 'IDなし資料', body: '残す本文A', source: '合成の出典A', bodyState: 'retrieved' }, { title: 'IDなし資料', body: '残す本文B', source: '合成の出典B' }];
     const anonymousDetail = items => detail({ overview: { directMaterials: { state: 'partial', total: 2, items } } });
