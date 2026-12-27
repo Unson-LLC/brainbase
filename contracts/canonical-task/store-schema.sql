@@ -31,6 +31,10 @@ ALTER TABLE canonical_tasks
 ALTER TABLE canonical_tasks
     ADD COLUMN IF NOT EXISTS record_kind TEXT NOT NULL DEFAULT 'work';
 
+-- Execution contract; existing rows and callers that omit it remain agent_executable.
+ALTER TABLE canonical_tasks
+    ADD COLUMN IF NOT EXISTS execution_mode TEXT NOT NULL DEFAULT 'agent_executable';
+
 DO $$
 BEGIN
     IF NOT EXISTS (
@@ -41,6 +45,19 @@ BEGIN
         ALTER TABLE canonical_tasks
             ADD CONSTRAINT canonical_tasks_record_kind_check
             CHECK (record_kind IN ('work', 'request', 'requirement'));
+    END IF;
+END $$;
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_constraint
+        WHERE conrelid = 'canonical_tasks'::regclass
+          AND conname = 'canonical_tasks_execution_mode_check'
+    ) THEN
+        ALTER TABLE canonical_tasks
+            ADD CONSTRAINT canonical_tasks_execution_mode_check
+            CHECK (execution_mode IN ('agent_executable', 'record_only'));
     END IF;
 END $$;
 

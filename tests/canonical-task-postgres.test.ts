@@ -65,6 +65,35 @@ describe('CanonicalTaskPostgresRepository', () => {
     expect(normalized?.normalization_warnings).toContainEqual(expect.objectContaining({ code: 'unknown_record_kind' }));
   });
 
+  it.each([undefined, null, 'invalid', 'record_only', 'agent_executable'])('normalizes stored execution_mode %s safely', (executionMode) => {
+    const normalized = repository({ query: vi.fn() }).normalize({ ...persisted, execution_mode: executionMode });
+    expect(normalized?.execution_mode).toBe(executionMode === 'record_only' ? 'record_only' : 'agent_executable');
+  });
+
+  it.each([undefined, 'agent_executable'])('omits default execution_mode from an INSERT (%s)', async (executionMode) => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ ...persisted, execution_mode: executionMode }] });
+    await repository({ query }).create({ ...persisted, execution_mode: executionMode });
+    const sql = query.mock.calls[0][0];
+    expect(sql.slice(0, sql.indexOf('VALUES'))).not.toMatch(/\bexecution_mode\b/);
+  });
+
+  it('includes record_only execution_mode in an INSERT', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ ...persisted, execution_mode: 'record_only' }] });
+    const created = await repository({ query }).create({ ...persisted, execution_mode: 'record_only' });
+    expect(query.mock.calls[0][0].split('VALUES')[0]).toMatch(/\bexecution_mode\b/);
+    expect(query.mock.calls[0][1]).toContain('record_only');
+    expect(created.execution_mode).toBe('record_only');
+  });
+
+  it('writes execution_mode on update and returns the stored mode', async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [{ ...persisted, execution_mode: 'record_only', version: 2 }] });
+    const repo = repository({ query });
+    const updated = await repo.update(repo.encodeTaskId(persisted), { execution_mode: 'record_only', version: 2 });
+    expect(query.mock.calls[0][0]).toContain('execution_mode');
+    expect(query.mock.calls[0][1]).toContain('record_only');
+    expect(updated.execution_mode).toBe('record_only');
+  });
+
   it.each([false, true])('preserves ledger agreement %s and attributes on read', (agreed) => {
     const normalized = repository({ query: vi.fn() }).normalize({
       ...persisted, record_kind: 'requirement', ledger_agreed: agreed, ledger_attributes: { basis: 'Decision' },

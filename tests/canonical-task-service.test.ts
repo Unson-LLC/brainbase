@@ -36,6 +36,55 @@ describe('CanonicalTaskService', () => {
       .rejects.toMatchObject({ code: 'idempotency_conflict', status: 409 });
   });
 
+  it.each([undefined, 'agent_executable', 'record_only'] as const)('creates execution_mode %s and defaults omitted mode to agent_executable', async (executionMode) => {
+    const fixture = createCanonicalTaskServiceFixture();
+    const task = await fixture.service.createTask({ title: 'Mode', ...(executionMode === undefined ? {} : { execution_mode: executionMode }) }, fixture.context('mode-create'));
+    expect(task.execution_mode).toBe(executionMode ?? 'agent_executable');
+    expect(fixture.tasks.get(task.id)?.execution_mode).toBe(executionMode ?? 'agent_executable');
+  });
+
+  it.each([null, '', 'unknown', 'AGENT_EXECUTABLE', 0, false, [], {}])('rejects invalid create execution_mode %j without a row or audit', async (executionMode) => {
+    const fixture = createCanonicalTaskServiceFixture();
+    await expect(fixture.service.createTask({ title: 'Invalid', execution_mode: executionMode } as never, fixture.context('invalid-mode')))
+      .rejects.toMatchObject({ code: 'validation_error', status: 400, details: { field: 'execution_mode' } });
+    expect(fixture.tasks.size).toBe(0);
+    expect(fixture.auditEntries).toEqual([]);
+  });
+
+  it('supports execution_mode as the only update field, preserves omitted mode, and rejects invalid values', async () => {
+    const fixture = createCanonicalTaskServiceFixture();
+    const task = await fixture.service.createTask({ title: 'Mode update' }, fixture.context('mode-update-create'));
+    expect(task.execution_mode).toBe('agent_executable');
+
+    const recordOnly = await fixture.service.updateTask(task.id, { execution_mode: 'record_only' }, task.version, fixture.context('mode-update-only'));
+    expect(recordOnly).toMatchObject({ execution_mode: 'record_only', version: 2 });
+    expect(fixture.tasks.get(task.id)).toMatchObject({ execution_mode: 'record_only', version: 2 });
+
+    const titleOnly = await fixture.service.updateTask(task.id, { title: 'Kept mode' }, recordOnly.version, fixture.context('mode-update-omit'));
+    expect(titleOnly).toMatchObject({ execution_mode: 'record_only', title: 'Kept mode', version: 3 });
+    expect(fixture.tasks.get(task.id)?.execution_mode).toBe('record_only');
+
+    for (const invalid of [null, '', 'invalid', 1, false, [], {}]) {
+      await expect(fixture.service.updateTask(task.id, { execution_mode: invalid } as never, titleOnly.version, fixture.context(`mode-update-invalid-${String(invalid)}`)))
+        .rejects.toMatchObject({ code: 'validation_error', status: 400, details: { field: 'execution_mode' } });
+      expect(fixture.tasks.get(task.id)).toMatchObject({ execution_mode: 'record_only', title: 'Kept mode', version: 3 });
+    }
+
+    const executed = await fixture.service.transitionTask(task.id, 'in_progress', titleOnly.version, fixture.context('mode-transition'));
+    expect(executed).toMatchObject({ execution_mode: 'record_only', status: 'in_progress', version: 4 });
+  });
+
+  it('keeps default execution_mode create fingerprints compatible and distinguishes record_only', async () => {
+    const fixture = createCanonicalTaskServiceFixture();
+    const created = await fixture.service.createTask({ title: 'Mode fingerprint' }, fixture.context('mode-fingerprint'));
+    const defaultFingerprint = fixture.tasks.get(created.id)?.payload_fingerprint;
+    await expect(fixture.service.createTask({ title: 'Mode fingerprint', execution_mode: 'agent_executable' }, fixture.context('mode-fingerprint')))
+      .resolves.toMatchObject({ id: created.id, execution_mode: 'agent_executable' });
+    expect(fixture.tasks.get(created.id)?.payload_fingerprint).toBe(defaultFingerprint);
+    await expect(fixture.service.createTask({ title: 'Mode fingerprint', execution_mode: 'record_only' }, fixture.context('mode-fingerprint')))
+      .rejects.toMatchObject({ code: 'idempotency_conflict', status: 409 });
+  });
+
   it('update rejects record_kind as an unsupported field', async () => {
     const fixture = createCanonicalTaskServiceFixture();
     const task = await fixture.service.createTask({ title: 'Immutable kind' }, fixture.context('immutable-kind'));
