@@ -62,6 +62,9 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline
 
+      - name: Check file line ratchet
+        run: npm run check:file-line-ratchet
+
       - name: Build and typecheck package
         if: ${{ matrix.suite != 'complete' }}
         run: npm run build
