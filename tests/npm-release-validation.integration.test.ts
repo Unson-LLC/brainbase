@@ -6,9 +6,13 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { auditProduction, createReleaseArtifact } from '../scripts/npm-release.mjs';
 
-// Each of four attempts can call both the bulk and quick audit endpoints.
-// Allow 120s for requests, 7s for backoff and 23s for npm startup and packing.
-const NPM_RELEASE_VALIDATION_TIMEOUT_MS = 150_000;
+// With npm's own retries disabled, spread the four attempts over at least
+// 42 seconds (6 + 12 + 24) so a brief registry outage cannot exhaust them.
+const auditDelays = [6_000, 12_000, 24_000];
+const auditFetchTimeoutMs = 15_000;
+// Each attempt can hit both bulk and quick. Reserve 30s for npm startup and packing.
+const NPM_RELEASE_VALIDATION_TIMEOUT_MS = (auditDelays.length + 1) * 2 * auditFetchTimeoutMs
+  + auditDelays.reduce((total, ms) => total + ms, 0) + 30_000;
 const temporaryRoots: string[] = [];
 
 it('retries only audit endpoint failures with bounded backoff', async () => {
@@ -54,7 +58,9 @@ describe('production audit retries', () => {
 
   it('fails if the endpoint stays unavailable', async () => {
     const audit = vi.fn(() => { throw unavailable; });
-    await expect(auditProduction(audit, async () => {})).rejects.toBe(unavailable);
+    const wait = vi.fn(async () => {});
+    await expect(auditProduction(audit, wait, auditDelays)).rejects.toBe(unavailable);
+    expect(wait.mock.calls).toEqual([[6000], [12000], [24000]]);
     expect(audit).toHaveBeenCalledTimes(4);
   });
 
@@ -98,7 +104,12 @@ describe('npm release validation evidence', () => {
       env: environment
     });
 
-    expect(await auditProduction(() => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', '--fetch-timeout=15000']))).toMatch(/found 0 vulnerabilities/u);
+    const report = await auditProduction(
+      () => execute('npm', ['audit', '--omit=dev', '--fetch-retries=0', `--fetch-timeout=${auditFetchTimeoutMs}`]),
+      undefined,
+      auditDelays
+    );
+    expect(report).toMatch(/found 0 vulnerabilities/u);
     const sha = execute('git', ['rev-parse', 'HEAD']).trim();
     const currentVersion = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version;
     const artifact = await createReleaseArtifact(root, evidenceRoot, currentVersion, sha, execute);

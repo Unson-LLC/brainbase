@@ -381,8 +381,7 @@ export async function packFilesInIsolation(root, execute = run) {
 
 // Retry only when npm could not retrieve a report. Findings and persistent
 // endpoint failures must still block release validation.
-export async function auditProduction(audit, delay = wait) {
-  const delays = [1000, 2000, 4000];
+export async function auditProduction(audit, delay = wait, delays = [1000, 2000, 4000]) {
   for (const milliseconds of delays) {
     try {
       return audit();
