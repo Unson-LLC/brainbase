@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isCanonicalTaskRecordKind } from './canonical-task-service.js';
+import { DEFAULT_CANONICAL_TASK_EXECUTION_MODE, normalizeStoredExecutionMode } from './canonical-task-execution-mode.js';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -107,6 +108,7 @@ const MUTABLE_COLUMNS: Readonly<Record<string, string>> = Object.freeze({
   source_refs: 'source_refs',
   project_codes: 'project_codes',
   purpose_label: 'purpose_label',
+  execution_mode: 'execution_mode',
   completion_contract: 'completion_contract',
   version: 'version',
   idempotency_key: 'idempotency_key',
@@ -306,6 +308,7 @@ export class CanonicalTaskPostgresRepository {
     if (!row) return null;
     const warnings: JsonRecord[] = [];
     const recordKind = isCanonicalTaskRecordKind(row.record_kind) ? row.record_kind : 'unknown';
+    const executionMode = normalizeStoredExecutionMode(row.execution_mode);
     if (recordKind === 'unknown') {
       warnings.push({ code: 'unknown_record_kind', message: 'Unknown Task record kind' });
     }
@@ -328,6 +331,7 @@ export class CanonicalTaskPostgresRepository {
     const task: JsonRecord = {
       id,
       record_kind: recordKind,
+      execution_mode: executionMode,
       ledger_attributes: row.ledger_attributes ?? null,
       ledger_agreed: row.ledger_agreed ?? null,
       version: Number(row.version ?? 1),
@@ -567,6 +571,8 @@ export class CanonicalTaskPostgresRepository {
       ['title', input.title],
       ...(input.record_kind !== undefined && input.record_kind !== 'work'
         ? [['record_kind', input.record_kind] as [string, unknown]] : []),
+      ...(input.execution_mode !== undefined && input.execution_mode !== DEFAULT_CANONICAL_TASK_EXECUTION_MODE
+        ? [['execution_mode', input.execution_mode] as [string, unknown]] : []),
       ...(input.ledger_attributes != null
         ? [['ledger_attributes', JSON.stringify(input.ledger_attributes), '::jsonb'] as [string, unknown, string]]
         : []),

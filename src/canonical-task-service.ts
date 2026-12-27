@@ -7,7 +7,7 @@ import {
   normalizeCanonicalTaskProjectCodes,
   type CanonicalTaskPriority,
   type CanonicalTaskStatus,
-} from './canonical-task-contract.js';
+} from './canonical-task-contract.js'; import { normalizeExecutionModeForCreate, normalizeExecutionModeForUpdate, normalizeStoredExecutionMode, omitDefaultExecutionModeForFingerprint, type ExecutionMode } from './canonical-task-execution-mode.js';
 import {
   normalizeCanonicalTaskPrincipal,
   principalNamespace,
@@ -72,7 +72,7 @@ export function isCanonicalTaskRecordKind(value: unknown): value is CanonicalTas
 export interface CanonicalTaskRecord extends JsonRecord {
   id: string;
   /** Optional for older repository implementations; public responses always include it. */
-  record_kind?: CanonicalTaskRecordKind | 'unknown';
+  record_kind?: CanonicalTaskRecordKind | 'unknown'; execution_mode?: ExecutionMode;
   ledger_attributes?: JsonRecord | null;
   /** NULL is unrecorded and must not be interpreted as false. */
   ledger_agreed?: boolean | null;
@@ -102,7 +102,7 @@ export interface CanonicalTaskRecord extends JsonRecord {
 }
 
 export interface CanonicalTaskCreateInput extends JsonRecord {
-  record_kind?: CanonicalTaskRecordKind;
+  record_kind?: CanonicalTaskRecordKind; execution_mode?: ExecutionMode;
   /** Host policy validates kind-specific keys and authority to set agreement. */
   ledger_attributes?: JsonRecord | null;
   ledger_agreed?: boolean | null;
@@ -122,7 +122,7 @@ export interface CanonicalTaskCreateInput extends JsonRecord {
   purpose_label?: string | null;
 }
 
-export interface CanonicalTaskUpdateInput extends JsonRecord {
+export interface CanonicalTaskUpdateInput extends JsonRecord { execution_mode?: ExecutionMode;
   completion_contract?: unknown;
   title?: string;
   description?: string | null;
@@ -355,7 +355,7 @@ const MAX_JSON_DEPTH = 128;
 const MAX_LEDGER_ATTRIBUTES_JSON_BYTES = 64 * 1024;
 const RESERVED_IDEMPOTENCY_PREFIXES = ['api:', 'workflow:'];
 const CREATE_FIELDS = new Set([
-  'record_kind',
+  'record_kind', 'execution_mode',
   'ledger_attributes',
   'ledger_agreed',
   'completion_contract',
@@ -373,7 +373,7 @@ const CREATE_FIELDS = new Set([
   'purpose_label',
 ]);
 const MUTABLE_FIELDS = new Set([
-  'completion_contract',
+  'completion_contract', 'execution_mode',
   'expected_version',
   'title',
   'description',
@@ -838,7 +838,7 @@ export class CanonicalTaskService {
     // Preserve pre-record-kind create fingerprints, including persisted replays.
     // Explicit work and omitted work describe the same command.
     const fingerprintPayload = { ...payload };
-    if (fingerprintPayload.record_kind === 'work') delete fingerprintPayload.record_kind;
+    if (fingerprintPayload.record_kind === 'work') delete fingerprintPayload.record_kind; if (omitDefaultExecutionModeForFingerprint(fingerprintPayload.execution_mode)) delete fingerprintPayload.execution_mode;
     const inputFingerprint = fingerprint(fingerprintPayload);
     const recover = async (): Promise<CanonicalTaskOperationRecovery<CanonicalTaskRecord>> => {
       await this.assertMutationReady();
@@ -1334,7 +1334,7 @@ export class CanonicalTaskService {
     const unknownFields = Object.keys(input).filter((field) => !CREATE_FIELDS.has(field));
     if (unknownFields.length > 0) fail('validation_error', 'Task input contains unsupported fields', 400, { fields: unknownFields });
     const recordKind = input.record_kind === undefined ? 'work' : input.record_kind;
-    if (!isCanonicalTaskRecordKind(recordKind)) fail('validation_error', 'record_kind is invalid', 400, { field: 'record_kind' });
+    if (!isCanonicalTaskRecordKind(recordKind)) fail('validation_error', 'record_kind is invalid', 400, { field: 'record_kind' }); const executionMode = normalizeExecutionModeForCreate(input.execution_mode); if (executionMode === null) fail('validation_error', 'execution_mode is invalid', 400, { field: 'execution_mode' });
     for (const field of ['ledger_attributes', 'ledger_agreed']) {
       if (recordKind === 'work' && Object.prototype.hasOwnProperty.call(input, field)) {
         fail('validation_error', `${field} requires a ledger record`, 400, { field });
@@ -1362,7 +1362,7 @@ export class CanonicalTaskService {
     const dueAt = normalizeIsoDate(input.due_at, 'due_at');
     assertStartNotAfterDue(startAt, dueAt);
     return {
-      record_kind: recordKind,
+      record_kind: recordKind, execution_mode: executionMode,
       ...(input.ledger_attributes != null ? { ledger_attributes: input.ledger_attributes } : {}),
       ...(input.ledger_agreed != null ? { ledger_agreed: input.ledger_agreed } : {}),
       ...(completionContract ? { completion_contract: completionContract } : {}),
@@ -1403,7 +1403,7 @@ export class CanonicalTaskService {
     }
     const unknownFields = Object.keys(input).filter((field) => !MUTABLE_FIELDS.has(field));
     if (unknownFields.length > 0) fail('validation_error', 'Task update contains unsupported fields', 400, { fields: unknownFields });
-    const patch: JsonRecord = {};
+    const patch: JsonRecord = {}; if ('execution_mode' in input) { const executionMode = normalizeExecutionModeForUpdate(input.execution_mode); if (executionMode === null) fail('validation_error', 'execution_mode is invalid', 400, { field: 'execution_mode' }); if (executionMode !== undefined) patch.execution_mode = executionMode; }
     if ('completion_contract' in input) patch.completion_contract = normalizeCompletionContract(input.completion_contract);
     if ('title' in input) patch.title = normalizeString(input.title, 'title', { required: true, max: MAX_TITLE_LENGTH });
     if ('description' in input) patch.description = normalizeString(input.description, 'description', { max: 10000, multiline: true });
@@ -1627,7 +1627,7 @@ export class CanonicalTaskService {
   }
 
   private normalizeResponse(task: CanonicalTaskRecord): CanonicalTaskRecord {
-    const response = { ...task } as CanonicalTaskRecord & JsonRecord;
+    const response = { ...task } as CanonicalTaskRecord & JsonRecord; response.execution_mode = normalizeStoredExecutionMode(response.execution_mode);
     if (!isCanonicalTaskRecordKind(response.record_kind)) {
       response.record_kind = 'unknown';
       const warnings = Array.isArray(response.normalization_warnings) ? [...response.normalization_warnings] : [];
