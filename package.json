@@ -909,7 +909,7 @@
     "@modelcontextprotocol/sdk": "^1.32.0",
     "graphology": "0.26.0",
     "js-yaml": "^5.5.0",
-    "sigma": "3.0.3",
+    "sigma": "4.1.4",
     "zod": "^4.6.7"
   },
   "peerDependencies": {
