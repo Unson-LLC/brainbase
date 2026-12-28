@@ -386,10 +386,12 @@ describe('factory-tick: Flow-map observation and the outcome source reference', 
         .rejects.toBeInstanceOf(FactoryTickBusyError);
       expect(JSON.parse(await readFile(lock, 'utf8'))).toEqual(holder);
       expect((await referenceFile()).body).toMatchObject({ high_water_epoch: at });
+      // B waited behind A's live lock longer than the wait limit. Settle B
+      // before A lets go: B's next poll could otherwise land after A unlocks
+      // and take the lock, which makes this order depend on CI load.
+      await expect(b).rejects.toBeInstanceOf(FactoryTickBusyError);
       aMayContinue.resolve();
       expect(await a).toMatchObject({ status: 'pending' });
-      // B waited behind A's live lock longer than the wait limit.
-      await expect(b).rejects.toBeInstanceOf(FactoryTickBusyError);
     } finally {
       fs.link = originalLink;
       syncBuiltinESMExports();
