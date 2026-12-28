@@ -87,11 +87,6 @@ function placeOf(item, dispositions, now) {
 }
 
 /** 対応待ち for the left menu: one per row the person has to decide, the same rows the list shows. */
-// Internal product names are not words the person using the inbox knows; show a plain description instead.
-export function plainKindLabel(label) {
-  return String(label).replace(/\s*Mana\s*/giu, '').replace(/（・/gu, '（').replace(/・）/gu, '）').replace(/・{2,}/gu, '・').replace(/（\s*）/gu, '').trim();
-}
-
 export function countInboxQueue(result, now = new Date()) {
   if (result?.status !== 'ok') return { count: null, unreadable: [] };
   const dispositions = dispositionsOf(result);
@@ -177,6 +172,7 @@ export function createInboxQueueUI({
 
   const tabOf = (route) => (route?.tab === 'notices' ? 'notices' : route?.view === 'later' ? 'later' : 'waiting');
   const state = {
+    uncollectedHelpOpen: false,
     tab: tabOf(initialRoute),
     phase: 'idle',
     result: null,
@@ -787,15 +783,16 @@ export function createInboxQueueUI({
   function renderUncollected(kinds) {
     const note = el(doc, 'div', { className: 'bb-inbox-uncollected' });
     const head = el(doc, 'p', { className: 'bb-inbox-uncollected-line', text: 'ここに出ない種類があります' });
-    const help = el(doc, 'button', { className: 'bb-inbox-uncollected-help', text: '?', attrs: { type: 'button', 'data-key': 'uncollected-help', 'aria-label': 'ここに出ない種類について', 'aria-expanded': 'false', 'aria-controls': 'bb-inbox-uncollected-detail' } });
-    const detail = el(doc, 'div', { className: 'bb-inbox-uncollected-detail', attrs: { id: 'bb-inbox-uncollected-detail', 'data-key': 'uncollected-detail', hidden: '' } });
+    const help = el(doc, 'button', { className: 'bb-inbox-uncollected-help', text: '?', attrs: { type: 'button', 'data-key': 'uncollected-help', 'aria-label': 'ここに出ない種類について', 'aria-expanded': String(state.uncollectedHelpOpen), 'aria-controls': `${id}-uncollected-detail` } });
+    const detail = el(doc, 'div', { className: 'bb-inbox-uncollected-detail', attrs: { id: `${id}-uncollected-detail`, 'data-key': 'uncollected-detail', ...(state.uncollectedHelpOpen ? {} : { hidden: '' }) } });
     detail.append(
       el(doc, 'p', { text: 'まだ集めていない種類：' }),
-      el(doc, 'p', { className: 'bb-inbox-uncollected-kinds', text: kinds.map(plainKindLabel).filter(Boolean).join('・') }),
+      el(doc, 'p', { className: 'bb-inbox-uncollected-kinds', text: kinds.join('・') }),
       el(doc, 'p', { text: '件数には入っていません。' }),
     );
     help.addEventListener('click', () => {
-      const open = help.getAttribute('aria-expanded') !== 'true';
+      const open = !state.uncollectedHelpOpen;
+      state.uncollectedHelpOpen = open;
       help.setAttribute('aria-expanded', String(open));
       if (open) detail.removeAttribute('hidden'); else detail.setAttribute('hidden', '');
     });

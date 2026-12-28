@@ -501,18 +501,17 @@ describe('waitingLabel', () => {
 });
 
 describe('まだ集めていない種類の注意書き', () => {
-  const kinds = ['AIの成果の受け取り', 'その他の承認（ゲスト・自動化・Mana）'];
+  const kinds = ['AIの成果の受け取り', 'その他の承認（ゲスト・自動化）'];
   const helpOf = (page) => page.find('uncollected-help');
   const detailOf = (page) => page.find('uncollected-detail');
 
-  it('画面には「ここに出ない種類があります」と「?」だけを出し、一覧と内部名は閉じた中に置く', async () => {
+  it('画面には「ここに出ない種類があります」と「?」だけを出し、一覧は閉じた中に置く', async () => {
     const page = await mount({ result: ok({ uncollected: kinds }) });
     expect(page.text()).toContain('ここに出ない種類があります');
     expect(helpOf(page).textContent).toBe('?');
     expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
     expect(helpOf(page).getAttribute('aria-label')).toBeTruthy();
     expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
-    expect(page.text()).not.toContain('Mana');
   });
 
   it('「?」を開くと種類の一覧と「件数には入っていません」が出て、もう一度押すと閉じる', async () => {
@@ -524,10 +523,18 @@ describe('まだ集めていない種類の注意書き', () => {
     expect(text).toContain('AIの成果の受け取り');
     expect(text).toContain('その他の承認（ゲスト・自動化）');
     expect(text).toContain('件数には入っていません');
-    expect(text).not.toContain('Mana');
     helpOf(page).dispatch('click');
     expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
     expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
+  });
+
+  it('「?」を開いたあと再描画が走っても開いたままにする', async () => {
+    const page = await mount({ result: ok({ uncollected: kinds }) });
+    helpOf(page).dispatch('click');
+    await page.view.load();
+    expect(helpOf(page).getAttribute('aria-expanded')).toBe('true');
+    expect(detailOf(page).getAttribute('hidden')).toBeNull();
+    expect(helpOf(page).getAttribute('aria-controls')).toBe(detailOf(page).attributes.id);
   });
 
   it('「?」の押す範囲は24px以上で、キーボードで押せるボタンにする', async () => {
