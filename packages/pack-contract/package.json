@@ -1,0 +1,16 @@
+{
+  "name": "@brainbase/pack-contract",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Domain pack boundary contract: pack_manifest.v1 types, fail-closed validation, layer composition, scope collision checks, and effective access mode.",
+  "type": "module",
+  "license": "MIT",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}
