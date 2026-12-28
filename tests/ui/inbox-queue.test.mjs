@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { countInboxQueue, createInboxQueueUI, createLocalInboxDrafts, INBOX_DRAFTS_KEY, sortInboxQueue } from '../../ui/inbox-queue.js';
 import { collectText, FakeElement, findAll } from './graph-ui-harness.mjs';
 
@@ -496,5 +497,51 @@ describe('waitingLabel', () => {
     await conflict.timers.run(8000);
     expect(conflict.text()).toContain('要判断から外れています');
     expect(conflict.text()).not.toContain('対応待ち');
+  });
+});
+
+describe('まだ集めていない種類の注意書き', () => {
+  const kinds = ['AIの成果の受け取り', 'その他の承認（ゲスト・自動化・Mana）'];
+  const helpOf = (page) => page.find('uncollected-help');
+  const detailOf = (page) => page.find('uncollected-detail');
+
+  it('画面には「ここに出ない種類があります」と「?」だけを出し、一覧と内部名は閉じた中に置く', async () => {
+    const page = await mount({ result: ok({ uncollected: kinds }) });
+    expect(page.text()).toContain('ここに出ない種類があります');
+    expect(helpOf(page).textContent).toBe('?');
+    expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
+    expect(helpOf(page).getAttribute('aria-label')).toBeTruthy();
+    expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
+    expect(page.text()).not.toContain('Mana');
+  });
+
+  it('「?」を開くと種類の一覧と「件数には入っていません」が出て、もう一度押すと閉じる', async () => {
+    const page = await mount({ result: ok({ uncollected: kinds }) });
+    helpOf(page).dispatch('click');
+    expect(helpOf(page).getAttribute('aria-expanded')).toBe('true');
+    expect(detailOf(page).getAttribute('hidden')).toBeNull();
+    const text = collectText(detailOf(page));
+    expect(text).toContain('AIの成果の受け取り');
+    expect(text).toContain('その他の承認（ゲスト・自動化）');
+    expect(text).toContain('件数には入っていません');
+    expect(text).not.toContain('Mana');
+    helpOf(page).dispatch('click');
+    expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
+    expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
+  });
+
+  it('「?」の押す範囲は24px以上で、キーボードで押せるボタンにする', async () => {
+    const page = await mount({ result: ok({ uncollected: kinds }) });
+    expect(helpOf(page).tagName).toBe('BUTTON');
+    expect(helpOf(page).getAttribute('type')).toBe('button');
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.bb-inbox-uncollected-help \{[^}]*\}/u)[0];
+    expect(Number(rule.match(/min-width: (\d+)px/u)[1])).toBeGreaterThanOrEqual(24);
+    expect(Number(rule.match(/height: (\d+)px/u)[1])).toBeGreaterThanOrEqual(24);
+  });
+
+  it('種類が無いときは何も出さない', async () => {
+    const page = await mount();
+    expect(page.find('uncollected-help')).toBeUndefined();
   });
 });

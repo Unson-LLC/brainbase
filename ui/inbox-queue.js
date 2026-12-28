@@ -87,6 +87,11 @@ function placeOf(item, dispositions, now) {
 }
 
 /** 対応待ち for the left menu: one per row the person has to decide, the same rows the list shows. */
+// Internal product names are not words the person using the inbox knows; show a plain description instead.
+export function plainKindLabel(label) {
+  return String(label).replace(/\s*Mana\s*/giu, '').replace(/（・/gu, '（').replace(/・）/gu, '）').replace(/・{2,}/gu, '・').replace(/（\s*）/gu, '').trim();
+}
+
 export function countInboxQueue(result, now = new Date()) {
   if (result?.status !== 'ok') return { count: null, unreadable: [] };
   const dispositions = dispositionsOf(result);
@@ -773,9 +778,30 @@ export function createInboxQueueUI({
     }
     const uncollected = (state.result.uncollected ?? []).filter(textOf);
     if (state.tab === 'waiting' && uncollected.length) {
-      panel.append(el(doc, 'p', { className: 'bb-inbox-uncollected', text: `まだ集めていない種類があります（${uncollected.join('・')}）。件数には入っていません。` }));
+      panel.append(renderUncollected(uncollected));
     }
     return panel;
+  }
+
+  // One short line plus a "?" button; the kinds and the "not in the count" caveat live inside the "?".
+  function renderUncollected(kinds) {
+    const note = el(doc, 'div', { className: 'bb-inbox-uncollected' });
+    const head = el(doc, 'p', { className: 'bb-inbox-uncollected-line', text: 'ここに出ない種類があります' });
+    const help = el(doc, 'button', { className: 'bb-inbox-uncollected-help', text: '?', attrs: { type: 'button', 'data-key': 'uncollected-help', 'aria-label': 'ここに出ない種類について', 'aria-expanded': 'false', 'aria-controls': 'bb-inbox-uncollected-detail' } });
+    const detail = el(doc, 'div', { className: 'bb-inbox-uncollected-detail', attrs: { id: 'bb-inbox-uncollected-detail', 'data-key': 'uncollected-detail', hidden: '' } });
+    detail.append(
+      el(doc, 'p', { text: 'まだ集めていない種類：' }),
+      el(doc, 'p', { className: 'bb-inbox-uncollected-kinds', text: kinds.map(plainKindLabel).filter(Boolean).join('・') }),
+      el(doc, 'p', { text: '件数には入っていません。' }),
+    );
+    help.addEventListener('click', () => {
+      const open = help.getAttribute('aria-expanded') !== 'true';
+      help.setAttribute('aria-expanded', String(open));
+      if (open) detail.removeAttribute('hidden'); else detail.setAttribute('hidden', '');
+    });
+    head.append(help);
+    note.append(head, detail);
+    return note;
   }
 
   function renderBar() {
