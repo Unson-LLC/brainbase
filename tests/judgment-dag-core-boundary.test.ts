@@ -78,7 +78,7 @@ describe('Judgment DAG contract', () => {
       root: ['id', 'version', 'nodes', 'edges'],
       node: [
         'id', 'node_type', 'layer', 'scope', 'version', 'description', 'depends_on',
-        'input_contract', 'output_contract', 'runner_type', 'authority', 'confidence',
+        'input_contract', 'output_contract', 'runner_type', 'params', 'authority', 'confidence',
         'valid_from', 'valid_to', 'provenance', 'evaluation'
       ],
       scope: ['type', 'id'],
