@@ -172,6 +172,7 @@ export function createInboxQueueUI({
 
   const tabOf = (route) => (route?.tab === 'notices' ? 'notices' : route?.view === 'later' ? 'later' : 'waiting');
   const state = {
+    uncollectedHelpOpen: false,
     tab: tabOf(initialRoute),
     phase: 'idle',
     result: null,
@@ -773,9 +774,31 @@ export function createInboxQueueUI({
     }
     const uncollected = (state.result.uncollected ?? []).filter(textOf);
     if (state.tab === 'waiting' && uncollected.length) {
-      panel.append(el(doc, 'p', { className: 'bb-inbox-uncollected', text: `まだ集めていない種類があります（${uncollected.join('・')}）。件数には入っていません。` }));
+      panel.append(renderUncollected(uncollected));
     }
     return panel;
+  }
+
+  // One short line plus a "?" button; the kinds and the "not in the count" caveat live inside the "?".
+  function renderUncollected(kinds) {
+    const note = el(doc, 'div', { className: 'bb-inbox-uncollected' });
+    const head = el(doc, 'p', { className: 'bb-inbox-uncollected-line', text: 'ここに出ない種類があります' });
+    const help = el(doc, 'button', { className: 'bb-inbox-uncollected-help', text: '?', attrs: { type: 'button', 'data-key': 'uncollected-help', 'aria-label': 'ここに出ない種類について', 'aria-expanded': String(state.uncollectedHelpOpen), 'aria-controls': `${id}-uncollected-detail` } });
+    const detail = el(doc, 'div', { className: 'bb-inbox-uncollected-detail', attrs: { id: `${id}-uncollected-detail`, 'data-key': 'uncollected-detail', ...(state.uncollectedHelpOpen ? {} : { hidden: '' }) } });
+    detail.append(
+      el(doc, 'p', { text: 'まだ集めていない種類：' }),
+      el(doc, 'p', { className: 'bb-inbox-uncollected-kinds', text: kinds.join('・') }),
+      el(doc, 'p', { text: '件数には入っていません。' }),
+    );
+    help.addEventListener('click', () => {
+      const open = !state.uncollectedHelpOpen;
+      state.uncollectedHelpOpen = open;
+      help.setAttribute('aria-expanded', String(open));
+      if (open) detail.removeAttribute('hidden'); else detail.setAttribute('hidden', '');
+    });
+    head.append(help);
+    note.append(head, detail);
+    return note;
   }
 
   function renderBar() {
