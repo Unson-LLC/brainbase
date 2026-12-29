@@ -5314,3 +5314,439 @@ describe('Phase 2 pre-rollout Antigravity hook fixes (PR-A1 Fix 1, Wave 2 Fix 2 
     });
   });
 });
+
+describe('Orca agy-sessions per-session transcript root resolution (Layer 1 + Layer 2)', () => {
+  const SESSION_HASH_A = '0123456789abcdef0123456789abcdef';
+  const SESSION_HASH_B = 'fedcba9876543210fedcba9876543210';
+
+  async function createAgySessionLayout(
+    agySessionsRoot: string,
+    sessionDirName: string,
+    conversationId: string,
+    options: {
+      resolveTurnJson: string;
+      stepOutputJson?: string;
+      truncateTranscript?: boolean;
+      unflushedStep?: number;
+      assistantText?: string;
+    },
+  ) {
+    const sessionDir = join(agySessionsRoot, sessionDirName);
+    const sysGen = join(sessionDir, 'brain', conversationId, '.system_generated');
+    const logsDir = join(sysGen, 'logs');
+    await mkdir(logsDir, { recursive: true });
+    const transcriptPath = join(logsDir, 'transcript.jsonl');
+
+    const lines: string[] = [
+      JSON.stringify({
+        step_index: 1,
+        source: 'USER_EXPLICIT',
+        type: 'USER_INPUT',
+        content: 'Resolve the current judgment turn.',
+      }),
+    ];
+
+    if (options.truncateTranscript) {
+      const step5Dir = join(sysGen, 'steps', '5');
+      await mkdir(step5Dir, { recursive: true });
+      const step5File = join(step5Dir, 'output.txt');
+      await writeFile(step5File, `Created At: 2026-12-29T00:00:00Z\n${options.stepOutputJson ?? options.resolveTurnJson}\n`);
+      lines.push(JSON.stringify({
+        step_index: 5,
+        type: 'MCP_TOOL_RESULT',
+        tool_use_id: 'toolu_resolve_5',
+        truncated_fields: ['content'],
+        content: `The tool's output was truncated due to being too long. You can find the full output in a file at file://${step5File}`,
+      }));
+    } else if (options.unflushedStep !== undefined) {
+      const stepDir = join(sysGen, 'steps', String(options.unflushedStep));
+      await mkdir(stepDir, { recursive: true });
+      await writeFile(
+        join(stepDir, 'output.txt'),
+        `Created At: 2026-12-29T00:00:00Z\n${options.stepOutputJson ?? options.resolveTurnJson}\n`,
+      );
+    } else {
+      lines.push(JSON.stringify({
+        step_index: 5,
+        type: 'MCP_TOOL_RESULT',
+        tool_use_id: 'toolu_resolve_5',
+        content: `Created At: 2026-12-29T00:00:00Z\n${options.resolveTurnJson}`,
+      }));
+    }
+
+    if (options.assistantText) {
+      lines.push(JSON.stringify({
+        step_index: 9,
+        type: 'PLANNER_RESPONSE',
+        content: options.assistantText,
+      }));
+    }
+
+    await writeFile(transcriptPath, `${lines.join('\n')}\n`);
+    return { sessionDir, sysGen, transcriptPath };
+  }
+
+  it('case1 (Layer 1 default env): resolves ~/.config/orca/agy-sessions/<32hex>/brain/<convId>/.system_generated/{logs,steps} and forwards resolve_turn content', async () => {
+    const { home, repo, configPath, env } = await setupConfig({ project_code: 'synth-project' });
+    const agySessionsRoot = join(home, '.config', 'orca', 'agy-sessions');
+    const convId = '11111111-2222-4333-8444-555555555555';
+    const resolveTurnJson = JSON.stringify({
+      status: 'ok',
+      data: {
+        status: 'resolved',
+        resolution_id: 'res_case1_default',
+        selected_dag_ids: ['direct.v1'],
+      },
+    });
+    const assistantText = 'Completed synthetic judgment turn.';
+
+    // 1a. Direct transcript.jsonl read + full hook PreInvocation -> PostToolUse -> Stop flow
+    const { transcriptPath } = await createAgySessionLayout(agySessionsRoot, SESSION_HASH_A, convId, {
+      resolveTurnJson,
+      assistantText,
+    });
+    const turnDir = join(home, 'turns');
+    const testEnv: NodeJS.ProcessEnv = { ...env, BRAINBASE_ANTIGRAVITY_JUDGMENT_TURN_DIR: turnDir };
+
+    expect(extractToolResultTextBlocksFromTranscript(transcriptPath, 5, {
+      conversationId: convId,
+      toolUseId: 'toolu_resolve_5',
+      env: testEnv,
+    })).toEqual([resolveTurnJson]);
+    expect(extractLatestNonSystemUserInput(transcriptPath, { conversationId: convId, env: testEnv }))
+      .toEqual({ stepIndex: 1, content: 'Resolve the current judgment turn.' });
+    expect(extractLastAssistantMessage(transcriptPath, { conversationId: convId, env: testEnv }))
+      .toBe(assistantText);
+
+    const { fetchImpl, sent } = mockHost();
+    const hookOpts = { env: testEnv, fetch: fetchImpl, accessToken: token, configPath, registrationId: REG };
+
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'PreInvocation',
+      conversationId: convId,
+      invocationNum: 1,
+      cwd: repo,
+      transcriptPath,
+      lastUserInput: 'Resolve the current judgment turn.',
+    }, hookOpts);
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'PostToolUse',
+      conversationId: convId,
+      cwd: repo,
+      stepIdx: 5,
+      transcriptPath,
+      toolCall: {
+        id: 'toolu_resolve_5',
+        name: 'mcp_brainbase-unson_brainbase_resolve_turn',
+        args: { turn_ref: 'synth-ref' },
+      },
+    }, hookOpts);
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'Stop',
+      conversationId: convId,
+      cwd: repo,
+      transcriptPath,
+      terminationReason: 'NO_TOOL_CALL',
+    }, hookOpts);
+
+    expect(sent).toHaveLength(3);
+    expect(sent[0].body.transcript_path).toBe(await realpath(transcriptPath));
+    expect(sent[1].body.tool_name).toBe('mcp__brainbase__brainbase_resolve_turn');
+    expect(sent[1].body.tool_response).toEqual({
+      content: [{ type: 'text', text: resolveTurnJson }],
+      isError: false,
+    });
+    expect(sent[2].body.last_assistant_message).toBe(assistantText);
+
+    // 1b. Truncated transcript.jsonl -> 6-segment steps/5/output.txt fallback
+    const convTrunc = '11111111-2222-4333-8444-666666666666';
+    const trunc = await createAgySessionLayout(agySessionsRoot, SESSION_HASH_A, convTrunc, {
+      resolveTurnJson,
+      truncateTranscript: true,
+    });
+    expect(extractToolResultTextBlocksFromTranscript(trunc.transcriptPath, 5, {
+      conversationId: convTrunc,
+      toolUseId: 'toolu_resolve_5',
+      env: testEnv,
+    })).toEqual([resolveTurnJson]);
+
+    // 1c. Unflushed direct steps/7/output.txt recovery under ORCA_USER_DATA_PATH override
+    const customUserData = join(home, 'custom-orca-data');
+    const customAgyRoot = join(customUserData, 'agy-sessions');
+    const convUnflushed = '11111111-2222-4333-8444-777777777777';
+    const unflushed = await createAgySessionLayout(customAgyRoot, SESSION_HASH_A, convUnflushed, {
+      resolveTurnJson,
+      unflushedStep: 7,
+    });
+    expect(extractToolResultTextBlocksFromTranscript(unflushed.transcriptPath, 7, {
+      conversationId: convUnflushed,
+      env: { HOME: home, ORCA_USER_DATA_PATH: customUserData },
+    })).toEqual([resolveTurnJson]);
+  });
+
+  it('case2 (static BRAINBASE_ANTIGRAVITY_TRANSCRIPT_ROOTS=~/.config/orca/agy-sessions): resolves 6-segment transcript and steps/<n>/output.txt', async () => {
+    const { home, repo, configPath } = await setupConfig({ project_code: 'synth-project' });
+    const agySessionsRoot = join(home, '.config', 'orca', 'agy-sessions');
+    const convId = '22222222-3333-4444-8555-666666666666';
+    const resolveTurnJson = JSON.stringify({
+      status: 'ok',
+      data: {
+        status: 'resolved',
+        resolution_id: 'res_case2_static_root',
+        selected_dag_ids: ['direct.v1'],
+      },
+    });
+    const { transcriptPath } = await createAgySessionLayout(agySessionsRoot, SESSION_HASH_A, convId, {
+      resolveTurnJson,
+      truncateTranscript: true,
+    });
+
+    const staticRootEnv: NodeJS.ProcessEnv = {
+      HOME: home,
+      BRAINBASE_ANTIGRAVITY_JUDGMENT_TURN_DIR: join(home, 'turns'),
+      BRAINBASE_ANTIGRAVITY_TRANSCRIPT_ROOTS: agySessionsRoot,
+    };
+    expect(extractToolResultTextBlocksFromTranscript(transcriptPath, 5, {
+      conversationId: convId,
+      toolUseId: 'toolu_resolve_5',
+      env: staticRootEnv,
+    })).toEqual([resolveTurnJson]);
+
+    const { fetchImpl, sent } = mockHost();
+    const hookOpts = { env: staticRootEnv, fetch: fetchImpl, accessToken: token, configPath, registrationId: REG };
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'PreInvocation',
+      conversationId: convId,
+      invocationNum: 1,
+      cwd: repo,
+      transcriptPath,
+      lastUserInput: 'Resolve turn via static agy-sessions root.',
+    }, hookOpts);
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'PostToolUse',
+      conversationId: convId,
+      cwd: repo,
+      stepIdx: 5,
+      transcriptPath,
+      toolCall: {
+        id: 'toolu_resolve_5',
+        name: 'mcp_brainbase-unson_brainbase_resolve_turn',
+        args: { turn_ref: 'synth-ref-2' },
+      },
+    }, hookOpts);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body.tool_response).toEqual({
+      content: [{ type: 'text', text: resolveTurnJson }],
+      isError: false,
+    });
+  });
+
+  it('case3 (Layer 2 ANTIGRAVITY_APP_DATA_DIR pinning): pins to the verified session directory and reads logs/transcript.jsonl + steps/<n>/output.txt', async () => {
+    const { home, repo, configPath } = await setupConfig({ project_code: 'synth-project' });
+    const agySessionsRoot = join(home, '.config', 'orca', 'agy-sessions');
+    const convId = '33333333-4444-4555-8666-777777777777';
+    const resolveTurnJson = JSON.stringify({
+      status: 'ok',
+      data: {
+        status: 'resolved',
+        resolution_id: 'res_case3_pinned',
+        selected_dag_ids: ['direct.v1'],
+      },
+    });
+    const { sessionDir, transcriptPath } = await createAgySessionLayout(agySessionsRoot, SESSION_HASH_A, convId, {
+      resolveTurnJson,
+      truncateTranscript: true,
+    });
+
+    const pinnedEnv: NodeJS.ProcessEnv = {
+      HOME: home,
+      BRAINBASE_ANTIGRAVITY_JUDGMENT_TURN_DIR: join(home, 'turns'),
+      ANTIGRAVITY_APP_DATA_DIR: sessionDir,
+    };
+    expect(extractToolResultTextBlocksFromTranscript(transcriptPath, 5, {
+      conversationId: convId,
+      toolUseId: 'toolu_resolve_5',
+      env: pinnedEnv,
+    })).toEqual([resolveTurnJson]);
+
+    const { fetchImpl, sent } = mockHost();
+    const hookOpts = { env: pinnedEnv, fetch: fetchImpl, accessToken: token, configPath, registrationId: REG };
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'PreInvocation',
+      conversationId: convId,
+      invocationNum: 1,
+      cwd: repo,
+      transcriptPath,
+      lastUserInput: 'Resolve turn under pinned ANTIGRAVITY_APP_DATA_DIR.',
+    }, hookOpts);
+    await handleAntigravityJudgmentHook({
+      hookEventName: 'PostToolUse',
+      conversationId: convId,
+      cwd: repo,
+      stepIdx: 5,
+      transcriptPath,
+      toolCall: {
+        id: 'toolu_resolve_5',
+        name: 'mcp_brainbase-unson_brainbase_resolve_turn',
+        args: { turn_ref: 'synth-ref-3' },
+      },
+    }, hookOpts);
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].body.tool_response).toEqual({
+      content: [{ type: 'text', text: resolveTurnJson }],
+      isError: false,
+    });
+  });
+
+  it('security negative checks: rejects cross-conversation, cross-session under pinning, non-32-hex dirs, wrong depth, traversal, symlinks, and untrusted ANTIGRAVITY_APP_DATA_DIR', async () => {
+    const home = await tempDir();
+    const agySessionsRoot = join(home, '.config', 'orca', 'agy-sessions');
+    const outsideRoot = await tempDir();
+    const convA = '44444444-5555-4666-8777-888888888888';
+    const convB = '55555555-6666-4777-8888-999999999999';
+    const secretJson = JSON.stringify({ status: 'ok', data: { status: 'resolved', resolution_id: 'secret_do_not_read' } });
+
+    const sessionA = await createAgySessionLayout(agySessionsRoot, SESSION_HASH_A, convA, { resolveTurnJson: secretJson });
+    const sessionB = await createAgySessionLayout(agySessionsRoot, SESSION_HASH_B, convA, { resolveTurnJson: secretJson });
+    const defaultEnv: NodeJS.ProcessEnv = { HOME: home };
+    const pinnedEnvA: NodeJS.ProcessEnv = { HOME: home, ANTIGRAVITY_APP_DATA_DIR: sessionA.sessionDir };
+
+    // 1. Different conversationId MUST be rejected in both Layer 1 and Layer 2
+    expect(extractToolResultFromTranscript(sessionA.transcriptPath, 5, {
+      conversationId: convB,
+      toolUseId: 'toolu_resolve_5',
+      env: defaultEnv,
+    })).toBeNull();
+    expect(extractToolResultFromTranscript(sessionA.transcriptPath, 5, {
+      conversationId: convB,
+      toolUseId: 'toolu_resolve_5',
+      env: pinnedEnvA,
+    })).toBeNull();
+
+    // 2. Cross-session read (session B while ANTIGRAVITY_APP_DATA_DIR is pinned to session A) MUST be rejected
+    expect(extractToolResultFromTranscript(sessionB.transcriptPath, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: pinnedEnvA,
+    })).toBeNull();
+
+    // 3. Non-32-hex session directory names MUST be rejected in Layer 1 and Layer 2
+    for (const invalidSessionName of [
+      'not-a-hex-session',
+      '0123456789ABCDEF0123456789ABCDEF', // uppercase
+      '0123456789abcdef0123456789abcde',  // 31 chars
+      '0123456789abcdef0123456789abcdef0', // 33 chars
+    ]) {
+      const bad = await createAgySessionLayout(agySessionsRoot, invalidSessionName, convA, { resolveTurnJson: secretJson });
+      expect(extractToolResultFromTranscript(bad.transcriptPath, 5, {
+        conversationId: convA,
+        toolUseId: 'toolu_resolve_5',
+        env: defaultEnv,
+      })).toBeNull();
+      expect(extractToolResultFromTranscript(bad.transcriptPath, 5, {
+        conversationId: convA,
+        toolUseId: 'toolu_resolve_5',
+        env: { HOME: home, ANTIGRAVITY_APP_DATA_DIR: bad.sessionDir },
+      })).toBeNull();
+    }
+
+    // 4. Wrong depth / missing `brain` segment / unexpected filename MUST be rejected
+    const wrongDepthLogs = join(agySessionsRoot, SESSION_HASH_A, 'extra', 'brain', convA, '.system_generated', 'logs');
+    await mkdir(wrongDepthLogs, { recursive: true });
+    const wrongDepthTranscript = join(wrongDepthLogs, 'transcript.jsonl');
+    await writeFile(wrongDepthTranscript, JSON.stringify({ step_index: 5, type: 'MCP_TOOL_RESULT', content: secretJson }) + '\n');
+    expect(extractToolResultFromTranscript(wrongDepthTranscript, 5, { conversationId: convA, env: defaultEnv })).toBeNull();
+
+    const noBrainLogs = join(agySessionsRoot, SESSION_HASH_A, convA, '.system_generated', 'logs');
+    await mkdir(noBrainLogs, { recursive: true });
+    const noBrainTranscript = join(noBrainLogs, 'transcript.jsonl');
+    await writeFile(noBrainTranscript, JSON.stringify({ step_index: 5, type: 'MCP_TOOL_RESULT', content: secretJson }) + '\n');
+    expect(extractToolResultFromTranscript(noBrainTranscript, 5, { conversationId: convA, env: defaultEnv })).toBeNull();
+
+    const badFileName = join(sessionA.sysGen, 'logs', 'other.jsonl');
+    await writeFile(badFileName, JSON.stringify({ step_index: 5, type: 'MCP_TOOL_RESULT', content: secretJson }) + '\n');
+    expect(extractToolResultFromTranscript(badFileName, 5, { conversationId: convA, env: defaultEnv })).toBeNull();
+
+    // 5. Path traversal (`..`) in transcriptPath and ANTIGRAVITY_APP_DATA_DIR MUST be rejected
+    const traversalTranscript = `${agySessionsRoot}/${SESSION_HASH_A}/brain/${convA}/.system_generated/logs/../../../../../${SESSION_HASH_B}/brain/${convA}/.system_generated/logs/transcript.jsonl`;
+    expect(extractToolResultFromTranscript(traversalTranscript, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: pinnedEnvA,
+    })).toBeNull();
+    expect(extractToolResultFromTranscript(sessionA.transcriptPath, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: { HOME: home, ANTIGRAVITY_APP_DATA_DIR: `${agySessionsRoot}/../agy-sessions/${SESSION_HASH_A}` },
+    })).toBeNull();
+
+    // 6. Symlinked 32-hex session dir (with and without trailing slash), symlinked brain/, and symlinked leaf MUST be rejected
+    const outsideSession = await createAgySessionLayout(outsideRoot, SESSION_HASH_A, convA, { resolveTurnJson: secretJson });
+    const symlinkHash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const symlinkSessionPath = join(agySessionsRoot, symlinkHash);
+    await symlink(outsideSession.sessionDir, symlinkSessionPath);
+    const viaSymlinkSession = join(symlinkSessionPath, 'brain', convA, '.system_generated', 'logs', 'transcript.jsonl');
+    expect(extractToolResultFromTranscript(viaSymlinkSession, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: defaultEnv,
+    })).toBeNull();
+    expect(extractToolResultFromTranscript(viaSymlinkSession, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: { HOME: home, ANTIGRAVITY_APP_DATA_DIR: symlinkSessionPath },
+    })).toBeNull();
+    // Trailing slash on symlinked ANTIGRAVITY_APP_DATA_DIR MUST NOT bypass lstatSync
+    expect(extractToolResultFromTranscript(viaSymlinkSession, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: { HOME: home, ANTIGRAVITY_APP_DATA_DIR: `${symlinkSessionPath}/` },
+    })).toBeNull();
+
+    const symBrainHash = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    await mkdir(join(agySessionsRoot, symBrainHash), { recursive: true });
+    await symlink(join(outsideSession.sessionDir, 'brain'), join(agySessionsRoot, symBrainHash, 'brain'));
+    const viaSymlinkBrain = join(agySessionsRoot, symBrainHash, 'brain', convA, '.system_generated', 'logs', 'transcript.jsonl');
+    expect(extractToolResultFromTranscript(viaSymlinkBrain, 5, {
+      conversationId: convA,
+      toolUseId: 'toolu_resolve_5',
+      env: defaultEnv,
+    })).toBeNull();
+
+    // 7. Untrusted ANTIGRAVITY_APP_DATA_DIR outside agy-sessions (or parent/nested) MUST NOT trust outside path OR widen to sibling sessions
+    for (const untrustedAppDataDir of [
+      outsideSession.sessionDir,
+      agySessionsRoot,
+      join(sessionA.sessionDir, 'brain'),
+    ]) {
+      const untrustedEnv: NodeJS.ProcessEnv = { HOME: home, ANTIGRAVITY_APP_DATA_DIR: untrustedAppDataDir };
+      expect(extractToolResultFromTranscript(outsideSession.transcriptPath, 5, {
+        conversationId: convA,
+        toolUseId: 'toolu_resolve_5',
+        env: untrustedEnv,
+      })).toBeNull();
+      expect(extractToolResultFromTranscript(sessionA.transcriptPath, 5, {
+        conversationId: convA,
+        toolUseId: 'toolu_resolve_5',
+        env: untrustedEnv,
+      })).toBeNull();
+    }
+
+    // 8. Symlinked agy-sessions parent root MUST be rejected for Layer 2 pinning
+    const symOrcaHome = await tempDir();
+    await mkdir(join(symOrcaHome, '.config', 'orca'), { recursive: true });
+    await symlink(agySessionsRoot, join(symOrcaHome, '.config', 'orca', 'agy-sessions'));
+    const viaSymlinkParent = join(symOrcaHome, '.config', 'orca', 'agy-sessions', SESSION_HASH_A);
+    expect(extractToolResultFromTranscript(
+      join(viaSymlinkParent, 'brain', convA, '.system_generated', 'logs', 'transcript.jsonl'),
+      5,
+      {
+        conversationId: convA,
+        toolUseId: 'toolu_resolve_5',
+        env: { HOME: symOrcaHome, ANTIGRAVITY_APP_DATA_DIR: viaSymlinkParent },
+      },
+    )).toBeNull();
+  });
+});
