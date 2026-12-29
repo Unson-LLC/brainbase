@@ -306,7 +306,7 @@ describe('local web host protections', () => {
       }
     }
     // The judgment history parts sit one folder down, so their imports resolve against that folder.
-    for (const nested of ['judgment-history/normalize.js', 'judgment-history/references.js']) {
+    for (const nested of ['judgment-history/normalize.js', 'judgment-history/references.js', 'judgment-history/labels.js']) {
       const source = await (await fetch(`${base}/ui/${nested}`)).text();
       expect(source.length, nested).toBeGreaterThan(0);
       for (const [, imported] of source.matchAll(/from '([^']+)'/gu)) {
