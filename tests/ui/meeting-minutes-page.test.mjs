@@ -103,13 +103,31 @@ vi.mock('../../ui/workspace-kit.js?capability=search-band-v1', () => {
 
 function pageHarness(selected = [], options = {}) {
   controls.boxes.length = 0; controls.buttons.length = 0;
-  const { initialEntries, ...pageOptions } = options;
-  const createElement = tag => ({ tagName: tag.toUpperCase(), children: [], attributes: {}, classList: { add() {}, toggle() {} },
-    append(...nodes) { this.children.push(...nodes); }, prepend(...nodes) { this.children.unshift(...nodes); },
-    before() {}, replaceWith() {}, replaceChildren(...nodes) { this.children = nodes; },
-    setAttribute(key, value) { this.attributes[key] = String(value); },
-    querySelector(tag) { return this.children.find(child => child.tagName === tag.toUpperCase()); },
-  });
+  const { initialEntries, skipInitialRender = false, initialState = {}, ...pageOptions } = options;
+  const createElement = tag => {
+    const node = {
+      tagName: tag.toUpperCase(), className: '', children: [], attributes: {},
+      append(...nodes) { this.children.push(...nodes); }, prepend(...nodes) { this.children.unshift(...nodes); },
+      before() {}, replaceWith() {}, replaceChildren(...nodes) { this.children = nodes; },
+      setAttribute(key, value) { this.attributes[key] = String(value); },
+      removeAttribute(key) { delete this.attributes[key]; },
+      querySelector(tag) { return this.children.find(child => child.tagName === tag.toUpperCase()); },
+    };
+    const names = () => new Set(node.className.split(/\s+/u).filter(Boolean));
+    node.classList = {
+      add(...items) { const next = names(); for (const item of items) next.add(item); node.className = [...next].join(' '); },
+      remove(...items) { const next = names(); for (const item of items) next.delete(item); node.className = [...next].join(' '); },
+      contains(item) { return names().has(item); },
+      toggle(item, force) {
+        const next = names();
+        const on = force ?? !next.has(item);
+        if (on) next.add(item); else next.delete(item);
+        node.className = [...next].join(' ');
+        return on;
+      },
+    };
+    return node;
+  };
   const doc = { createElement };
   const record = (id, project, participants, status = 'pending') => ({ meeting: { meeting_id: id, title: id, project_codes: [project], participant_ids: participants },
     minutes: [documentRecord(id)], current_version_states: [currentState(id, status)] });
@@ -119,7 +137,7 @@ function pageHarness(selected = [], options = {}) {
     matches: (entry, values) => !values.length || values.includes(entry.meeting.project_codes[0]),
     onChange(values) { if (h.blocked) h.deferred = () => { filter.values = values; h.render(); }; else filter.values = values; },
   };
-  const state = { filters: { query: '', from: '', to: '', participant: '', status: '' } };
+  const state = { filters: { query: '', from: '', to: '', participant: '', status: '' }, ...initialState };
   const h = { filter, entries, state, render() { h.visible = page.render(h.entries); }, box() { return controls.boxes.find(box => box.label === 'プロジェクト'); },
     choose(value) { const box = h.box(); const option = box.options.find(option => option.value === value); box.onChange(value ? [...box.values.filter(v => v !== value), ...(box.values.includes(value) ? [] : [value])] : [], option); },
     recommend() { controls.buttons.find(button => button.textContent === 'おすすめ').click(); },
@@ -132,7 +150,8 @@ function pageHarness(selected = [], options = {}) {
     sortMeetings: entries => entries, matchesFilters: () => true, listState: minutesListState, versionNumber: () => 1,
     onRender: () => h.render(), canCreate: () => true, ...pageOptions,
   });
-  h.render(); return h;
+  if (!skipInitialRender) h.render();
+  return h;
 }
 
 describe('meeting page project selection', () => {
@@ -217,6 +236,61 @@ describe('meeting page tab counts', () => {
     });
     h.state.nextCursor = null; h.render();
     expect(tabCounts()['すべて']).toEqual(['3', '3件']);
+  });
+
+  it('omits the numeric "0" while keeping the badge slot before initial load finishes, then shows real 0 or counts', () => {
+    const h = pageHarness([], { skipInitialRender: true, initialEntries: [], initialState: { loading: true } });
+    for (const label of ['おすすめ', '自分が出た会議', '確認待ち', 'すべて']) {
+      const badge = h.tab(label).querySelector('b');
+      expect(badge.textContent).toBe('');
+      expect(badge.classList.contains('bb-ws-tab-count')).toBe(true);
+      expect(badge.classList.contains('is-loading')).toBe(true);
+      expect(badge.attributes['aria-hidden']).toBe('true');
+      expect(badge.attributes['aria-label']).toBeUndefined();
+    }
+    // Re-rendering while the initial list fetch is still in flight must not flash "0".
+    h.render();
+    for (const label of ['おすすめ', '自分が出た会議', '確認待ち', 'すべて']) {
+      const badge = h.tab(label).querySelector('b');
+      expect(badge.textContent).toBe('');
+      expect(badge.classList.contains('is-loading')).toBe(true);
+      expect(badge.attributes['aria-hidden']).toBe('true');
+    }
+    expect(h.tab('確認待ち').disabled).toBe(false);
+    // An initial load error must not pretend the tabs have 0 meetings.
+    h.state.loading = false;
+    h.state.listError = '通信に失敗しました';
+    h.render();
+    for (const label of ['おすすめ', '自分が出た会議', '確認待ち', 'すべて']) {
+      expect(h.tab(label).querySelector('b').textContent).toBe('');
+      expect(h.tab(label).querySelector('b').classList.contains('is-loading')).toBe(true);
+    }
+    // Once a real load completes with 0 meetings, every tab displays "0" and clears is-loading.
+    h.state.listError = null;
+    h.render();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['0', '0件'], 自分が出た会議: ['0', '0件'], 確認待ち: ['0', '0件'], すべて: ['0', '0件'],
+    });
+    for (const label of ['おすすめ', '自分が出た会議', '確認待ち', 'すべて']) {
+      const badge = h.tab(label).querySelector('b');
+      expect(badge.classList.contains('is-loading')).toBe(false);
+      expect(badge.attributes['aria-hidden']).toBeUndefined();
+    }
+    const css = readFileSync(new URL('../../ui/meeting-minutes-page.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.bb-minutes-table\s+\.bb-ws-tab-count\.is-loading\s*\{[^}]*visibility\s*:\s*hidden[^}]*\}/);
+  });
+
+  it('keeps loaded tab counts visible while loading subsequent pages', () => {
+    const h = pageHarness();
+    h.state.nextCursor = 'older';
+    h.state.loading = true;
+    h.render();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2+', '2件以上'], 自分が出た会議: ['2+', '2件以上'], 確認待ち: ['1+', '1件以上'], すべて: ['3+', '3件以上'],
+    });
+    for (const label of ['おすすめ', '自分が出た会議', '確認待ち', 'すべて']) {
+      expect(h.tab(label).querySelector('b').classList.contains('is-loading')).toBe(false);
+    }
   });
 });
 

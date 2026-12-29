@@ -12,8 +12,8 @@ vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 import { createWorldView, fetchWorldAgents, layoutWorld, worldBusinessesPath, WORLD_CANVAS_PRESENTATION_VERSION } from '../../ui/world/world-view.js';
 import { createWorldCanvasUI } from '../../ui/world/world-canvas-ui.js';
 import {
-  normalizeWorldAgents, placeWorldAgents, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentLook, worldAgentPulseLine,
-  worldAgentStateText, worldAgentAvatar, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT,
+  normalizeWorldAgents, placeWorldAgents, worldAgentBlockerText, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentLook, worldAgentPulseLine,
+  worldAgentStateText, worldAgentAvatar, WORLD_AGENT_BLOCKER_LABELS, WORLD_AGENT_LOOKS, WORLD_AGENT_SOURCE_TEXT,
 } from '../../ui/world/world-work-rail.js';
 import { FakeDocument, findAll, jsonResponse, waitFor } from './world-canvas-harness.mjs';
 
@@ -63,7 +63,7 @@ describe('the four states and the asymmetric freshness (AC-04, AC-05)', () => {
     const by = Object.fromEntries(projection.agents.map((entry) => [entry.slug, entry]));
     // 1. fresh: a normal needs_you, counted.
     expect([by.fresh.look, by.fresh.caution]).toEqual(['needs_you', false]);
-    expect(worldAgentStateText(by.fresh)).toBe('要決裁（Orca投影・4分前確認）');
+    expect(worldAgentStateText(by.fresh)).toBe('要決裁（AI の動き・4分前）');
     // 2. stale: the strong sign kept, with the freshness caution (decision table).
     expect([by.stale.look, by.stale.caution]).toEqual(['needs_you', true]);
     expect(worldAgentStateText(by.stale)).toContain('要決裁（鮮度注意');
@@ -74,7 +74,7 @@ describe('the four states and the asymmetric freshness (AC-04, AC-05)', () => {
     expect(worldAgentStateText(by.future)).toBe('稼働未確認／0件とは確認できません');
     expect(worldAgentStateText(by.future)).not.toContain('要決裁');
     expect(worldAgentCounts(projection)).toMatchObject({ needs_you: 3, unconfirmed: 1 });
-    expect(worldAgentPulseLine(projection).text).toBe('稼働中のAI（Orca投影）: 0 / 4（要確認 3・未確認 1）');
+    expect(worldAgentPulseLine(projection).text).toBe('AI の動き: 稼働中 0 / 4（要確認 3・未確認 1）');
     for (const freshness of [undefined, null, '', 'STALE', 42]) {
       expect(worldAgentLook({ state: 'needs_you', freshness })).toEqual({ look: 'unconfirmed', caution: false });
       expect(worldAgentLook({ state: 'blocked', freshness })).toEqual({ look: 'unconfirmed', caution: false });
@@ -101,7 +101,9 @@ describe('the four states and the asymmetric freshness (AC-04, AC-05)', () => {
     expect(normalizeWorldAgents({ status: 'failed', reason: 'HTTP 500' })).toMatchObject({ read: 'unavailable', reason: 'HTTP 500', agents: [] });
     expect(normalizeWorldAgents({ ...answer([]), contract_version: 'world-agents.v0' })).toMatchObject({ read: 'unavailable', reason: 'contract_mismatch' });
     expect(normalizeWorldAgents({ ...answer([]), is_canonical_judgment: true })).toMatchObject({ read: 'unavailable' });
-    expect(worldAgentPulseLine(normalizeWorldAgents({ status: 'failed' })).text).toBe('稼働中のAI（Orca投影）: 稼働未確認／0件とは確認できません');
+    expect(worldAgentPulseLine(normalizeWorldAgents({ status: 'failed' })).text).toBe('AI の動き: 稼働未確認／0件とは確認できません');
+    expect(WORLD_AGENT_SOURCE_TEXT).not.toContain('Orca');
+    expect(WORLD_AGENT_SOURCE_TEXT).not.toContain('投影');
   });
 });
 
@@ -214,6 +216,42 @@ describe('the minimal card (AC-07)', () => {
     expect(closed).toContain('開けません：Step 1は読み取り投影のみ（Orcaアプリで確認）');
     expect(closed).toContain('共通本部');
   });
+
+  it('translates blocker_code into plain Japanese for stopped agents and never leaks raw codes', () => {
+    expect(WORLD_AGENT_BLOCKER_LABELS).toEqual({});
+    expect(Object.isFrozen(WORLD_AGENT_BLOCKER_LABELS)).toBe(true);
+    // Direct code inputs: empty, unknown, prototype key, and custom dictionary.
+    for (const empty of [null, undefined, '', '   ']) {
+      expect(worldAgentBlockerText(empty)).toBe('止まった訳は記録されていません');
+    }
+    expect(worldAgentBlockerText('RAW_UNKNOWN_CODE')).toBe('止まった訳を読み取れません');
+    expect(worldAgentBlockerText('toString')).toBe('止まった訳を読み取れません');
+    expect(worldAgentBlockerText('approval_needed', { approval_needed: '承認を待っています' })).toBe('承認を待っています');
+    expect(worldAgentBlockerText('blank_entry', { blank_entry: '   ' })).toBe('止まった訳を読み取れません');
+
+    const projection = normalizeWorldAgents(answer([
+      agent('stopped-empty', 'blocked', { blocker_code: null }),
+      agent('stopped-unknown', 'blocked', { blocker_code: 'INTERNAL_RAW_ERR_42' }),
+      agent('stopped-mapped', 'blocked', { blocker_code: 'quota_wait' }),
+      agent('running', 'working', { blocker_code: 'SHOULD_NOT_SHOW' }),
+    ]));
+    const by = Object.fromEntries(projection.agents.map((entry) => [entry.slug, entry]));
+    expect(worldAgentBlockerText(by['stopped-empty'])).toBe('止まった訳は記録されていません');
+    expect(worldAgentBlockerText(by['stopped-unknown'])).toBe('止まった訳を読み取れません');
+    expect(worldAgentBlockerText(by['stopped-mapped'], { quota_wait: '利用上限の回復待ち' })).toBe('利用上限の回復待ち');
+    expect(worldAgentBlockerText(by.running)).toBeNull();
+
+    const cardText = (entry, opts) => worldAgentCardBlocks(doc, entry, opts).map((node) => node.textContent).join(' ');
+    expect(cardText(by['stopped-empty'])).toContain('止まった訳は記録されていません');
+    const unknownCard = cardText(by['stopped-unknown']);
+    expect(unknownCard).toContain('止まった訳を読み取れません');
+    expect(unknownCard).not.toContain('INTERNAL_RAW_ERR_42');
+    const mappedCard = cardText(by['stopped-mapped'], { blockerLabels: { quota_wait: '利用上限の回復待ち' } });
+    expect(mappedCard).toContain('利用上限の回復待ち');
+    expect(mappedCard).not.toContain('quota_wait');
+    expect(cardText(by.running)).not.toContain('止まった訳');
+    expect(cardText(by.running)).not.toContain('SHOULD_NOT_SHOW');
+  });
 });
 
 describe('Tier A and the Tier B chip on the top banner (AC-09)', () => {
@@ -313,7 +351,7 @@ describe('the world view with and without the agents (AC-02, AC-08, AC-10)', () 
     expect(WORLD_CANVAS_PRESENTATION_VERSION).toBe('brainbase.world-canvas.v1');
     for (const app of [plain, off, notFound]) {
       expect(app.text()).not.toContain('Orca');
-      expect(app.text()).not.toContain('AI（Orca投影）');
+      expect(app.text()).not.toContain('AI の動き');
       expect(app.root.querySelector('.bb-world-pulse-agents')).toBeNull();
       expect(app.calls).not.toContain('/api/extensions/world/agents');
     }
@@ -326,22 +364,24 @@ describe('the world view with and without the agents (AC-02, AC-08, AC-10)', () 
     expect(app.text()).toContain('AIの稼働：未確認（0件とは確認できません）');
     expect(app.root.querySelector('.bb-world-pulse-agents').textContent).toContain('稼働未確認／0件とは確認できません');
     expect(app.text()).toContain('判断の記録：未接続');
-    expect(app.text()).not.toMatch(/稼働中のAI（Orca投影）: 0 \//u);
+    expect(app.text()).not.toMatch(/AI の動き: 稼働中 0 \//u);
     // A failed read now opens the chip of standing limits by itself.
     expect(app.root.querySelector('.bb-world-canvas-constraints-toggle').getAttribute('aria-expanded')).toBe('true');
   });
 
   it('adds one actionable row for the exceptions and its own line under 世界のいま, apart from the businesses', async () => {
     const app = await mountView({ worldAgents: async () => answer([
-      agent('bot', 'needs_you'), agent('ci', 'blocked'), agent('dev', 'working'), agent('idle', 'idle'),
+      agent('bot', 'needs_you'), agent('ci', 'blocked', { blocker_code: 'UNRECOGNIZED_RAW_CODE' }), agent('dev', 'working'), agent('idle', 'idle'),
       agent('zeims-pdm', 'working', { zone: 'business', home_project_code: 'zeims' }),
     ]) });
     const quests = app.root.querySelector('.bb-world-canvas-quests');
-    const agentRows = quests.children.filter((node) => String(node.getAttribute?.('aria-label') ?? '').startsWith('AI（Orca投影）'));
-    expect(agentRows.map((node) => node.getAttribute('aria-label'))).toEqual(['AI（Orca投影）：確認待ち 1体・停止中 1体']);
+    const agentRows = quests.children.filter((node) => String(node.getAttribute?.('aria-label') ?? '').startsWith('AI の動き'));
+    expect(agentRows.map((node) => node.getAttribute('aria-label'))).toEqual(['AI の動き：確認待ち 1体・停止中 1体']);
     const line = app.root.querySelector('.bb-world-pulse-agents');
-    expect(line.textContent).toContain('稼働中のAI（Orca投影）: 2 / 5（要確認 1・停止 1）');
+    expect(line.textContent).toContain('AI の動き: 稼働中 2 / 5（要確認 1・停止 1）');
     expect(line.textContent).toContain(WORLD_AGENT_SOURCE_TEXT);
+    expect(app.text()).not.toContain('Orca投影');
+    expect(app.text()).not.toContain('UNRECOGNIZED_RAW_CODE');
     // The businesses' own count stays its own row.
     const head = app.root.querySelector('.bb-world-pulse-head');
     expect(head.textContent).toContain('世界のいま');
@@ -353,6 +393,8 @@ describe('the world view with and without the agents (AC-02, AC-08, AC-10)', () 
     agentRows[0].querySelector('button').click();
     const drawer = app.root.querySelector('.bb-world-canvas-rail-body');
     expect(drawer.textContent).toContain('確認待ち・停止中のAI');
+    expect(drawer.textContent).toContain('止まった訳を読み取れません');
+    expect(drawer.textContent).not.toContain('UNRECOGNIZED_RAW_CODE');
     const rows = drawer.querySelectorAll('.bb-world-agent-row');
     expect(rows.map((node) => node.classList.contains('is-needs_you') || node.classList.contains('is-blocked'))).toEqual([true, true]);
     rows[0].click();

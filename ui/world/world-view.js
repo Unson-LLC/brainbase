@@ -40,7 +40,7 @@ import { changesSince, cityMeasures, districtChanges, districtPulse, districtSna
 import { createDistrictView, DISTRICT_LEGEND } from './world-district.js';
 import { createWorldCanvasUI, SKY_MODES, skyModeLabel, skyModeIconSvg } from './world-canvas-ui.js';
 import { workCanvasNotes } from './world-canvas-notes.js';
-import { WORK_STATES, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSignBlocks, workSigns, workSiteBlocks, expireWorldAgent, placeWorldAgents, worldAgentAvatar, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
+import { WORK_STATES, createPulsePanel, readReasonShort, workCityBlocks, workGrowthBlock, workPickBlock, workSignBlocks, workSigns, workSiteBlocks, expireWorldAgent, placeWorldAgents, worldAgentAvatar, worldAgentBlockerText, worldAgentCardBlocks, worldAgentCityCode, worldAgentCounts, worldAgentPulseLine, worldAgentStateText, WORLD_AGENT_SOURCE_TEXT } from './world-work-rail.js';
 import { exitLegend, exitsRailBlock, normalizeBusinessExits } from './world-exits.js';
 import {
   endsSession, readJson, rejectionEndsSession,
@@ -322,7 +322,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       questLimit: 3,
       context: {
         purpose: '事業と案件、関連する仕事を地図で確認します。',
-        knownCityAction: '都市を選ぶと、その事業の区画に入ります。',
+        knownCityAction: 'プロジェクトを選ぶと、その事業の区画に入ります。',
         unavailableCity: '現在、選べる事業を確認できません。詳しい状況は「世界の見方」で確認できます。',
       },
       onReset: () => { goToWorld(); clearAll(); },
@@ -340,7 +340,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       onDismissTask: () => dismissTask(),
     });
     const help = el(doc, 'div');
-    help.append(el(doc, 'p', { text: 'ドラッグで移動、ホイールで寄る・離れる、右ドラッグで回転。都市を選ぶと区画に入ります。右端から詳細と絞り込みを開けます。Escで詳細を閉じ、その後は通り・区画・全体の順に戻ります。ここから記録は書き換えません。' }));
+    help.append(el(doc, 'p', { text: 'ドラッグで移動、ホイールで寄る・離れる、右ドラッグで回転。プロジェクトを選ぶと区画に入ります。右端から詳細と絞り込みを開けます。Escで詳細を閉じ、その後は通り・区画・全体の順に戻ります。ここから記録は書き換えません。' }));
     help.append(el(doc, 'p', { text: '左下の「いまの動き」は、見ている階層で中身が変わります。世界では仕事が進行中の事業、事業の中では仕事の進みと通り（仕事の集まり）ごとの様子、通りに寄ると、どのAIがどの仕事にいてどうしているかを出します。「進行中」「待ち」はタスクの記録の言葉です。AIを「動いている」と出すのは、進行中のタスクと5分以内の稼働の知らせが一致したときだけです。' }));
     help.append(legend, workLegend);
     workLegend.hidden = false;
@@ -359,7 +359,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     legendPanel.hidden = true;
     legendPanel.inert = true;
     workLegend.hidden = false;
-    legendPanel.append(el(doc, 'p', { text: '事業を都市、案件を区画、判断の種類を広場の建物として描いています。都市を選ぶとその事業の区画に入り、仕事（タスク）が通りに面した現場として建ち、記録から把握できていないことが街の様子で見えます。' }), legend, workLegend, el(doc, 'p', { className: 'bb-world-legend-pulse', text: '左下の「いまの動き」は、世界・事業・通り（仕事の集まり）の順に、見ている階層の動きを出します。「進行中」「待ち」はタスクの記録の言葉で、AIを「動いている」と出すのは、進行中のタスクと5分以内の稼働の知らせが一致したときだけです。' }));
+    legendPanel.append(el(doc, 'p', { text: '事業をプロジェクト、案件を区画、判断の種類を広場の建物として描いています。プロジェクトを選ぶとその事業の区画に入り、仕事（タスク）が通りに面した現場として建ち、記録から把握できていないことが街の様子で見えます。' }), legend, workLegend, el(doc, 'p', { className: 'bb-world-legend-pulse', text: '左下の「いまの動き」は、世界・事業・通り（仕事の集まり）の順に、見ている階層の動きを出します。「進行中」「待ち」はタスクの記録の言葉で、AIを「動いている」と出すのは、進行中のタスクと5分以内の稼働の知らせが一致したときだけです。' }));
     const legendToggle = el(doc, 'button', {
       className: 'bb-world-legend-toggle', text: '？',
       attrs: { type: 'button', title: '世界の見方と凡例', 'aria-label': '世界の見方と凡例', 'aria-controls': panelId, 'aria-expanded': 'false' },
@@ -470,7 +470,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   let workSummaries = {};
   const showEmptyRail = () => {
     if (!knownBusinesses.length) {
-      showRail([workspaceDetailEmpty(doc, { mark: '◇', title: '都市や建物を選ぶと、ここに出ます', text: 'ドラッグで移動、ホイールで寄る・離れる、右ドラッグで回転します。Escで全体に戻ります。' })]);
+      showRail([workspaceDetailEmpty(doc, { mark: '◇', title: 'プロジェクトや建物を選ぶと、ここに出ます', text: 'ドラッグで移動、ホイールで寄る・離れる、右ドラッグで回転します。Escで全体に戻ります。' })]);
       return;
     }
     const noteOf = (business) => {
@@ -495,12 +495,12 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       list.append(item);
     }
     showRail([
-      workspaceRailHead(doc, { kicker: '区画の入口', title: 'どの区画に入りますか', lead: '下のボタン、または地図の都市（建物や名前）を押すと、その事業の区画に入ります。Escで一つ上に戻ります。' }),
+      workspaceRailHead(doc, { kicker: '区画の入口', title: 'どの区画に入りますか', lead: '下のボタン、または地図のプロジェクト（建物や名前）を押すと、その事業の区画に入ります。Escで一つ上に戻ります。' }),
       workspaceRailBlock(doc, { title: '事業', content: list }),
     ]);
   };
   // The businesses are not known yet here (the list is drawn again once the world is built).
-  showRail([workspaceDetailEmpty(doc, { mark: '◇', title: '都市や建物を選ぶと、ここに出ます', text: 'ドラッグで移動、ホイールで寄る・離れる、右ドラッグで回転します。Escで全体に戻ります。' })]);
+  showRail([workspaceDetailEmpty(doc, { mark: '◇', title: 'プロジェクトや建物を選ぶと、ここに出ます', text: 'ドラッグで移動、ホイールで寄る・離れる、右ドラッグで回転します。Escで全体に戻ります。' })]);
 
   /**
    * What a city's signs mean (story-world-sign-meaning-v1): pressing 要確認 or 一部だけ読めた over a city
@@ -691,7 +691,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       ['分類', kindText],
       ['状態', statusText(business.status)],
       ['コード', business.code],
-      ['進行中の案件（都市の広さ）', `${measures.open}件${measures.finished ? `（完了・終了${measures.finished}件は記念公園）` : ''}`],
+      ['進行中の案件（プロジェクトの広さ）', `${measures.open}件${measures.finished ? `（完了・終了${measures.finished}件は記念公園）` : ''}`],
       ['最近30日の動き（高さ・明かり）', `決定${measures.decisions}件${judgmentText}`],
     ]) }));
     const ul = el(doc, 'ul', { className: 'bb-world-rail-list' });
@@ -708,7 +708,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
 
   function workBlocksFor(business) {
     if (workConnected === false) {
-      return [workspaceRailBlock(doc, { title: '仕事', content: { text: 'この画面はタスクの正本に接続していないため、都市の中の仕事は描いていません。仕事の件数は未確認です。0件とは確認できません。' } })];
+      return [workspaceRailBlock(doc, { title: '仕事', content: { text: 'この画面はタスクの正本に接続していないため、プロジェクトの中の仕事は描いていません。仕事の件数は未確認です。0件とは確認できません。' } })];
     }
     const work = workCache.get(business.code) ?? null;
     return workCityBlocks(doc, {
@@ -1158,13 +1158,13 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const result = await readWorld('/api/extensions/world/work-summary');
     if (disposed) return;
     if (!result.ok) {
-      note('仕事', `仕事の要約を読めません（${result.error}）。都市を選ぶと、その事業の仕事を読みにいきます。0件とは確認できません。`, 'warning', '仕事の要約：読込失敗', null, { incident: true });
+      note('仕事', `仕事の要約を読めません（${result.error}）。プロジェクトを選ぶと、その事業の仕事を読みにいきます。0件とは確認できません。`, 'warning', '仕事の要約：読込失敗', null, { incident: true });
       return;
     }
     if (result.data?.status === 'not_connected') {
       workConnected = false;
       refreshPulse();
-      note('仕事', 'この画面はタスクの正本に接続していないため、都市の中の仕事は描いていません（0件とは確認できません）。', 'warning', '仕事：未接続（0件とは確認できません）', null, { tier: 'constraint' });
+      note('仕事', 'この画面はタスクの正本に接続していないため、プロジェクトの中の仕事は描いていません（0件とは確認できません）。', 'warning', '仕事：未接続（0件とは確認できません）', null, { tier: 'constraint' });
       return;
     }
     if (result.data?.status !== 'ok') {
@@ -1306,7 +1306,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       const blocks = [workspaceRailHead(doc, {
         kicker: '広場',
         title: '判断の種類（全体）',
-        lead: '広場には、判断の種類1つにつき建物が1つ建ちます。全事業の判断をまとめたもので、高さは件数、色は任せ方の状態です。事業ごとの判断は、各都市の判断所にあります。',
+        lead: '広場には、判断の種類1つにつき建物が1つ建ちます。全事業の判断をまとめたもので、高さは件数、色は任せ方の状態です。事業ごとの判断は、各プロジェクトの判断所にあります。',
       })];
       if (judgmentsUnavailable) {
         // Not connected or unreadable: an empty plaza here is not zero judgments (P9).
@@ -1347,7 +1347,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const counts = worldAgentCounts(agentsProjection);
     const exceptions = [counts.needs_you ? `確認待ち ${counts.needs_you}体` : null, counts.blocked ? `停止中 ${counts.blocked}体` : null].filter(Boolean);
     const text = `${pulse.text}。${WORLD_AGENT_SOURCE_TEXT}。判断の記録（広場）とは別に、各事業の入口と共通本部に立っています。`;
-    if (exceptions.length) note('AI', text, 'attention', `AI（Orca投影）：${exceptions.join('・')}`, null, { action: { label: '見る', onClick: () => showAgentsRail('exceptions') } });
+    if (exceptions.length) note('AI', text, 'attention', `AI の動き：${exceptions.join('・')}`, null, { action: { label: '見る', onClick: () => showAgentsRail('exceptions') } });
     else note('AI', text);
   }
   /** The business (city) an agent's home stands in, a sub-project resolved to its parent city as on the map. */
@@ -1404,7 +1404,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       const state = el(doc, 'span', { className: 'bb-world-agent-row-state', text: worldAgentStateText(agent), attrs: { 'data-world-agent-state': agent.id } });
       const business = agent.zone === 'business' ? agentBusiness(agent) : null;
       const name = showLocation ? `${agent.name}（${business?.name ?? '共通本部'}）` : agent.name;
-      button.append(worldAgentAvatar(doc, agent), el(doc, 'span', { className: 'bb-world-agent-name', text: name }), state);
+      button.append(worldAgentAvatar(doc, agent), el(doc, 'span', { className: 'bb-world-agent-name', text: name }), state, ...(worldAgentBlockerText(agent) ? [el(doc, 'span', { className: 'bb-world-agent-row-blocker', text: worldAgentBlockerText(agent), attrs: { 'data-world-agent-blocker': agent.id } })] : []));
       button.addEventListener('click', () => showAgent(agent));
       item.append(button);
       list.append(item);
@@ -1418,7 +1418,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
     const agents = agentsProjection.agents.filter((agent) => which === 'exceptions' ? agent.look === 'needs_you' || agent.look === 'blocked' : which === 'hq' ? agent.zone === 'hq' || !agentBusiness(agent) : true);
     const list = agentList(agents);
     showRail([
-      workspaceRailHead(doc, { kicker: 'AI（Orca投影）', title: which === 'hq' ? '共通本部' : which === 'exceptions' ? '確認待ち・停止中のAI' : 'AI' }),
+      workspaceRailHead(doc, { kicker: 'AI の動き', title: which === 'hq' ? '共通本部' : which === 'exceptions' ? '確認待ち・停止中のAI' : 'AI' }),
       workspaceRailBlock(doc, { title: '', content: agents.length ? list : { text: 'ありません' } }),
       el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }),
     ], { agentDetail: true });
@@ -1430,7 +1430,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
   /** Without 3D the agents are a list under the businesses, each opening the same card. */
   function renderAgentList(container) {
     const section = el(doc, 'div', { className: 'bb-world-fallback bb-world-agent-fallback' });
-    section.append(el(doc, 'h2', { text: 'AI（Orca投影）' }), agentList(agentsProjection.agents, { showLocation: true }), el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }));
+    section.append(el(doc, 'h2', { text: 'AI の動き' }), agentList(agentsProjection.agents, { showLocation: true }), el(doc, 'p', { className: 'bb-world-agent-source', text: WORLD_AGENT_SOURCE_TEXT }));
     container.append(section);
   }
 
@@ -1746,7 +1746,7 @@ export function createWorldView({ root, rail, page, presentation = 'standard', d
       return;
     }
     const parts = [
-      cityNames.length ? `都市：${cityNames.join('・')}` : null,
+      cityNames.length ? `プロジェクト：${cityNames.join('・')}` : null,
       changes.plaza.length ? `広場の判断の種類${changes.plaza.length}つ` : null,
     ].filter(Boolean);
     note('前回から', `前回（${when}）から動きがあった所に光の印を出しています。${parts.join('、')}。`, 'attention');

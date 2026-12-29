@@ -143,7 +143,7 @@ describe('the agents in the world scene', () => {
     const zeims = app.kinds('city').find((group) => group.userData.business.code === 'zeims');
     const pdm = figures.find((figure) => figure.userData.agent.slug === 'zeims-pdm');
     expect(Math.hypot(pdm.position.x - zeims.position.x, pdm.position.z - zeims.position.z)).toBeLessThan(12);
-    expect(app.labels('is-agent-hq').map((node) => node.textContent)).toEqual(['共通本部（AI・Orca投影）・要決裁 1・停止 1']);
+    expect(app.labels('is-agent-hq').map((node) => node.textContent)).toEqual(['共通本部（AI の動き）・要決裁 1・停止 1']);
   });
 
   it('draws a dashed stale or unconfirmed ground marker without 3D activity meshes', async () => {
@@ -236,9 +236,9 @@ describe('the agents in the world scene', () => {
     await waitFor(() => app.kinds('agent').length === 7);
     expect(app.kinds('agentHq')).toHaveLength(1);
     expect(app.kinds('city')).toHaveLength(2);
-    expect(app.labels('is-agent-hq').map((node) => node.textContent)).toEqual(['共通本部（AI・Orca投影）・要決裁 1・停止 1']);
+    expect(app.labels('is-agent-hq').map((node) => node.textContent)).toEqual(['共通本部（AI の動き）・要決裁 1・停止 1']);
     await waitFor(() => app.root.querySelector('.bb-world-pulse-agents'));
-    expect(app.root.querySelector('.bb-world-pulse-agents').textContent).toContain('稼働中のAI（Orca投影）: 2 / 7');
+    expect(app.root.querySelector('.bb-world-pulse-agents').textContent).toContain('AI の動き: 稼働中 2 / 7');
 
     let failLater;
     const failed = await mount({ worldAgents: () => new Promise((_, reject) => { failLater = reject; }) });
@@ -257,7 +257,7 @@ describe('the agents in the world scene', () => {
     expect(bot.querySelector('.bb-world-agent-name').textContent).toBe('bot｜役割・要決裁');
     bot.click();
     const drawer = app.root.querySelector('.bb-world-canvas-rail-body');
-    expect(drawer.textContent).toContain('要決裁（Orca投影・5分前確認）');
-    expect(drawer.textContent).toContain('出典: Orca 実行状態投影（Brainbase 判断記録とは別系統）');
+    expect(drawer.textContent).toContain('要決裁（AI の動き・5分前）');
+    expect(drawer.textContent).toContain('出典: AI の動きの実行記録（Brainbase 判断記録とは別系統）');
   });
 });

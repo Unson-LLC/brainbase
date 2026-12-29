@@ -5,6 +5,7 @@
   font:13px/1.6 var(--bb-font-sans); background:var(--bb-color-canvas);
 }
 .bb-minutes-table > .bb-minutes-heading { display:none; }
+.bb-minutes-table .bb-ws-tab-count.is-loading { visibility:hidden; }
 .bb-minutes-table > .bb-minutes-columns { display:flex; flex-direction:column; gap:0; min-height:0; padding:14px 24px 24px; overflow:visible; }
 .bb-minutes-table .bb-minutes-list-pane { display:block; border:0; border-radius:0; padding:0; background:none; overflow:visible; }
 .bb-minutes-table > .bb-minutes-status { margin:8px 24px; }

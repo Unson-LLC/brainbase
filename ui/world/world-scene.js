@@ -891,7 +891,7 @@ export function createScene({
       // The exceptions at the headquarters are counted on its name too, so a hidden overlapping name never hides one.
       const here = placed.filter((place) => place.zone === 'hq').map((place) => place.agent);
       const exceptions = [['needs_you', '要決裁'], ['blocked', '停止']].map(([look, word]) => [word, here.filter((agent) => agent.look === look).length]).filter(([, count]) => count > 0);
-      const label = addLabel(`共通本部（AI・Orca投影）${exceptions.map(([word, count]) => `・${word} ${count}`).join('')}`, new THREE.Vector3(hq.x, 0.6, hq.z + hq.depth / 2 + 1), `is-agent-hq${exceptions.length ? ' has-exception' : ''}`, { priority: exceptions.length ? LABEL_PRIORITY.plaza : LABEL_PRIORITY.sector, owner: zone });
+      const label = addLabel(`共通本部（AI の動き）${exceptions.map(([word, count]) => `・${word} ${count}`).join('')}`, new THREE.Vector3(hq.x, 0.6, hq.z + hq.depth / 2 + 1), `is-agent-hq${exceptions.length ? ' has-exception' : ''}`, { priority: exceptions.length ? LABEL_PRIORITY.plaza : LABEL_PRIORITY.sector, owner: zone });
       label.node.classList.add('is-enterable');
       label.node.title = '共通本部のAIを見る';
       label.node.addEventListener('click', () => onPick({ kind: 'agentHq' }, new THREE.Vector3(hq.x, 0, hq.z)));
