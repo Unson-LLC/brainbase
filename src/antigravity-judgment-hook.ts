@@ -41,9 +41,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
+import {
+  ALLOWED_TRANSCRIPT_FILENAMES,
+  defaultAntigravityTranscriptRoots,
+  isStrictDescendantPath,
+  matchesConversationTranscriptStructure,
+  systemGeneratedPrefixSegmentsForTranscript,
+} from './antigravity-transcript-roots.js';
 import { BrainbaseLoginError, getAccessTokenOfLogin, type AccessTokenOptions } from './brainbase-login.js';
 import {
   PRE_TOOL_USE_TOOLS,
@@ -749,8 +756,6 @@ interface TranscriptEntry {
   truncated_fields?: unknown;
 }
 
-const ALLOWED_TRANSCRIPT_FILENAMES = new Set(['transcript.jsonl', 'transcript_full.jsonl']);
-
 function isSafeConversationIdSegment(conversationId: string): boolean {
   return conversationId.length > 0
     && conversationId !== '.'
@@ -758,19 +763,6 @@ function isSafeConversationIdSegment(conversationId: string): boolean {
     && !conversationId.includes('/')
     && !conversationId.includes('\\')
     && !conversationId.includes('\0');
-}
-
-function defaultAntigravityTranscriptRoots(env: NodeJS.ProcessEnv): string[] {
-  const configured = (env.BRAINBASE_ANTIGRAVITY_TRANSCRIPT_ROOTS ?? '')
-    .split(delimiter)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  if (configured.length > 0) return configured;
-  const home = env.HOME || homedir();
-  return [
-    join(home, '.gemini', 'antigravity-cli', 'brain'),
-    join(home, '.gemini', 'antigravity', 'brain'),
-  ];
 }
 
 function canonicalTranscriptRoots(options: TranscriptReadOptions): string[] {
@@ -787,52 +779,6 @@ function canonicalTranscriptRoots(options: TranscriptReadOptions): string[] {
     }
   }
   return resolved;
-}
-
-function isStrictDescendantPath(canonicalRoot: string, candidatePath: string): boolean {
-  if (!isAbsolute(canonicalRoot) || !isAbsolute(candidatePath)) return false;
-  const prefix = canonicalRoot === sep ? sep : `${canonicalRoot}${sep}`;
-  if (!candidatePath.startsWith(prefix)) return false;
-  const rel = relative(canonicalRoot, candidatePath);
-  if (!rel || rel === '.' || rel === '..' || isAbsolute(rel)) return false;
-  const segments = rel.split(sep);
-  return !segments.includes('..') && !segments.includes('.');
-}
-
-function matchesConversationTranscriptStructure(
-  canonicalRoot: string,
-  canonicalFile: string,
-  conversationId: string,
-): boolean {
-  if (!isStrictDescendantPath(canonicalRoot, canonicalFile)) {
-    return false;
-  }
-  const rel = relative(canonicalRoot, canonicalFile);
-  const segments = rel.split(sep);
-  if (segments.length === 4
-    && segments[0] === conversationId
-    && segments[1] === '.system_generated'
-    && segments[2] === 'logs'
-    && ALLOWED_TRANSCRIPT_FILENAMES.has(segments[3])) {
-    return true;
-  }
-  if (segments.length === 5
-    && segments[0] === 'brain'
-    && segments[1] === conversationId
-    && segments[2] === '.system_generated'
-    && segments[3] === 'logs'
-    && ALLOWED_TRANSCRIPT_FILENAMES.has(segments[4])) {
-    return true;
-  }
-  if (segments.length === 2
-    && segments[0] === conversationId
-    && ALLOWED_TRANSCRIPT_FILENAMES.has(segments[1])) {
-    return true;
-  }
-  if (segments.length === 1 && segments[0] === `${conversationId}.jsonl`) {
-    return true;
-  }
-  return false;
 }
 
 interface TranscriptOpenatTestFaults {
@@ -2143,21 +2089,7 @@ function systemGeneratedPrefixSegments(
   target: AuthorizedTranscriptTarget,
   conversationId: string,
 ): string[] | null {
-  const segs = target.segments;
-  if (segs.length === 4
-    && segs[0] === conversationId
-    && segs[1] === '.system_generated'
-    && segs[2] === 'logs') {
-    return [conversationId, '.system_generated'];
-  }
-  if (segs.length === 5
-    && segs[0] === 'brain'
-    && segs[1] === conversationId
-    && segs[2] === '.system_generated'
-    && segs[3] === 'logs') {
-    return ['brain', conversationId, '.system_generated'];
-  }
-  return null;
+  return systemGeneratedPrefixSegmentsForTranscript(target.segments, conversationId);
 }
 
 function resolveSiblingFullTranscriptTarget(
