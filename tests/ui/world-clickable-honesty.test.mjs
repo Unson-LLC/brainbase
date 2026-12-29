@@ -246,7 +246,7 @@ describe('the world of an organization web, whose judgments are not connected', 
     signs[0].click();
     expect(pulse().querySelector('.bb-world-pulse-crumb.is-current').textContent).toBe('世界の画面を直す');
 
-    app.root.querySelector('[aria-label="都市の詳細を閉じる"]').click();
+    app.root.querySelector('[aria-label="プロジェクトの詳細を閉じる"]').click();
     expect(app.drawerOpen()).toBe(false);
     const hall = sceneObject(districtRenderer(), 'hall');
     expect(hall).not.toBeNull();

@@ -33,8 +33,11 @@ export const INBOX_QUEUE_UI_CONTRACT_VERSION = 'brainbase.inbox-queue-ui.v1';
 export const INBOX_QUEUE_SECTIONS = Object.freeze([
   Object.freeze({ id: 'blocking', label: 'AIが止まっている' }),
   Object.freeze({ id: 'due', label: '期限がある' }),
-  Object.freeze({ id: 'calm', label: '急がない' }),
+  Object.freeze({ id: 'calm', label: '期限なし' }),
 ]);
+
+const PRIORITY_RANKS = Object.freeze({ urgent: 3, high: 2, medium: 1, low: 0 });
+const PRIORITY_LABELS = Object.freeze({ urgent: '優先度 緊急', high: '優先度 高' });
 
 const KIND_LABELS = Object.freeze({
   agent_connection_requests: '申請',
@@ -54,6 +57,18 @@ const KNOWN_FAILURES = Object.freeze(['unavailable', 'cancelled', 'conflict', 'p
 let queueInstance = 0;
 
 const textOf = (value) => (typeof value === 'string' && value.trim() ? value.trim() : null);
+const normalizePriority = (value) => {
+  const key = textOf(value)?.toLowerCase();
+  return key && Object.hasOwn(PRIORITY_RANKS, key) ? key : null;
+};
+const priorityRank = (item) => {
+  const key = normalizePriority(item?.priority);
+  return key === null ? PRIORITY_RANKS.medium : PRIORITY_RANKS[key];
+};
+const priorityLabel = (item) => {
+  const key = normalizePriority(item?.priority);
+  return key ? PRIORITY_LABELS[key] ?? null : null;
+};
 const timeOf = (value) => {
   const time = value ? new Date(value).getTime() : Number.NaN;
   return Number.isNaN(time) ? null : time;
@@ -96,15 +111,18 @@ export function countInboxQueue(result, now = new Date()) {
   };
 }
 
-/** Rows by section: stopped AI, then the nearest due date, then the rest; the longest wait first. */
+/** Rows by section: stopped AI, then due date, then no deadline; highest priority first, then longest wait. */
 export function sortInboxQueue(items) {
   const oldest = (left, right) => (timeOf(left.waitingSince ?? left.receivedAt) ?? Number.POSITIVE_INFINITY)
     - (timeOf(right.waitingSince ?? right.receivedAt) ?? Number.POSITIVE_INFINITY) || 0;
+  const byPriority = (left, right) => priorityRank(right) - priorityRank(left);
   const sectionOf = (item) => (item.blocking === true ? 'blocking' : timeOf(item.dueAt) !== null ? 'due' : 'calm');
   return INBOX_QUEUE_SECTIONS.map((section) => ({
     ...section,
     items: items.filter((item) => sectionOf(item) === section.id)
-      .sort((left, right) => (section.id === 'due' ? timeOf(left.dueAt) - timeOf(right.dueAt) : 0) || oldest(left, right)),
+      .sort((left, right) => byPriority(left, right)
+        || (section.id === 'due' ? timeOf(left.dueAt) - timeOf(right.dueAt) : 0)
+        || oldest(left, right)),
   })).filter((section) => section.items.length > 0);
 }
 
@@ -618,15 +636,15 @@ export function createInboxQueueUI({
       }));
       parts.push(buttons);
       if (open.later) {
-        const menu = el(doc, 'div', { className: 'bb-inbox-sheet-actions', attrs: { role: 'group', 'aria-label': 'いつまで保留にするか' } });
+        const menu = el(doc, 'div', { className: 'bb-inbox-sheet-actions', attrs: { role: 'group', 'aria-label': 'いつまであとでにするか' } });
         // A row that lapses is not put off past its end: it would be gone when it came back.
         const limit = timeOf(item.expiresAt) ?? Number.POSITIVE_INFINITY;
         const choices = inboxLaterChoices(now()).filter((choice) => choice.until.getTime() < limit);
-        if (!choices.length) menu.append(el(doc, 'p', { className: 'bb-inbox-sheet-note', attrs: { role: 'status' }, text: '期限が近いので、保留にできません' }));
+        if (!choices.length) menu.append(el(doc, 'p', { className: 'bb-inbox-sheet-note', attrs: { role: 'status' }, text: '期限が近いので、あとでにできません' }));
         for (const choice of choices) {
           menu.append(workspaceButton(doc, { text: choice.label, onClick: () => {
             closeSheet({ restoreFocus: false });
-            void setDisposition(item, { state: 'later', until: choice.until.toISOString() }, '保留に移しました', '保留にできませんでした')
+            void setDisposition(item, { state: 'later', until: choice.until.toISOString() }, 'あとでに移しました', 'あとでにできませんでした')
               .then(() => focusKey(`tab-${state.tab}`));
           } }));
         }
@@ -671,12 +689,13 @@ export function createInboxQueueUI({
     const source = (state.result?.sources ?? []).find((entry) => entry.kind === item.kind);
     const due = inboxDueLabel(item.dueAt, now());
     const add = (text, urgent = false) => { if (text) meta.append(el(doc, 'span', { className: urgent ? 'is-urgent' : undefined, text })); };
+    add(priorityLabel(item), true);
     add(textOf(item.kindLabel) ?? KIND_LABELS[item.kind] ?? textOf(source?.label));
     add(textOf(item.from));
     add(waitOf(item), item.blocking === true);
     add(due?.text, due !== null && due.state !== 'later');
     const until = activeInboxDisposition(item, state.dispositions, now())?.until;
-    if (until) add(`${inboxShortTime(until)}まで保留`);
+    if (until) add(`${inboxShortTime(until)}まであとで`);
     if (Object.values(drafts.get(item.id)?.values ?? {}).some(textOf)) add('書きかけ');
     return meta;
   }
@@ -689,7 +708,7 @@ export function createInboxQueueUI({
     row.append(button);
     if (state.tab === 'later') {
       row.append(workspaceButton(doc, { text: '再開', attrs: { 'aria-label': `再開: ${item.title}` },
-        onClick: () => { void setDisposition(item, { state: 'open' }, '保留をやめました', '再開できませんでした').then(() => focusKey('tab-later')); } }));
+        onClick: () => { void setDisposition(item, { state: 'open' }, 'あとでから戻しました', '再開できませんでした').then(() => focusKey('tab-later')); } }));
     }
     return row;
   }
@@ -704,7 +723,7 @@ export function createInboxQueueUI({
     const bar = el(doc, 'div', { className: 'bb-inbox-queue-toolbar' });
     const strip = el(doc, 'div', { className: 'bb-inbox-tabs', attrs: { role: 'tablist', 'aria-label': '受信箱' } });
     workspaceTabStrip(strip, { memoryKey: `${id}-tabs`, appearance: 'prominent' });
-    for (const [tab, label] of [['waiting', waitingLabel], ['notices', 'お知らせ'], ['later', '保留']]) {
+    for (const [tab, label] of [['waiting', waitingLabel], ['notices', 'お知らせ'], ['later', 'あとで']]) {
       const selected = state.tab === tab;
       const button = el(doc, 'button', { className: `bb-inbox-tab${selected ? ' is-selected' : ''}`, text: label,
         attrs: { id: `${id}-tab-${tab}`, type: 'button', role: 'tab', 'aria-selected': String(selected), 'aria-controls': `${id}-panel`, 'data-key': `tab-${tab}` } });
@@ -722,6 +741,10 @@ export function createInboxQueueUI({
       strip.append(button);
     }
     bar.append(strip);
+    const uncollected = (state.result?.uncollected ?? []).filter(textOf);
+    if (state.tab === 'waiting' && uncollected.length) {
+      bar.append(renderUncollected(uncollected));
+    }
     return bar;
   }
 
@@ -770,31 +793,50 @@ export function createInboxQueueUI({
         : (left, right) => (timeOf(right.receivedAt) ?? 0) - (timeOf(left.receivedAt) ?? 0))));
     }
     if (!items.length && !problems.length) {
-      panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: { waiting: `${waitingLabel}はありません`, notices: 'お知らせはありません', later: '保留はありません' }[state.tab] }));
-    }
-    const uncollected = (state.result.uncollected ?? []).filter(textOf);
-    if (state.tab === 'waiting' && uncollected.length) {
-      panel.append(renderUncollected(uncollected));
+      panel.append(el(doc, 'p', { className: 'bb-inbox-empty', text: { waiting: `${waitingLabel}はありません`, notices: 'お知らせはありません', later: 'あとでにしたものはありません' }[state.tab] }));
     }
     return panel;
   }
 
-  // One short line plus a "?" button; the kinds and the "not in the count" caveat live inside the "?".
+  // Short "一部だけ" note beside the tab count plus a "?" button for the uncollected breakdown.
   function renderUncollected(kinds) {
-    const note = el(doc, 'div', { className: 'bb-inbox-uncollected' });
-    const head = el(doc, 'p', { className: 'bb-inbox-uncollected-line', text: 'ここに出ない種類があります' });
-    const help = el(doc, 'button', { className: 'bb-inbox-uncollected-help', text: '?', attrs: { type: 'button', 'data-key': 'uncollected-help', 'aria-label': 'ここに出ない種類について', 'aria-expanded': String(state.uncollectedHelpOpen), 'aria-controls': `${id}-uncollected-detail` } });
-    const detail = el(doc, 'div', { className: 'bb-inbox-uncollected-detail', attrs: { id: `${id}-uncollected-detail`, 'data-key': 'uncollected-detail', ...(state.uncollectedHelpOpen ? {} : { hidden: '' }) } });
+    const note = el(doc, 'div', { className: 'bb-inbox-uncollected', attrs: { 'data-key': 'uncollected-note' } });
+    const head = el(doc, 'span', { className: 'bb-inbox-uncollected-line', text: '一部だけ' });
+    const help = el(doc, 'button', {
+      className: 'bb-inbox-uncollected-help',
+      text: '?',
+      attrs: {
+        type: 'button',
+        'data-key': 'uncollected-help',
+        'aria-label': '一部だけ表示している理由',
+        'aria-expanded': String(state.uncollectedHelpOpen),
+        'aria-controls': `${id}-uncollected-detail`,
+      },
+    });
+    const detail = el(doc, 'div', {
+      className: 'bb-inbox-uncollected-detail',
+      attrs: {
+        id: `${id}-uncollected-detail`,
+        'data-key': 'uncollected-detail',
+        ...(state.uncollectedHelpOpen ? {} : { hidden: '' }),
+      },
+    });
     detail.append(
       el(doc, 'p', { text: 'まだ集めていない種類：' }),
       el(doc, 'p', { className: 'bb-inbox-uncollected-kinds', text: kinds.join('・') }),
       el(doc, 'p', { text: '件数には入っていません。' }),
     );
-    help.addEventListener('click', () => {
-      const open = !state.uncollectedHelpOpen;
+    const setOpen = (open) => {
       state.uncollectedHelpOpen = open;
       help.setAttribute('aria-expanded', String(open));
       if (open) detail.removeAttribute('hidden'); else detail.setAttribute('hidden', '');
+    };
+    help.addEventListener('click', () => setOpen(!state.uncollectedHelpOpen));
+    note.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state.uncollectedHelpOpen) {
+        setOpen(false);
+        help.focus?.({ preventScroll: true });
+      }
     });
     head.append(help);
     note.append(head, detail);

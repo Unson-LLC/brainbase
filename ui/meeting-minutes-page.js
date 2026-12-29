@@ -79,13 +79,14 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   let sort = view === 'recommend' ? 'pending-first' : 'scheduled-desc';
   let canAutoFallback = explicitInitialView === null;
   let lastNotifiedView = view;
+  let loaded = false;
   if (view === 'waiting') state.filters = { ...state.filters, status: 'pending' };
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
   const boxes = [], projectBoxes = new Map();
   const tabs = n(doc, 'div', '', '', { role: 'tablist', 'aria-label': '議事録の見方' });
   const tabButtons = VIEWS.map(([value, label]) => {
     const b = button(doc, { text: label, attrs: { role: 'tab', 'aria-selected': String(value === view) }, onClick: () => chooseView(value) });
-    b.append(n(doc, 'b', 'bb-ws-tab-count', '0')); tabs.append(b); return b;
+    b.append(n(doc, 'b', 'bb-ws-tab-count is-loading', '', { 'aria-hidden': 'true' })); tabs.append(b); return b;
   });
   const strip = workspaceTabStrip(tabs, { appearance: 'header' });
   const add = button(doc, { text: '会議を作成', variant: 'primary', onClick: onCreate });
@@ -270,13 +271,26 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
         applyView('all', 'auto-fallback');
       }
     }
+    if (!state.loading && !state.listError) loaded = true;
+    else if (activeEntries.length > 0) loaded = true;
     const hasStates=activeEntries.some(listState);
     // A tab counts only the loaded pages. While older meetings remain unread, the count is a
     // lower bound, so it says so instead of reading as the total.
     const more=Boolean(state.nextCursor);
     for(let i=0;i<VIEWS.length;i++){
-      const [value]=VIEWS[i],b=tabButtons[i],count=activeEntries.filter(e=>matchesPreset(e,value,activeEntries)).length,badge=b.querySelector('b');
-      b.setAttribute('aria-selected',String(view===value));badge.textContent=`${count}${more?'+':''}`;
+      const [value]=VIEWS[i],b=tabButtons[i],badge=b.querySelector('b');
+      b.setAttribute('aria-selected',String(view===value));
+      badge.classList.toggle('is-loading',!loaded);
+      if(!loaded){
+        badge.textContent='';
+        badge.setAttribute('aria-hidden','true');
+        badge.removeAttribute?.('aria-label');
+        b.disabled=false;
+        continue;
+      }
+      const count=activeEntries.filter(e=>matchesPreset(e,value,activeEntries)).length;
+      badge.removeAttribute?.('aria-hidden');
+      badge.textContent=`${count}${more?'+':''}`;
       badge.setAttribute('aria-label',more?`${count}件以上`:`${count}件`);
       // With older pages unread, pending meetings may still be on a later page: keep "確認待ち 0+"
       // selectable so the owner can stay on it and load more instead of seeing a dead tab.

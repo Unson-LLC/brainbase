@@ -94,11 +94,13 @@ async function mount({ result = ok(), runAction = vi.fn(async () => ({ status: '
   });
   await view.load();
   const find = (key) => findAll(document.body, (node) => node.attributes?.['data-key'] === key)[0];
-  const button = (label) => findAll(document.body, (node) => node.tagName === 'BUTTON' && node.textContent === label)[0];
+  const sheet = () => findAll(document.body, (node) => node.tagName === 'DIALOG' && node.open)[0];
+  const button = (label) => (sheet() ? findAll(sheet(), (node) => node.tagName === 'BUTTON' && node.textContent === label)[0] : null)
+    ?? findAll(document.body, (node) => node.tagName === 'BUTTON' && node.textContent === label)[0];
   return {
     view, root, document, window, timers, box, seen, port: fullPort, runAction, find, button,
     text: () => collectText(root),
-    sheet: () => findAll(document.body, (node) => node.tagName === 'DIALOG' && node.open)[0],
+    sheet,
     cards: () => findAll(root, (node) => node.attributes?.['data-inbox-item']).map((node) => node.attributes['data-inbox-item']),
     press: async (label) => { const target = button(label); if (!target) throw new Error(`no button ${label}`); if (!target.disabled) target.dispatch('click'); await settle(); },
     open: async (id) => { find(`row-${id}`).dispatch('click'); await settle(); },
@@ -145,16 +147,59 @@ describe('数え方', () => {
 });
 
 describe('並べ方', () => {
-  it('止まっているAI、期限、急がないの順に分け、期限の無いものは古いほど上に出す', async () => {
+  it('止まっているAI、期限、期限なしの順に分け、優先度が高い物を先、次に待ちが長い順に出す', async () => {
     expect(sortInboxQueue(ITEMS.slice(1)).map((section) => [section.label, section.items.map((entry) => entry.id)])).toEqual([
-      ['AIが止まっている', ['q1']], ['期限がある', ['a1']], ['急がない', ['m1', 'm0']],
+      ['AIが止まっている', ['q1']], ['期限がある', ['a1']], ['期限なし', ['m1', 'm0']],
     ]);
     const page = await mount();
     expect(page.cards()).toEqual(['q1', 'a1', 'm1', 'm0']);
+    expect(page.text()).toContain('期限なし');
+    expect(page.text()).not.toContain('急がない');
     expect(page.text()).toContain('3日止まっている');
     expect(page.text()).toContain('待ち5日');
   });
+
+  it('優先度「高」の仕事が「期限なし」の先頭に来て「優先度 高」を表示し、優先度なしデータとも後方互換で並ぶ', async () => {
+    const highNew = { ...bulk, id: 'm-high-new', title: '優先度高の新しい仕事', priority: 'high', receivedAt: daysAgo(1), revision: 'm-high-new' };
+    const highOld = { ...bulk, id: 'm-high-old', title: '優先度高の古い仕事', priority: 'HIGH', receivedAt: daysAgo(4), revision: 'm-high-old' };
+    const urgentItem = { ...bulk, id: 'm-urgent', title: '緊急の仕事', priority: 'urgent', receivedAt: daysAgo(0), revision: 'm-urgent' };
+    const mediumItem = { ...bulk, id: 'm-med', title: '優先度中の仕事', priority: 'medium', receivedAt: daysAgo(5), revision: 'm-med' };
+    const lowOld = { ...bulk, id: 'm-low', title: '優先度低の古い仕事', priority: 'low', receivedAt: daysAgo(20), revision: 'm-low' };
+    const unknownPriority = { ...bulk, id: 'm-unknown', title: '不明優先度の仕事', priority: 'unknown', receivedAt: daysAgo(3), revision: 'm-unknown' };
+    const sorted = sortInboxQueue([m0Or(bulk), oldMeeting, lowOld, mediumItem, unknownPriority, highNew, highOld, urgentItem]);
+    expect(sorted).toHaveLength(1);
+    expect(sorted[0].label).toBe('期限なし');
+    expect(sorted[0].items.map((entry) => entry.id)).toEqual([
+      'm-urgent', 'm-high-old', 'm-high-new', 'm1', 'm-med', 'm-unknown', 'm0', 'm-low',
+    ]);
+
+    const page = await mount({ result: ok({ items: [bulk, oldMeeting, highNew, lowOld] }) });
+    expect(page.cards()).toEqual(['m-high-new', 'm1', 'm0', 'm-low']);
+    const highRow = page.find('row-m-high-new');
+    const normalRow = page.find('row-m1');
+    const lowRow = page.find('row-m-low');
+    const metaOf = (row) => collectText(findAll(row, (node) => node.className === 'bb-inbox-queue-meta')[0]);
+    expect(metaOf(highRow)).toContain('優先度 高');
+    expect(findAll(highRow, (node) => node.className === 'is-urgent' && node.textContent === '優先度 高')).toHaveLength(1);
+    expect(metaOf(normalRow)).not.toContain('優先度');
+    expect(metaOf(lowRow)).not.toContain('優先度');
+  });
+
+  it('AIが止まっている・期限があるの各見出し内でも優先度が高い物を先に出し、同優先度なら既存の順を保つ', () => {
+    const blockingHigh = { ...question, id: 'q-high', priority: 'high', waitingSince: daysAgo(1) };
+    const blockingNone = { ...question, id: 'q-old', waitingSince: daysAgo(5) };
+    const dueSoon = { ...request, id: 'a-soon', dueAt: daysAgo(-1), waitingSince: daysAgo(1) };
+    const dueLaterHigh = { ...request, id: 'a-high', priority: 'high', dueAt: daysAgo(-5), waitingSince: daysAgo(1) };
+    const dueFar = { ...request, id: 'a-far', dueAt: daysAgo(-7), waitingSince: daysAgo(9) };
+    const sorted = sortInboxQueue([blockingNone, blockingHigh, dueFar, dueSoon, dueLaterHigh]);
+    expect(sorted.map((section) => [section.id, section.items.map((entry) => entry.id)])).toEqual([
+      ['blocking', ['q-high', 'q-old']],
+      ['due', ['a-high', 'a-soon', 'a-far']],
+    ]);
+  });
 });
+
+function m0Or(entry) { return entry; }
 
 describe('材料', () => {
   it('行を押すと一覧に重ねて開き、閉じると同じ行へフォーカスを戻す', async () => {
@@ -241,12 +286,12 @@ describe('決める場所', () => {
     expect(page.seen.navigations).toEqual(['#task']);
   });
 
-  it('行が無くなる時刻（expiresAt）以後までは、保留に選べない', async () => {
+  it('行が無くなる時刻（expiresAt）以後までは、あとでに選べない', async () => {
     const choices = async (expiresAt) => {
       const page = await mount({ result: ok({ items: [{ ...request, expiresAt }] }) });
       await page.open('a1');
       await page.press('あとで');
-      const menu = findAll(page.sheet(), (node) => node.attributes?.['aria-label'] === 'いつまで保留にするか')[0];
+      const menu = findAll(page.sheet(), (node) => node.attributes?.['aria-label'] === 'いつまであとでにするか')[0];
       return { labels: findAll(menu, (node) => node.tagName === 'BUTTON').map((node) => node.textContent), text: collectText(menu) };
     };
     const all = (await choices(undefined)).labels;
@@ -258,24 +303,39 @@ describe('決める場所', () => {
     expect((await choices(new Date(last.getTime() + 1).toISOString())).labels).toEqual(all);
     const none = await choices(new Date(NOW.getTime() + 60_000).toISOString());
     expect(none.labels).toEqual([]);
-    expect(none.text).toContain('期限が近いので、保留にできません');
+    expect(none.text).toContain('期限が近いので、あとでにできません');
+    expect(none.text).not.toContain('保留');
   });
 
-  it('あとでは時刻まで保留へ移し、再開で戻す。保存できなければ戻して知らせる', async () => {
+  it('あとでは時刻まで「あとで」タブへ移し、再開で戻す。画面に「保留」「急がない」が残らない', async () => {
     const page = await mount();
+    expect(page.find('tab-later').textContent).toBe('あとで');
+    expect(page.text()).not.toContain('保留');
+    expect(page.text()).not.toContain('急がない');
+    page.find('tab-later').dispatch('click');
+    expect(page.text()).toContain('あとでにしたものはありません');
+    expect(page.text()).not.toContain('保留');
+    page.find('tab-waiting').dispatch('click');
     await page.open('a1');
     await page.press('あとで');
+    expect(collectText(page.sheet())).not.toContain('保留');
     await page.press('明日の朝');
     expect(page.cards()).not.toContain('a1');
     expect(page.seen.counts.at(-1).count).toBe(3);
+    expect(page.text()).toContain('あとでに移しました');
+    expect(page.text()).not.toContain('保留');
     page.find('tab-later').dispatch('click');
     expect(page.cards()).toEqual(['a1']);
+    expect(page.text()).toContain('まであとで');
+    expect(page.text()).not.toContain('保留');
     page.port.setDisposition.mockResolvedValueOnce({ status: 'unavailable', reason: 'store_unavailable' });
     await page.press('再開');
     expect(page.cards()).toEqual(['a1']);
     expect(page.text()).toContain('再開できませんでした');
     await page.press('再開');
     expect(page.cards()).toEqual([]);
+    expect(page.text()).toContain('あとでから戻しました');
+    expect(page.text()).not.toContain('保留');
   });
 });
 
@@ -502,19 +562,23 @@ describe('waitingLabel', () => {
 
 describe('まだ集めていない種類の注意書き', () => {
   const kinds = ['AIの成果の受け取り', 'その他の承認（ゲスト・自動化）'];
+  const noteOf = (page) => page.find('uncollected-note');
   const helpOf = (page) => page.find('uncollected-help');
   const detailOf = (page) => page.find('uncollected-detail');
 
-  it('画面には「ここに出ない種類があります」と「?」だけを出し、一覧は閉じた中に置く', async () => {
+  it('件数のあるタブ帯のすぐ横に「一部だけ」と「?」だけを出し、内訳は閉じた中に置く', async () => {
     const page = await mount({ result: ok({ uncollected: kinds }) });
-    expect(page.text()).toContain('ここに出ない種類があります');
+    const toolbar = findAll(page.root, (node) => node.className === 'bb-inbox-queue-toolbar')[0];
+    expect(toolbar.contains(noteOf(page))).toBe(true);
+    expect(collectText(noteOf(page))).toContain('一部だけ');
+    expect(page.text()).not.toContain('ここに出ない種類があります');
     expect(helpOf(page).textContent).toBe('?');
     expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
     expect(helpOf(page).getAttribute('aria-label')).toBeTruthy();
     expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
   });
 
-  it('「?」を開くと種類の一覧と「件数には入っていません」が出て、もう一度押すと閉じる', async () => {
+  it('「?」を開くと種類の一覧と「件数には入っていません」が出て、もう一度押すかEscapeで閉じる', async () => {
     const page = await mount({ result: ok({ uncollected: kinds }) });
     helpOf(page).dispatch('click');
     expect(helpOf(page).getAttribute('aria-expanded')).toBe('true');
@@ -523,6 +587,12 @@ describe('まだ集めていない種類の注意書き', () => {
     expect(text).toContain('AIの成果の受け取り');
     expect(text).toContain('その他の承認（ゲスト・自動化）');
     expect(text).toContain('件数には入っていません');
+    noteOf(page).dispatch('keydown', { key: 'Escape' });
+    expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
+    expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
+    expect(page.document.activeElement).toBe(helpOf(page));
+    helpOf(page).dispatch('click');
+    expect(helpOf(page).getAttribute('aria-expanded')).toBe('true');
     helpOf(page).dispatch('click');
     expect(helpOf(page).getAttribute('aria-expanded')).toBe('false');
     expect(detailOf(page).getAttribute('hidden')).not.toBeNull();
@@ -547,8 +617,14 @@ describe('まだ集めていない種類の注意書き', () => {
     expect(Number(rule.match(/height: (\d+)px/u)[1])).toBeGreaterThanOrEqual(24);
   });
 
-  it('種類が無いときは何も出さない', async () => {
+  it('種類が無いときや他タブでは何も出さない', async () => {
     const page = await mount();
     expect(page.find('uncollected-help')).toBeUndefined();
+    const withUncollected = await mount({ result: ok({ uncollected: kinds }) });
+    expect(withUncollected.find('uncollected-help')).toBeDefined();
+    withUncollected.find('tab-notices').dispatch('click');
+    expect(withUncollected.find('uncollected-help')).toBeUndefined();
+    withUncollected.find('tab-later').dispatch('click');
+    expect(withUncollected.find('uncollected-help')).toBeUndefined();
   });
 });
