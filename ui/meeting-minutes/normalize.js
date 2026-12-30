@@ -489,3 +489,32 @@ export function listState(entry) {
   const latest = versions.find((version) => version.version_id === currentId) ?? versions[versions.length - 1];
   return versionState(latest, versions, latest);
 }
+
+export function createHttpError(status, payload) {
+  const rawError = payload?.error;
+  const errorObj = isRecord(rawError) ? rawError : {};
+  const stringError = typeof rawError === 'string' && rawError.trim() ? rawError.trim() : '';
+  const message = text(errorObj.message) || text(payload?.message) || `HTTP ${status}`;
+  const result = new Error(message);
+  result.name = 'MeetingMinutesUIHttpError';
+  result.status = status;
+  result.code = text(errorObj.code) || stringError || `http_${status}`;
+  return result;
+}
+
+export function isAccessDenied(error) {
+  const status = Number(error?.status);
+  const code = text(error?.code);
+  return status === 401 || status === 403 || status === 404
+    || code === 'authorization_denied' || code === 'not_found'
+    || code === 'meeting_minutes_scope_denied'
+    || code === 'authentication_required'
+    || code === 'meeting_minutes_authentication_required';
+}
+
+export function preserveLoadedStateOnFailure(error) {
+  if (isAccessDenied(error)) return false;
+  const status = Number(error?.status);
+  if (Number.isFinite(status)) return status === 408 || status === 429 || status >= 500;
+  return true;
+}

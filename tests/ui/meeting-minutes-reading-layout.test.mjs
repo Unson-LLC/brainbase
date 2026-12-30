@@ -151,8 +151,8 @@ describe('readingLayout', () => {
     menu.listeners.get('keydown')({ key: 'Escape', target: first, preventDefault() {} });
     expect(menu.hidden).toBe(true);
     expect(El.focused).toBe(more);
-    // old buttons are no longer inline
-    expect(all(root, (n) => n.tagName === 'BUTTON' && txt(n) === '編集' && n.attributes.role !== 'menuitem')).toHaveLength(0);
+    // the old inline buttons stay in the page, hidden, so busy and permission rules still apply
+    expect(all(root, (n) => n.tagName === 'BUTTON' && ['編集', '取り下げる'].includes(txt(n)) && n.attributes.role !== 'menuitem' && n.hidden !== true)).toHaveLength(0);
   });
 
   it('adds no permission: a viewer without edit rights sees no edit or withdraw item', async () => {
@@ -239,5 +239,14 @@ describe('readingLayout', () => {
     expect(all(hidden.root, (n) => n.tagName === 'BUTTON' && txt(n) === '発言を見る')).toHaveLength(0);
     const shown = await mount({ readingLayout: layout({ extractedSections: sections }) });
     expect(all(shown.root, (n) => n.tagName === 'BUTTON' && /確認済みにする/.test(txt(n)))).toHaveLength(1);
+  });
+
+  it('runs the existing edit action from the menu and swaps the tabs for the edit form', async () => {
+    const { root } = await mount({ readingLayout: layout() });
+    all(root, (n) => n.attributes['aria-haspopup'] === 'menu')[0].click();
+    byRole(root, 'menuitem').find((n) => txt(n) === '編集').click();
+    expect(all(root, (n) => n.tagName === 'TEXTAREA').length).toBeGreaterThan(0);
+    expect(byRole(root, 'tablist')).toHaveLength(0);
+    expect(byRole(root, 'menuitem').map(txt)).not.toContain('編集');
   });
 });

@@ -35,7 +35,6 @@ import {
   historySecondLine,
 } from './normalize.js';
 import * as workspaceKit from '../workspace-kit.js?capability=search-band-v1';
-import { createReadingLayoutView, normalizeReadingLayout } from './reading-layout.js';
 
 /** Builds the detail renderers and detail actions over the screen context `ctx`. */
 export function createMeetingDetailView(ctx) {
@@ -76,7 +75,7 @@ export function createMeetingDetailView(ctx) {
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
-    readingLayout,
+    reading,
   } = ctx;
 
   let versionBox = null;
@@ -89,64 +88,6 @@ export function createMeetingDetailView(ctx) {
   let detailEditButton = null;
   let refreshActorLabels = [];
   let refreshParticipantFacts;
-  // Optional reading layout (inline detail only); omitted keeps the existing detail exactly.
-  const reading = createReadingLayoutView({ doc, makeElement, button });
-  let hostReadingLayout = null;
-  let readingHead = null;
-  let whoButton = null;
-
-  function readingEnabled() {
-    return !tablePage && readingLayout !== undefined && readingLayout !== null && readingLayout !== false;
-  }
-
-  // Only a layout whose meeting and version match what is on screen is used.
-  function resolveReadingLayout(detail, documentRecord, version) {
-    let raw = hostReadingLayout ?? readingLayout;
-    if (typeof raw === 'function') {
-      try {
-        raw = raw({ meeting: detail?.meeting ?? null, document: documentRecord ?? null, version: version ?? null });
-      } catch {
-        raw = null;
-      }
-    }
-    return normalizeReadingLayout(raw, { meetingId: detail?.meeting?.meeting_id, versionId: version?.version_id });
-  }
-
-  function pickVersion(detail, documentRecord, selectedVersion) {
-    const versions = detailVersions(detail, documentRecord.minutes_id);
-    const latest = versions.find((version) => version.version_id === documentRecord.current_version_id) ?? versions[versions.length - 1] ?? null;
-    return selectedVersion ?? latest;
-  }
-
-  function fillWho(slot, meeting) {
-    fillParticipants(slot, meeting);
-    if (!whoButton) return;
-    const value = currentParticipants(meeting)?.value ?? null;
-    let count = Array.isArray(meeting?.participant_ids) ? meeting.participant_ids.length : 0;
-    let unconfirmed = 0;
-    if (value?.status === 'recorded') {
-      count = value.participants.length;
-      unconfirmed = value.participants.filter((participant) => participant.state === 'unconfirmed').length;
-    }
-    whoButton.textContent = count > 0
-      ? `参加 ${count} 名${unconfirmed > 0 ? `・${unconfirmed} 名は未確認` : ''}`
-      : '参加者';
-    slot.hidden = value?.status === 'none' || !reading.view().who;
-    whoButton.setAttribute('aria-expanded', reading.view().who ? 'true' : 'false');
-  }
-
-  // The host hands over a layout it prepared (possibly late). It shows only while its
-  // meetingId and versionId match the detail on screen; anything else is ignored.
-  function setReadingLayout(layout) {
-    hostReadingLayout = isRecord(layout) ? layout : null;
-    if (ctx.disposed || !readingEnabled() || !state.detail || ctx.pendingWrite) return;
-    if (state.editingMinutesId || state.withdrawingMinutesId || ctx.activeDocumentAction) return;
-    const shown = state.detail.versions?.find((version) => version?.version_id === state.versionId) ?? null;
-    const owner = shown
-      ? state.detail.minutes?.find((entry) => entry?.minutes_id === shown.minutes_id) ?? null
-      : state.detail.minutes?.[0] ?? null;
-    renderDetail(state.detail, owner, shown);
-  }
 
   function resetViewState() {
     refreshParticipantFacts = undefined;
@@ -579,7 +520,8 @@ function appendVersionActionExtensions(doc, section, {
   }
 
   function refreshParticipants(meeting) {
-    if (participantsSlot && state.detail?.meeting?.meeting_id === meeting.meeting_id) (whoButton ? fillWho : fillParticipants)(participantsSlot, meeting);
+    if (participantsSlot && state.detail?.meeting?.meeting_id === meeting.meeting_id) fillParticipants(participantsSlot, meeting);
+    reading.syncWho();
   }
 
   async function loadParticipants(detail, isCurrentRequest, { notice = '' } = {}) {
@@ -793,7 +735,7 @@ function appendVersionActionExtensions(doc, section, {
     renderDetail(detail, documentRecord, version);
   }
 
-  function renderVersion(detail, documentRecord, selectedVersion, shownNotices, readingCtx = null) {
+  function renderVersion(detail, documentRecord, selectedVersion, shownNotices) {
     const resolveActor = (id, explicitName) => actorLabel(id, explicitName, detail);
     const versions = detailVersions(detail, documentRecord.minutes_id);
     const latest = versions.find((version) => version.version_id === documentRecord.current_version_id) ?? versions[versions.length - 1] ?? null;
@@ -884,7 +826,7 @@ function appendVersionActionExtensions(doc, section, {
         confirmBtn = confirm;
         actions.append(confirm);
       }
-      if (!tablePage && !readingCtx && native && !viewingOld && canEdit(detail, documentRecord)) {
+      if (!tablePage && native && !viewingOld && canEdit(detail, documentRecord)) {
         editBtn = button(doc, '編集', () => {
           if (ctx.activeDocumentAction) return;
           state.editingMinutesId = documentRecord.minutes_id;
@@ -893,7 +835,7 @@ function appendVersionActionExtensions(doc, section, {
         }, { disabled: Boolean(ctx.activeDocumentAction) });
         actions.append(editBtn);
       }
-      if (!readingCtx && canEdit(detail, documentRecord) && mayWithdraw(documentRecord)) {
+      if (canEdit(detail, documentRecord) && mayWithdraw(documentRecord)) {
         withdrawBtn = button(doc, '取り下げる', () => {
           if (ctx.activeDocumentAction) return;
           state.withdrawingMinutesId = documentRecord.minutes_id;
@@ -921,13 +863,11 @@ function appendVersionActionExtensions(doc, section, {
     if (editing) {
       content.append(renderEditForm(detail, documentRecord, selected, versions));
     } else {
-      const main = versionContent(doc, selected, { title: detail.meeting?.title });
-      if (readingCtx) content.append(reading.renderBody(readingCtx.layout, main, bodyRoot));
-      else content.append(main, bodyRoot);
+      content.append(versionContent(doc, selected, { title: detail.meeting?.title }), bodyRoot);
     }
     section.append(content);
     const transcript = documentRecord.metadata?.__brainbase_mcp_meeting_minutes_draft_v1?.transcript;
-    if (!editing && typeof transcript === 'string' && transcript.trim() && !readingCtx?.layout.transcript) {
+    if (!editing && typeof transcript === 'string' && transcript.trim()) {
       const text = makeElement(doc, 'div', { className: 'bb-minutes-body' });
       section.append(workspaceKit.workspaceDisclosure(doc, {
         title: '文字起こし',
@@ -978,7 +918,6 @@ function appendVersionActionExtensions(doc, section, {
         metaSpan.textContent = [`${selectedLabel}${latestMark}`, historyStamp(selected, clock()), creatorFact(selected, resolveActor)].join('・');
       });
     }
-    let openHistory = null;
     if (!tablePage && versions.length >= 2) {
       const history = makeElement(doc, 'div', { className: 'bb-minutes-version-history is-collapsed', attrs: { 'aria-label': '版の履歴' } });
       const historyButton = button(doc, `版の履歴（${versions.length}件）`, () => {
@@ -987,10 +926,6 @@ function appendVersionActionExtensions(doc, section, {
         historyButton.textContent = collapsed ? `版の履歴を閉じる（${versions.length}件）` : `版の履歴（${versions.length}件）`;
       });
       meta.append(historyButton);
-      openHistory = () => {
-        if (history.className.includes('is-collapsed')) historyButton.click?.();
-        historyButton.focus?.();
-      };
       for (const version of [...versions].reverse()) {
         const versionButton = makeElement(doc, 'button', {
           className: `bb-minutes-version${version.version_id === selected?.version_id ? ' is-selected' : ''}`,
@@ -1019,15 +954,8 @@ function appendVersionActionExtensions(doc, section, {
       }
       section.append(history);
     }
-    let extensionHost = section;
-    if (readingCtx && !editing) {
-      // The storage information stays out of the way until the menu asks for it.
-      extensionHost = makeElement(doc, 'div', { className: 'bb-minutes-storage-slot', attrs: { 'data-minutes-storage-slot': 'true' } });
-      extensionHost.hidden = !reading.view().storage;
-      section.append(extensionHost);
-    }
     if (!editing) {
-      appendVersionActionExtensions(doc, extensionHost, {
+      appendVersionActionExtensions(doc, section, {
         extensions: versionActionExtensions,
         detail,
         documentRecord,
@@ -1044,42 +972,6 @@ function appendVersionActionExtensions(doc, section, {
       minutesId: documentRecord.minutes_id,
       versionId: selected?.version_id,
     });
-    if (readingCtx && readingHead) {
-      const source = isRecord(selected?.source_ref) ? selected.source_ref : null;
-      const sourceUrl = httpUrl(source?.locator);
-      const busy = Boolean(ctx.activeDocumentAction);
-      const items = [];
-      if (!withdrawal && !editing && native && !viewingOld && canEdit(detail, documentRecord)) {
-        items.push({ key: 'edit', label: '編集', disabled: busy, run: () => {
-          if (ctx.activeDocumentAction) return;
-          state.editingMinutesId = documentRecord.minutes_id;
-          state.withdrawingMinutesId = null;
-          rerender(detail, documentRecord, selected);
-        } });
-      }
-      if (openHistory) items.push({ label: '版の履歴', run: openHistory });
-      if (sourceUrl) items.push({ label: `元の記録を開く（${text(source?.provider, '元の記録')}）`, href: sourceUrl });
-      if (extensionHost !== section && Array.isArray(versionActionExtensions) && versionActionExtensions.length) {
-        items.push({ label: '保存先の情報', run: () => {
-          reading.view().storage = !reading.view().storage;
-          extensionHost.hidden = !reading.view().storage;
-        } });
-      }
-      if (!withdrawal && !editing && canEdit(detail, documentRecord) && mayWithdraw(documentRecord)) {
-        items.push({ key: 'withdraw', label: '取り下げる', disabled: busy, run: () => {
-          if (ctx.activeDocumentAction) return;
-          state.withdrawingMinutesId = documentRecord.minutes_id;
-          state.editingMinutesId = null;
-          rerender(detail, documentRecord, selected);
-        } });
-      }
-      const menu = reading.renderMenu(items);
-      if (menu) {
-        readingHead.append(menu.root);
-        editBtn = menu.byKey.get('edit') ?? null;
-        withdrawBtn = menu.byKey.get('withdraw') ?? null;
-      }
-    }
     renderRail(selected, documentRecord, detail.meeting);
     return section;
   }
@@ -1354,7 +1246,7 @@ function appendVersionActionExtensions(doc, section, {
     return panel;
   }
 
-  function renderDetail(detail, documentRecord = null, selectedVersion = null) {
+  function renderDetailBase(detail, documentRecord = null, selectedVersion = null) {
     if (ctx.pendingWrite) return;
     // Reloading the list after create used to flash the "choose a meeting" text inside the closing create form.
     // Every other empty render (a canceled write included) still clears the drawer.
@@ -1381,16 +1273,7 @@ function appendVersionActionExtensions(doc, section, {
       return;
     }
     const meeting = detail.meeting;
-    const documents = Array.isArray(detail.minutes) ? detail.minutes : [];
-    // A missing, late or mismatched layout leaves the existing detail untouched.
-    const readingLayoutNow = readingEnabled() && documents.length === 1
-      ? resolveReadingLayout(detail, documents[0], pickVersion(detail, documents[0], documents[0].minutes_id === documentRecord?.minutes_id ? selectedVersion : null))
-      : null;
-    const readingOn = readingLayoutNow !== null;
-    if (readingOn) reading.begin(meeting.meeting_id);
-    whoButton = null;
     const header = makeElement(doc, 'header', { className: 'bb-minutes-detail-head' });
-    readingHead = readingOn ? header : null;
     header.append(makeElement(doc, 'h2', { textContent: text(meeting.title, '無題の会議') }));
     const label = meetingLabelText(meetingLabel, meeting);
     if (label) header.append(makeElement(doc, 'p', { className: 'bb-minutes-meeting-label', textContent: label }));
@@ -1441,17 +1324,7 @@ function appendVersionActionExtensions(doc, section, {
         className: 'bb-minutes-participants',
         attrs: { 'aria-label': '参加者' },
       });
-      if (readingOn) {
-        const slot = participantsSlot;
-        whoButton = button(doc, '参加者', () => {
-          reading.view().who = !reading.view().who;
-          fillWho(slot, meeting);
-        }, { className: 'bb-minutes-button is-quiet bb-minutes-who', attrs: { 'aria-expanded': 'false' } });
-        detailPane.append(whoButton);
-        fillWho(slot, meeting);
-      } else {
-        fillParticipants(participantsSlot, meeting);
-      }
+      fillParticipants(participantsSlot, meeting);
       if (!tablePage) detailPane.append(participantsSlot);
     }
     if (hasConnections()) {
@@ -1462,6 +1335,7 @@ function appendVersionActionExtensions(doc, section, {
       fillConnections(connectionsSlot, currentConnections(meeting));
       if (!tablePage) detailPane.append(connectionsSlot);
     }
+    const documents = Array.isArray(detail.minutes) ? detail.minutes : [];
     const shownNotices = new Set();
     if (documents.length === 0) {
       detailPane.append(makeElement(doc, 'p', { className: 'bb-minutes-warning', textContent: '議事録文書を読み取れません。' }));
@@ -1480,17 +1354,16 @@ function appendVersionActionExtensions(doc, section, {
         documentRecordValue,
         documentRecordValue.minutes_id === documentRecord?.minutes_id ? selectedVersion : null,
         shownNotices,
-        readingOn ? { layout: readingLayoutNow } : null,
       ));
     }
-    readingHead = null;
     if (tablePage && connectionsSlot) { connectionsSlot.classList.add('mp-detail-section'); detailPane.append(connectionsSlot); }
   }
 
+  // The optional reading layout decorates the finished detail; without it nothing changes.
+  const renderDetail = (...args) => { renderDetailBase(...args); reading.decorate(detailPane, ...args); };
 
   return {
     renderDetail,
-    setReadingLayout,
     rerender,
     showMinutesWrite,
     hasConnections,

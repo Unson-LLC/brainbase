@@ -32,6 +32,9 @@ import {
   matchesFilters,
   formatActionError,
   loadErrorMessage,
+  createHttpError,
+  isAccessDenied,
+  preserveLoadedStateOnFailure,
   sourceLabel,
   withoutRepeatedTitle,
   detailVersions,
@@ -46,6 +49,7 @@ import {
   listState,
 } from './meeting-minutes/normalize.js';
 import { createMeetingCreateForm } from './meeting-minutes/create-form.js';
+import { createReadingLayoutView } from './meeting-minutes/reading-layout.js';
 import { createMeetingDetailView } from './meeting-minutes/detail-view.js?capability=hide-confirmation-state-v1';
 
 // A new lazy screen must not reuse the pre-search-band kit cached by an open tab.
@@ -126,35 +130,6 @@ function idempotencyKey() {
   return `meeting-minutes-${random}`;
 }
 
-function createHttpError(status, payload) {
-  const rawError = payload?.error;
-  const errorObj = isRecord(rawError) ? rawError : {};
-  const stringError = typeof rawError === 'string' && rawError.trim() ? rawError.trim() : '';
-  const message = text(errorObj.message) || text(payload?.message) || `HTTP ${status}`;
-  const result = new Error(message);
-  result.name = 'MeetingMinutesUIHttpError';
-  result.status = status;
-  result.code = text(errorObj.code) || stringError || `http_${status}`;
-  return result;
-}
-
-function isAccessDenied(error) {
-  const status = Number(error?.status);
-  const code = text(error?.code);
-  return status === 401 || status === 403 || status === 404
-    || code === 'authorization_denied' || code === 'not_found'
-    || code === 'meeting_minutes_scope_denied'
-    || code === 'authentication_required'
-    || code === 'meeting_minutes_authentication_required';
-}
-
-function preserveLoadedStateOnFailure(error) {
-  if (isAccessDenied(error)) return false;
-  const status = Number(error?.status);
-  if (Number.isFinite(status)) return status === 408 || status === 429 || status >= 500;
-  return true;
-}
-
 export function createMeetingMinutesUI({
   root,
   rail = null,
@@ -199,8 +174,6 @@ export function createMeetingMinutesUI({
   canEditMinutes,
   hostFilters = [],
   currentPrincipalId,
-  // Optional reading layout: a layout object, a function returning one, or true when the host
-  // supplies it later through setReadingLayout(). Omitted keeps the existing detail exactly.
   readingLayout,
   // Opt-in: send the keyword to the host list endpoint as `query` (title, participants and
   // published current body, AND-matched) instead of narrowing only the loaded titles.
@@ -863,6 +836,11 @@ export function createMeetingMinutesUI({
     appendMore(listPane);
   }
 
+  const reading = createReadingLayoutView({
+    doc, state, makeElement, button, readingLayout, enabled: !tablePage,
+    busy: () => Boolean(pendingWrite || activeDocumentAction),
+    render: (...args) => detailView.renderDetail(...args),
+  });
   detailView = createMeetingDetailView({
     doc,
     state,
@@ -900,7 +878,7 @@ export function createMeetingMinutesUI({
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
-    readingLayout,
+    reading,
     get disposed() { return disposed; },
     get detailRequestGeneration() { return detailRequestGeneration; },
     get pendingWrite() { return pendingWrite; },
@@ -1142,9 +1120,7 @@ export function createMeetingMinutesUI({
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,
     openMeeting: meetingId => loadDetail(meetingId),
-    // Hand over a reading layout the host prepared; see docs/specs/story-meeting-minutes-reading-layout-v1.md.
-    // A tab that still holds an older cached detail view simply keeps the existing detail.
-    setReadingLayout: layout => detailView.setReadingLayout?.(layout),
+    setReadingLayout: reading.set,
     requestLeave: action => requestLeave(action),
     destroy() {
       disposed = true; listRequestGeneration += 1; advanceDetailGeneration(); cancelSearchTimer();

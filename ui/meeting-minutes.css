@@ -937,3 +937,4 @@
   .bb-minutes-tabs { overflow-x: auto; }
   .bb-minutes-more-menu { min-width: 160px; }
 }
+.bb-minutes-version-actions [hidden] { display: none; }

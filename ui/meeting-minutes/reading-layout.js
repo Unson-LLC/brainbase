@@ -6,7 +6,7 @@
  * sourceOffset is a JavaScript string index (UTF-16 code unit) into transcript.text.
  */
 
-import { isRecord, text } from './normalize.js';
+import { isRecord, text, httpUrl } from './normalize.js';
 
 export const READING_NOT_FOUND_MESSAGE = 'もとの発言が見つかりません';
 
@@ -62,7 +62,7 @@ export function normalizeReadingLayout(value, { meetingId, versionId } = {}) {
   return { sections: normalizeReadingSections(value.extractedSections), transcript };
 }
 
-export function createReadingLayoutView({ doc, makeElement, button }) {
+export function createReadingLayoutView({ doc, state, makeElement, button, readingLayout, enabled = true, busy = () => false, render }) {
   const fresh = (meetingId) => ({ tab: 'doc', hit: null, who: false, storage: false, meetingId });
   let view = fresh(null);
 
@@ -278,5 +278,110 @@ export function createReadingLayoutView({ doc, makeElement, button }) {
     return { root: wrap, byKey };
   }
 
-  return { begin, view: () => view, renderBody, renderMenu };
+  // ---- decoration of the finished detail --------------------------------------------------
+  const kids = (node) => Array.from(node?.children ?? []);
+  const hasClass = (node, name) => String(node?.className ?? '').split(/\s+/u).includes(name);
+  const find = (node, test) => kids(node).find(test) ?? null;
+  const on = () => enabled && readingLayout !== undefined && readingLayout !== null && readingLayout !== false;
+  let hostLayout = null;
+  let who = null;
+
+  // Only a layout whose meeting and version match what is on screen is used.
+  function resolve(detail, documentRecord, version) {
+    let raw = hostLayout ?? readingLayout;
+    if (typeof raw === 'function') {
+      try {
+        raw = raw({ meeting: detail.meeting ?? null, document: documentRecord ?? null, version: version ?? null });
+      } catch {
+        raw = null;
+      }
+    }
+    return normalizeReadingLayout(raw, { meetingId: detail.meeting?.meeting_id, versionId: version?.version_id });
+  }
+
+  function syncWho() {
+    if (!who) return;
+    const meeting = state.detail?.meeting;
+    const value = state.participants?.meetingId === meeting?.meeting_id ? state.participants.value ?? null : null;
+    let count = Array.isArray(meeting?.participant_ids) ? meeting.participant_ids.length : 0;
+    let unconfirmed = 0;
+    if (value?.status === 'recorded') {
+      count = value.participants.length;
+      unconfirmed = value.participants.filter((participant) => participant.state === 'unconfirmed').length;
+    }
+    who.button.textContent = count > 0 ? `参加 ${count} 名${unconfirmed > 0 ? `・${unconfirmed} 名は未確認` : ''}` : '参加者';
+    who.slot.hidden = value?.status === 'none' || !view.who;
+    who.button.setAttribute('aria-expanded', view.who ? 'true' : 'false');
+  }
+
+  function decorate(pane, detail, documentRecord = null, selectedVersion = null) {
+    who = null;
+    if (!on() || !isRecord(detail?.meeting) || !Array.isArray(detail.minutes) || detail.minutes.length !== 1) return;
+    const record = detail.minutes[0];
+    const section = find(pane, (node) => hasClass(node, 'bb-minutes-document'));
+    const header = find(pane, (node) => hasClass(node, 'bb-minutes-detail-head'));
+    const shown = detail.versions?.find((version) => version?.version_id === state.versionId) ?? null;
+    const layout = section && header && shown ? resolve(detail, record, shown) : null;
+    if (!layout) return;
+    begin(detail.meeting.meeting_id);
+    const editing = state.editingMinutesId === record.minutes_id;
+    // The two buttons stay in the page (hidden) so the existing busy and permission rules still apply.
+    const actions = find(section, (node) => hasClass(node, 'bb-minutes-version-actions'));
+    const original = (label) => find(actions, (node) => node.tagName === 'BUTTON' && node.textContent === label);
+    const proxy = (label) => {
+      const target = original(label);
+      if (!target) return null;
+      target.hidden = true;
+      return { label, disabled: busy(), run: () => { if (!busy() && !target.disabled) target.click(); } };
+    };
+    const meta = find(section, (node) => hasClass(node, 'bb-minutes-version-meta'));
+    const historyButton = find(meta, (node) => node.tagName === 'BUTTON' && String(node.textContent).startsWith('版の履歴'));
+    const source = isRecord(shown.source_ref) ? shown.source_ref : null;
+    const sourceUrl = httpUrl(source?.locator);
+    const slots = kids(section).filter((node) => node.getAttribute?.('data-minutes-version-extension') != null);
+    let storage = null;
+    if (slots.length && !editing) {
+      storage = makeElement(doc, 'div', { className: 'bb-minutes-storage-slot', attrs: { 'data-minutes-storage-slot': 'true' } });
+      storage.hidden = !view.storage;
+      storage.append(...slots);
+    }
+    const content = find(section, (node) => hasClass(node, 'bb-minutes-version-content'));
+    const parts = kids(content);
+    const bodyRoot = parts.find((node) => node.getAttribute?.('data-minutes-external-body') != null);
+    if (!editing && content && bodyRoot && parts.length === 2) content.replaceChildren(renderBody(layout, parts[0], bodyRoot));
+    if (storage) {
+      const rest = kids(section).filter((node) => !slots.includes(node));
+      const at = rest.findIndex((node) => node.className === 'bb-minutes-identifiers');
+      rest.splice(at < 0 ? rest.length : at, 0, storage);
+      section.replaceChildren(...rest);
+    }
+    const items = [proxy('編集'), historyButton ? { label: '版の履歴', run: () => { if (hasClass(find(section, (node) => hasClass(node, 'bb-minutes-version-history')), 'is-collapsed')) historyButton.click(); historyButton.focus?.(); } } : null,
+      sourceUrl ? { label: `元の記録を開く（${text(source?.provider, '元の記録')}）`, href: sourceUrl } : null,
+      storage ? { label: '保存先の情報', run: () => { view.storage = !view.storage; storage.hidden = !view.storage; } } : null,
+      proxy('取り下げる')].filter(Boolean);
+    const menu = renderMenu(items);
+    if (menu) header.append(menu.root);
+    const slot = find(pane, (node) => hasClass(node, 'bb-minutes-participants'));
+    if (slot) {
+      const toggle = button(doc, '参加者', () => { view.who = !view.who; syncWho(); }, { className: 'bb-minutes-button is-quiet bb-minutes-who', attrs: { 'aria-expanded': 'false' } });
+      const rest = kids(pane);
+      rest.splice(rest.indexOf(slot), 0, toggle);
+      pane.replaceChildren(...rest);
+      who = { button: toggle, slot };
+      syncWho();
+    }
+  }
+
+  // The host hands over a layout it prepared (possibly late); only the detail on screen is redrawn.
+  function set(layout) {
+    hostLayout = isRecord(layout) ? layout : null;
+    if (!on() || !state.detail || busy() || state.editingMinutesId || state.withdrawingMinutesId) return;
+    const shown = state.detail.versions?.find((version) => version?.version_id === state.versionId) ?? null;
+    const owner = shown
+      ? state.detail.minutes?.find((entry) => entry?.minutes_id === shown.minutes_id) ?? null
+      : state.detail.minutes?.[0] ?? null;
+    render(state.detail, owner, shown);
+  }
+
+  return { decorate, syncWho, set };
 }

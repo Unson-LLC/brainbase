@@ -459,6 +459,7 @@ export function createMeetingMinutesModule(context: LocalWebModuleContext): Loca
       'meeting-minutes/normalize.js',
       'meeting-minutes/create-form.js',
       'meeting-minutes/detail-view.js',
+      'meeting-minutes/reading-layout.js',
       'meeting-minutes.css',
       'meeting-minutes-storage.js',
       'meeting-minutes-storage.css',
@@ -1277,6 +1278,7 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
       || file === 'meeting-minutes/normalize.js'
       || file === 'meeting-minutes/create-form.js'
       || file === 'meeting-minutes/detail-view.js'
+      || file === 'meeting-minutes/reading-layout.js'
       || file === 'people-and-companies/model.js'
       || file === 'people-and-companies/detail-page.js'
       || file === 'people-and-companies/directory-workspace.js';
