@@ -6,6 +6,10 @@
 }
 .bb-minutes-table > .bb-minutes-heading { display:none; }
 .bb-minutes-table .bb-ws-tab-count.is-loading { visibility:hidden; }
+/* A count place holds up to two digits and "+" ("50+"), so the tabs and the period counts keep
+   their positions from before loading to after it. An unknown 0 keeps the place without a number. */
+.bb-minutes-table .bb-ws-tabs--header .bb-ws-tab-count { min-width:calc(3.4ch + 14px); font-variant-numeric:tabular-nums; }
+.bb-minutes-table .bb-ws-tab-count.is-partial-zero { background:none; }
 .bb-minutes-table > .bb-minutes-columns { display:flex; flex-direction:column; gap:0; min-height:0; padding:14px 24px 24px; overflow:visible; }
 .bb-minutes-table .bb-minutes-list-pane { display:block; border:0; border-radius:0; padding:0; background:none; overflow:visible; }
 .bb-minutes-table > .bb-minutes-status { margin:8px 24px; }
@@ -14,6 +18,8 @@
 .mp-chips { min-width:0; }
 .mp-summary { display:flex; align-items:center; flex:none; gap:14px; margin-left:auto; height:24px; color:var(--bb-color-slate); font-size:12px; white-space:nowrap; }
 .mp-summary > button,.mp-nodate { display:inline-grid; place-items:center; height:24px; padding:0 10px; border:0; border-radius:999px; background:var(--bb-color-warning-soft); color:var(--bb-color-warning); font:600 12px var(--bb-font-sans); }
+.mp-period-counts { display:flex; gap:14px; }
+.mp-period-number { display:inline-block; min-width:3.4ch; font-weight:inherit; font-variant-numeric:tabular-nums; }
 .mp-summary > button:hover { background:var(--bb-color-warning-soft); box-shadow:var(--bb-shadow-card-preview); }
 .mp-table-head { display:grid; grid-template-columns:var(--bb-card-columns); column-gap:20px; align-items:center; height:34px; padding:0 16px 0 22px; margin-bottom:8px; border-bottom:2px solid var(--bb-color-action); color:var(--bb-color-action); font-size:12px; font-weight:600; }
 .mp-table-head > :nth-child(4) { text-align:center; }

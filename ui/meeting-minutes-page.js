@@ -63,6 +63,16 @@ export function formatListCount({ layout = 'list', loadedCount, visibleCount, na
     : `${all}（${loadedCount}件を表示中・${scope}）`;
 }
 
+// What a reader hears for a loaded count of 0 while older pages remain. The number is hidden and
+// its place is kept, because a visible 0 would read as "none at all".
+export const PARTIAL_ZERO_READING = '読み込んだ分には 0 件、続きあり';
+// A count of loaded meetings. Exact once it is complete; otherwise a lower bound: N+ for a
+// positive count and an empty place for 0. Shared by the tab badges and the period counts.
+export function loadedCountText(count, complete) {
+  if (complete) return { text: `${count}`, label: `${count}件` };
+  return count > 0 ? { text: `${count}+`, label: `${count}件以上` } : { text: '', label: PARTIAL_ZERO_READING };
+}
+
 export function minutesDay(value) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return '';
@@ -128,6 +138,16 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   if (view === 'waiting') state.filters = { ...state.filters, status: 'pending' };
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
   const boxes = [], projectBoxes = new Map();
+  // The hidden reading of an empty place stays in the badge, so the tab still says it.
+  const writeCount = (node, { text, label }) => {
+    node.replaceChildren(); node.textContent = text; node.setAttribute('aria-label', label);
+    node.removeAttribute?.('aria-hidden'); node.classList.toggle('is-partial-zero', !text);
+    if (!text) node.append(n(doc, 'span', 'bb-ws-visually-hidden', label));
+  };
+  const clearCount = node => {
+    node.replaceChildren(); node.textContent = ''; node.setAttribute('aria-hidden', 'true');
+    node.removeAttribute?.('aria-label'); node.classList.toggle('is-partial-zero', false);
+  };
   const tabs = n(doc, 'div', '', '', { role: 'tablist', 'aria-label': '議事録の見方' });
   const tabButtons = views.map(([value, label]) => {
     const b = button(doc, { text: label, attrs: { role: 'tab', 'aria-selected': String(value === view) }, onClick: () => chooseView(value) });
@@ -330,18 +350,14 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
       b.setAttribute('aria-selected',String(view===value));
       badge.classList.toggle('is-loading',!loaded);
       if(!loaded){
-        badge.textContent='';
-        badge.setAttribute('aria-hidden','true');
-        badge.removeAttribute?.('aria-label');
+        clearCount(badge);
         b.disabled=false;
         continue;
       }
       const count=activeEntries.filter(e=>matchesPreset(e,value,activeEntries)).length;
-      badge.removeAttribute?.('aria-hidden');
       const exact=!more?count:value==='all'&&knownTotal!==null?knownTotal:null;
-      badge.textContent=exact!==null?`${exact}`:`${count}+`;
-      badge.setAttribute('aria-label',exact!==null?`${exact}件`:`${count}件以上`);
-      // With older pages unread, pending meetings may still be on a later page: keep "確認待ち 0+"
+      writeCount(badge,exact!==null?loadedCountText(exact,true):loadedCountText(count,false));
+      // With older pages unread, pending meetings may still be on a later page: keep 確認待ち with its empty count place
       // selectable so the owner can stay on it and load more instead of seeing a dead tab.
       b.disabled=!hide&&value==='waiting'&&!hasStates&&!more;
     }
@@ -383,7 +399,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const changed=mine!==(view==='recommend')||period||state.filters.from||state.filters.to||state.filters.participant||state.filters.status!==(view==='waiting'?'pending':'')||sort!==startSort(view);
     chips.replaceChildren(workspaceConditionChips(doc,{items:chipItems,reset:changed?reset:undefined,resetLabel:`「${views.find(v=>v[0]===view)[1]}」の初めに戻す`}));
     summary.replaceChildren();const undated=activeEntries.filter(e=>!minutesDay(e.meeting.scheduled_at)).length;
-    if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{
+    if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}${more?'+':''}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{
       canAutoFallback = false;
       const previousView = view;
       view='all';mine=false;state.filters={query:state.filters.query,from:'',to:'',participant:'',status:''};
@@ -394,7 +410,18 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const week=minutesDay(start), previousDate=new Date(start);previousDate.setUTCDate(previousDate.getUTCDate()-7);const previous=minutesDay(previousDate);
     const dates=activeEntries.map(e=>minutesDay(e.meeting.scheduled_at)).filter(Boolean);
     const count=from=>dates.filter(day=>day>=from&&day<=today).length;
-    summary.append(n(doc,'span','',`今週 ${count(week)}　先週 ${dates.filter(day=>day>=previous&&day<week).length}　それより前 ${dates.filter(day=>day<previous).length}`));
+    const searching=serverSearchActive();
+    // Pages arrive newest meeting first and undated meetings after every dated one. While pages
+    // remain, a period is complete only once a loaded meeting is older than its start or undated.
+    // A server search may answer in another order, so then no period is known to be complete.
+    const settled=from=>!more||(!searching&&(activeEntries.length>dates.length||dates.some(day=>day<from)));
+    const periodCounts=n(doc,'span','mp-period-counts');
+    for(const [label,value,complete] of [['今週',count(week),settled(week)],['先週',dates.filter(day=>day>=previous&&day<week).length,settled(previous)],['それより前',dates.filter(day=>day<previous).length,!more]]){
+      const item=n(doc,'span','mp-period-count',`${label} `),number=n(doc,'b','mp-period-number');
+      if(loaded)writeCount(number,loadedCountText(value,complete));else clearCount(number);
+      item.append(number);periodCounts.append(item);
+    }
+    summary.append(periodCounts);
     const visible=activeEntries.filter(e=>(!(state.filters.from||state.filters.to)||!!minutesDay(e.meeting.scheduled_at))&&matchesFilters(e,{...state.filters,status:''})&&(hide||!state.filters.status||listState(e)?.code===state.filters.status)&&hosts().every(f=>typeof f.matches!=='function'||f.matches(e,f.multiple?f.values??[]:f.value))&&(!mine||isMine(e,activeEntries))&&(view!=='joined'||state.filters.participant||joined(e))&&(!noDate||!minutesDay(e.meeting.scheduled_at)));
     let ordered=sortMeetings(visible,sort==='pending-first'?'scheduled-desc':sort);
     if(!hide&&sort==='pending-first')ordered=ordered.sort((a,b)=>Number(listState(b)?.code==='pending')-Number(listState(a)?.code==='pending'));
@@ -404,7 +431,6 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const head=n(doc,'div','mp-table-head');for(const label of ['日付','時刻','会議',...(hide?[]:['確認']),'プロジェクト','参加した人','版'])head.append(n(doc,'span','',label));
     listPane.append(head,rows);motion.play();
     if(!canCreate())appendCreateUnavailable(listPane);
-    const searching=serverSearchActive();
     const hostNarrowed=hosts().some(f=>f.placement!=='scope'&&(f.multiple?(f.values??[]).length>0:Boolean(f.value)));
     const filterNarrowed=Object.entries(state.filters).some(([key,value])=>Boolean(value)&&!(key==='query'&&searching));
     const narrowed=ordered.length!==activeEntries.length||view!=='all'||mine||noDate||hostNarrowed||filterNarrowed;
