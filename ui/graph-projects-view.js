@@ -853,7 +853,7 @@ export function createGraphProjectsView({
       title: 'そのほかの関係',
       content: [makeElement(doc, 'p', {
         className: 'bb-graph-block-lead',
-        text: edgesWritable ? '所有する組織や、進め方を決める判断などです。直すときは「情報と関係」を使います。' : '所有する組織や、進め方を決める判断などです。',
+        text: edgesWritable ? '所有する組織や、進め方を決める判断などです。直すときは「会社の正本」を使います。' : '所有する組織や、進め方を決める判断などです。',
       }), list],
     });
   }
