@@ -2686,6 +2686,79 @@ describe('meeting minutes list total_count (BB-260)', () => {
     view.destroy();
   });
 
+  it('treats hostFilters narrowing as narrowed in the list sort note', async () => {
+    const note = root => findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent;
+    const twoMeetings = () => ({
+      ...meetingListFor(meetingRecord('a', '週次定例'), meetingRecord('b', '月次')),
+      next_cursor: 'older',
+      total_count: 141,
+    });
+
+    // Non-scope hostFilter narrowing 2 loaded rows down to 1 must show 2件中1件, never 2件を表示中.
+    const root1 = new FakeElement('div');
+    const view1 = createMeetingMinutesUI({
+      root: root1,
+      document: new FakeDocument(),
+      hostFilters: [{ id: 'tag', label: '区分', value: 'weekly', options: [{ value: '', label: 'すべて' }, { value: 'weekly', label: '週次' }], matches: entry => entry.meeting.meeting_id === 'a' }],
+      fetcher: async () => jsonResponse(200, twoMeetings()),
+    });
+    await flush();
+    expect(note(root1)).toBe('2件中1件（全141件のうち2件を読込済み・絞り込みは読込済みの会議が対象）');
+    expect(note(root1)).not.toContain('2件を表示中');
+    view1.destroy();
+
+    // Non-scope hostFilter with an active value is treated as narrowed even when all loaded rows match.
+    const root2 = new FakeElement('div');
+    const view2 = createMeetingMinutesUI({
+      root: root2,
+      document: new FakeDocument(),
+      hostFilters: [{ id: 'tag', label: '区分', value: 'all-hit', options: [{ value: '', label: 'すべて' }, { value: 'all-hit', label: '一致' }], matches: () => true }],
+      fetcher: async () => jsonResponse(200, twoMeetings()),
+    });
+    await flush();
+    expect(note(root2)).toBe('2件中2件（全141件のうち2件を読込済み・絞り込みは読込済みの会議が対象）');
+    view2.destroy();
+
+    // Scope hostFilter keeps un-narrowed wording when all loaded rows remain visible,
+    // but switches to narrowed wording when its matches predicate excludes rows.
+    const root3 = new FakeElement('div');
+    let scopeFilterOnlyA = false;
+    const view3 = createMeetingMinutesUI({
+      root: root3,
+      document: new FakeDocument(),
+      hostFilters: () => [{ id: 'project', label: 'プロジェクト', placement: 'scope', multiple: true, values: ['alpha'], options: [{ value: '', label: 'すべて' }, { value: 'alpha', label: 'A' }], matches: entry => !scopeFilterOnlyA || entry.meeting.meeting_id === 'a' }],
+      fetcher: async () => jsonResponse(200, twoMeetings()),
+    });
+    await flush();
+    expect(note(root3)).toBe('全141件（2件を表示中・絞り込みは読込済みの会議が対象）');
+    scopeFilterOnlyA = true;
+    await view3.refresh();
+    expect(note(root3)).toBe('2件中1件（全141件のうち2件を読込済み・絞り込みは読込済みの会議が対象）');
+    view3.destroy();
+
+    // With serverSearch active, hostFilter narrowing uses the search-scoped narrowed wording.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const root4 = new FakeElement('div');
+      const view4 = createMeetingMinutesUI({
+        root: root4,
+        document: new FakeDocument(),
+        serverSearch: true,
+        hostFilters: [{ id: 'tag', label: '区分', value: 'weekly', options: [{ value: '', label: 'すべて' }, { value: 'weekly', label: '週次' }], matches: entry => entry.meeting.meeting_id === 'a' }],
+        fetcher: async path => jsonResponse(200, path.includes('query=')
+          ? { ...twoMeetings(), absence_confirmed: false }
+          : twoMeetings()),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const keyword = findAll(root4, node => node.className.includes('bb-minutes-filter-keyword'))[0];
+      keyword.value = '定例';
+      keyword.listeners.get('input')();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(note(root4)).toBe('2件中1件（一致した全141件のうち2件を読込済み・タブや期間などの絞り込みは読込済みの会議が対象）');
+      view4.destroy();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('subtracts a meeting whose minutes were all withdrawn from the total', async () => {
     const withdrawn = { ...meetingDetail(), minutes: [{ ...meetingDetail().minutes[0], withdrawal: { actor_id: 'owner', withdrawn_at: '2026-10-16T01:00:00.000Z' } }] };
     const t = mountTable(query => query === '/meeting-1' ? jsonResponse(200, withdrawn)

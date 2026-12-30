@@ -786,7 +786,8 @@ export function createMeetingMinutesUI({
     } else {
       appendCreateUnavailable(head);
     }
-    const narrowed = clientFiltersActive();
+    const hostNarrowed = currentHostFilters().some(filter => filter.placement !== 'scope' && (filter.multiple ? (filter.values ?? []).length > 0 : Boolean(text(filter.value))));
+    const narrowed = visible.length !== meetings.length || clientFiltersActive() || hostNarrowed;
     head.append(makeElement(doc, 'p', {
       className: 'bb-minutes-sort-note',
       textContent: formatListCount({ loadedCount: meetings.length, visibleCount: visible.length, narrowed, nextCursor: state.nextCursor, totalCount: state.totalCount, searching: serverSearchActive() }),
