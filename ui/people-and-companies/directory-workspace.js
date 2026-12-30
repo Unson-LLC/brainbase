@@ -16,7 +16,7 @@ export function createDirectoryWorkspace({
   doc, state, can, writable, sourceNotice, emptyNotice, onSearchControl,
   isDisposed, render, openEntity, openCreateEntity,
   listNotice, listStaleNotice, ownCompanyReason, readOnlyText,
-  nameOf, personMark, companyMark, companyChips, kindBadges, groupTitle, endedNote, actionButton,
+  nameOf, personMark, companyMark, companyChips, kindBadges, groupTitle, endedNote, actionButton, projectLabel = null,
 }) {
   let view = 'people';
   let query = '';
@@ -46,10 +46,13 @@ export function createDirectoryWorkspace({
     const note = person ? personOrgNote(item, payload.ownCompany.id) : null;
     if (note) copy.append(makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: orgNoteText(note) }));
     who.append(person ? personMark(item) : companyMark(item.id, item.name), copy);
+    const personProjectText = (count, responsible = 0) => projectLabel
+      ? (count > 0 ? `${projectLabel} ${count}件${responsible ? `（うち責任者として${responsible}件）` : ''}` : `${projectLabel}はありません`)
+      : projectText(count, responsible);
     row.append(who);
     if (person) {
       row.append(item.companyIds.length ? companyChips(item.companyIds) : makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: '所属が未確認' }),
-        makeElement(doc, 'span', { className: 'bb-pc-directory-cell', text: projectText(item.projectCount, item.accountableProjectCount) }),
+        makeElement(doc, 'span', { className: 'bb-pc-directory-cell', text: personProjectText(item.projectCount, item.accountableProjectCount) }),
         makeElement(doc, 'span', { className: 'bb-pc-directory-term', text: validityLabel(item, payload.asOf) }));
     } else {
       row.append(kindBadges(item) || makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: '種類の記録なし' }),

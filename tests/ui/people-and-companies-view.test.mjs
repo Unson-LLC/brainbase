@@ -799,6 +799,66 @@ describe('人と会社: the record page (story-people-and-companies-detail-page-
 });
 
 // BB-225 (P0-PREQ 3-2): the optional projectRoles / viewerRelation / reason / provenance answers of an organization BFF.
+describe('人と会社: personProjectLabel (optional wording of a person\'s projects in the list)', () => {
+  const headings = (root) => findAll(ledgerByLabel(root, '人') ?? findAll(root, (node) => node.attributes?.role === 'table')[0], (node) => node.attributes?.role === 'columnheader').map((node) => node.textContent);
+  const directoryCells = (root) => findAll(root, (node) => node.className?.includes?.('bb-pc-directory-cell')).map((node) => node.textContent);
+
+  it('keeps the default wording when the option is absent or blank', async () => {
+    await writeGraphV2(dataDir);
+    for (const option of [{}, { personProjectLabel: '   ' }, { personProjectLabel: 42 }]) {
+      const { root, view } = await mountView(option);
+      await waitFor(() => view.state.list?.state === 'ok');
+      expect(headings(root)).toEqual(PEOPLE_LEDGER_COLUMNS);
+      expect(headings(root)[2]).toBe('関わるプロジェクト');
+      view.destroy();
+      const doc = new DirectoryDocument();
+      const directory = await mountView({ presentation: 'directory', document: doc, ...option });
+      await waitFor(() => directory.view.state.list?.state === 'ok');
+      const cells = directoryCells(directory.root);
+      expect(cells.some((text) => /^プロジェクト\d+件/u.test(text))).toBe(true);
+      expect(cells.some((text) => text.includes('所属プロジェクト'))).toBe(false);
+      directory.view.destroy();
+    }
+  });
+
+  it('swaps only the person column heading and the person directory rows, never a company row or the detail heading', async () => {
+    await writeGraphV2(dataDir);
+    const { root, view } = await mountView({ personProjectLabel: ' 所属プロジェクト ' });
+    await waitFor(() => view.state.list?.state === 'ok');
+    expect(headings(root)).toEqual(['名前', '会社', '所属プロジェクト', '有効期間']);
+    view.destroy();
+
+    const doc = new DirectoryDocument();
+    const directory = await mountView({ presentation: 'directory', document: doc, personProjectLabel: '所属プロジェクト' });
+    await waitFor(() => directory.view.state.list?.state === 'ok');
+    const people = directoryCells(directory.root);
+    expect(people).toContain('所属プロジェクト 1件');
+    expect(people).toContain('所属プロジェクトはありません');
+    expect(people.some((text) => text.startsWith('プロジェクト') || text.includes('関わるプロジェクトはありません'))).toBe(false);
+    // A company's row keeps the default wording.
+    const companyTab = findAll(directory.root, (node) => node.attributes?.role === 'tab').find((node) => visibleText(node).startsWith('会社'));
+    companyTab.dispatch('click');
+    const companies = directoryCells(directory.root);
+    expect(companies.some((text) => /プロジェクト(\d+件|はありません)/u.test(text))).toBe(true);
+    expect(companies.some((text) => text.includes('所属プロジェクト'))).toBe(false);
+    directory.view.destroy();
+    // The page of a person keeps its own heading when the host answers with project roles.
+    api = await startGraphApi(dataDir);
+    const withRoles = async (path, init) => {
+      const response = await api.fetcher(path, init);
+      if (!String(path).includes('/entities/person-tanaka')) return response;
+      return jsonResponse(response.status, { ...(await response.json()), projectRoles: [], projectRolesStatus: 'complete' });
+    };
+    const detail = await mountView({ fetcher: withRoles, personProjectLabel: '所属プロジェクト' });
+    await detail.view.openEntity('person-tanaka');
+    await waitFor(() => detail.view.state.detail?.state === 'ok');
+    expect(PERSON_PROJECTS_TITLE).toBe('関わるプロジェクト・役割（RACI）');
+    expect(section(detail.root, PERSON_PROJECTS_TITLE)).toBeDefined();
+    expect(visibleText(section(detail.root, PERSON_PROJECTS_TITLE))).not.toContain('所属プロジェクト');
+    detail.view.destroy();
+  });
+});
+
 describe('人と会社: project roles and the relation to the viewer (BB-225)', () => {
   const ORG_SOURCE = (sources) => ({ sourceKind: 'organization_graph', sourceId: 'row-1', sourceStatus: 'present', reference: { status: 'resolved', kind: 'organization_graph_record', sources } });
   const MISSING_SOURCE = { sourceKind: 'organization_graph', sourceId: null, sourceStatus: 'missing', reference: { status: 'none' } };
