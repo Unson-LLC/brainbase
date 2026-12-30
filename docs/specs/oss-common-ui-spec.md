@@ -194,6 +194,16 @@ Application must be explicit: do not style every `role=tablist` globally. Task l
 
 議事録の `serverSearch: true` は、キーワードを一覧APIの `query` として送る。入力が300ms止まってから送り、IMEで変換している間は送らない。変換が確定してから送る。続きを読むときは同じ `query` に `cursor` を付ける。古い応答は捨てる。検索の応答では `absence_confirmed` が `false` でもよいが、真偽値でなければ受け付けない。サーバーが本文や参加者で一致させた会議は、タイトルに語がなくても一覧から外さない。タブ・期間・参加者・確認状態・並べ替えは、読み込んだ一致結果に対してこれまでどおり画面側で適用する。`pagePresentation: 'table'` でも同じ。未指定または `false` なら、従来どおり読み込んだ会議名と議事録名だけを画面側で絞り込む。
 
+議事録の `hideConfirmationState`（既定 `false`）は、確認の状態を使わない利用側のための汎用引数で、`true`（真偽値の `true` だけ）のときに限り効く。省略と `false` は従来と同じ表示・並び・操作を保つ。`true` では次を一覧・詳細・版の全経路で出さない。再描画、タブ切り替え、読み込み直し、キーボード操作でも戻らない。
+
+- 一覧の確認済み／確認待ちの印（表では「確認」列。残りの列は1つ詰める）、詳細の見出し下の印と「確認」の行、版の履歴の状態表示と古い版の案内内の状態。
+- 「この版を確認済みにする」操作と、その成功表示、保存後の「確認待ちです」の案内。確認操作の送信は行わない。
+- 「確認待ち」タブ、「確認の状態」絞り込み、その条件チップ、おすすめの並び順「確認待ちを先に」。
+
+古い保存値や古いURLが `waiting`、確認の状態による絞り込み、確認待ち優先の並びを指していても、それは使わない。`initialView: 'waiting'` は `all` として開き、並びは常に「会議が新しい順」、確認の状態の絞り込みは空に戻す。確認の状態そのものは変えず、正本の記録、API、権限、DBも変えない。ホストが渡す `versionActionExtensions` の中身は引数の対象外で、ホストが決める。
+
+この引数で変わった `meeting-minutes-page.js` と `meeting-minutes/detail-view.js` は、`?capability=hide-confirmation-state-v1` の別名で読み込む。引数を知らない古い版を読み込んだままのタブでも、新旧の部品が混ざらない。
+
 `refresh({ quiet: true })` は既存結果を保って再取得し、正常な更新時に一時読込文で本文を押し下げない。失敗と再試行は隠さない。選択中のscope rootと開いたメニューを差し替えず、スクロールとfocusを保つ。
 
 会議作成は一覧scopeとは独立して `createProjectOptions()` と `createProjectValue()` で保存先を選べる。候補にない保存先は送信せず、`createMeeting(payload, projectCode)` へ明示scopeを渡す。ホストが既存の認可・mutation・詳細readbackを担当する。callback未指定は従来の `mutate` を保つ。作成可否は引き続きホストの `canCreateMeeting` で決まる。
