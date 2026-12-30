@@ -381,6 +381,10 @@ export function personOrgNote(person, ownCompanyId) {
  * @param {string} [options.recordFixNote] When the host cannot correct a person's or company's own
  *   record (name, aliases, summary), why; the page then shows this instead of the link to
  *   「会社の正本」.
+ * @param {string} [options.personProjectLabel] Optional wording for a person's projects in the people list
+ *   (the third column heading and the directory row), for a host whose count is the person's own
+ *   projects (for example `所属プロジェクト`).  Blank or absent: the default wording, unchanged.  It never
+ *   touches a company's row or the heading of a person's page.
  * @param {string} [options.token] Launch token sent with a correction.
  * @param {string} [options.tokenHeader] Header name for the token.
  */
@@ -405,11 +409,14 @@ export function createPeopleAndCompaniesView({
   emptyNotice,
   readOnlyNote,
   recordFixNote,
+  personProjectLabel,
   correctionHref = (id) => `#graph?entity_id=${encodeURIComponent(id)}`,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
   const graphClient = createGraphClient({ fetcher, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const projectLabel = typeof personProjectLabel === 'string' && personProjectLabel.trim() ? personProjectLabel.trim() : null;
+  const peopleColumns = projectLabel ? PEOPLE_LEDGER_COLUMNS.map((column, index) => (index === 2 ? projectLabel : column)) : PEOPLE_LEDGER_COLUMNS;
   const writable = canCorrect === true;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -641,7 +648,7 @@ export function createPeopleAndCompaniesView({
     return workspaceLedger(doc, {
       className: 'bb-pc-people-ledger',
       ariaLabel: label,
-      columns: PEOPLE_LEDGER_COLUMNS,
+      columns: peopleColumns,
       empty,
       rows: personRows(people),
     });
@@ -725,11 +732,14 @@ export function createPeopleAndCompaniesView({
     const note = person ? personOrgNote(item, payload.ownCompany.id) : null;
     if (note) copy.append(makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: orgNoteText(note) }));
     who.append(person ? personMark(item) : companyMark(item.id, item.name), copy);
+    const personProjectText = (count, responsible = 0) => projectLabel
+      ? (count > 0 ? `${projectLabel} ${count}件${responsible ? `（うち責任者として${responsible}件）` : ''}` : `${projectLabel}はありません`)
+      : projectText(count, responsible);
     const projectText = (count, responsible = 0) => count > 0 ? `プロジェクト${count}件${responsible ? `（うち責任者として${responsible}件）` : ''}` : '関わるプロジェクトはありません';
     row.append(who);
     if (person) {
       row.append(item.companyIds.length ? companyChips(item.companyIds) : makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: '所属が未確認' }),
-        makeElement(doc, 'span', { className: 'bb-pc-directory-cell', text: projectText(item.projectCount, item.accountableProjectCount) }),
+        makeElement(doc, 'span', { className: 'bb-pc-directory-cell', text: personProjectText(item.projectCount, item.accountableProjectCount) }),
         makeElement(doc, 'span', { className: 'bb-pc-directory-term', text: validityLabel(item, payload.asOf) }));
     } else {
       row.append(kindBadges(item) || makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: '種類の記録なし' }),
