@@ -11,6 +11,7 @@ it('loads a new lazy minutes screen after the unqualified old kit is already cac
     writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), readFileSync(new URL('../../ui/meeting-minutes/detail-view.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/reading-layout.js'), readFileSync(new URL('../../ui/meeting-minutes/reading-layout.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
@@ -72,6 +73,7 @@ it.each(OLD_PAGE_CASES)('loads the minutes screen after a page module $name is a
     writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), readFileSync(new URL('../../ui/meeting-minutes/detail-view.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/reading-layout.js'), readFileSync(new URL('../../ui/meeting-minutes/reading-layout.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'meeting-minutes-page.js'), oldPage);
     writeFileSync(join(dir, 'fresh-page.txt'), page);
@@ -105,7 +107,7 @@ it('loads the minutes screen after stale page and detail modules without hideCon
   try {
     mkdirSync(join(dir, 'meeting-minutes'));
     const ui = name => readFileSync(new URL(`../../ui/${name}`, import.meta.url));
-    for (const file of ['meeting-minutes/normalize.js', 'meeting-minutes/create-form.js', 'workspace-kit.js', 'meeting-minutes.js']) writeFileSync(join(dir, file), ui(file));
+    for (const file of ['meeting-minutes/normalize.js', 'meeting-minutes/create-form.js', 'meeting-minutes/reading-layout.js', 'workspace-kit.js', 'meeting-minutes.js']) writeFileSync(join(dir, file), ui(file));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     // A tab that opened an earlier build holds modules that ignore the new argument.
     writeFileSync(join(dir, 'meeting-minutes-page.js'), 'export const stale = true;');

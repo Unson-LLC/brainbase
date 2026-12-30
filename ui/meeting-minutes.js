@@ -199,6 +199,9 @@ export function createMeetingMinutesUI({
   canEditMinutes,
   hostFilters = [],
   currentPrincipalId,
+  // Optional reading layout: a layout object, a function returning one, or true when the host
+  // supplies it later through setReadingLayout(). Omitted keeps the existing detail exactly.
+  readingLayout,
   // Opt-in: send the keyword to the host list endpoint as `query` (title, participants and
   // published current body, AND-matched) instead of narrowing only the loaded titles.
   // Omitted or false keeps the client-side keyword filter exactly as before.
@@ -897,6 +900,7 @@ export function createMeetingMinutesUI({
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
+    readingLayout,
     get disposed() { return disposed; },
     get detailRequestGeneration() { return detailRequestGeneration; },
     get pendingWrite() { return pendingWrite; },
@@ -1138,6 +1142,9 @@ export function createMeetingMinutesUI({
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,
     openMeeting: meetingId => loadDetail(meetingId),
+    // Hand over a reading layout the host prepared; see docs/specs/story-meeting-minutes-reading-layout-v1.md.
+    // A tab that still holds an older cached detail view simply keeps the existing detail.
+    setReadingLayout: layout => detailView.setReadingLayout?.(layout),
     requestLeave: action => requestLeave(action),
     destroy() {
       disposed = true; listRequestGeneration += 1; advanceDetailGeneration(); cancelSearchTimer();
