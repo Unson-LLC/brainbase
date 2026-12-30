@@ -137,7 +137,7 @@ export const VIEWER_RELATION_MESSAGES = Object.freeze({
   invalid: 'あなたとの関係の応答の形式が不正なため、確認できません。',
 });
 export const PROJECT_ROLES_MESSAGES = Object.freeze({
-  empty: '関わるプロジェクト・役割の記録はありません。',
+  empty: 'あなたが見られる範囲に、関わるプロジェクトの記録はありません。',
   partial: '一部を読み取れませんでした。ここに出ているのは読み取れた分だけです。',
   unknown: '一部を読み取れませんでした。関わるプロジェクト・役割が無いとは言えません。',
   invalid: '関わるプロジェクト・役割の応答の形式が不正なため、表示できません。',
