@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { createMinutesPage, loadedCountText, PARTIAL_ZERO_READING, minutesListState, minutesDay, minutesDateCell, normalizeTotalCount, mergeTotalCount, knownListTotal, formatListCount, listCountNote } from '../../ui/meeting-minutes-page.js';
+import { sortMeetings } from '../../ui/meeting-minutes/normalize.js';
 
 const documentRecord = (id, extra = {}) => ({ minutes_id: id, current_version_id: `${id}-current`, ...extra });
 const currentState = (id, status) => ({ minutes_id: id, version_id: `${id}-current`, status });
@@ -802,12 +803,24 @@ describe('meeting page counts while older pages remain (partial load boundaries)
     expect(h.periods()).toEqual({ 今週: ['2+', '2件以上'], 先週: ['', PARTIAL_ZERO_READING], それより前: ['', PARTIAL_ZERO_READING] });
   });
 
-  it('treats a loaded undated meeting as the end of every dated meeting, but not of older undated ones', () => {
+  it('does not settle a period from a loaded meeting without scheduled_at', () => {
     const h = pageHarness([], { initialEntries: [...thisWeek, undated('u1')], initialState: { nextCursor: 'older' } });
-    expect(h.periods()).toEqual({ 今週: ['2', '2件'], 先週: ['0', '0件'], それより前: ['', PARTIAL_ZERO_READING] });
+    expect(h.periods()).toEqual({ 今週: ['2+', '2件以上'], 先週: ['', PARTIAL_ZERO_READING], それより前: ['', PARTIAL_ZERO_READING] });
     expect(h.undatedButton()).toBe('日時なし 1+');
     h.state.nextCursor = null; h.render();
+    expect(h.periods()).toEqual({ 今週: ['2', '2件'], 先週: ['0', '0件'], それより前: ['0', '0件'] });
     expect(h.undatedButton()).toBe('日時なし 1');
+  });
+
+  it('keeps last week a lower bound when an undated meeting with a newer version date sorts before it', () => {
+    // sortMeetings places this undated meeting by its version date (this week), ahead of last week's.
+    const versioned = { meeting: { meeting_id: 'u', title: 'u', project_codes: ['alpha'], participant_ids: ['self'] }, minutes: [{ ...documentRecord('u'), versions: [{ version_id: 'u-v', created_at: '2026-11-11T01:00:00Z' }] }] };
+    const page1 = sortMeetings([dated('l1', '2026-11-05'), versioned]);
+    expect(page1.map(e => e.meeting.meeting_id)).toEqual(['u', 'l1']);
+    const h = pageHarness([], { initialEntries: page1, initialState: { nextCursor: 'older' } });
+    expect(h.periods()).toEqual({ 今週: ['0', '0件'], 先週: ['1+', '1件以上'], それより前: ['', PARTIAL_ZERO_READING] });
+    h.entries = sortMeetings([...page1, dated('l2', '2026-11-04')]); h.state.nextCursor = null; h.render();
+    expect(h.periods()).toEqual({ 今週: ['0', '0件'], 先週: ['2', '2件'], それより前: ['0', '0件'] });
   });
 
   it('does not trust the page order during a server search, so every period stays a lower bound', () => {

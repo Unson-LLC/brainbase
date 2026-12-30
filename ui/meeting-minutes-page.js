@@ -411,10 +411,11 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const dates=activeEntries.map(e=>minutesDay(e.meeting.scheduled_at)).filter(Boolean);
     const count=from=>dates.filter(day=>day>=from&&day<=today).length;
     const searching=serverSearchActive();
-    // Pages arrive newest meeting first and undated meetings after every dated one. While pages
-    // remain, a period is complete only once a loaded meeting is older than its start or undated.
+    // Pages arrive newest scheduled_at first. While pages remain, a period is complete only once a
+    // loaded meeting has a scheduled_at older than its start. A loaded meeting without scheduled_at
+    // is no proof: the list is re-sorted by fallback dates, so it can sit among dated meetings.
     // A server search may answer in another order, so then no period is known to be complete.
-    const settled=from=>!more||(!searching&&(activeEntries.length>dates.length||dates.some(day=>day<from)));
+    const settled=from=>!more||(!searching&&dates.some(day=>day<from));
     const periodCounts=n(doc,'span','mp-period-counts');
     for(const [label,value,complete] of [['今週',count(week),settled(week)],['先週',dates.filter(day=>day>=previous&&day<week).length,settled(previous)],['それより前',dates.filter(day=>day<previous).length,!more]]){
       const item=n(doc,'span','mp-period-count',`${label} `),number=n(doc,'b','mp-period-number');
