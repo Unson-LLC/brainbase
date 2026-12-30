@@ -781,6 +781,8 @@
 
 .bb-world--canvas .bb-world-pulse { bottom: 54px; }
 .bb-world-pulse[hidden] { display: none; }
+/* 「世界の見方」を開いている間は、同じ左下にある「世界のいま」を隠す。visibility だけを使うので、閉じれば開いていた形・たたんでいた形のまま戻る。 */
+.bb-world-stage.is-world-help-open .bb-world-pulse { visibility: hidden; pointer-events: none; }
 .bb-world-pulse *, .bb-world-pulse *::before { box-sizing: border-box; }
 .bb-world-pulse button { font: inherit; color: inherit; cursor: pointer; }
 .bb-world-pulse :focus-visible { outline: 2px solid var(--bb-color-focus); outline-offset: 2px; }

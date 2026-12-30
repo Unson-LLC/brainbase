@@ -4,7 +4,7 @@
  * the host's own Graph and never mixed into it.
  *
  * A host that has such a snapshot passes `ownShare: { basePath }` to
- * 「プロジェクトと関係者」 and 「情報と関係」, and mounts
+ * 「プロジェクトと関係者」 and 「会社の正本」, and mounts
  * `createOwnObjectivesView` for the objectives.  The section is read-only,
  * has its own label, and reads its own routes with a second client:
  *

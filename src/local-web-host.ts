@@ -1478,7 +1478,7 @@ export function createWorldModelReadModule(context: LocalWebModuleContext): Loca
 }
 
 /**
- * 「プロジェクトと関係者」 and 「情報と関係」: the local Graph read and correction
+ * 「プロジェクトと関係者」 and 「会社の正本」: the local Graph read and correction
  * routes under `/api/graph`.  Graph v1 and a missing data set are answered by
  * the handler itself (`migration_required` / `not_initialized`), never as zero
  * items.  The host has already required the launch token and the same origin
@@ -1554,7 +1554,7 @@ export function createPersonalMemoryModule(context: LocalWebModuleContext): Loca
   };
 }
 
-/** 今日 (value proofs), 目的と現状 (objectives + world model), プロジェクトと関係者 and 情報と関係 (Graph). */
+/** 今日 (value proofs), 目的と現状 (objectives + world model), プロジェクトと関係者 and 会社の正本 (Graph). */
 export function defaultLocalWebModules(context: LocalWebModuleContext): LocalWebModule[] {
   return [
     createLocalStatusModule(context),
@@ -1614,7 +1614,7 @@ const meta = (name) => document.querySelector(\`meta[name="\${name}"]\`)?.getAtt
 // Keep the query portion intact; the shell parses the Graph entity query and
 // only treats the entity id as a target of the Graph screen.
 const screenFromHash = () => location.hash.replace(/^#/, '') || undefined;
-// A screen that opened its own address (a record of 情報と関係) goes back with the
+// A screen that opened its own address (a record of 会社の正本) goes back with the
 // browser's history, so 「一覧に戻る」 and the back button land on the same list.
 // Each entry remembers how many records deep it is, which stays right when the
 // owner also uses the browser's back and forward.

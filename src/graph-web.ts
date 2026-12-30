@@ -23,7 +23,7 @@ import type { CanonicalEdge, CanonicalEntity, CanonicalEntityKind, CoreRelation,
 
 /**
  * Read views of the canonical local Graph for the local Web screens
- * "プロジェクトと関係者" and "情報と関係".
+ * "プロジェクトと関係者" and "会社の正本".
  *
  * Every function takes an explicit data directory chosen by the host, never by
  * the browser. A Graph v1 file is reported as `migration_required` and a
