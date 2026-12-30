@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { createMinutesPage, minutesListState, minutesDay, minutesDateCell } from '../../ui/meeting-minutes-page.js';
+import { createMinutesPage, minutesListState, minutesDay, minutesDateCell, normalizeTotalCount, mergeTotalCount, knownListTotal, formatListCount, listCountNote } from '../../ui/meeting-minutes-page.js';
 
 const documentRecord = (id, extra = {}) => ({ minutes_id: id, current_version_id: `${id}-current`, ...extra });
 const currentState = (id, status) => ({ minutes_id: id, version_id: `${id}-current`, status });
@@ -145,6 +145,7 @@ function pageHarness(selected = [], options = {}) {
   };
   const listPane = createElement('div');
   h.rows = () => listPane.children.filter(node => node.className === 'mp-rows').at(-1).children;
+  h.countNote = () => listPane.children.filter(node => node.className === 'mp-count').at(-1)?.textContent;
   const page = createMinutesPage({ doc, state, toolbar: createElement('div'), listPane, keyword: createElement('input'),
     clock: () => '2026-11-12T00:00:00Z', hostFilters: () => [filter], principalIds: () => ['self'],
     sortMeetings: entries => entries, matchesFilters: () => true, listState: minutesListState, versionNumber: () => 1,
@@ -603,5 +604,114 @@ describe('meeting page title and project tooltip attributes', () => {
     expect(emptyProjectCell.children).toHaveLength(1);
     expect(emptyProjectCell.children[0].textContent).toBe('所属未確認');
     expect(emptyProjectCell.children[0].attributes.title).toBe('所属未確認');
+  });
+});
+
+describe('meeting list total_count helpers', () => {
+  it('accepts only a non-negative safe integer as the total', () => {
+    expect(normalizeTotalCount(0)).toBe(0);
+    expect(normalizeTotalCount(141)).toBe(141);
+    expect(normalizeTotalCount(Number.MAX_SAFE_INTEGER)).toBe(Number.MAX_SAFE_INTEGER);
+    for (const value of [undefined, null, -1, 1.5, Number.NaN, Infinity, -Infinity, '141', Number.MAX_SAFE_INTEGER + 1, true, {}, []]) {
+      expect(normalizeTotalCount(value)).toBeNull();
+    }
+  });
+
+  it('replaces the total on a full load and keeps or drops it on a continuation', () => {
+    expect(mergeTotalCount(141, { meetings: [] }, false)).toBeNull();
+    expect(mergeTotalCount(null, { total_count: 141 }, false)).toBe(141);
+    expect(mergeTotalCount(141, { total_count: 'x' }, false)).toBeNull();
+    expect(mergeTotalCount(141, { meetings: [] }, true)).toBe(141);
+    expect(mergeTotalCount(141, { total_count: null }, true)).toBeNull();
+    expect(mergeTotalCount(141, { total_count: 150 }, true)).toBe(150);
+    expect(mergeTotalCount(141, { total_count: -3 }, true)).toBeNull();
+  });
+
+  it('uses the loaded count once every page is read and refuses a total below the loaded rows', () => {
+    expect(knownListTotal(null, 141, 60)).toBe(60);
+    expect(knownListTotal(null, null, 60)).toBe(60);
+    expect(knownListTotal('older', 141, 50)).toBe(141);
+    expect(knownListTotal('older', 50, 50)).toBe(50);
+    expect(knownListTotal('older', 49, 50)).toBeNull();
+    expect(knownListTotal('older', null, 50)).toBeNull();
+  });
+
+  it('keeps the earlier wording when the total is unknown or every page is loaded', () => {
+    expect(listCountNote('older', false)).toBe('（続きあり・絞り込みは読込済みの会議が対象）');
+    for (const totalCount of [undefined, null, 10, -1, 1.5, '141', Number.NaN]) {
+      expect(formatListCount({ layout: 'table', loadedCount: 50, visibleCount: 18, nextCursor: 'older', totalCount })).toBe('18件（続きあり・絞り込みは読込済みの会議が対象）');
+      expect(formatListCount({ loadedCount: 50, visibleCount: 18, narrowed: true, nextCursor: 'older', totalCount, searching: true }))
+        .toBe('50件中18件（一致した会議の続きあり・タブや期間などの絞り込みは読込済みの会議が対象）');
+      expect(formatListCount({ loadedCount: 50, visibleCount: 50, nextCursor: 'older', totalCount })).toBe('50件（続きあり・絞り込みは読込済みの会議が対象）');
+    }
+    expect(formatListCount({ layout: 'table', loadedCount: 60, visibleCount: 60, nextCursor: null, totalCount: 141 })).toBe('60件');
+    expect(formatListCount({ loadedCount: 60, visibleCount: 3, narrowed: true, nextCursor: null, totalCount: 141 })).toBe('60件中3件');
+  });
+
+  it('shows the known total in all four table and list patterns without guessing unread matches', () => {
+    const base = { loadedCount: 50, nextCursor: 'older', totalCount: 141 };
+    expect(formatListCount({ ...base, layout: 'table', visibleCount: 50 })).toBe('全141件（50件を表示中）');
+    expect(formatListCount({ ...base, layout: 'table', visibleCount: 50, searching: true })).toBe('一致した全141件（50件を表示中）');
+    expect(formatListCount({ ...base, layout: 'table', visibleCount: 18, narrowed: true }))
+      .toBe('18件（全141件のうち50件を読込済み・絞り込みは読込済みの会議が対象）');
+    expect(formatListCount({ ...base, layout: 'table', visibleCount: 18, narrowed: true, searching: true }))
+      .toBe('18件（一致した全141件のうち50件を読込済み・タブや期間などの絞り込みは読込済みの会議が対象）');
+    expect(formatListCount({ ...base, visibleCount: 50 })).toBe('全141件（50件を表示中・絞り込みは読込済みの会議が対象）');
+    expect(formatListCount({ ...base, visibleCount: 50, searching: true })).toBe('一致した全141件（50件を表示中・タブや期間などの絞り込みは読込済みの会議が対象）');
+    expect(formatListCount({ ...base, visibleCount: 18, narrowed: true }))
+      .toBe('50件中18件（全141件のうち50件を読込済み・絞り込みは読込済みの会議が対象）');
+    expect(formatListCount({ ...base, visibleCount: 18, narrowed: true, searching: true }))
+      .toBe('50件中18件（一致した全141件のうち50件を読込済み・タブや期間などの絞り込みは読込済みの会議が対象）');
+    for (const searching of [false, true]) for (const narrowed of [false, true]) for (const layout of ['table', 'list']) {
+      expect(formatListCount({ ...base, layout, visibleCount: 18, narrowed, searching })).not.toContain('141件中');
+    }
+  });
+});
+
+describe('meeting page tab counts with a known total', () => {
+  const tabCounts = () => Object.fromEntries(['おすすめ', '自分が出た会議', '確認待ち', 'すべて'].map(label => {
+    const badge = controls.buttons.find(button => button.textContent === label).querySelector('b');
+    return [label, [badge.textContent, badge.attributes['aria-label']]];
+  }));
+
+  it('shows the total only on the すべて tab while older pages remain', () => {
+    const h = pageHarness([], { initialState: { nextCursor: 'older', totalCount: 141 } });
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2+', '2件以上'], 自分が出た会議: ['2+', '2件以上'], 確認待ち: ['1+', '1件以上'], すべて: ['141', '141件'],
+    });
+    h.state.totalCount = 2; h.render();
+    expect(tabCounts()['すべて']).toEqual(['3+', '3件以上']);
+    for (const value of [null, undefined, -1, 1.5, '141', Number.NaN]) {
+      h.state.totalCount = value; h.render();
+      expect(tabCounts()['すべて']).toEqual(['3+', '3件以上']);
+    }
+    h.state.totalCount = 141; h.state.nextCursor = null; h.render();
+    expect(tabCounts()).toEqual({
+      おすすめ: ['2', '2件'], 自分が出た会議: ['2', '2件'], 確認待ち: ['1', '1件'], すべて: ['3', '3件'],
+    });
+  });
+
+  it('keeps the loading badge until the first page arrives even with a total', () => {
+    const h = pageHarness([], { skipInitialRender: true, initialEntries: [], initialState: { loading: true, nextCursor: null, totalCount: 141 } });
+    h.render();
+    const badge = h.tab('すべて').querySelector('b');
+    expect(badge.textContent).toBe('');
+    expect(badge.classList.contains('is-loading')).toBe(true);
+  });
+
+  it('writes the table count line from the total for plain and narrowed views', () => {
+    const h = pageHarness([], { initialView: 'all', initialState: { nextCursor: 'older', totalCount: 141 } });
+    expect(h.countNote()).toBe('全141件（3件を表示中）');
+    h.tab('おすすめ').click();
+    expect(h.countNote()).toBe('2件（全141件のうち3件を読込済み・絞り込みは読込済みの会議が対象）');
+    h.state.totalCount = null; h.render();
+    expect(h.countNote()).toBe('2件（続きあり・絞り込みは読込済みの会議が対象）');
+  });
+
+  it('writes the table count line for a server search', () => {
+    const h = pageHarness([], { initialView: 'all', serverSearchActive: () => true, initialState: { nextCursor: 'older', totalCount: 141, filters: { query: '予算', from: '', to: '', participant: '', status: '' } } });
+    expect(h.countNote()).toBe('一致した全141件（3件を表示中）');
+    h.tab('自分が出た会議').click();
+    expect(h.countNote()).toBe('2件（一致した全141件のうち3件を読込済み・タブや期間などの絞り込みは読込済みの会議が対象）');
   });
 });

@@ -2560,3 +2560,141 @@ describe('meeting minutes UI opt-in server search (UNS-23980)', () => {
     expect(requests).toEqual(['?limit=50']);
   });
 });
+
+describe('meeting minutes list total_count (BB-260)', () => {
+  const LIST_PATH = '/api/meeting-minutes';
+  const page = (prefix, count, extra = {}) => ({
+    absence_confirmed: true,
+    meetings: Array.from({ length: count }, (_, i) => ({ meeting: meetingRecord(`${prefix}-${i}`, `${prefix} ${i}`), minutes: [] })),
+    ...extra,
+  });
+  const mountTable = (respond, options = {}) => {
+    const requests = [];
+    const doc = createTableDocument();
+    const root = doc.createElement('div');
+    doc.body.append(root);
+    const view = createMeetingMinutesUI({
+      root, document: doc, pagePresentation: 'table', initialView: 'all', ...options,
+      fetcher: async (path) => { const query = path.slice(LIST_PATH.length); requests.push(query); return respond(query, requests.length); },
+    });
+    const badges = () => doc.querySelectorAll('.bb-ws-tab-count').map(badge => [badge.textContent, badge.getAttribute('aria-label')]);
+    const count = () => doc.querySelector('.mp-count').textContent;
+    const more = () => doc.querySelectorAll('button').find(button => button.textContent === 'もっと見る');
+    return { doc, root, view, requests, badges, count, more };
+  };
+
+  it('shows the total on the すべて tab and the count line from the first page', async () => {
+    const t = mountTable(() => jsonResponse(200, page('m', 50, { next_cursor: 'older', total_count: 141 })));
+    await flush();
+    expect(t.view.state.totalCount).toBe(141);
+    const badges = t.badges();
+    expect(badges.at(-1)).toEqual(['141', '141件']);
+    for (const badge of badges.slice(0, 3)) expect(badge[0]).toMatch(/\+$/u);
+    expect(badges[1]).toEqual(['0+', '0件以上']);
+    expect(t.count()).toBe('全141件（50件を表示中）');
+    expect(t.count()).not.toContain('141件中');
+    t.view.destroy();
+  });
+
+  it('keeps 50+ and the continuation note for an old server or an untrusted total', async () => {
+    for (const total_count of [undefined, null, -1, 1.5, '141', Number.NaN, 10]) {
+      const t = mountTable(() => jsonResponse(200, page('m', 50, { next_cursor: 'older', total_count })));
+      await flush();
+      expect(t.badges().at(-1)).toEqual(['50+', '50件以上']);
+      expect(t.count()).toBe('50件（続きあり・絞り込みは読込済みの会議が対象）');
+      t.view.destroy();
+    }
+  });
+
+  it('updates, keeps, or drops the total on もっと見る and settles on the last page', async () => {
+    const pages = {
+      '?limit=50': page('p1', 50, { next_cursor: 'c2', total_count: 141 }),
+      '?limit=50&cursor=c2': page('p2', 50, { next_cursor: 'c3' }),
+      '?limit=50&cursor=c3': page('p3', 30, { next_cursor: 'c4', total_count: 135 }),
+      '?limit=50&cursor=c4': page('p4', 2, { next_cursor: 'c5', total_count: null }),
+      '?limit=50&cursor=c5': page('p5', 3, { total_count: 135 }),
+    };
+    const t = mountTable(query => jsonResponse(200, pages[query]));
+    await flush();
+    await t.more().click(); await flush();
+    expect(t.view.state.totalCount).toBe(141);
+    expect(t.badges().at(-1)).toEqual(['141', '141件']);
+    expect(t.count()).toBe('全141件（100件を表示中）');
+    await t.more().click(); await flush();
+    expect(t.view.state.totalCount).toBe(135);
+    expect(t.count()).toBe('全135件（130件を表示中）');
+    await t.more().click(); await flush();
+    expect(t.view.state.totalCount).toBeNull();
+    expect(t.badges().at(-1)).toEqual(['132+', '132件以上']);
+    await t.more().click(); await flush();
+    expect(t.more()).toBeUndefined();
+    expect(t.badges().at(-1)).toEqual(['135', '135件']);
+    for (const [text] of t.badges()) expect(text).not.toContain('+');
+    expect(t.count()).toBe('135件');
+    t.view.destroy();
+  });
+
+  it('shows the matching total for a server search and drops it when the search is cleared', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const t = mountTable(query => jsonResponse(200, query === '?limit=50'
+        ? page('m', 50, { next_cursor: 'older' })
+        : { ...page('hit', 50, { next_cursor: 'more hits', total_count: 77 }), absence_confirmed: false }), { serverSearch: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(t.view.state.totalCount).toBeNull();
+      const keyword = t.doc.querySelector('.bb-minutes-filter-keyword');
+      keyword.value = '予算';
+      keyword.dispatchEvent({ type: 'input', bubbles: true });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(t.view.state.totalCount).toBe(77);
+      expect(t.count()).toBe('一致した全77件（50件を表示中）');
+      keyword.value = '';
+      keyword.dispatchEvent({ type: 'input', bubbles: true });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(t.requests.at(-1)).toBe('?limit=50');
+      expect(t.view.state.totalCount).toBeNull();
+      expect(t.badges().at(-1)).toEqual(['50+', '50件以上']);
+      t.view.destroy();
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('forgets the total after an access error and keeps it after a retryable failure', async () => {
+    for (const [status, kept] of [[401, null], [403, null], [404, null], [503, 141]]) {
+      let failing = false;
+      const t = mountTable(() => failing
+        ? jsonResponse(status, { error: { code: status === 503 ? 'unavailable' : 'not_found', message: 'x' } })
+        : jsonResponse(200, page('m', 50, { next_cursor: 'older', total_count: 141 })));
+      await flush();
+      failing = true;
+      await t.view.refresh();
+      expect(t.view.state.totalCount).toBe(kept);
+      t.view.destroy();
+    }
+  });
+
+  it('writes the total into the list sort note in all four patterns', async () => {
+    const note = root => findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent;
+    const root = new FakeElement('div');
+    const view = createMeetingMinutesUI({ root, document: new FakeDocument(),
+      fetcher: async () => jsonResponse(200, { ...meetingListFor(meetingRecord('a', '週次定例'), meetingRecord('b', '月次')), next_cursor: 'older', total_count: 141 }) });
+    await flush();
+    expect(note(root)).toBe('全141件（2件を表示中・絞り込みは読込済みの会議が対象）');
+    const keyword = findAll(root, node => node.className.includes('bb-minutes-filter-keyword'))[0];
+    keyword.value = '週次';
+    keyword.listeners.get('input')();
+    expect(note(root)).toBe('2件中1件（全141件のうち2件を読込済み・絞り込みは読込済みの会議が対象）');
+    view.destroy();
+  });
+
+  it('subtracts a meeting whose minutes were all withdrawn from the total', async () => {
+    const withdrawn = { ...meetingDetail(), minutes: [{ ...meetingDetail().minutes[0], withdrawal: { actor_id: 'owner', withdrawn_at: '2026-10-16T01:00:00.000Z' } }] };
+    const t = mountTable(query => query === '/meeting-1' ? jsonResponse(200, withdrawn)
+      : jsonResponse(200, { ...meetingList(), meetings: [...meetingList().meetings, ...page('m', 49).meetings], next_cursor: 'older', total_count: 141 }));
+    await flush();
+    await t.view.openMeeting('meeting-1');
+    expect(t.view.state.meetings).toHaveLength(49);
+    expect(t.view.state.totalCount).toBe(140);
+    expect(t.badges().at(-1)).toEqual(['140', '140件']);
+    t.view.destroy();
+  });
+});
