@@ -161,7 +161,44 @@ describe('hideConfirmationState on the list presentation', () => {
   });
 });
 
+describe('hideConfirmationState remaining wording', () => {
+  it('keeps the old-version notice, history and read-only guidance free of confirmation state', async () => {
+    const { doc, root, ui } = mount({ hideConfirmationState: true, canEditMinutes: false });
+    await flush();
+    await ui.openMeeting('m-new');
+    await flush();
+    expect(root.textContent).toContain('編集はプロジェクトの編集権限がある人が行います');
+    const history = doc.querySelectorAll('button').find(node => node.textContent.startsWith('版の履歴'));
+    history.click();
+    doc.querySelectorAll('.bb-minutes-version').find(node => node.textContent.startsWith('第1版')).click();
+    await flush();
+    expect(root.textContent).toContain('古い版を表示しています。最新は第2版です。');
+    expect(root.textContent).not.toMatch(CONFIRM_PATTERN);
+    // The default keeps the state in the same notice.
+    const shown = mount({ canEditMinutes: false });
+    await flush();
+    await shown.ui.openMeeting('m-new');
+    await flush();
+    expect(shown.root.textContent).toContain('確認はプロジェクトの編集権限がある人が行います');
+  });
+
+  it('tells the host once when a stored waiting view is replaced by the first user choice', async () => {
+    const calls = [];
+    const { doc } = mount({ pagePresentation: 'table', hideConfirmationState: true, initialView: 'waiting', onViewChange: (...args) => calls.push(args) });
+    await flush();
+    expect(calls).toEqual([]);
+    doc.querySelectorAll('[role=tab]').find(node => node.textContent.startsWith('すべて')).click();
+    expect(calls.map(([view]) => view)).toEqual(['all']);
+  });
+});
+
 describe('hideConfirmationState public contract', () => {
+  it('aligns the project column under its header once the confirmation column is gone', () => {
+    const css = readFileSync(new URL('../../ui/meeting-minutes-page.css', import.meta.url), 'utf8');
+    expect(css).toMatch(/\.is-confirmation-hidden \.mp-row > :nth-child\(4\) \{ justify-self:start; \}/u);
+    expect(css).toMatch(/\.bb-minutes-screen\.bb-minutes-table\.is-confirmation-hidden \{ --bb-card-columns: 92px 48px minmax\(0,1fr\) 200px 170px 96px; \}/u);
+  });
+
   it('gives the changed modules a new capability identity so a cached older tab cannot mix them', () => {
     const source = readFileSync(new URL('../../ui/meeting-minutes.js', import.meta.url), 'utf8');
     expect(source).toContain("./meeting-minutes-page.js?capability=hide-confirmation-state-v1'");

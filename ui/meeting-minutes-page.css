@@ -114,6 +114,7 @@
 /* hideConfirmationState drops the confirmation column, so the later columns move up by one. */
 .bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns: 92px 48px minmax(0,1fr) 200px 170px 96px; }
 .is-confirmation-hidden .mp-table-head > :nth-child(4) { text-align:left; }
+.is-confirmation-hidden .mp-row > :nth-child(4) { justify-self:start; }
 @media(max-width:1300px) and (min-width:1201px) { .bb-minutes-screen.bb-minutes-table { --bb-card-columns:72px 44px minmax(150px,1fr) 80px 140px 100px 80px; } .mp-summary { white-space:normal; } }
 @media(max-width:1300px) and (min-width:1201px) { .bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns:72px 44px minmax(150px,1fr) 140px 100px 80px; } }
 @media(max-width:1200px) {

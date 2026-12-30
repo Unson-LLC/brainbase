@@ -86,7 +86,8 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   let view = explicitInitialView ?? 'recommend', mine = view === 'recommend', noDate = false, period = '';
   let sort = startSort(view);
   let canAutoFallback = explicitInitialView === null;
-  let lastNotifiedView = view;
+  // A remapped stored view stays the last one the host heard, so the first choice of the new view is reported.
+  let lastNotifiedView = requestedView ?? view;
   let loaded = false;
   if (view === 'waiting') state.filters = { ...state.filters, status: 'pending' };
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
@@ -166,7 +167,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     view = value; mine = value === 'recommend'; noDate = false; period = '';
     state.filters = { query: state.filters.query, from: '', to: '', participant: '', status: value === 'waiting' && !hide ? 'pending' : '' };
     sort = startSort(value);
-    if (previousView !== value) notifyViewChange(value, reason, previousView);
+    notifyViewChange(value, reason, previousView);
   }
   const reset = () => chooseView(view);
   const box = (label, options, value, onChange, extra = {}) => {
