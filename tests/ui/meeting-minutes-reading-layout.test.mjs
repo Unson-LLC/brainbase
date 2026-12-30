@@ -44,12 +44,13 @@ const layout = (over = {}) => ({
   ...over,
 });
 
-async function mount(opts = {}, det = detail()) {
+async function mount(opts = {}, det = detail(), more = {}) {
   El.focused = null;
   const root = new El('div');
   const rail = new El('div');
   const fetcher = async (path) => {
     if (path.endsWith('/m1')) return ok(det);
+    for (const [id, body] of Object.entries(more)) if (path.endsWith(`/${id}`)) return ok(body);
     return ok({ absence_confirmed: true, meetings: [{ meeting: MEETING, minutes: [{ minutes_id: 'd1' }] }] });
   };
   const ui = createMeetingMinutesUI({ root, rail, document: D, fetcher, currentPrincipalId: 'u1', ...opts });
@@ -120,6 +121,55 @@ describe('readingLayout', () => {
     expect(txt(root)).not.toContain('決まったこと');
     ui.setReadingLayout(layout());
     expect(txt(root)).toContain('決まったこと');
+  });
+
+  it('drops a late layout for another meeting so it does not appear when that meeting opens', async () => {
+    const m2 = { ...MEETING, meeting_id: 'm2', title: '別の会議' };
+    const { root, ui } = await mount({ readingLayout: true }, detail(), { m2: detail('v1', { meeting: m2 }) });
+    ui.setReadingLayout(layout({ meetingId: 'm2' }));
+    expect(txt(root)).not.toContain('決まったこと');
+    await ui.openMeeting('m2');
+    await flush();
+    expect(ui.state.detail.meeting.meeting_id).toBe('m2');
+    expect(txt(root)).not.toContain('決まったこと');
+  });
+
+  it('drops a late layout for another version so it does not appear when that version is selected', async () => {
+    const { root, ui } = await mount({ readingLayout: true });
+    ui.setReadingLayout(layout({ versionId: 'v1' }));
+    expect(txt(root)).not.toContain('決まったこと');
+    const history = all(root, (n) => n.tagName === 'BUTTON' && txt(n).startsWith('版の履歴'))[0];
+    history.click();
+    const old = all(root, (n) => n.className.startsWith('bb-minutes-version') && n.tagName === 'BUTTON' && txt(n).includes('第1版'))[0];
+    old.click();
+    expect(ui.state.versionId).toBe('v1');
+    expect(txt(root)).not.toContain('決まったこと');
+  });
+
+  it('forgets a shown layout once another version is on screen', async () => {
+    const { root, ui } = await mount({ readingLayout: true });
+    ui.setReadingLayout(layout());
+    expect(txt(root)).toContain('決まったこと');
+    const history = all(root, (n) => n.tagName === 'BUTTON' && txt(n).startsWith('版の履歴'))[0];
+    history.click();
+    all(root, (n) => n.className.startsWith('bb-minutes-version') && n.tagName === 'BUTTON' && txt(n).includes('第1版'))[0].click();
+    expect(txt(root)).not.toContain('決まったこと');
+    all(root, (n) => n.className.startsWith('bb-minutes-version') && n.tagName === 'BUTTON' && txt(n).includes('第2版'))[0].click();
+    expect(ui.state.versionId).toBe('v2');
+    expect(txt(root)).not.toContain('決まったこと');
+  });
+
+  it('hides the older transcript disclosure only when the layout brings a transcript', async () => {
+    const withTranscript = detail('v1', { doc: { metadata: { __brainbase_mcp_meeting_minutes_draft_v1: { transcript: '山田: 元の文字起こし' } } } });
+    const disclosures = (root) => all(root, (n) => n.tagName === 'DETAILS' && txt(n).includes('文字起こし'));
+    const plain = await mount({}, withTranscript);
+    expect(disclosures(plain.root)).toHaveLength(1);
+    const on = await mount({ readingLayout: layout() }, withTranscript);
+    expect(byRole(on.root, 'tab')).toHaveLength(2);
+    expect(disclosures(on.root)).toHaveLength(0);
+    const none = await mount({ readingLayout: layout({ transcript: null }) }, withTranscript);
+    expect(byRole(none.root, 'tab')).toHaveLength(2);
+    expect(disclosures(none.root)).toHaveLength(1);
   });
 
   it('does not show the latest version layout while an older version is selected', async () => {

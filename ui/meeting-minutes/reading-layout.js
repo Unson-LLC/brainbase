@@ -286,6 +286,9 @@ export function createReadingLayoutView({ doc, state, makeElement, button, readi
   let hostLayout = null;
   let who = null;
 
+  const matches = (value, meetingId, versionId) => isRecord(value)
+    && Boolean(text(versionId)) && text(value.meetingId) === text(meetingId) && text(value.versionId) === text(versionId);
+
   // Only a layout whose meeting and version match what is on screen is used.
   function resolve(detail, documentRecord, version) {
     let raw = hostLayout ?? readingLayout;
@@ -316,6 +319,8 @@ export function createReadingLayoutView({ doc, state, makeElement, button, readi
 
   function decorate(pane, detail, documentRecord = null, selectedVersion = null) {
     who = null;
+    // Once another meeting or version is on screen, a host value for the previous one is gone for good.
+    if (hostLayout && !matches(hostLayout, detail?.meeting?.meeting_id, state.versionId)) hostLayout = null;
     if (!on() || !isRecord(detail?.meeting) || !Array.isArray(detail.minutes) || detail.minutes.length !== 1) return;
     const record = detail.minutes[0];
     const section = find(pane, (node) => hasClass(node, 'bb-minutes-document'));
@@ -348,7 +353,16 @@ export function createReadingLayoutView({ doc, state, makeElement, button, readi
     const content = find(section, (node) => hasClass(node, 'bb-minutes-version-content'));
     const parts = kids(content);
     const bodyRoot = parts.find((node) => node.getAttribute?.('data-minutes-external-body') != null);
-    if (!editing && content && bodyRoot && parts.length === 2) content.replaceChildren(renderBody(layout, parts[0], bodyRoot));
+    if (!editing && content && bodyRoot && parts.length === 2) {
+      content.replaceChildren(renderBody(layout, parts[0], bodyRoot));
+      // The transcript tab replaces the older "文字起こし" disclosure; two transcript views never show together.
+      // detail-view.js appends that disclosure right after the content when the draft metadata carries a transcript.
+      const draftTranscript = record.metadata?.__brainbase_mcp_meeting_minutes_draft_v1?.transcript;
+      const next = kids(section)[kids(section).indexOf(content) + 1];
+      if (layout.transcript && typeof draftTranscript === 'string' && draftTranscript.trim() && hasClass(next, 'bb-ws-disclosure')) {
+        section.replaceChildren(...kids(section).filter((node) => node !== next));
+      }
+    }
     if (storage) {
       const rest = kids(section).filter((node) => !slots.includes(node));
       const at = rest.findIndex((node) => node.className === 'bb-minutes-identifiers');
@@ -373,10 +387,13 @@ export function createReadingLayoutView({ doc, state, makeElement, button, readi
   }
 
   // The host hands over a layout it prepared (possibly late); only the detail on screen is redrawn.
+  // A value that does not match the meeting and version on screen is discarded, not kept for later.
   function set(layout) {
-    hostLayout = isRecord(layout) ? layout : null;
+    const shown = state.detail?.versions?.find((version) => version?.version_id === state.versionId) ?? null;
+    if (!isRecord(layout)) hostLayout = null;
+    else if (matches(layout, state.detail?.meeting?.meeting_id, shown?.version_id)) hostLayout = layout;
+    else return;
     if (!on() || !state.detail || busy() || state.editingMinutesId || state.withdrawingMinutesId) return;
-    const shown = state.detail.versions?.find((version) => version?.version_id === state.versionId) ?? null;
     const owner = shown
       ? state.detail.minutes?.find((entry) => entry?.minutes_id === shown.minutes_id) ?? null
       : state.detail.minutes?.[0] ?? null;
