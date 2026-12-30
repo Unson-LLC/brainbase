@@ -24,7 +24,7 @@ permissions:
 jobs:
   build-and-test:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
       postgres:
@@ -114,7 +114,7 @@ jobs:
 
   formal-release-validate-linux:
     if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
@@ -155,7 +155,7 @@ jobs:
 
       # build-and-test (22, complete) already executes the complete Vitest suite
       # (including PostgreSQL integration tests) on the same pull request. Avoid
-      # running the full suite twice concurrently on the shared EVO-X2 runner while
+      # running the full suite twice on the same pull request while
       # still validating immutable HEAD, clean checkout, build, production audit,
       # tarball creation/hashing, and isolated consumer smoke. npm-publish.yml does
       # not pass --skip-tests and always runs the complete suite before publishing.
