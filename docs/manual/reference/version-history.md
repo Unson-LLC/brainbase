@@ -6,6 +6,18 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.64 candidate — npm公開前
+
+4 件の変更が公開に含まれます（#1677・#1678・#1680・#1682）。後方互換で、利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の `judgment-history/labels.js` を配信対象へ足す必要があります。
+
+- #1682: 議事録画面の共通 UI `createMeetingMinutesUI`（`ui/meeting-minutes.js`・`ui/meeting-minutes-page.js`・`ui/meeting-minutes-page.css`・`ui/meeting-minutes/detail-view.js`）に、確認の状態を出さない表示を選べる任意引数 `hideConfirmationState`（既定 `false`）を追加しました。`true` のときだけ確認済み／確認待ちの印・操作・タブ・絞り込み・確認待ち優先の並びを非表示にし、旧 `waiting` 指定は「すべて」かつ新しい順へ戻します。省略時と `false` は従来どおりです。
+- #1678: 判断履歴画面の文言・日付・ラベル変換ヘルパーを `ui/judgment-history/labels.js` へ分離する内部整理です。`ui/judgment-history.js` の公開 export と動作は維持しています。同梱のローカル Web ホスト（`src/local-web-host.ts`・`src/value-proof-review-http.ts`）の配信列挙へ追加済みです。
+
+  - `judgment-history/labels.js`
+
+- #1677: Antigravity 判断フック（`src/antigravity-judgment-hook.ts`・`src/antigravity-transcript-roots.ts`）で、Orca のセッション別 `agy-sessions/<32-hex>/brain/<conversationId>/.system_generated/{logs,steps}` ルートおよび `ANTIGRAVITY_APP_DATA_DIR` による最小スコープ固定に対応しました。従来の `.gemini/antigravity-cli/brain`・`.gemini/antigravity/brain` と `BRAINBASE_ANTIGRAVITY_TRANSCRIPT_ROOTS`、およびシンボリックリンク・親ディレクトリ逸脱の拒否条件は維持しています。
+- #1680: 公開リポジトリの CI テストワークフロー（`.github/workflows/test.yml`）の実行ランナーを `ubuntu-latest` へ移行し、運用ガイドとランナー方針テストを更新しました。公開 API や実行時の動作には影響しません。
+
 ## 0.52.63 candidate — npm公開前
 
 1 件の変更が公開に含まれます（#1675）。後方互換で、利用者操作は不要です。
