@@ -1025,6 +1025,12 @@ describe('人と会社: project roles and the relation to the viewer (BB-225)', 
     expect(visibleText(section(root, PERSON_PROJECTS_TITLE))).toContain('RACI役割: 未割当');
   });
 
+  it('words a complete read with no roles as what the viewer can see, and leaves the partial wording alone', () => {
+    expect(PROJECT_ROLES_MESSAGES.empty).toBe('あなたが見られる範囲に、関わるプロジェクトの記録はありません。');
+    expect(PROJECT_ROLES_MESSAGES.partial).toBe('一部を読み取れませんでした。ここに出ているのは読み取れた分だけです。');
+    expect(PROJECT_ROLES_MESSAGES.unknown).toBe('一部を読み取れませんでした。関わるプロジェクト・役割が無いとは言えません。');
+  });
+
   it('tells a complete read with no roles from a partial, unknown or malformed one', async () => {
     const cases = [
       [{ projectRoles: [], projectRolesStatus: 'complete' }, PROJECT_ROLES_MESSAGES.empty, null],
