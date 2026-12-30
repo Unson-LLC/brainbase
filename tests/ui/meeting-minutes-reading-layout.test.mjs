@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMeetingMinutesUI } from '../../ui/meeting-minutes.js';
 import { READING_NOT_FOUND_MESSAGE } from '../../ui/meeting-minutes/reading-layout.js';
 
@@ -298,5 +298,44 @@ describe('readingLayout', () => {
     expect(all(root, (n) => n.tagName === 'TEXTAREA').length).toBeGreaterThan(0);
     expect(byRole(root, 'tablist')).toHaveLength(0);
     expect(byRole(root, 'menuitem').map(txt)).not.toContain('編集');
+  });
+
+  it('never asks for reading-layout.js unless readingLayout is given', async () => {
+    const loadReadingLayout = vi.fn();
+    const { root } = await mount({ loadReadingLayout });
+    expect(loadReadingLayout).not.toHaveBeenCalled();
+    expect(txt(root)).toContain('取り下げる');
+  });
+
+  it('still opens the list and detail when reading-layout.js is not served (404)', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const loadReadingLayout = vi.fn(async () => { throw new TypeError('Failed to fetch dynamically imported module'); });
+      const { root, ui } = await mount({ readingLayout: layout(), loadReadingLayout });
+      expect(loadReadingLayout).toHaveBeenCalledTimes(1);
+      expect(byRole(root, 'tablist')).toHaveLength(0);
+      expect(txt(root)).toContain('合成会議');
+      expect(txt(root)).toContain('編集');
+      ui.setReadingLayout(layout());
+      await flush();
+      expect(byRole(root, 'tablist')).toHaveLength(0);
+      expect(txt(root)).toContain('取り下げる');
+      expect(warn).toHaveBeenCalled();
+    } finally { warn.mockRestore(); }
+  });
+
+  it('shows the layout once a late module load finishes, and ignores one that finishes after destroy', async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const loadReadingLayout = () => gate.then(() => import('../../ui/meeting-minutes/reading-layout.js'));
+    const late = await mount({ readingLayout: layout(), loadReadingLayout });
+    expect(byRole(late.root, 'tablist')).toHaveLength(0);
+    release();
+    await flush();
+    expect(byRole(late.root, 'tablist').length).toBeGreaterThan(0);
+    const closed = await mount({ readingLayout: layout(), loadReadingLayout: () => new Promise((resolve) => setTimeout(() => resolve(import('../../ui/meeting-minutes/reading-layout.js')), 5)) });
+    closed.ui.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(byRole(closed.root, 'tablist')).toHaveLength(0);
   });
 });

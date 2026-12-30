@@ -32,9 +32,6 @@ import {
   matchesFilters,
   formatActionError,
   loadErrorMessage,
-  createHttpError,
-  isAccessDenied,
-  preserveLoadedStateOnFailure,
   sourceLabel,
   withoutRepeatedTitle,
   detailVersions,
@@ -49,7 +46,6 @@ import {
   listState,
 } from './meeting-minutes/normalize.js';
 import { createMeetingCreateForm } from './meeting-minutes/create-form.js';
-import { createReadingLayoutView } from './meeting-minutes/reading-layout.js';
 import { createMeetingDetailView } from './meeting-minutes/detail-view.js?capability=hide-confirmation-state-v1';
 
 // A new lazy screen must not reuse the pre-search-band kit cached by an open tab.
@@ -130,6 +126,23 @@ function idempotencyKey() {
   return `meeting-minutes-${random}`;
 }
 
+function createHttpError(status, payload) {
+  const raw = payload?.error;
+  const info = isRecord(raw) ? raw : {};
+  return Object.assign(new Error(text(info.message) || text(payload?.message) || `HTTP ${status}`), {
+    name: 'MeetingMinutesUIHttpError', status, code: text(info.code) || (typeof raw === 'string' && raw.trim()) || `http_${status}`,
+  });
+}
+
+function isAccessDenied(error) {
+  return [401, 403, 404].includes(Number(error?.status)) || ['authorization_denied', 'not_found', 'meeting_minutes_scope_denied', 'authentication_required', 'meeting_minutes_authentication_required'].includes(text(error?.code));
+}
+
+function preserveLoadedStateOnFailure(error) {
+  const status = Number(error?.status);
+  return !isAccessDenied(error) && (!Number.isFinite(status) || status === 408 || status === 429 || status >= 500);
+}
+
 export function createMeetingMinutesUI({
   root,
   rail = null,
@@ -175,6 +188,7 @@ export function createMeetingMinutesUI({
   hostFilters = [],
   currentPrincipalId,
   readingLayout,
+  loadReadingLayout = () => import('./meeting-minutes/reading-layout.js'),
   // Opt-in: send the keyword to the host list endpoint as `query` (title, participants and
   // published current body, AND-matched) instead of narrowing only the loaded titles.
   // Omitted or false keeps the client-side keyword filter exactly as before.
@@ -836,11 +850,15 @@ export function createMeetingMinutesUI({
     appendMore(listPane);
   }
 
-  const reading = createReadingLayoutView({
-    doc, state, makeElement, button, readingLayout, enabled: !tablePage,
-    busy: () => Boolean(pendingWrite || activeDocumentAction),
-    render: (...args) => detailView.renderDetail(...args),
-  });
+  let reading = { decorate() {}, syncWho() {}, set() {} }, pendingReading; // reading-layout.js loads only if readingLayout is given; if unserved the plain detail stays
+  const readingGate = { decorate: (...a) => reading.decorate(...a), syncWho: () => reading.syncWho(), set: layout => { pendingReading = layout; reading.set(layout); } };
+  if (!tablePage && readingLayout != null && readingLayout !== false) {
+    Promise.resolve().then(loadReadingLayout).then(({ createReadingLayoutView }) => {
+      if (disposed) return;
+      reading = createReadingLayoutView({ doc, state, makeElement, button, readingLayout, busy: () => Boolean(pendingWrite || activeDocumentAction), render: (...args) => detailView.renderDetail(...args) });
+      reading.set(pendingReading ?? null);
+    }).catch(error => console.warn('meeting-minutes: reading layout unavailable', error));
+  }
   detailView = createMeetingDetailView({
     doc,
     state,
@@ -878,7 +896,7 @@ export function createMeetingMinutesUI({
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
-    reading,
+    reading: readingGate,
     get disposed() { return disposed; },
     get detailRequestGeneration() { return detailRequestGeneration; },
     get pendingWrite() { return pendingWrite; },
@@ -1120,7 +1138,7 @@ export function createMeetingMinutesUI({
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,
     openMeeting: meetingId => loadDetail(meetingId),
-    setReadingLayout: reading.set,
+    setReadingLayout: readingGate.set,
     requestLeave: action => requestLeave(action),
     destroy() {
       disposed = true; listRequestGeneration += 1; advanceDetailGeneration(); cancelSearchTimer();
