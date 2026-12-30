@@ -2589,8 +2589,11 @@ describe('meeting minutes list total_count (BB-260)', () => {
     expect(t.view.state.totalCount).toBe(141);
     const badges = t.badges();
     expect(badges.at(-1)).toEqual(['141', '141件']);
-    for (const badge of badges.slice(0, 3)) expect(badge[0]).toMatch(/\+$/u);
-    expect(badges[1]).toEqual(['0+', '0件以上']);
+    // The other tabs stay lower bounds: N+ for a positive count, an empty place for a partial 0.
+    // The badge text of a partial 0 is only its visually hidden reading; no number is drawn.
+    for (const badge of badges.slice(0, 3)) expect(badge[0]).toMatch(/^(\d+\+|読み込んだ分には 0 件、続きあり)$/u);
+    expect(badges[1]).toEqual(['読み込んだ分には 0 件、続きあり', '読み込んだ分には 0 件、続きあり']);
+    expect(t.doc.querySelectorAll('.bb-ws-tab-count.is-partial-zero .bb-ws-visually-hidden').length).toBeGreaterThan(0);
     expect(t.count()).toBe('全141件（50件を表示中）');
     expect(t.count()).not.toContain('141件中');
     t.view.destroy();
