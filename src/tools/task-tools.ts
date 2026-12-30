@@ -101,6 +101,13 @@ const delegationResourceSchema = {
   required: ['project_code', 'resource_id'],
 } as const;
 
+const requesterPersonIdPattern = /^per_\S+$/u;
+const requesterPersonIdSchema = {
+  type: 'string',
+  pattern: requesterPersonIdPattern.source,
+  description: 'Optional person ID of the requester (per_...). Required for tasks awaiting approval.',
+} as const;
+
 const completionContractSchema = {
   type: 'object',
   additionalProperties: false,
@@ -236,6 +243,7 @@ export const taskTools: Tool[] = [
         title: { type: 'string', description: 'Task title (required, max 200 chars).' },
         description: { type: 'string' },
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+        requester_person_id: requesterPersonIdSchema,
         assignee: {
           type: 'string',
           description: 'Optional agent member id like agent_...; only the CEO and the task assigner agents may set it; the server decides.',
@@ -506,6 +514,7 @@ export const agentCreateTaskTool: Tool = {
       },
       description: { type: 'string' },
       priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+      requester_person_id: requesterPersonIdSchema,
       assignee: {
         type: 'string',
         description: 'Optional agent member id like agent_...; only the CEO and the task assigner agents may set it; the server decides.',
@@ -865,6 +874,15 @@ function readTaskDelegationRequest(args: Record<string, unknown>): TaskRequest {
   };
 }
 
+function requesterFields(args: Record<string, unknown>) {
+  const id = args.requester_person_id;
+  if (id === undefined) return {};
+  if (typeof id !== 'string' || !requesterPersonIdPattern.test(id)) {
+    throw new Error('requester_person_id must be a person ID starting with per_');
+  }
+  return { requester_person_id: id };
+}
+
 function createTaskRequest(args: Record<string, unknown>): TaskRequest {
   const title = requiredString(args, 'title');
   if (title.length > 200) throw new Error('title must be 200 characters or less');
@@ -894,6 +912,7 @@ function createTaskRequest(args: Record<string, unknown>): TaskRequest {
       ...(projectCodes ? { project_codes: projectCodes } : {}),
       ...(purposeLabel ? { purpose_label: purposeLabel } : {}),
       ...(completionContract ? { completion_contract: completionContract } : {}),
+      ...requesterFields(args),
       ...(assignee ? { assignee_person_id: assignee } : {}),
     },
   };
@@ -917,6 +936,7 @@ function createAgentTaskRequest(args: Record<string, unknown>, operationId: stri
     'description',
     'priority',
     'assignee',
+    'requester_person_id',
     'due_at',
     'source_refs',
     'idempotency_key',
@@ -943,6 +963,7 @@ function createAgentTaskRequest(args: Record<string, unknown>, operationId: stri
       title,
       ...(description ? { description } : {}),
       ...(priority ? { priority } : {}),
+      ...requesterFields(args),
       ...(assignee ? { assignee } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
       ...(sourceRefs ? { source_refs: sourceRefs } : {}),
