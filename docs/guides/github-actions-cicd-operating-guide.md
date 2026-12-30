@@ -7,7 +7,7 @@
 | 変更・操作 | 実行する検証 | 副作用 |
 | --- | --- | --- |
 | パッケージ関連のPull Request（`develop`または`main`向け） | Node 22の`npm test -- --maxWorkers=6 --testTimeout=30000 --hookTimeout=30000`（Vitestの完全収集）とbuild、Node 20の代表統合スイート | deployなし |
-| パッケージ関連のPull Requestの正式release検証 | 組織のself-hosted runnerのNode 22で、immutableなPR headと実在するPR branch remoteを対象に`npm run release:validate -- --skip-tests`（build、production依存監査、pack、consumer smoke。完全テストは同一PRの`build-and-test (22, complete)`が実行し、本番公開の`npm-publish.yml`は`--skip-tests`を使わず完全テストを実行）を実行 | npm公開・deployなし。proofとtarballを短期artifactとして保存 |
+| パッケージ関連のPull Requestの正式release検証 | GitHub-hosted runner（`ubuntu-latest`）のNode 22で、immutableなPR headと実在するPR branch remoteを対象に`npm run release:validate -- --skip-tests`（build、production依存監査、pack、consumer smoke。完全テストは同一PRの`build-and-test (22, complete)`が実行し、本番公開の`npm-publish.yml`は`--skip-tests`を使わず完全テストを実行）を実行 | npm公開・deployなし。proofとtarballを短期artifactとして保存 |
 | ドキュメント関連のPull Request | `docs:check`、公開契約テスト、VitePress build、built HTML smoke | deployなし |
 | `develop`への公開サイト入力のpush | 上記ドキュメント検証のみ（deployなし） | なし |
 | `main`への公開サイト入力のpush | 上記ドキュメント検証、Cloudflare Pages deploy、`docs:verify-public`による公開後readback | 公開サイトのみ |
@@ -26,7 +26,7 @@
 
 | ジョブ名 | 目的 | ワークフロー | ランナー |
 | --- | --- | --- | --- |
-| PR headの正式release検証（`formal-release-validate-linux`） | pull requestのimmutableなheadでbuild、完全テスト、production依存監査、pack、consumer smokeを実行し、proofとtarballを短期保存する | `.github/workflows/test.yml`（`pull_request`） | `[self-hosted, Linux, X64, unson-ci-linux]` |
+| PR headの正式release検証（`formal-release-validate-linux`） | pull requestのimmutableなheadでbuild、完全テスト、production依存監査、pack、consumer smokeを実行し、proofとtarballを短期保存する | `.github/workflows/test.yml`（`pull_request`） | `ubuntu-latest` |
 | 検証記録のstatus（`Post verify-skill status`） | `develop`あてのpull requestの本文とコメントから、書き込み権限のある投稿者の`RUNNER_VERIFY`行を読み、現在のheadに`verify-skill`のcommit statusを付ける | `.github/workflows/verify-skill.yml`（`pull_request`・`issue_comment`） | `ubuntu-latest` |
 
 ## 手動実行
@@ -47,7 +47,7 @@ runs-on: [self-hosted, Linux, X64, unson-ci-linux]
 
 依存パッケージの導入・サービス・コンテナ・Secretsを使わない軽いjobは、`unson-ci-light`で実行する。対象は`adr-index.yml`の`adr-index`と、`vibepro-producer-contract.yml`の`producer-contract`の2つだけである。`unson-ci-linux`が埋まっているときも、軽い検査を待たせないためである。
 
-例外は、npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish jobだけで、`runs-on: ubuntu-latest`で実行する。npmはprovenanceをGitHub-hosted runnerからしか受け付けず、self-hosted runnerでは`npm publish --provenance`が`E422 Unsupported GitHub Actions runner environment: "self-hosted"`で拒否される（2026-10-15、0.41.5のrun 38713407935）。`test.yml`の`formal-release-validate-linux`は同じself-hostedラベルで実行する。このjobは`contents: read`だけを持ち、Secrets・OIDC・npm公開・deploy権限を持たない。publish jobはpull requestのheadを読まず、`main`とvalidate jobが作ったartifactだけを使う。
+GitHub-hosted runner（`runs-on: ubuntu-latest`）を使う例外は次のとおり。npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish jobは、`runs-on: ubuntu-latest`で実行する。npmはprovenanceをGitHub-hosted runnerからしか受け付けず、self-hosted runnerでは`npm publish --provenance`が`E422 Unsupported GitHub Actions runner environment: "self-hosted"`で拒否される（2026-10-15、0.41.5のrun 38713407935）。`test.yml`（`build-and-test`と`formal-release-validate-linux`）は、公開リポジトリで自前ランナー依存を持たないため`runs-on: ubuntu-latest`で実行する（自前ランナー枠の圧迫とキュー待ちを回避）。`formal-release-validate-linux`は`contents: read`だけを持ち、Secrets・OIDC・npm公開・deploy権限を持たない。publish jobはpull requestのheadを読まず、`main`とvalidate jobが作ったartifactだけを使う。
 
 `verify-skill.yml`もGitHub-hosted runnerで実行する。マージ用のwrapperは`develop`あてのpull requestに`verify-skill`のcommit statusを求め、このjobがそのstatusを付ける。PRコメントは誰でも書けるので、`issue_comment`で動くこのjobを組織のmachineに載せない。コメントのときは既定ブランチのスクリプトだけを実行する。`pull_request`では、headがこのリポジトリ自身のときだけ動く。`develop`以外あてのpull requestにはstatusを付けない。判定は`.github/scripts/verify_skill_status.py`で、記録の形式と信頼の条件は社内のrunner-mergeの手順と同じにする。
 
