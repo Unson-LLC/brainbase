@@ -27,6 +27,42 @@ export function listCountNote(nextCursor, searching) {
     : '（続きあり・絞り込みは読込済みの会議が対象）';
 }
 
+// The list API may report the total number of meetings as total_count. Only a non-negative
+// safe integer counts; anything else (missing, null, negative, fractional, a string) is unknown.
+export function normalizeTotalCount(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+// The total after a page arrives. A continuation without total_count keeps the first page's
+// value; an explicit null drops it. A full load always replaces it.
+export function mergeTotalCount(previous, payload, append) {
+  if (append && payload?.total_count === undefined) return previous ?? null;
+  return normalizeTotalCount(payload?.total_count);
+}
+// The total to show, or null when it is unknown. Once every page is loaded the loaded count is
+// the total. A total below the loaded count contradicts the rows, so it is treated as unknown.
+export function knownListTotal(nextCursor, totalCount, loadedCount) {
+  if (!nextCursor) return loadedCount;
+  return totalCount !== null && totalCount !== undefined && totalCount >= loadedCount ? totalCount : null;
+}
+// The count line under the table (layout 'table', .mp-count) and above the list (layout 'list',
+// .bb-minutes-sort-note). Without a known total it keeps the earlier wording unchanged.
+export function formatListCount({ layout = 'list', loadedCount, visibleCount, narrowed = false, nextCursor = null, totalCount = null, searching = false }) {
+  const total = nextCursor ? knownListTotal(nextCursor, normalizeTotalCount(totalCount), loadedCount) : null;
+  if (total === null) {
+    const head = layout === 'table' ? `${visibleCount}件` : narrowed ? `${loadedCount}件中${visibleCount}件` : `${loadedCount}件`;
+    return `${head}${listCountNote(nextCursor, searching)}`;
+  }
+  const all = `${searching ? '一致した' : ''}全${total}件`;
+  const scope = searching ? 'タブや期間などの絞り込みは読込済みの会議が対象' : '絞り込みは読込済みの会議が対象';
+  const partial = `全${total}件のうち${loadedCount}件を読込済み・${scope}`;
+  if (layout === 'table') {
+    return narrowed ? `${visibleCount}件（${searching ? '一致した' : ''}${partial}）` : `${all}（${loadedCount}件を表示中）`;
+  }
+  return narrowed
+    ? `${loadedCount}件中${visibleCount}件（${searching ? '一致した' : ''}${partial}）`
+    : `${all}（${loadedCount}件を表示中・${scope}）`;
+}
+
 export function minutesDay(value) {
   const date = new Date(value);
   if (!value || Number.isNaN(date.getTime())) return '';
@@ -286,6 +322,9 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     // A tab counts only the loaded pages. While older meetings remain unread, the count is a
     // lower bound, so it says so instead of reading as the total.
     const more=Boolean(state.nextCursor);
+    // A total reported by the server covers every meeting, so only the すべて tab can show it.
+    // The other tabs cannot know how unread pages split among them and stay lower bounds.
+    const knownTotal=knownListTotal(state.nextCursor,normalizeTotalCount(state.totalCount),activeEntries.length);
     for(let i=0;i<views.length;i++){
       const [value]=views[i],b=tabButtons[i],badge=b.querySelector('b');
       b.setAttribute('aria-selected',String(view===value));
@@ -299,8 +338,9 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
       }
       const count=activeEntries.filter(e=>matchesPreset(e,value,activeEntries)).length;
       badge.removeAttribute?.('aria-hidden');
-      badge.textContent=`${count}${more?'+':''}`;
-      badge.setAttribute('aria-label',more?`${count}件以上`:`${count}件`);
+      const exact=!more?count:value==='all'&&knownTotal!==null?knownTotal:null;
+      badge.textContent=exact!==null?`${exact}`:`${count}+`;
+      badge.setAttribute('aria-label',exact!==null?`${exact}件`:`${count}件以上`);
       // With older pages unread, pending meetings may still be on a later page: keep "確認待ち 0+"
       // selectable so the owner can stay on it and load more instead of seeing a dead tab.
       b.disabled=!hide&&value==='waiting'&&!hasStates&&!more;
@@ -364,7 +404,12 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const head=n(doc,'div','mp-table-head');for(const label of ['日付','時刻','会議',...(hide?[]:['確認']),'プロジェクト','参加した人','版'])head.append(n(doc,'span','',label));
     listPane.append(head,rows);motion.play();
     if(!canCreate())appendCreateUnavailable(listPane);
-    const countNote=n(doc,'p','mp-count',`${ordered.length}件${listCountNote(state.nextCursor,serverSearchActive())}`);listPane.append(countNote);
+    const searching=serverSearchActive();
+    const hostNarrowed=hosts().some(f=>f.placement!=='scope'&&(f.multiple?(f.values??[]).length>0:Boolean(f.value)));
+    const filterNarrowed=Object.entries(state.filters).some(([key,value])=>Boolean(value)&&!(key==='query'&&searching));
+    const narrowed=ordered.length!==activeEntries.length||view!=='all'||mine||noDate||hostNarrowed||filterNarrowed;
+    const countText=formatListCount({layout:'table',loadedCount:activeEntries.length,visibleCount:ordered.length,narrowed,nextCursor:state.nextCursor,totalCount:state.totalCount,searching});
+    const countNote=n(doc,'p','mp-count',countText);listPane.append(countNote);
     if(!ordered.length&&!state.listError)listPane.append(n(doc,'p','bb-minutes-empty',state.loading?'会議一覧を読み込んでいます。':'条件に合う会議はありません。'));
     return ordered;
   }

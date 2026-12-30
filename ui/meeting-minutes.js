@@ -53,8 +53,8 @@ import { createMeetingDetailView } from './meeting-minutes/detail-view.js?capabi
 import * as workspaceKit from './workspace-kit.js?capability=search-band-v1';
 const { workspaceActionIcon, workspaceSearchBand, workspaceCompactToolbar, workspaceCombobox, workspaceDetailDrawer } = workspaceKit;
 
-// Likewise, an open tab may hold page and detail modules cached from before hideConfirmationState existed.
-import { createMinutesPage, isWithdrawnMeetingEntry, listCountNote, minutesListState, minutesDateCell, minutesConfirmation } from './meeting-minutes-page.js?capability=hide-confirmation-state-v1';
+// Likewise, an open tab may hold page and detail modules cached from before hideConfirmationState and formatListCount existed.
+import { createMinutesPage, isWithdrawnMeetingEntry, formatListCount, mergeTotalCount, minutesListState, minutesDateCell, minutesConfirmation } from './meeting-minutes-page.js?capability=total-count-v1';
 
 export const MEETING_MINUTES_UI_CONTRACT_VERSION = 'brainbase.meeting-minutes-ui.v1';
 
@@ -219,7 +219,7 @@ export function createMeetingMinutesUI({
     minutesId: null,
     versionId: null,
     loading: false,
-    nextCursor: null,
+    nextCursor: null, totalCount: null, // totalCount: the optional total_count of the list API, or null when unknown.
     moreError: null,
     listError: null,
     detailError: null,
@@ -786,10 +786,11 @@ export function createMeetingMinutesUI({
     } else {
       appendCreateUnavailable(head);
     }
-    const narrowed = clientFiltersActive();
+    const hostNarrowed = currentHostFilters().some(filter => filter.placement !== 'scope' && (filter.multiple ? (filter.values ?? []).length > 0 : Boolean(text(filter.value))));
+    const narrowed = visible.length !== meetings.length || clientFiltersActive() || hostNarrowed;
     head.append(makeElement(doc, 'p', {
       className: 'bb-minutes-sort-note',
-      textContent: `${narrowed ? `${meetings.length}件中${visible.length}件` : `${meetings.length}件`}${listCountNote(state.nextCursor, serverSearchActive())}`,
+      textContent: formatListCount({ loadedCount: meetings.length, visibleCount: visible.length, narrowed, nextCursor: state.nextCursor, totalCount: state.totalCount, searching: serverSearchActive() }),
     }));
     if (compactToolbar) {
       const create = head.querySelector('button');
@@ -999,7 +1000,7 @@ export function createMeetingMinutesUI({
       const unique = new Map(entries.map(entry => [entry?.meeting?.meeting_id, entry]));
       state.meetings = sortMeetings([...unique.values()].filter(entry => !isWithdrawnMeetingEntry(entry)));
       refreshCreateParticipantOptions?.();
-      state.nextCursor = next;
+      state.nextCursor = next; state.totalCount = mergeTotalCount(state.totalCount, payload, append);
       if (!append) state.searchQuery = query;
       if (!append) seenListCursors = new Set();
       if (next) seenListCursors.add(next);
@@ -1040,7 +1041,7 @@ export function createMeetingMinutesUI({
       const hadDetail = Boolean(state.detail) || state.meetingId !== null;
       if (!preserve) {
         state.meetings = [];
-        state.nextCursor = null;
+        state.nextCursor = null; state.totalCount = null;
         if (hadDetail) {
           advanceDetailGeneration();
           state.detail = null;
@@ -1086,7 +1087,7 @@ export function createMeetingMinutesUI({
       const allWithdrawn = detail.minutes.length > 0 && detail.minutes.every(d => isRecord(d?.withdrawal));
       if (allWithdrawn) {
         const beforeCount = state.meetings.length;
-        state.meetings = state.meetings.filter(e => e.meeting?.meeting_id !== meetingId);
+        state.meetings = state.meetings.filter(e => e.meeting?.meeting_id !== meetingId); if (state.totalCount !== null) state.totalCount = Math.max(state.meetings.length, state.totalCount - (beforeCount - state.meetings.length));
         if (state.meetings.length !== beforeCount || tablePage) renderList();
       } else if (tablePage) {
         const index = state.meetings.findIndex(e => e.meeting?.meeting_id === meetingId);

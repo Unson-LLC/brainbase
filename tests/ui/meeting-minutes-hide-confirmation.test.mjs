@@ -201,8 +201,9 @@ describe('hideConfirmationState public contract', () => {
 
   it('gives the changed modules a new capability identity so a cached older tab cannot mix them', () => {
     const source = readFileSync(new URL('../../ui/meeting-minutes.js', import.meta.url), 'utf8');
-    expect(source).toContain("./meeting-minutes-page.js?capability=hide-confirmation-state-v1'");
+    expect(source).toContain("./meeting-minutes-page.js?capability=total-count-v1'");
     expect(source).toContain("./meeting-minutes/detail-view.js?capability=hide-confirmation-state-v1'");
     expect(source).not.toContain('list-count-note-v1');
+    expect(source).not.toContain("./meeting-minutes-page.js?capability=hide-confirmation-state-v1'");
   });
 });
