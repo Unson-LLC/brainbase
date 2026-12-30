@@ -8,6 +8,13 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## Candidate — v0.52.65（npm公開前）
+
+2 件の変更が公開に含まれます（#1681・#1685）。後方互換で、利用者操作は不要です。
+
+- #1685: MCP タスク作成ツール `create_task`（人向けおよびエージェント向け、`src/tools/task-tools.ts`）に、任意の依頼者 ID `requester_person_id`（`per_` 始まり）を追加しました。省略時はリクエスト本文へ含めず、形式不正な値は API 呼び出し前に拒否します。既存の入力契約（`execution_mode` を含む）は維持しています。
+- #1681: 議事録画面の共通 UI（`ui/meeting-minutes.js`・`ui/meeting-minutes-page.js`・`ui/meeting-minutes/detail-view.js`）で、一覧 API の任意フィールド `total_count`（0 以上の安全な整数）から総件数を表示できるようにしました。続きがある間も「すべて」タブと件数表示（`.mp-count`・`.bb-minutes-sort-note`）に総件数を出し、未返却・`null`・不正値・読込済み件数未満の矛盾値は従来どおり「50+」と続きの注記へ戻します。取り下げ時の総件数減算と従来一覧での `hostFilters` 絞り込み判定もあわせて対応し、キャッシュ混在防止のため `meeting-minutes-page.js?capability=total-count-v1` で読み込みます。新規ファイルの追加はなく、既存の公開 export は維持しています。
+
 ## Candidate — v0.52.64（npm公開前）
 
 4 件の変更が公開に含まれます（#1677・#1678・#1680・#1682）。後方互換で、利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の `judgment-history/labels.js` を配信対象へ足す必要があります。
