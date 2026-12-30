@@ -219,7 +219,7 @@ async function mountOwnShare(host) {
 
 /*
  * 引き継いだ自分の分 on its own (ledger D14): the owner's snapshot is not part of
- * 情報と関係; a host places it where the owner takes records in (候補の確認).
+ * 会社の正本; a host places it where the owner takes records in (候補の確認).
  */
 describe('引き継いだ自分の分 on its own', () => {
   it('says what the snapshot is, lists it read-only with self shown by the owner name, and searches it', async () => {

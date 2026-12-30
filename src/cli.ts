@@ -2563,7 +2563,7 @@ async function webServe(parsed: ParsedArgs, io: CliIo, command: string): Promise
     `- 判断の履歴: ${origin}/#value-proofs`,
     `- 目的と現状: ${origin}/#objectives`,
     `- プロジェクトと関係者: ${origin}/#projects`,
-    `- 情報と関係: ${origin}/#graph`,
+    `- 会社の正本: ${origin}/#graph`,
     ...(world ? [`- 世界: ${origin}/#world`] : []),
     `データ: ${dataDir}`,
     `判断journal: ${journalRoot}`,

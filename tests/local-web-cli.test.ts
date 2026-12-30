@@ -52,7 +52,7 @@ describe('brainbase web:serve', () => {
         expect(output.stdout()).toContain(`- 判断の履歴: ${origin}/#value-proofs`);
         expect(output.stdout()).toContain(`- 目的と現状: ${origin}/#objectives`);
         expect(output.stdout()).toContain(`- プロジェクトと関係者: ${origin}/#projects`);
-        expect(output.stdout()).toContain(`- 情報と関係: ${origin}/#graph`);
+        expect(output.stdout()).toContain(`- 会社の正本: ${origin}/#graph`);
         const projects = await (await fetch(`${origin}/api/graph/projects`)).json();
         expect(projects).toMatchObject({ status: 'ok', projects: [], absenceConfirmed: true });
         const shell = await (await fetch(`${origin}/`)).text();
