@@ -397,6 +397,8 @@ export function createWorldCanvasUI({
     if (!helpOpen) return;
     const shouldRestore = focusedWithin(help);
     helpOpen = false;
+    // 「世界のいま」は、説明を開いている間だけ隠す（たたみ・開きの状態には触らない）。
+    stage.classList?.remove('is-world-help-open');
     reveal(help, false);
     helpButton.setAttribute('aria-expanded', 'false');
     forget('help');
@@ -405,6 +407,7 @@ export function createWorldCanvasUI({
   function toggleHelp() {
     if (helpOpen) return closeHelp();
     helpOpen = true;
+    stage.classList?.add('is-world-help-open');
     reveal(help, true);
     helpButton.setAttribute('aria-expanded', 'true');
     activate('help', help);
@@ -528,6 +531,7 @@ export function createWorldCanvasUI({
     dispose() {
       if (disposed) return;
       disposed = true;
+      stage.classList?.remove('is-world-help-open');
       cancelRailTimer();
       observer?.disconnect();
       for (const remove of listeners) remove();

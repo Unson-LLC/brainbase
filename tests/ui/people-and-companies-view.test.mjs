@@ -234,7 +234,7 @@ describe('人と会社', () => {
     expect(visibleText(ledgerByLabel(root, '所属未確認の人'))).toContain('Acme');
   });
 
-  it('opens a person on its own page with memberships, projects, validity and provenance, and points to 情報と関係 for fixes', async () => {
+  it('opens a person on its own page with memberships, projects, validity and provenance, and points to 会社の正本 for fixes', async () => {
     await writeGraphV2(dataDir);
     const { root, rail, view } = await mountView();
     await view.openEntity('person-tanaka');
@@ -249,7 +249,7 @@ describe('人と会社', () => {
     // The facts sit in the host's rail.
     expect(visibleText(section(rail, '詳細'))).toContain('区分所属未確認（自社が未設定）');
     expect(visibleText(section(rail, '詳細'))).toContain('IDperson-tanaka');
-    const fix = findAll(root, (node) => node.tagName === 'A' && node.textContent.includes('情報と関係'))[0];
+    const fix = findAll(root, (node) => node.tagName === 'A' && node.textContent.includes('会社の正本'))[0];
     expect(fix.attributes.href).toBe('#graph?entity_id=person-tanaka');
     // Read only unless the host says it can write: the actions show, disabled, with why.
     expect(findAll(root, (node) => ['INPUT', 'TEXTAREA', 'SELECT', 'FORM'].includes(node.tagName))).toEqual([]);
@@ -783,7 +783,7 @@ describe('人と会社: the record page (story-people-and-companies-detail-page-
     await waitFor(() => view.state.detail?.state === 'ok');
     expect(visibleText(root)).toContain('田中 太郎を直せるのは管理する人だけです。');
     expect(visibleText(root)).toContain('この組織では、人と会社の名前はまだ直せません。');
-    expect(findAll(root, (node) => node.tagName === 'A' && node.textContent.includes('情報と関係'))).toEqual([]);
+    expect(findAll(root, (node) => node.tagName === 'A' && node.textContent.includes('会社の正本'))).toEqual([]);
   });
 
   it('keeps the facts on the page when the host has no rail', async () => {
