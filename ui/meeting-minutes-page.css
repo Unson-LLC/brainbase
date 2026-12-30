@@ -111,7 +111,11 @@
 .mp-detail-section .bb-minutes-version-content ul { margin:0 0 8px; padding-left:16px; }
 .mp-detail-section .bb-minutes-version-content li { font-size:14px; line-height:1.75; padding:3px 0; }
 .mp-detail-section .bb-minutes-version-content li::marker { color:var(--bb-color-mint); }
+/* hideConfirmationState drops the confirmation column, so the later columns move up by one. */
+.bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns: 92px 48px minmax(0,1fr) 200px 170px 96px; }
+.is-confirmation-hidden .mp-table-head > :nth-child(4) { text-align:left; }
 @media(max-width:1300px) and (min-width:1201px) { .bb-minutes-screen.bb-minutes-table { --bb-card-columns:72px 44px minmax(150px,1fr) 80px 140px 100px 80px; } .mp-summary { white-space:normal; } }
+@media(max-width:1300px) and (min-width:1201px) { .bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns:72px 44px minmax(150px,1fr) 140px 100px 80px; } }
 @media(max-width:1200px) {
   .bb-minutes-screen.bb-minutes-table { --bb-card-columns:64px 44px minmax(0,1fr); }
   .bb-minutes-table > .bb-minutes-columns { padding:12px; }
@@ -121,6 +125,8 @@
   .mp-row > :nth-child(4),.mp-row > :nth-child(5),.mp-row > :nth-child(6),.mp-row > :nth-child(7) { grid-column:3; justify-self:start; }
   .mp-row > :nth-child(4) { grid-column:1 / 3; grid-row:2; }
   .mp-table-head > :nth-child(n+4) { display:none; }
+  .bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns:64px 44px minmax(0,1fr); }
+  .is-confirmation-hidden .mp-row > :nth-child(4),.is-confirmation-hidden .mp-row > :nth-child(5),.is-confirmation-hidden .mp-row > :nth-child(6) { grid-column:3; grid-row:auto; justify-self:start; }
   .mp-detail-footer { flex-wrap:wrap; }
 }
 

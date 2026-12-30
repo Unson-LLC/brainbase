@@ -75,8 +75,41 @@ it('loads the minutes screen after a page module without listCountNote is alread
       const minutes = await import('./meeting-minutes.js');
       assert.equal(typeof minutes.createMeetingMinutesUI, 'function');
       assert.equal((await import('./meeting-minutes-page.js')).listCountNote, undefined);
-      const fresh = await import('./meeting-minutes-page.js?capability=list-count-note-v1');
+      const fresh = await import('./meeting-minutes-page.js?capability=hide-confirmation-state-v1');
       assert.equal(typeof fresh.listCountNote, 'function');
+      assert.equal(typeof fresh.createMinutesPage, 'function');
+    `], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);
+
+it('loads the minutes screen after stale page and detail modules without hideConfirmationState are cached', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minutes-hide-confirmation-cache-'));
+  try {
+    mkdirSync(join(dir, 'meeting-minutes'));
+    const ui = name => readFileSync(new URL(`../../ui/${name}`, import.meta.url));
+    for (const file of ['meeting-minutes/normalize.js', 'meeting-minutes/create-form.js', 'workspace-kit.js', 'meeting-minutes.js']) writeFileSync(join(dir, file), ui(file));
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    // A tab that opened an earlier build holds modules that ignore the new argument.
+    writeFileSync(join(dir, 'meeting-minutes-page.js'), 'export const stale = true;');
+    writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), 'export const stale = true;');
+    writeFileSync(join(dir, 'fresh-page.txt'), ui('meeting-minutes-page.js'));
+    writeFileSync(join(dir, 'fresh-detail.txt'), ui('meeting-minutes/detail-view.js'));
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import { readFileSync, writeFileSync } from 'node:fs';
+      import assert from 'node:assert/strict';
+      assert.equal((await import('./meeting-minutes-page.js')).stale, true);
+      assert.equal((await import('./meeting-minutes/detail-view.js')).stale, true);
+      writeFileSync('meeting-minutes-page.js', readFileSync('fresh-page.txt'));
+      writeFileSync('meeting-minutes/detail-view.js', readFileSync('fresh-detail.txt'));
+      const minutes = await import('./meeting-minutes.js');
+      assert.equal(typeof minutes.createMeetingMinutesUI, 'function');
+      assert.equal((await import('./meeting-minutes-page.js')).stale, true);
+      assert.equal((await import('./meeting-minutes/detail-view.js')).stale, true);
+      assert.equal(typeof (await import('./meeting-minutes-page.js?capability=hide-confirmation-state-v1')).createMinutesPage, 'function');
+      assert.equal(typeof (await import('./meeting-minutes/detail-view.js?capability=hide-confirmation-state-v1')).createMeetingDetailView, 'function');
     `], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
     expect(result.error).toBeUndefined();
     expect(result.stderr).toBe('');
