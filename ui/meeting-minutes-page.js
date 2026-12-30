@@ -109,18 +109,27 @@ export function minutesConfirmation(doc, value) {
 export function createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
   hostFilters, principalIds, participantDisplay = value => ({ label: value }), projectContext, sortMeetings, matchesFilters, serverSearchActive = () => false, listState,
   versionNumber, onRender, onCreate, canCreate, appendCreateUnavailable, onOpen, recommendGrouping,
-  initialView, onViewChange }) {
-  const explicitInitialView = normalizeView(initialView);
+  initialView, onViewChange, hideConfirmationState = false }) {
+  // Opt-in: without any confirmation mark, tab, filter, chip or pending-first order.
+  // Every entry point below falls back to the newest-first order, never to a hidden state.
+  const hide = hideConfirmationState === true;
+  const views = hide ? VIEWS.filter(([value]) => value !== 'waiting') : VIEWS;
+  const sorts = hide ? SORTS.filter(({ value }) => value !== 'pending-first') : SORTS;
+  const startSort = value => (value === 'recommend' && !hide ? 'pending-first' : 'scheduled-desc');
+  if (hide) screen?.classList?.add('is-confirmation-hidden');
+  const requestedView = normalizeView(initialView);
+  const explicitInitialView = hide && requestedView === 'waiting' ? 'all' : requestedView;
   let view = explicitInitialView ?? 'recommend', mine = view === 'recommend', noDate = false, period = '';
-  let sort = view === 'recommend' ? 'pending-first' : 'scheduled-desc';
+  let sort = startSort(view);
   let canAutoFallback = explicitInitialView === null;
-  let lastNotifiedView = view;
+  // A remapped stored view stays the last one the host heard, so the first choice of the new view is reported.
+  let lastNotifiedView = requestedView ?? view;
   let loaded = false;
   if (view === 'waiting') state.filters = { ...state.filters, status: 'pending' };
   let month = minutesDay(clock()).slice(0, 7), rangeStart = '';
   const boxes = [], projectBoxes = new Map();
   const tabs = n(doc, 'div', '', '', { role: 'tablist', 'aria-label': '議事録の見方' });
-  const tabButtons = VIEWS.map(([value, label]) => {
+  const tabButtons = views.map(([value, label]) => {
     const b = button(doc, { text: label, attrs: { role: 'tab', 'aria-selected': String(value === view) }, onClick: () => chooseView(value) });
     b.append(n(doc, 'b', 'bb-ws-tab-count is-loading', '', { 'aria-hidden': 'true' })); tabs.append(b); return b;
   });
@@ -173,7 +182,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     onRender();
   }
   function matchesPreset(entry, id, entries) {
-    return id === 'joined' ? joined(entry) : id === 'waiting' ? listState(entry)?.code === 'pending' : id === 'recommend' ? isMine(entry, entries) : true;
+    return id === 'joined' ? joined(entry) : id === 'waiting' ? !hide && listState(entry)?.code === 'pending' : id === 'recommend' ? isMine(entry, entries) : true;
   }
   function notifyViewChange(nextView, reason, previousView) {
     if (nextView === lastNotifiedView) return;
@@ -192,22 +201,22 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   function applyView(value, reason = 'user') {
     const previousView = view;
     view = value; mine = value === 'recommend'; noDate = false; period = '';
-    state.filters = { query: state.filters.query, from: '', to: '', participant: '', status: value === 'waiting' ? 'pending' : '' };
-    sort = value === 'recommend' ? 'pending-first' : 'scheduled-desc';
-    if (previousView !== value) notifyViewChange(value, reason, previousView);
+    state.filters = { query: state.filters.query, from: '', to: '', participant: '', status: value === 'waiting' && !hide ? 'pending' : '' };
+    sort = startSort(value);
+    notifyViewChange(value, reason, previousView);
   }
   const reset = () => chooseView(view);
   const box = (label, options, value, onChange, extra = {}) => {
     const ctl = workspaceCombobox(doc, { label, options, value, onChange, appearance: 'compact', showCount: false, showHints: false, searchable: false, align: 'end', ...extra });
     boxes.push(ctl); return ctl;
   };
-  const sortBox = box('並び順', SORTS, sort, value => { sort = value; onRender(); }, { className: 'is-boxed' });
+  const sortBox = box('並び順', sorts, sort, value => { sort = value; onRender(); }, { className: 'is-boxed' });
   const whoBox = box('参加した人', [{value:'',label:'すべて'}], '', value => { state.filters.participant = value; onRender(); });
-  const statusBox = box('確認の状態', [{value:'',label:'すべて'}, {value:'pending',label:'確認待ち'}, {value:'confirmed',label:'確認済み'}], '', value => { state.filters.status = value; onRender(); });
+  const statusBox = hide ? null : box('確認の状態', [{value:'',label:'すべて'}, {value:'pending',label:'確認待ち'}, {value:'confirmed',label:'確認済み'}], '', value => { state.filters.status = value; onRender(); });
   const sortRow = workspaceControlRow(doc, { label: '並び順', control: sortBox.root });
   const hostSlot = n(doc, 'div', 'mp-project-controls');
   const whoRow = workspaceControlRow(doc, { label: '参加した人', control: whoBox.root, tight: true });
-  const stateRow = workspaceControlRow(doc, { label: '確認の状態', control: statusBox.root, tight: true });
+  const stateRow = hide ? null : workspaceControlRow(doc, { label: '確認の状態', control: statusBox.root, tight: true });
   const dateTrigger = button(doc, { text: 'すべて', attrs: { 'aria-label': '期間', 'aria-haspopup': 'dialog' } });
   dateTrigger.classList.add('mp-period-trigger');
   const calendar = n(doc, 'div', 'mp-period');
@@ -215,7 +224,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
   datePop.panel.classList.add('mp-calendar-popover');
   const periodRow = workspaceControlRow(doc, { label: '期間', control: datePop.root, tight: true });
   const foot = n(doc, 'div', 'mp-panel-foot'); foot.append(button(doc, { text: 'おすすめに戻す', onClick: () => chooseView('recommend') }));
-  panel.append(sortRow, n(doc, 'div', 'mp-panel-group', '絞り込み'), hostSlot, whoRow, periodRow, stateRow, foot);
+  panel.append(sortRow, n(doc, 'div', 'mp-panel-group', '絞り込み'), hostSlot, whoRow, periodRow, ...(stateRow ? [stateRow] : []), foot);
   function setPeriod(value) {
     period = value; noDate = value === 'none'; state.filters.from = ''; state.filters.to = '';
     const today = minutesDay(clock()), [y,m,d] = today.split('-').map(Number);
@@ -276,7 +285,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     people.append(n(doc,'small','',(m.participant_ids??[]).length?`${m.participant_ids.length}人`:'参加者の記録なし'));
     const count=entry.minutes?.length??0, version=versionNumber(entry);
     const note=[version>=2?`第${version}版`:'',count>=2?`議事録 ${count}件`:''].filter(Boolean).join('　');
-    const cells=[minutesDateCell(doc,m,clock()),n(doc,'span','mp-time',time),title,minutesConfirmation(doc,listState(entry)),p.root,people,n(doc,'span','mp-note',note)];
+    const cells=[minutesDateCell(doc,m,clock()),n(doc,'span','mp-time',time),title,...(hide?[]:[minutesConfirmation(doc,listState(entry))]),p.root,people,n(doc,'span','mp-note',note)];
     const root=workspaceCardRow(doc,{cells,stripe:p.stripe,selected:state.meetingId===m.meeting_id,key:m.meeting_id,label:m.title,preview,onSelect:preview?undefined:()=>onOpen(m.meeting_id)});
     root.classList.add('mp-row');root.setAttribute('aria-expanded',String(state.meetingId===m.meeting_id));return root;
   }
@@ -316,8 +325,8 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     // A total reported by the server covers every meeting, so only the すべて tab can show it.
     // The other tabs cannot know how unread pages split among them and stay lower bounds.
     const knownTotal=knownListTotal(state.nextCursor,normalizeTotalCount(state.totalCount),activeEntries.length);
-    for(let i=0;i<VIEWS.length;i++){
-      const [value]=VIEWS[i],b=tabButtons[i],badge=b.querySelector('b');
+    for(let i=0;i<views.length;i++){
+      const [value]=views[i],b=tabButtons[i],badge=b.querySelector('b');
       b.setAttribute('aria-selected',String(view===value));
       badge.classList.toggle('is-loading',!loaded);
       if(!loaded){
@@ -334,7 +343,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
       badge.setAttribute('aria-label',exact!==null?`${exact}件`:`${count}件以上`);
       // With older pages unread, pending meetings may still be on a later page: keep "確認待ち 0+"
       // selectable so the owner can stay on it and load more instead of seeing a dead tab.
-      b.disabled=value==='waiting'&&!hasStates&&!more;
+      b.disabled=!hide&&value==='waiting'&&!hasStates&&!more;
     }
     strip.update();add.hidden=!canCreate();
     sortBox.update({ value: sort });
@@ -342,7 +351,7 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const participantOptions = [...new Set(activeEntries.flatMap(entry => entry.meeting.participant_ids ?? []))].sort()
       .map(value => ({ value, ...(ownIds.includes(value) ? { label: '自分' } : participantDisplay(value)) }));
     whoBox.update({ value: state.filters.participant, options: [{ value: '', label: 'すべて' }, ...participantOptions] });
-    stateRow.hidden=!hasStates;statusBox.update({value:state.filters.status});
+    if(stateRow){stateRow.hidden=!hasStates;statusBox.update({value:state.filters.status});}else state.filters.status='';
     for(const filter of hosts()){
       let item=projectBoxes.get(filter.id);
       if(!item){
@@ -366,13 +375,13 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     if(view==='joined'&&!state.filters.participant)chipItems.push({label:'自分が出た会議',onRemove:()=>chooseView('all')});
     for(const f of hosts())for(const value of f.multiple?f.values??[]:f.value?[f.value]:[])chipItems.push({label:f.options?.find(o=>o.value===value)?.label??value,onRemove:()=>{if(f.id==='project'&&f.multiple)changeProjects(f,(f.values??[]).filter(v=>v!==value),false);else{f.onChange?.(f.multiple?(f.values??[]).filter(v=>v!==value):'');onRender();}}});
     if(state.filters.participant)chipItems.push({label:`${state.filters.participant}が出た会議`,onRemove:()=>{state.filters.participant='';onRender();}});
-    if(state.filters.status)chipItems.push({label:state.filters.status==='pending'?'確認待ち':'確認済み',onRemove:()=>{state.filters.status='';onRender();}});
+    if(!hide&&state.filters.status)chipItems.push({label:state.filters.status==='pending'?'確認待ち':'確認済み',onRemove:()=>{state.filters.status='';onRender();}});
     const periodText=period==='custom'?`${state.filters.from.replaceAll('-','/')}〜${state.filters.to.replaceAll('-','/')}`:({'week':'今週','month':'今月','last':'先月','none':'日時なし'}[period]||'すべて');
     dateTrigger.textContent=periodText;dateTrigger.classList.toggle('is-active',!!period);renderCalendar();
     if(period)chipItems.push({label:periodText,onRemove:()=>setPeriod('')});
-    if(sort!=='scheduled-desc')chipItems.push({label:SORTS.find(o=>o.value===sort)?.label??'',onRemove:()=>{sort='scheduled-desc';onRender();}});
-    const changed=mine!==(view==='recommend')||period||state.filters.from||state.filters.to||state.filters.participant||state.filters.status!==(view==='waiting'?'pending':'')||sort!==(view==='recommend'?'pending-first':'scheduled-desc');
-    chips.replaceChildren(workspaceConditionChips(doc,{items:chipItems,reset:changed?reset:undefined,resetLabel:`「${VIEWS.find(v=>v[0]===view)[1]}」の初めに戻す`}));
+    if(sort!=='scheduled-desc')chipItems.push({label:sorts.find(o=>o.value===sort)?.label??'',onRemove:()=>{sort='scheduled-desc';onRender();}});
+    const changed=mine!==(view==='recommend')||period||state.filters.from||state.filters.to||state.filters.participant||state.filters.status!==(view==='waiting'?'pending':'')||sort!==startSort(view);
+    chips.replaceChildren(workspaceConditionChips(doc,{items:chipItems,reset:changed?reset:undefined,resetLabel:`「${views.find(v=>v[0]===view)[1]}」の初めに戻す`}));
     summary.replaceChildren();const undated=activeEntries.filter(e=>!minutesDay(e.meeting.scheduled_at)).length;
     if(undated&&!noDate)summary.append(button(doc,{text:`日時なし ${undated}`,attrs:{'aria-label':'日時が分からない会議だけを見る'},onClick:()=>{
       canAutoFallback = false;
@@ -386,13 +395,13 @@ export function createMinutesPage({ doc, state, screen, toolbar, listPane, keywo
     const dates=activeEntries.map(e=>minutesDay(e.meeting.scheduled_at)).filter(Boolean);
     const count=from=>dates.filter(day=>day>=from&&day<=today).length;
     summary.append(n(doc,'span','',`今週 ${count(week)}　先週 ${dates.filter(day=>day>=previous&&day<week).length}　それより前 ${dates.filter(day=>day<previous).length}`));
-    const visible=activeEntries.filter(e=>(!(state.filters.from||state.filters.to)||!!minutesDay(e.meeting.scheduled_at))&&matchesFilters(e,{...state.filters,status:''})&&(!state.filters.status||listState(e)?.code===state.filters.status)&&hosts().every(f=>typeof f.matches!=='function'||f.matches(e,f.multiple?f.values??[]:f.value))&&(!mine||isMine(e,activeEntries))&&(view!=='joined'||state.filters.participant||joined(e))&&(!noDate||!minutesDay(e.meeting.scheduled_at)));
+    const visible=activeEntries.filter(e=>(!(state.filters.from||state.filters.to)||!!minutesDay(e.meeting.scheduled_at))&&matchesFilters(e,{...state.filters,status:''})&&(hide||!state.filters.status||listState(e)?.code===state.filters.status)&&hosts().every(f=>typeof f.matches!=='function'||f.matches(e,f.multiple?f.values??[]:f.value))&&(!mine||isMine(e,activeEntries))&&(view!=='joined'||state.filters.participant||joined(e))&&(!noDate||!minutesDay(e.meeting.scheduled_at)));
     let ordered=sortMeetings(visible,sort==='pending-first'?'scheduled-desc':sort);
-    if(sort==='pending-first')ordered=ordered.sort((a,b)=>Number(listState(b)?.code==='pending')-Number(listState(a)?.code==='pending'));
+    if(!hide&&sort==='pending-first')ordered=ordered.sort((a,b)=>Number(listState(b)?.code==='pending')-Number(listState(a)?.code==='pending'));
     const groups=view==='recommend'&&recommendGrouping==='project'?projectGroups(ordered):null;
     if(groups)ordered=groups.flatMap(g=>g.entries);
     rows.replaceChildren(...(groups?groups.map(group):ordered.map(e=>row(e))));
-    const head=n(doc,'div','mp-table-head');for(const label of ['日付','時刻','会議','確認','プロジェクト','参加した人','版'])head.append(n(doc,'span','',label));
+    const head=n(doc,'div','mp-table-head');for(const label of ['日付','時刻','会議',...(hide?[]:['確認']),'プロジェクト','参加した人','版'])head.append(n(doc,'span','',label));
     listPane.append(head,rows);motion.play();
     if(!canCreate())appendCreateUnavailable(listPane);
     const searching=serverSearchActive();
