@@ -1204,22 +1204,20 @@ function appendVersionActionExtensions(doc, section, {
           : (Array.isArray(detail.minutes)
             ? detail.minutes.filter((item) => item?.minutes_id !== documentRecord.minutes_id && !isRecord(item?.withdrawal)).length
             : 0);
-        if (tablePage && remainingActive === 0) {
-          state.meetings = state.meetings.filter((entry) => entry?.meeting?.meeting_id !== detail.meeting.meeting_id);
-          state.meetingId = null;
-          state.minutesId = null;
-          state.versionId = null;
-          state.detail = null;
-          state.detailError = null;
-          renderList();
-          detailDrawer.close();
-          setStatus('議事録を取り下げました。', 'success');
-          await loadMeetings({ quiet: true, preserveStatus: true });
-          if (!ctx.disposed && !state.listError) setStatus('議事録を取り下げました。', 'success');
-          return;
-        }
         if (remainingActive === 0) {
+          const beforeCount = state.meetings.length;
           state.meetings = state.meetings.filter((entry) => entry?.meeting?.meeting_id !== detail.meeting.meeting_id);
+          const removed = beforeCount - state.meetings.length;
+          if (removed > 0 && typeof state.totalCount === 'number' && Number.isSafeInteger(state.totalCount) && state.totalCount >= 0) state.totalCount = Math.max(0, state.meetings.length, state.totalCount - removed);
+          if (tablePage) {
+            state.meetingId = null; state.minutesId = null; state.versionId = null; state.detail = null; state.detailError = null;
+            renderList();
+            detailDrawer.close();
+            setStatus('議事録を取り下げました。', 'success');
+            await loadMeetings({ quiet: true, preserveStatus: true });
+            if (!ctx.disposed && !state.listError) setStatus('議事録を取り下げました。', 'success');
+            return;
+          }
           renderList();
         }
         if (hasValidDetail) {

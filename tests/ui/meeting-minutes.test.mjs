@@ -2697,4 +2697,103 @@ describe('meeting minutes list total_count (BB-260)', () => {
     expect(t.badges().at(-1)).toEqual(['140', '140件']);
     t.view.destroy();
   });
+
+  it('subtracts from total_count when withdrawing via the button in table view even if list reload returns 503', async () => {
+    const owner = 'per_owner';
+    const baseDetail = {
+      ...meetingDetail(),
+      minutes: [{ ...meetingDetail().minutes[0], created_actor_id: owner }],
+      versions: [{ ...meetingDetail().versions[0], created_actor_id: owner }],
+    };
+    const withdrawnDetail = {
+      ...baseDetail,
+      minutes: [{ ...baseDetail.minutes[0], revision: 2, withdrawal: { actor_id: owner, withdrawn_at: '2026-10-16T01:00:00.000Z' } }],
+    };
+    for (const [initialTotal, expectedTotal, expectedBadge, expectedCount] of [
+      [141, 140, ['140', '140件'], '全140件（49件を表示中）'],
+      [null, null, ['49+', '49件以上'], '49件（続きあり・絞り込みは読込済みの会議が対象）'],
+    ]) {
+      let withdrawn = false;
+      const t = mountTable(query => {
+        if (query === '/meeting-1') return jsonResponse(200, withdrawn ? withdrawnDetail : baseDetail);
+        if (query === '/meeting-1/minutes/minutes-1/withdraw') {
+          withdrawn = true;
+          return jsonResponse(200, withdrawnDetail);
+        }
+        if (withdrawn) return jsonResponse(503, { error: { code: 'unavailable', message: 'reload failed' } });
+        return jsonResponse(200, {
+          ...meetingList(),
+          meetings: [...meetingList().meetings, ...page('m', 49).meetings],
+          next_cursor: 'older',
+          ...(initialTotal !== null ? { total_count: initialTotal } : {}),
+        });
+      }, { canEditMinutes: true, currentPrincipalId: owner });
+      await flush();
+      await t.view.openMeeting('meeting-1');
+      await flush();
+      t.doc.querySelectorAll('dialog button').find(b => b.textContent === '取り下げる').click();
+      t.doc.querySelector('.bb-minutes-withdraw-confirm').querySelectorAll('button').find(b => b.textContent === '取り下げる').click();
+      await flush();
+      expect(t.view.state.meetings).toHaveLength(49);
+      expect(t.view.state.totalCount).toBe(expectedTotal);
+      expect(t.badges().at(-1)).toEqual(expectedBadge);
+      expect(t.count()).toBe(expectedCount);
+      t.view.destroy();
+    }
+  });
+
+  it('subtracts from total_count once when withdrawing via the button in list view even if list reload returns 503', async () => {
+    const owner = 'per_owner';
+    const baseDetail = {
+      ...meetingDetail(),
+      minutes: [{ ...meetingDetail().minutes[0], created_actor_id: owner }],
+      versions: [{ ...meetingDetail().versions[0], created_actor_id: owner }],
+    };
+    const withdrawnDetail = {
+      ...baseDetail,
+      minutes: [{ ...baseDetail.minutes[0], revision: 2, withdrawal: { actor_id: owner, withdrawn_at: '2026-10-16T01:00:00.000Z' } }],
+    };
+    const note = root => findAll(root, node => node.className === 'bb-minutes-sort-note')[0].textContent;
+    for (const [initialTotal, extraCount, expectedTotal, expectedNote] of [
+      [141, 1, 140, '全140件（1件を表示中・絞り込みは読込済みの会議が対象）'],
+      [0, 0, 0, '全0件（0件を表示中・絞り込みは読込済みの会議が対象）'],
+      [null, 1, null, '1件（続きあり・絞り込みは読込済みの会議が対象）'],
+    ]) {
+      let withdrawn = false;
+      const root = new FakeElement('div');
+      const view = createMeetingMinutesUI({
+        root,
+        document: new FakeDocument(),
+        canEditMinutes: true,
+        currentPrincipalId: owner,
+        fetcher: async (path, init = {}) => {
+          if (path === '/api/meeting-minutes/meeting-1') return jsonResponse(200, withdrawn ? withdrawnDetail : baseDetail);
+          if (init.method === 'POST' && path === '/api/meeting-minutes/meeting-1/minutes/minutes-1/withdraw') {
+            withdrawn = true;
+            return jsonResponse(200, withdrawnDetail);
+          }
+          if (withdrawn) return jsonResponse(503, { error: { code: 'unavailable', message: 'reload failed' } });
+          return jsonResponse(200, {
+            ...meetingList(),
+            meetings: [...meetingList().meetings, ...page('m', extraCount).meetings],
+            next_cursor: 'older',
+            ...(initialTotal !== null ? { total_count: initialTotal } : {}),
+          });
+        },
+      });
+      await flush();
+      await view.openMeeting('meeting-1');
+      await flush();
+      const openWithdraw = findAll(root, node => node.tagName === 'BUTTON' && node.textContent === '取り下げる')[0];
+      openWithdraw.listeners.get('click')();
+      const panel = findAll(root, node => node.className === 'bb-minutes-withdraw-confirm')[0];
+      const confirm = findAll(panel, node => node.tagName === 'BUTTON' && node.textContent === '取り下げる')[0];
+      await confirm.listeners.get('click')();
+      await flush();
+      expect(view.state.meetings).toHaveLength(extraCount);
+      expect(view.state.totalCount).toBe(expectedTotal);
+      expect(note(root)).toBe(expectedNote);
+      view.destroy();
+    }
+  });
 });
