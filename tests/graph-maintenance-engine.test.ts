@@ -279,6 +279,105 @@ describe('Graph maintenance Phase 0 contract', () => {
         }
     });
 
+    it('同一組織の会社→計画対象Projectのrelated_toとProject→Appのdepends_onだけを跨Projectで許可する', () => {
+        const local = (id: string, entityType: string, projectCode: string) => ({
+            id, entity_type: entityType, project_code: projectCode, payload: { name: 'LOCAL_SECRET_NAME' },
+            role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 1
+        });
+        const reference = (id: string, entityType: string, projectCode: string, extra: Record<string, unknown> = {}) => ({
+            id, entity_type: entityType, project_code: projectCode, reference_scope: 'same_organization',
+            role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 1, ...extra
+        });
+        const base = {
+            project_code: 'plan',
+            entities: [local('proj_a', 'project', 'plan'), local('proj_b', 'project', 'plan'), local('app_local', 'app', 'plan'),
+                local('init_local', 'initiative', 'plan')],
+            external_entities: [
+                reference('org_x', 'org', 'other'), reference('org_y', 'org', 'other'),
+                reference('app_x', 'app', 'other'), reference('proj_ext', 'project', 'other'),
+                reference('prod_x', 'product', 'other'), reference('init_x', 'initiative', 'other')
+            ],
+            edges: [] as any[]
+        };
+        const edge = (fromId: string, toId: string, relType: string, extra: Record<string, unknown> = {}) => ({
+            operation: 'upsert_edge', edge_id: `edge_${fromId}_${toId}_${relType}`, from_id: fromId, to_id: toId,
+            rel_type: relType, expected_version: 0, ...extra
+        });
+        const apply = (snapshot: any, operations: any[]) => applyGraphOperations(snapshot, operations, { projectCode: 'plan' });
+        const messageOf = (run: () => unknown): string => {
+            try { run(); } catch (error: any) { return JSON.stringify({ message: error.message, ...error }); }
+            throw new Error('expected rejection');
+        };
+
+        // 3 related_to (org -> project) and 2 depends_on (project -> app), planned, applied, read back and reverted.
+        const lines = [
+            edge('org_x', 'proj_a', 'related_to'), edge('org_x', 'proj_b', 'related_to'), edge('org_y', 'proj_a', 'related_to'),
+            edge('proj_a', 'app_x', 'depends_on'), edge('proj_b', 'app_x', 'depends_on')
+        ];
+        const plan = buildGraphPlan(base, { project_code: 'plan', reason: 'cross project lines', idempotency_key: 'k1', operations: lines });
+        expect(plan.validation.valid).toBe(true);
+        expect(plan.after.edges).toHaveLength(5);
+        expect(plan.after.edges.filter((item: any) => item.rel_type === 'related_to').every((item: any) => item.project_code === 'plan')).toBe(true);
+        expect(plan.after.edges.every((item: any) => item.lifecycle_status === 'active')).toBe(true);
+        const byId = (items: any[]) => [...items].sort((a, b) => a.id.localeCompare(b.id));
+        expect(byId(plan.after.external_entities)).toEqual(byId(base.external_entities));
+        const applied = apply(base, lines);
+        expect(applied.hash).toBe(plan.after_hash);
+        expect(validateGraphSnapshot(applied).valid).toBe(true);
+
+        // Ending (retire) and reverting (delete) a line work on the same lines.
+        const retired = apply(applied, [{ operation: 'retire_edge', edge_id: 'edge_org_x_proj_a_related_to', expected_version: 1 }]);
+        expect(retired.edges.find((item: any) => item.id === 'edge_org_x_proj_a_related_to')).toMatchObject({ lifecycle_status: 'retired', version: 2 });
+        const reverted = apply(applied, lines.map((line) => ({ operation: 'delete_edge', edge_id: line.edge_id, expected_version: 1 })));
+        expect(reverted.edges).toEqual([]);
+        expect(validateGraphSnapshot(reverted).valid).toBe(true);
+
+        // Refusals keep the old fixed wording and never carry the counterpart's name or payload.
+        const mismatch = 'edge endpoint project scope mismatch';
+        const cases: Array<[string, any, any]> = [
+            ['reverse related_to', base, edge('proj_a', 'org_x', 'related_to')],
+            ['reverse depends_on', base, edge('app_x', 'proj_a', 'depends_on')],
+            ['other rel_type org -> project', base, edge('org_x', 'proj_a', 'knows')],
+            ['related_to from a non-org', base, edge('app_x', 'proj_a', 'related_to')],
+            ['related_to to an external project', base, edge('org_x', 'proj_ext', 'related_to')],
+            ['related_to to a non-project', base, edge('org_x', 'app_local', 'related_to')],
+            ['depends_on to a product', base, edge('proj_a', 'prod_x', 'depends_on')],
+            ['depends_on to a project', base, edge('proj_a', 'proj_ext', 'depends_on')],
+            ['depends_on to an initiative', base, edge('proj_a', 'init_x', 'depends_on')],
+            ['depends_on from a non-project', base, edge('init_local', 'app_x', 'depends_on')]
+        ];
+        for (const [label, snapshot, operation] of cases) {
+            const text = messageOf(() => apply(snapshot, [operation]));
+            expect(text, label).toMatch(/Unknown entity|edge endpoint project scope mismatch/);
+            expect(text, label).not.toContain('LOCAL_SECRET_NAME');
+        }
+        for (const [relType, fromId, toId] of [['related_to', 'org_x', 'proj_a'], ['depends_on', 'proj_a', 'app_x']]) {
+            const operation = edge(fromId, toId, relType);
+            const counterpart = relType === 'related_to' ? 'org_x' : 'app_x';
+            for (const changed of [
+                { reference_scope: 'cross_tenant' }, { reference_scope: undefined },
+                { lifecycle_status: 'retired' }, { entity_type: 'person' }
+            ]) {
+                const invalid = structuredClone(base);
+                Object.assign(invalid.external_entities.find((item) => item.id === counterpart)!, changed);
+                const text = messageOf(() => apply(invalid, [operation]));
+                expect(text).toMatch(/Unknown entity|edge endpoint project scope mismatch/);
+            }
+            // Counterpart absent (missing or no access) reads the same as any other missing id.
+            const absent = structuredClone(base);
+            absent.external_entities = absent.external_entities.filter((item) => item.id !== counterpart);
+            const absentText = messageOf(() => apply(absent, [operation]));
+            expect(absentText).not.toContain('LOCAL_SECRET_NAME');
+            // A retired local endpoint is refused too.
+            const localRetired = structuredClone(base);
+            localRetired.entities.find((item) => item.id === 'proj_a')!.lifecycle_status = 'retired';
+            expect(() => apply(localRetired, [operation])).toThrow(/Unknown entity|edge endpoint project scope mismatch/);
+        }
+        // Existing exceptions stay as they were: uses_app still works, an external project is not an owner.
+        expect(apply(base, [edge('proj_a', 'app_x', 'uses_app')]).edges).toHaveLength(1);
+        expect(() => apply(base, [edge('org_x', 'app_local', 'owned_by')])).toThrow('Unknown entity: org_x');
+    });
+
     it('mergeでsourceのsensitivityをtargetの低い水準へ落とさず、rewire後のduplicate keyを拒否する', () => {
         const mergeSnapshot = {
             project_code: 'brainbase',
