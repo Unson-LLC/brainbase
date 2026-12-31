@@ -143,7 +143,7 @@ async function pathExists(file) {
   }
 }
 
-async function stagePackageForPacking(root, stagingDirectory, { includeGenerated = true, gitHead = undefined } = {}) {
+export async function stagePackageForPacking(root, stagingDirectory, { includeGenerated = true, gitHead = undefined } = {}) {
   const manifest = await currentPackage(root);
   const packageRoot = path.join(stagingDirectory, 'pack-input');
   const files = includeGenerated ? manifest.files ?? [] : (manifest.files ?? []).filter((entry) => entry !== 'dist');

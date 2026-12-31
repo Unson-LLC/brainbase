@@ -540,7 +540,7 @@ export class ConfigParser {
         // 使用済みプロジェクトを追跡（正規化後のID）
         const usedProjectIds = new Set<string>();
 
-        // ID正規化ヘルパー: proj_zeims → zeims
+        // ID正規化ヘルパー: proj_example → example
         const normalizeId = (id: string): string => id.replace(/^proj_/, '');
 
         for (const [wsKey, ws] of Object.entries(workspaces)) {
@@ -549,7 +549,7 @@ export class ConfigParser {
             // ワークスペースに紐づくプロジェクトを処理
             const projectIds = ws.projects || [];
             for (const projId of projectIds) {
-                // proj_zeims → zeims に正規化してマッチング
+                // proj_example → example に正規化してマッチング
                 const normalizedProjId = normalizeId(projId);
                 usedProjectIds.add(normalizedProjId);
 
