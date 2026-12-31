@@ -333,9 +333,14 @@ describe('readingLayout', () => {
     release();
     await flush();
     expect(byRole(late.root, 'tablist').length).toBeGreaterThan(0);
-    const closed = await mount({ readingLayout: layout(), loadReadingLayout: () => new Promise((resolve) => setTimeout(() => resolve(import('../../ui/meeting-minutes/reading-layout.js')), 5)) });
+    let releaseClosed;
+    const closedGate = new Promise((resolve) => { releaseClosed = resolve; });
+    const closed = await mount({ readingLayout: layout(), loadReadingLayout: () => closedGate.then(() => import('../../ui/meeting-minutes/reading-layout.js')) });
+    expect(byRole(closed.root, 'tablist')).toHaveLength(0);
     closed.ui.destroy();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    releaseClosed();
+    await flush();
+    await flush();
     expect(byRole(closed.root, 'tablist')).toHaveLength(0);
   });
 });
