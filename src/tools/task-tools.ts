@@ -20,7 +20,7 @@ export { linkTasksTool } from '../canonical-task-relation-tools.js';
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export interface TaskToolDependencies {
-  /** Canonical Task API base URL (e.g. https://bb.unson.jp) */
+  /** Canonical Task API base URL (e.g. https://brainbase.example.com) */
   apiUrl: string;
   /** bbsvc_ service token for the companion task API. Missing token → unavailable. */
   token?: string;

@@ -1011,7 +1011,7 @@ export function worldAgentBlockerText(agentOrCode, labels = WORLD_AGENT_BLOCKER_
  */
 /**
  * The code of the city (business) an agent's home project stands in: the business itself, or the business a
- * sub-project (engagement, e.g. `eng-1` under `zeims`) belongs to.  null when neither is on the map.  The map
+ * sub-project (engagement, e.g. `eng-1` under `example`) belongs to.  null when neither is on the map.  The map
  * placement and the card / lists use this one rule, so they never disagree about where an agent is.
  */
 export function worldAgentCityCode(code, businesses = []) {

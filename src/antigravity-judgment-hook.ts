@@ -15,7 +15,7 @@
 //    These are synthesized safely from `error` and bounded tail reads of `transcriptPath`.
 // 4. Antigravity MCP tool names (`mcp_brainbase-unson_<tool>` / `call_mcp_tool`) are
 //    normalized to `mcp__brainbase__<tool>`.
-// 5. Base URLs with path prefixes (e.g. `https://bb.unson.jp/runtime-mcp`) preserve their
+// 5. Base URLs with path prefixes (e.g. `https://brainbase.example.com/runtime-mcp`) preserve their
 //    path when resolving `host/judgment/hook`.
 // 6. Strict fail-open outputs with short HTTP timeouts:
 //    - PreInvocation: `{}` (or `{ injectSteps: [{ systemMessage: { systemMessage } }], terminationBehavior: '' }`)
@@ -250,7 +250,7 @@ export function antigravityFailOpenOutput(eventName: unknown): AntigravityHookOu
 
 /**
  * Validates and normalizes a hosted MCP base URL while preserving its path
- * prefix (e.g. `https://bb.unson.jp/runtime-mcp`).
+ * prefix (e.g. `https://brainbase.example.com/runtime-mcp`).
  */
 export function normalizeAntigravityHookBaseUrl(value: string): string {
   let url: URL;
