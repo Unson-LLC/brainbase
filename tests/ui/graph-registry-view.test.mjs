@@ -42,7 +42,7 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-const PAGE = { crumbs: ['あなたのBrainbase', '情報と関係'], source: '手元のGraph' };
+const PAGE = { crumbs: ['あなたのBrainbase', '会社の正本'], source: '手元のGraph' };
 
 /**
  * The open record's own screen: a live view so a test can keep one handle
@@ -105,12 +105,12 @@ function relationItem(rail, label, name) {
     && collectText(node).includes(name))[0];
 }
 
-describe('情報と関係: workspace', () => {
+describe('会社の正本: workspace', () => {
   it('follows the organization screen pattern and lists every record in a ledger when the query is empty', async () => {
     await writeGraphV2(dataDir);
     const { root, hostRail } = await mountView();
-    expect(collectText(byClass(root, 'bb-ws-breadcrumb')[0])).toBe('あなたのBrainbase/情報と関係');
-    expect(findAll(root, (node) => node.tagName === 'H1')[0].textContent).toBe('情報と関係');
+    expect(collectText(byClass(root, 'bb-ws-breadcrumb')[0])).toBe('あなたのBrainbase/会社の正本');
+    expect(findAll(root, (node) => node.tagName === 'H1')[0].textContent).toBe('会社の正本');
     expect(byClass(root, 'bb-ws-source')[0].textContent).toBe('手元のGraph');
     // The 出典 notice belongs to a record's 根拠と履歴, not to the whole list.
     expect(collectText(root)).not.toContain('このMacのGraph');
@@ -223,7 +223,7 @@ describe('情報と関係: workspace', () => {
   });
 });
 
-describe('情報と関係: the record as its own screen (D14)', () => {
+describe('会社の正本: the record as its own screen (D14)', () => {
   it('opens a row as its own screen headed by its name and kind, and goes back to the list with that row focused', async () => {
     await writeGraphV2(dataDir);
     const routes = [];
@@ -242,7 +242,7 @@ describe('情報と関係: the record as its own screen (D14)', () => {
     expect(identity).toContain('説明導入の最終判断を担当');
     expect(identity).toContain('別名Tanaka');
 
-    buttonsNamed(rail, '← 情報と関係の一覧に戻る')[0].dispatch('click');
+    buttonsNamed(rail, '← 会社の正本の一覧に戻る')[0].dispatch('click');
     expect(rail.children).toEqual([]);
     expect(routes.at(-1)).toEqual([null, { back: true }]);
     expect(resultNames(root)).toHaveLength(8);
@@ -398,7 +398,7 @@ describe('情報と関係: the record as its own screen (D14)', () => {
     const { root, rail } = await mountView();
     resultRow(root, 'person-tanaka').dispatch('click');
     await waitFor(() => railHead(rail).includes('田中 太郎') && section(rail, '何者か'));
-    buttonsNamed(rail, '← 情報と関係の一覧に戻る')[0].dispatch('click');
+    buttonsNamed(rail, '← 会社の正本の一覧に戻る')[0].dispatch('click');
     resultRow(root, 'org-acme').dispatch('click');
     await waitFor(() => railHead(rail).includes('Acme') && section(rail, '何者か'));
     expect(railHead(rail)).toBe('会社Acme');
@@ -470,7 +470,7 @@ describe('情報と関係: the record as its own screen (D14)', () => {
   });
 });
 
-describe('情報と関係: the list applies as it changes (D14)', () => {
+describe('会社の正本: the list applies as it changes (D14)', () => {
   it('applies the name after typing pauses, never in the middle of a conversion, and Enter at once', async () => {
     await writeGraphV2(dataDir);
     const { root } = await mountView({ searchDelayMs: 0 });
@@ -584,7 +584,7 @@ describe('情報と関係: the list applies as it changes (D14)', () => {
   });
 });
 
-describe('情報と関係: corrections', () => {
+describe('会社の正本: corrections', () => {
   it('corrects aliases with the shown digest, and the next search finds the record by the new alias', async () => {
     await writeGraphV2(dataDir);
     const { root, rail } = await mountView();
@@ -611,7 +611,7 @@ describe('情報と関係: corrections', () => {
     expect(panel).toContain('次にMCPの search・get_context・resolve_entity を使うときから、この内容が使われます。');
     await waitFor(() => visibleText(section(rail, '何者か')).includes('別名Tanaka、タナカ'));
 
-    buttonsNamed(rail, '← 情報と関係の一覧に戻る')[0].dispatch('click');
+    buttonsNamed(rail, '← 会社の正本の一覧に戻る')[0].dispatch('click');
     type(root, 'q', 'タナカ');
     await searchForm(root).dispatch('submit');
     expect(resultNames(root)).toEqual(['田中 太郎']);
@@ -673,7 +673,7 @@ describe('情報と関係: corrections', () => {
   });
 });
 
-describe('情報と関係: host extensions', () => {
+describe('会社の正本: host extensions', () => {
   const CORRECTION_BUTTONS = ['この記録を編集', '関係を加える', 'この関係を編集'];
   const correctionButtons = (node) => findAll(node, (item) => item.tagName === 'BUTTON' && CORRECTION_BUTTONS.includes(item.textContent));
 
