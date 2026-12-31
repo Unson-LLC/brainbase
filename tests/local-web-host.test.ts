@@ -315,7 +315,7 @@ describe('local web host protections', () => {
       }
     }
     // The create form and detail view sit one folder down, so their imports resolve against that folder.
-    for (const nested of ['meeting-minutes/create-form.js', 'meeting-minutes/detail-view.js']) {
+    for (const nested of ['meeting-minutes/create-form.js', 'meeting-minutes/detail-view.js', 'meeting-minutes/reading-layout.js']) {
       const source = await (await fetch(`${base}/ui/${nested}`)).text();
       for (const [, imported] of source.matchAll(/from '([^']+)'/gu)) {
         const url = new URL(imported, `${base}/ui/${nested}`);

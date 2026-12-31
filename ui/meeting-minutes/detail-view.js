@@ -75,6 +75,7 @@ export function createMeetingDetailView(ctx) {
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
+    reading,
   } = ctx;
 
   let versionBox = null;
@@ -520,6 +521,7 @@ function appendVersionActionExtensions(doc, section, {
 
   function refreshParticipants(meeting) {
     if (participantsSlot && state.detail?.meeting?.meeting_id === meeting.meeting_id) fillParticipants(participantsSlot, meeting);
+    reading.syncWho();
   }
 
   async function loadParticipants(detail, isCurrentRequest, { notice = '' } = {}) {
@@ -1244,7 +1246,7 @@ function appendVersionActionExtensions(doc, section, {
     return panel;
   }
 
-  function renderDetail(detail, documentRecord = null, selectedVersion = null) {
+  function renderDetailBase(detail, documentRecord = null, selectedVersion = null) {
     if (ctx.pendingWrite) return;
     // Reloading the list after create used to flash the "choose a meeting" text inside the closing create form.
     // Every other empty render (a canceled write included) still clears the drawer.
@@ -1357,6 +1359,8 @@ function appendVersionActionExtensions(doc, section, {
     if (tablePage && connectionsSlot) { connectionsSlot.classList.add('mp-detail-section'); detailPane.append(connectionsSlot); }
   }
 
+  // The optional reading layout decorates the finished detail; without it nothing changes.
+  const renderDetail = (...args) => { renderDetailBase(...args); reading.decorate(detailPane, ...args); };
 
   return {
     renderDetail,

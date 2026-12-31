@@ -11,6 +11,7 @@ it('loads a new lazy minutes screen after the unqualified old kit is already cac
     writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), readFileSync(new URL('../../ui/meeting-minutes/detail-view.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/reading-layout.js'), readFileSync(new URL('../../ui/meeting-minutes/reading-layout.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'workspace-kit.js'), 'export const oldKit = true;');
     writeFileSync(join(dir, 'fresh-kit.txt'), readFileSync(new URL('../../ui/workspace-kit.js', import.meta.url)));
@@ -72,6 +73,7 @@ it.each(OLD_PAGE_CASES)('loads the minutes screen after a page module $name is a
     writeFileSync(join(dir, 'meeting-minutes/normalize.js'), readFileSync(new URL('../../ui/meeting-minutes/normalize.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/create-form.js'), readFileSync(new URL('../../ui/meeting-minutes/create-form.js', import.meta.url)));
     writeFileSync(join(dir, 'meeting-minutes/detail-view.js'), readFileSync(new URL('../../ui/meeting-minutes/detail-view.js', import.meta.url)));
+    writeFileSync(join(dir, 'meeting-minutes/reading-layout.js'), readFileSync(new URL('../../ui/meeting-minutes/reading-layout.js', import.meta.url)));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     writeFileSync(join(dir, 'meeting-minutes-page.js'), oldPage);
     writeFileSync(join(dir, 'fresh-page.txt'), page);
@@ -105,7 +107,7 @@ it('loads the minutes screen after stale page and detail modules without hideCon
   try {
     mkdirSync(join(dir, 'meeting-minutes'));
     const ui = name => readFileSync(new URL(`../../ui/${name}`, import.meta.url));
-    for (const file of ['meeting-minutes/normalize.js', 'meeting-minutes/create-form.js', 'workspace-kit.js', 'meeting-minutes.js']) writeFileSync(join(dir, file), ui(file));
+    for (const file of ['meeting-minutes/normalize.js', 'meeting-minutes/create-form.js', 'meeting-minutes/reading-layout.js', 'workspace-kit.js', 'meeting-minutes.js']) writeFileSync(join(dir, file), ui(file));
     writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
     // A tab that opened an earlier build holds modules that ignore the new argument.
     writeFileSync(join(dir, 'meeting-minutes-page.js'), 'export const stale = true;');
@@ -137,3 +139,42 @@ it('imports the page module by the total-count capability URL', () => {
   expect(source).toContain("from './meeting-minutes-page.js?capability=total-count-v1'");
   expect(source).not.toContain('meeting-minutes-page.js?capability=list-count-note-v1');
 });
+
+// Exports that ui/meeting-minutes/normalize.js already had before the reading layout existed.
+// A host or tab that still holds that older file must keep loading the screen.
+const NORMALIZE_BASELINE = ['isRecord', 'text', 'formatClock', 'formatMonthDay', 'formatStamp', 'dayHeading', 'dateKey', 'httpUrl', 'CONNECTION_ROWS', 'normalizeConnections', 'normalizeParticipants', 'normalizeCandidateList', 'meetingTiming', 'unscheduledLabel', 'updatedTime', 'sortMeetings', 'participantsOf', 'matchesFilters', 'formatActionError', 'loadErrorMessage', 'sourceLabel', 'withoutRepeatedTitle', 'detailVersions', 'versionLabel', 'PERSON_ID_PATTERN', 'confirmationDetail', 'versionState', 'creatorFact', 'historyStamp', 'historySecondLine', 'listedVersionNumber', 'listState'];
+
+it('imports only the pre-existing normalize.js exports and no static reading-layout import', () => {
+  for (const file of ['meeting-minutes.js', 'meeting-minutes/detail-view.js', 'meeting-minutes/create-form.js']) {
+    const source = readFileSync(new URL(`../../ui/${file}`, import.meta.url), 'utf8');
+    for (const match of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'\.{1,2}\/(?:meeting-minutes\/)?normalize\.js[^']*'/g)) {
+      const names = match[1].split(',').map(name => name.trim().split(/\s+as\s+/)[0]).filter(Boolean);
+      expect(names.filter(name => !NORMALIZE_BASELINE.includes(name)), file).toEqual([]);
+    }
+    expect(source, file).not.toMatch(/^import[^\n]*reading-layout/m);
+  }
+});
+
+it('loads the minutes screen with the original normalize.js and without reading-layout.js being served', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'minutes-old-host-'));
+  try {
+    mkdirSync(join(dir, 'meeting-minutes'));
+    const ui = name => readFileSync(new URL(`../../ui/${name}`, import.meta.url), 'utf8');
+    // An older normalize.js keeps only the baseline exports.
+    const old = ui('meeting-minutes/normalize.js');
+    const exported = [...old.matchAll(/^export (?:function|const) ([A-Za-z_]+)/gm)].map(match => match[1]);
+    expect(exported.filter(name => !NORMALIZE_BASELINE.includes(name))).toEqual([]);
+    for (const file of ['meeting-minutes/normalize.js', 'meeting-minutes/create-form.js', 'meeting-minutes/detail-view.js', 'workspace-kit.js', 'meeting-minutes.js', 'meeting-minutes-page.js']) writeFileSync(join(dir, file), ui(file));
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    // reading-layout.js is deliberately absent: the host answers 404 for it.
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict';
+      const minutes = await import('./meeting-minutes.js');
+      assert.equal(typeof minutes.createMeetingMinutesUI, 'function');
+      await assert.rejects(import('./meeting-minutes/reading-layout.js'));
+    `], { cwd: dir, encoding: 'utf8', timeout: 15_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.stderr).toBe('');
+    expect(result.status).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 20_000);

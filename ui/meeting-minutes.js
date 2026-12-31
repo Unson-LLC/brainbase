@@ -127,32 +127,20 @@ function idempotencyKey() {
 }
 
 function createHttpError(status, payload) {
-  const rawError = payload?.error;
-  const errorObj = isRecord(rawError) ? rawError : {};
-  const stringError = typeof rawError === 'string' && rawError.trim() ? rawError.trim() : '';
-  const message = text(errorObj.message) || text(payload?.message) || `HTTP ${status}`;
-  const result = new Error(message);
-  result.name = 'MeetingMinutesUIHttpError';
-  result.status = status;
-  result.code = text(errorObj.code) || stringError || `http_${status}`;
-  return result;
+  const raw = payload?.error;
+  const info = isRecord(raw) ? raw : {};
+  return Object.assign(new Error(text(info.message) || text(payload?.message) || `HTTP ${status}`), {
+    name: 'MeetingMinutesUIHttpError', status, code: text(info.code) || (typeof raw === 'string' && raw.trim()) || `http_${status}`,
+  });
 }
 
 function isAccessDenied(error) {
-  const status = Number(error?.status);
-  const code = text(error?.code);
-  return status === 401 || status === 403 || status === 404
-    || code === 'authorization_denied' || code === 'not_found'
-    || code === 'meeting_minutes_scope_denied'
-    || code === 'authentication_required'
-    || code === 'meeting_minutes_authentication_required';
+  return [401, 403, 404].includes(Number(error?.status)) || ['authorization_denied', 'not_found', 'meeting_minutes_scope_denied', 'authentication_required', 'meeting_minutes_authentication_required'].includes(text(error?.code));
 }
 
 function preserveLoadedStateOnFailure(error) {
-  if (isAccessDenied(error)) return false;
   const status = Number(error?.status);
-  if (Number.isFinite(status)) return status === 408 || status === 429 || status >= 500;
-  return true;
+  return !isAccessDenied(error) && (!Number.isFinite(status) || status === 408 || status === 429 || status >= 500);
 }
 
 export function createMeetingMinutesUI({
@@ -199,6 +187,8 @@ export function createMeetingMinutesUI({
   canEditMinutes,
   hostFilters = [],
   currentPrincipalId,
+  readingLayout,
+  loadReadingLayout = () => import('./meeting-minutes/reading-layout.js'),
   // Opt-in: send the keyword to the host list endpoint as `query` (title, participants and
   // published current body, AND-matched) instead of narrowing only the loaded titles.
   // Omitted or false keeps the client-side keyword filter exactly as before.
@@ -860,6 +850,15 @@ export function createMeetingMinutesUI({
     appendMore(listPane);
   }
 
+  let reading = { decorate() {}, syncWho() {}, set() {} }, pendingReading, readingFits = (l, d = state.detail) => isRecord(l) && Boolean(text(state.versionId)) && text(l.meetingId) === text(d?.meeting?.meeting_id) && text(l.versionId) === text(state.versionId) && Boolean(d?.versions?.some(v => v?.version_id === state.versionId)); // reading-layout.js loads only if readingLayout is given (if unserved the plain detail stays); while it loads, keep only a host value for the meeting/version on screen and drop it once the screen moves on
+  const readingGate = { decorate: (...a) => { if (pendingReading !== undefined && !readingFits(pendingReading, a[1])) pendingReading = undefined; reading.decorate(...a); }, syncWho: () => reading.syncWho(), set: layout => { pendingReading = readingFits(layout) ? layout : undefined; reading.set(layout); } };
+  if (!tablePage && readingLayout != null && readingLayout !== false) {
+    Promise.resolve().then(loadReadingLayout).then(({ createReadingLayoutView }) => {
+      if (disposed) return;
+      reading = createReadingLayoutView({ doc, state, makeElement, button, readingLayout, busy: () => Boolean(pendingWrite || activeDocumentAction), render: (...args) => detailView.renderDetail(...args) });
+      reading.set(pendingReading ?? null);
+    }).catch(error => console.warn('meeting-minutes: reading layout unavailable', error));
+  }
   detailView = createMeetingDetailView({
     doc,
     state,
@@ -897,6 +896,7 @@ export function createMeetingMinutesUI({
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
+    reading: readingGate,
     get disposed() { return disposed; },
     get detailRequestGeneration() { return detailRequestGeneration; },
     get pendingWrite() { return pendingWrite; },
@@ -1138,6 +1138,7 @@ export function createMeetingMinutesUI({
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,
     openMeeting: meetingId => loadDetail(meetingId),
+    setReadingLayout: readingGate.set,
     requestLeave: action => requestLeave(action),
     destroy() {
       disposed = true; listRequestGeneration += 1; advanceDetailGeneration(); cancelSearchTimer();
