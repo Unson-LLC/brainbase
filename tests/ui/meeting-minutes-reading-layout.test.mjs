@@ -343,4 +343,47 @@ describe('readingLayout', () => {
     await flush();
     expect(byRole(closed.root, 'tablist')).toHaveLength(0);
   });
+
+  it('while the module is still loading, drops a host value for another meeting instead of showing it later', async () => {
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const loadReadingLayout = () => gate.then(() => import('../../ui/meeting-minutes/reading-layout.js'));
+    const m2 = detail('v1', { meeting: { ...MEETING, meeting_id: 'm2', title: '別の会議' } });
+    const { root, ui } = await mount({ readingLayout: true, loadReadingLayout }, detail(), { m2 });
+    await ui.openMeeting('m2');
+    await flush();
+    ui.setReadingLayout(layout({ extractedSections: [{ id: 'old', title: 'STALE-M1', items: [] }] }));
+    await ui.openMeeting('m1');
+    await flush();
+    release();
+    await flush();
+    await flush();
+    expect(txt(root)).not.toContain('STALE-M1');
+    expect(byRole(root, 'tablist')).toHaveLength(0);
+    ui.setReadingLayout(layout());
+    expect(byRole(root, 'tablist').length).toBeGreaterThan(0);
+  });
+
+  it('while the module is still loading, keeps a matching host value but drops it once the screen moves on', async () => {
+    const gates = [];
+    const loader = () => { let release; const gate = new Promise((resolve) => { release = resolve; }); gates.push(release); return () => gate.then(() => import('../../ui/meeting-minutes/reading-layout.js')); };
+    const kept = await mount({ readingLayout: true, loadReadingLayout: loader() });
+    kept.ui.setReadingLayout(layout());
+    gates[0]();
+    await flush();
+    await flush();
+    expect(byRole(kept.root, 'tablist').length).toBeGreaterThan(0);
+    const m2 = detail('v1', { meeting: { ...MEETING, meeting_id: 'm2', title: '別の会議' } });
+    const moved = await mount({ readingLayout: true, loadReadingLayout: loader() }, detail(), { m2 });
+    moved.ui.setReadingLayout(layout({ extractedSections: [{ id: 'old', title: 'STALE-M1', items: [] }] }));
+    await moved.ui.openMeeting('m2');
+    await flush();
+    await moved.ui.openMeeting('m1');
+    await flush();
+    gates[1]();
+    await flush();
+    await flush();
+    expect(txt(moved.root)).not.toContain('STALE-M1');
+    expect(byRole(moved.root, 'tablist')).toHaveLength(0);
+  });
 });

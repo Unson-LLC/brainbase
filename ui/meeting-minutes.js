@@ -850,8 +850,8 @@ export function createMeetingMinutesUI({
     appendMore(listPane);
   }
 
-  let reading = { decorate() {}, syncWho() {}, set() {} }, pendingReading; // reading-layout.js loads only if readingLayout is given; if unserved the plain detail stays
-  const readingGate = { decorate: (...a) => reading.decorate(...a), syncWho: () => reading.syncWho(), set: layout => { pendingReading = layout; reading.set(layout); } };
+  let reading = { decorate() {}, syncWho() {}, set() {} }, pendingReading, readingFits = (l, d = state.detail) => isRecord(l) && Boolean(text(state.versionId)) && text(l.meetingId) === text(d?.meeting?.meeting_id) && text(l.versionId) === text(state.versionId) && Boolean(d?.versions?.some(v => v?.version_id === state.versionId)); // reading-layout.js loads only if readingLayout is given (if unserved the plain detail stays); while it loads, keep only a host value for the meeting/version on screen and drop it once the screen moves on
+  const readingGate = { decorate: (...a) => { if (pendingReading !== undefined && !readingFits(pendingReading, a[1])) pendingReading = undefined; reading.decorate(...a); }, syncWho: () => reading.syncWho(), set: layout => { pendingReading = readingFits(layout) ? layout : undefined; reading.set(layout); } };
   if (!tablePage && readingLayout != null && readingLayout !== false) {
     Promise.resolve().then(loadReadingLayout).then(({ createReadingLayoutView }) => {
       if (disposed) return;
