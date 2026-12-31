@@ -60,14 +60,7 @@ export interface TaskToolResult {
 
 const TASK_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
 const TASK_TRANSITION_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'completed', 'cancelled']);
-export const AGENT_QUEUE_TOOL_NAMES = new Set([
-  'list_my_tasks',
-  'claim_next',
-  'claim_task',
-  'renew_claim',
-  'update_status',
-  'attach_evidence',
-]);
+export const AGENT_QUEUE_TOOL_NAMES = new Set(['list_my_tasks', 'claim_next', 'claim_task', 'renew_claim', 'update_status', 'attach_evidence']);
 // Org authorizes claim-by-id with the claim_next tool scope; no credential has a
 // claim_task scope, so claim_task is listed only when claim_next is granted.
 export function agentQueueToolVisible(toolName: string, scopeToolNames: readonly string[]): boolean {
@@ -83,11 +76,7 @@ const TASK_READ_TOOL_NAMES = new Set(['get_task', 'get_task_outcome', 'list_task
 const HUMAN_TASK_DELEGATION_TOOL_NAMES = new Set(['create_task_delegation', 'read_task_delegation']);
 const HUMAN_TASK_DELEGATION_READ_TOOL_NAMES = new Set(['read_task_delegation']);
 const CANONICAL_AGENT_TOOL_NAMES = new Set([
-  'agent_task_read',
-  'agent_task_run_bind',
-  'agent_task_submit_outcome',
-  'agent_task_outcome_read',
-  'agent_task_reviews_read',
+  'agent_task_read', 'agent_task_run_bind', 'agent_task_submit_outcome', 'agent_task_outcome_read', 'agent_task_reviews_read',
 ]);
 const RESERVED_IDEMPOTENCY_PREFIXES = ['api:', 'workflow:'];
 
@@ -102,6 +91,9 @@ const delegationResourceSchema = {
   },
   required: ['project_code', 'resource_id'],
 } as const;
+
+const requesterPersonIdPattern = /^per_\S+$/u;
+const requesterPersonIdSchema = { type: 'string', pattern: requesterPersonIdPattern.source, description: 'Optional person ID of the requester (per_...). Required for tasks awaiting approval.' } as const;
 
 const completionContractSchema = {
   type: 'object',
@@ -241,6 +233,7 @@ export const taskTools: Tool[] = [
         title: { type: 'string', description: 'Task title (required, max 200 chars).' },
         description: { type: 'string' },
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+        requester_person_id: requesterPersonIdSchema,
         assignee: {
           type: 'string',
           description: 'Optional agent member id like agent_...; only the CEO and the task assigner agents may set it; the server decides.',
@@ -513,6 +506,7 @@ export const agentCreateTaskTool: Tool = {
       },
       description: { type: 'string' },
       priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+      requester_person_id: requesterPersonIdSchema,
       assignee: {
         type: 'string',
         description: 'Optional agent member id like agent_...; only the CEO and the task assigner agents may set it; the server decides.',
@@ -873,6 +867,13 @@ function readTaskDelegationRequest(args: Record<string, unknown>): TaskRequest {
   };
 }
 
+function requesterFields(args: Record<string, unknown>) {
+  const id = args.requester_person_id;
+  if (id === undefined) return {};
+  if (typeof id !== 'string' || !requesterPersonIdPattern.test(id)) throw new Error('requester_person_id must be a person ID starting with per_');
+  return { requester_person_id: id };
+}
+
 function createTaskRequest(args: Record<string, unknown>): TaskRequest {
   const title = requiredString(args, 'title');
   if (title.length > 200) throw new Error('title must be 200 characters or less');
@@ -904,6 +905,7 @@ function createTaskRequest(args: Record<string, unknown>): TaskRequest {
       ...(purposeLabel ? { purpose_label: purposeLabel } : {}),
       ...(completionContract ? { completion_contract: completionContract } : {}),
       ...(executionMode ? { execution_mode: executionMode } : {}),
+      ...requesterFields(args),
       ...(assignee ? { assignee_person_id: assignee } : {}),
     },
   };
@@ -922,14 +924,7 @@ function createAgentTaskRequest(args: Record<string, unknown>, operationId: stri
     throw new Error('Agent Task creation requires exactly one project_codes entry');
   }
   const allowedFields = new Set([
-    'title',
-    'project_codes',
-    'description',
-    'priority',
-    'assignee',
-    'due_at',
-    'source_refs', 'execution_mode',
-    'idempotency_key',
+    'title', 'project_codes', 'description', 'priority', 'assignee', 'requester_person_id', 'due_at', 'source_refs', 'execution_mode', 'idempotency_key',
   ]);
   const unsupported = Object.keys(args).filter((field) => !allowedFields.has(field));
   if (unsupported.length > 0) throw new Error(`Agent Task creation does not allow: ${unsupported.join(', ')}`);
@@ -954,6 +949,7 @@ function createAgentTaskRequest(args: Record<string, unknown>, operationId: stri
       title,
       ...(description ? { description } : {}),
       ...(priority ? { priority } : {}),
+      ...requesterFields(args),
       ...(assignee ? { assignee } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
       ...(sourceRefs ? { source_refs: sourceRefs } : {}),

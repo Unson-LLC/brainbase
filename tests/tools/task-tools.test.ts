@@ -89,7 +89,7 @@ describe('task tool registration', () => {
   it('exposes the agent create_task schema with assignment but without approval fields', () => {
     const properties = agentCreateTaskTool.inputSchema.properties as Record<string, unknown>;
     assert.deepEqual(Object.keys(properties).sort(), [
-      'assignee', 'description', 'due_at', 'execution_mode', 'idempotency_key', 'priority', 'project_codes', 'source_refs', 'title',
+      'assignee', 'description', 'due_at', 'execution_mode', 'idempotency_key', 'priority', 'project_codes', 'requester_person_id', 'source_refs', 'title',
     ]);
     assert.deepEqual((properties.execution_mode as { enum?: string[] }).enum, ['agent_executable', 'record_only']);
     assert.deepEqual(agentCreateTaskTool.inputSchema.required, ['title', 'project_codes']);
@@ -355,6 +355,47 @@ describe('create_task', () => {
     }));
     assert.equal(invalid?.error?.code, 'task_input_invalid');
     assert.equal(called, false);
+  });
+
+  describe.each(['human', 'agent'])('%s requester_person_id', (path) => {
+    const agent = path === 'agent';
+    const args = { title: 'Review', project_codes: ['project_a'] };
+    const auth = agent ? { getAgentTaskToken: async () => 'bbsvc_agent-token' } : {};
+
+    it('exposes an optional requester and forwards it only when supplied', async () => {
+      const tool = agent ? agentCreateTaskTool : taskTools.find((item) => item.name === 'create_task');
+      assert.ok(tool?.inputSchema.properties?.requester_person_id);
+      assert.ok(!tool.inputSchema.required?.includes('requester_person_id'));
+      const captured: CapturedRequest[] = [];
+      const task = { id: 'ct1.task', version: 1, status: 'pending', title: args.title };
+      for (const input of [args, { ...args, requester_person_id: 'per_requester' }]) {
+        const result = await handleTaskToolCall('create_task', input, dependencies({
+          ...auth, fetch: capturingFetch(captured, Response.json(agent ? { task } : task)),
+        }));
+        assert.equal(result?.status, 'ok');
+      }
+      assert.equal(Object.hasOwn(captured[0].body, 'requester_person_id'), false);
+      assert.equal(captured[1].body.requester_person_id, 'per_requester');
+    });
+
+    it('rejects invalid requester IDs before calling the API', async () => {
+      const captured: CapturedRequest[] = [];
+      for (const requester_person_id of ['', '  ', null, 42, 'agent_other', 'per_', 'per_a b']) {
+        const result = await handleTaskToolCall('create_task', { ...args, requester_person_id },
+          dependencies({ ...auth, fetch: capturingFetch(captured) }));
+        assert.equal(result?.error?.code, 'task_input_invalid');
+      }
+      assert.equal(captured.length, 0);
+    });
+
+    it.each(['requester_person_id_required', 'requester_person_id_invalid'])('preserves API error %s', async (code) => {
+      const input = code === 'requester_person_id_required' ? args : { ...args, requester_person_id: 'per_unknown' };
+      const result = await handleTaskToolCall('create_task', input, dependencies({
+        ...auth, fetch: async () => Response.json({ code }, { status: 400 }),
+      }));
+      assert.equal(result?.error?.http_status, 400);
+      assert.equal(result?.error?.code, code);
+    });
   });
 
   it('forwards a completion contract unchanged on create', async () => {
@@ -1047,6 +1088,7 @@ describe('create_task with an agent credential', () => {
     const cases = [
       { title: 'x', project_codes: ['a', 'b'] },
       { title: 'x', project_codes: [] },
+      { title: 'x', project_codes: ['a'], requester_person_id: 'per_requester', unknown: true },
       { title: 'x', project_codes: ['a'], assignee_person_id: 'per_other' },
       { title: 'x', project_codes: ['a'], completion_contract: { goal: 'g', criteria: [{ id: 'c', condition: 'd' }] } },
       { title: 'x', project_codes: ['a'], purpose_label: 'purpose' },

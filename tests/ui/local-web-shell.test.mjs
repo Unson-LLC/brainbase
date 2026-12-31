@@ -218,7 +218,7 @@ describe('local Web shell', () => {
     // (ledger D10, 2026-10-17 revision).
     expect(lines).toEqual([
       ['世界', '#world'], ['議事録', '#minutes'], ['プロジェクト', '#projects'], ['目的と現状', '#objectives'],
-      ['判断の履歴', '#value-proofs'], ['情報と関係', '#graph'], ['人と会社', '#people'], ['あなたの記憶', '#memory'],
+      ['判断の履歴', '#value-proofs'], ['会社の正本', '#graph'], ['人と会社', '#people'], ['あなたの記憶', '#memory'],
       ['追加', '#extra'], ['設定', '#ontology'],
     ]);
     // The first screen is still the first of the given screens.
@@ -236,7 +236,7 @@ describe('local Web shell', () => {
     // The heading of プロジェクト opens プロジェクトと関係者.
     expect(links.map((link) => [collectText(link), link.attributes.href])).toEqual([
       ['議事録', '#minutes'], ['プロジェクト', '#projects'], ['目的と現状', '#objectives'],
-      ['判断の履歴', '#value-proofs'], ['情報と関係', '#graph'], ['人と会社', '#people'], ['あなたの記憶', '#memory'],
+      ['判断の履歴', '#value-proofs'], ['会社の正本', '#graph'], ['人と会社', '#people'], ['あなたの記憶', '#memory'],
       ['設定', '#ontology'],
     ]);
     const groups = findAll(nav, (node) => node.attributes?.role === 'group');
@@ -434,7 +434,7 @@ describe('local Web shell', () => {
     expect(text).not.toContain('最初の登録');
   });
 
-  it('mounts プロジェクトと関係者 and 情報と関係 on Graph v2', async () => {
+  it('mounts プロジェクトと関係者 and 会社の正本 on Graph v2', async () => {
     const graphEmpty = { status: 'ok', source: { dataDir: '/home/owner/.brainbase/personal-os', graphFormat: 2, authority: 'local_graph' } };
     const { fetcher, calls } = hostFetcher(V2, {
       '/api/graph/projects': () => jsonResponse(200, { ...graphEmpty, asOf: '2026-09-26T00:00:00.000Z', projects: [], absenceConfirmed: true }),
@@ -458,7 +458,7 @@ describe('local Web shell', () => {
     shell.show('graph');
     await flush();
     const graph = collectText(screen(root, 'graph'));
-    // The definitions are under 設定, not in 情報と関係 (ledger D14).
+    // The definitions are under 設定, not in 会社の正本 (ledger D14).
     expect(graph).not.toContain('情報の種類とつながり方');
     expect(graph).toContain('まだ登録がありません');
     expect(calls).toEqual(expect.arrayContaining(['/api/graph/projects', '/api/graph/search?limit=50', '/api/graph/ontology']));
@@ -489,7 +489,7 @@ describe('local Web shell', () => {
   });
 
   it('shows the migration commands on the Graph screens for Graph v1 and never reads the Graph', async () => {
-    for (const [id, label] of [['projects', 'プロジェクトと関係者'], ['graph', '情報と関係']]) {
+    for (const [id, label] of [['projects', 'プロジェクトと関係者'], ['graph', '会社の正本']]) {
       const { fetcher, calls } = hostFetcher(V1);
       const { root } = mount(fetcher, id);
       await flush();
@@ -514,7 +514,7 @@ describe('local Web shell', () => {
     await flushMany();
     expect(shell.state.active).toBe('graph');
     expect(calls).toContain('/api/graph/entities/project-atlas');
-    // The record opens as its own screen inside 情報と関係; the screen has no rail.
+    // The record opens as its own screen inside 会社の正本; the screen has no rail.
     const detail = () => findAll(screen(root, 'graph'), (node) => node.attributes?.id === 'bb-gr-detail')[0];
     expect(collectText(detail())).toContain(UX06_GRAPH_ENTITY.name);
     expect(collectText(detail())).toContain(UX06_GRAPH_ENTITY.id);
@@ -522,7 +522,7 @@ describe('local Web shell', () => {
     // Opening an address reports nothing back; 一覧に戻る asks the host to go back.
     expect(targets).toEqual([]);
     const fire = (node, name) => node.listeners.get(name)?.({ preventDefault() {}, target: node });
-    fire(findAll(detail(), (node) => node.tagName === 'BUTTON' && node.textContent === '← 情報と関係の一覧に戻る')[0], 'click');
+    fire(findAll(detail(), (node) => node.tagName === 'BUTTON' && node.textContent === '← 会社の正本の一覧に戻る')[0], 'click');
     expect(targets).toEqual([['graph', { back: true }]]);
     expect(detail()).toBeUndefined();
     // The browser's back to `#graph` closes a record still open; a row asks for its address.

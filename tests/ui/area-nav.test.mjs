@@ -200,7 +200,7 @@ const DESTINATION_SCREENS = [
   { id: 'inbox', label: '受信箱' }, { id: 'world', label: '世界' }, { id: 'tasks', label: 'タスク' }, { id: 'connections', label: 'アプリ' },
   { id: 'calendar', label: '予定' }, { id: 'meeting-minutes', label: '議事録' }, { id: 'meeting-triage', label: '振り分け待ち' },
   { id: 'projects', label: 'プロジェクト' }, { id: 'company-os', label: '目的と現状' },
-  { id: 'knowledge', label: '知識' }, { id: 'value-proofs', label: '判断の履歴' }, { id: 'graph', label: '情報と関係' },
+  { id: 'knowledge', label: '知識' }, { id: 'value-proofs', label: '判断の履歴' }, { id: 'graph', label: '会社の正本' },
   { id: 'settings', label: '組織の設定' }, { id: 'members', label: 'メンバーと権限' }, { id: 'ontology', label: '情報の種類とつながり方' },
   { id: 'developer-health', label: '健康状態', hidden: true },
 ];
@@ -246,7 +246,7 @@ describe('destination navigation (ledger D10, 2026-10-17 revision)', () => {
       ['meetings', 'main', [['予定', '?screen=calendar'], ['議事録', '?screen=meeting-minutes'], ['振り分け待ち', '?screen=meeting-triage']]],
       // The heading of プロジェクト opens the list of all projects.
       ['project', 'main', [['プロジェクト', '?screen=projects'], ['目的と現状', '?screen=company-os']]],
-      ['explore', 'main', [['知識', '?screen=knowledge'], ['判断の履歴', '?screen=value-proofs'], ['情報と関係', '?screen=graph']]],
+      ['explore', 'main', [['知識', '?screen=knowledge'], ['判断の履歴', '?screen=value-proofs'], ['会社の正本', '?screen=graph']]],
       ['bottom', 'footer', [['設定', '?screen=settings']]],
     ]);
   });

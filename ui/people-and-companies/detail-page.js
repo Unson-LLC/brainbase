@@ -181,7 +181,7 @@ export function createPeopleAndCompaniesDetailPage({
         const line = makeElement(doc, 'p', { className: 'bb-pc-action-note' });
         line.append(
           makeElement(doc, 'span', { text: '名前・別名・要約の間違いは、' }),
-          makeElement(doc, 'a', { text: '情報と関係でこの記録を開いて直します', attrs: { href: correctionHref(entity.id) } }),
+          makeElement(doc, 'a', { text: '会社の正本でこの記録を開いて直します', attrs: { href: correctionHref(entity.id) } }),
           makeElement(doc, 'span', { text: '。' }),
         );
         return line;

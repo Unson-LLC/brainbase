@@ -1,6 +1,6 @@
 import { workspaceTabStrip } from './workspace-kit.js';
 /*
- * 「情報と関係」: what the local Graph holds, how records are connected, and
+ * 「会社の正本」: what the local Graph holds, how records are connected, and
  * where to correct a mistake so the next MCP use sees the fix.
  *
  * 「調べる」 (premise ledger D14, story-graph-registry-immediate-feedback-v1):
@@ -308,7 +308,7 @@ function textCell(value, fallback) {
 }
 
 /**
- * Mounts 「情報と関係」.
+ * Mounts 「会社の正本」.
  *
  * @param {object} options
  * @param {Element} options.root Where the workspace is drawn.
@@ -411,7 +411,7 @@ export function createGraphRegistryView({
   const layout = createGraphLayout(doc, {
     root,
     rail,
-    label: '情報と関係',
+    label: '会社の正本',
     className: 'bb-gr',
     contractVersion: GRAPH_REGISTRY_VIEW_CONTRACT_VERSION,
   });
@@ -814,7 +814,7 @@ export function createGraphRegistryView({
     return [
       workspacePageHeader(doc, {
         crumbs: context.crumbs,
-        title: '情報と関係',
+        title: '会社の正本',
         lead: writable ? 'Graphに何がどう登録されているかを確かめ、記録を編集します。' : 'Graphに何がどう登録されているかを確かめます。',
         source: context.source,
       }),
@@ -1017,7 +1017,7 @@ export function createGraphRegistryView({
     const entity = openEntityHead();
     const page = makeElement(doc, 'article', { className: 'bb-gr-detail', attrs: { id: DETAIL_ID, 'aria-label': `${entity.name}の詳細` } });
     const nav = makeElement(doc, 'nav', { className: 'bb-gr-detail-nav', attrs: { 'aria-label': '戻る' } });
-    nav.append(button(doc, '← 情報と関係の一覧に戻る', () => controller.backToList(), { className: 'bb-graph-link bb-gr-detail-back' }));
+    nav.append(button(doc, '← 会社の正本の一覧に戻る', () => controller.backToList(), { className: 'bb-graph-link bb-gr-detail-back' }));
     const previous = state.trail[state.trail.length - 1];
     if (previous) nav.append(button(doc, `← 前の記録（${previous.name}）に戻る`, () => controller.back(), { className: 'bb-graph-link bb-gr-detail-back' }));
     page.append(nav);
