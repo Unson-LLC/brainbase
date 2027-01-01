@@ -1821,6 +1821,9 @@ describe('outcome knowledge UI contract', () => {
       });
       expect(button(root, CONTINUE)).toBeUndefined();
       findAll(root, 'input').find((entry) => entry.attributes.value === 'create').checked = true;
+      // The draft does not keep its scope, so it is chosen again before the canonical save.
+      const reviewForm = findAll(root, 'form').find((entry) => entry.className === 'knowledge-review-form');
+      findAll(reviewForm, 'select').find((entry) => entry.attributes.name === 'scope').value = 'project';
       button(root, '確認して正本へ保存').dispatch('click');
       await settle();
       const sent = requests.filter((entry) => entry.method !== 'GET');
@@ -2162,5 +2165,169 @@ describe('writing a knowledge draft by hand', () => {
     const select = findAll(root, 'select').find((node) => node.attributes.name === 'type');
     expect(select.value).toBe('procedure');
     expect(select.children.map((option) => option.textContent)).toEqual(['判断', '手順']);
+  });
+});
+
+describe('saving a knowledge draft without scope or decision domain', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const reviewForm = (root) => findAll(root, 'form').find((node) => node.className === 'knowledge-review-form');
+  const field = (root, name) => [...findAll(reviewForm(root), 'select'), ...findAll(reviewForm(root), 'input'), ...findAll(reviewForm(root), 'textarea')].find((node) => node.attributes.name === name);
+  const notice = (root) => findAll(reviewForm(root), 'p').find((node) => node.attributes.role === 'alert' && !node.hidden);
+  const AI_WORDS = ['確認が必要です', '未確定候補を確認', '候補はAIの提案です', '提案（未確定）'];
+  const savedDraft = { draft_id: 'draft-n1', revision: 1, kind: 'fact', type: 'fact', title: '架空の受付時間', summary: '架空の窓口は九時に開く', content: '架空の窓口は九時に開きます。' };
+
+  function setup({ domains = [], draftKinds, proposal, resolveDecisionDomain } = {}) {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const mutations = [];
+    const apiMutation = async (path, init) => {
+      mutations.push({ path, init });
+      if (path.endsWith('/capture/proposal')) return { state: 'proposed', canonical: false, persisted: false, proposal, evidence: [], readback: { state: 'proposal_only' } };
+      if (path.endsWith('/drafts')) return { draft_id: 'draft-n1', revision: 1 };
+      if (path.endsWith('/save')) return { canonical: { id: 'k-1', version: '1' } };
+      return { draft_id: 'draft-n1', revision: 2 };
+    };
+    const api = async (path) => path.endsWith('/authority-domains') ? { domains } : savedDraft;
+    const controller = createKnowledgeOutcomeController({ root, project: { code: 'proj-1' }, autoLoad: false, api, apiMutation, draftKinds, resolveDecisionDomain });
+    controller.state.authority = { state: 'ready', domains };
+    return { root, controller, mutations };
+  }
+
+  it('saves, reopens and saves again a hand-written draft when no decision domain can be chosen', async () => {
+    const { root, controller, mutations } = setup();
+    controller.startManualDraft({ input_text: '架空の窓口は九時に開きます。' });
+    expect(field(root, 'scope').attributes.required).toBeUndefined();
+    expect(field(root, 'scope').children.map((option) => [option.attributes.value, option.textContent])).toEqual([['', '適用範囲を選択'], ['project', 'このプロジェクト'], ['organization', '組織共通']]);
+    expect(field(root, 'scope').value).toBe('');
+    expect(field(root, 'decision_domain').attributes.required).toBeUndefined();
+    expect(field(root, 'decision_domain').children.map((option) => option.attributes.value)).toEqual(['']);
+    field(root, 'type').value = 'fact';
+    field(root, 'title').value = '架空の受付時間';
+    field(root, 'summary').value = '架空の窓口は九時に開く';
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations.map((entry) => [entry.init.method, entry.path])).toEqual([['POST', '/api/projects/proj-1/knowledge/drafts']]);
+    expect(mutations[0].init.body).toMatchObject({ type: 'fact', title: '架空の受付時間', summary: '架空の窓口は九時に開く' });
+    expect(JSON.stringify(mutations[0].init.body)).not.toContain('decision_domain');
+
+    await controller.resumeDraft('draft-n1');
+    field(root, 'title').value = '架空の受付開始時間';
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations.at(-1)).toMatchObject({ path: '/api/projects/proj-1/knowledge/drafts/draft-n1', init: { method: 'PATCH', body: { revision: 1, title: '架空の受付開始時間' } } });
+    expect(JSON.stringify(mutations.at(-1).init.body)).not.toContain('decision_domain');
+  });
+
+  it('still needs kind, title and summary for a draft save', async () => {
+    const { root, controller, mutations } = setup();
+    controller.startManualDraft({ input_text: '架空の本文' });
+    field(root, 'title').value = '架空の題';
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations).toHaveLength(0);
+    expect(notice(root).textContent).toBe('下書きへ保存するには種別と要旨が必要です。');
+    expect(field(root, 'type').attributes['aria-invalid']).toBe('true');
+    expect(field(root, 'title').attributes['aria-invalid']).toBeUndefined();
+  });
+
+  it.each([
+    ['scope', { decision_domain: 'knowledge-canonical' }, '正本へ保存するには適用範囲が必要です。'],
+    ['decision_domain', { scope: 'project' }, '正本へ保存するには判断権限が必要です。'],
+  ])('does not call the API for a canonical save without %s and names the field', async (missing, chosen, message) => {
+    const { root, controller, mutations } = setup({ domains: ['knowledge-canonical'] });
+    await controller.resumeDraft('draft-n1');
+    for (const [name, value] of Object.entries(chosen)) field(root, name).value = value;
+    buttonByText(root, '確認して正本へ保存').dispatch('click');
+    await settle();
+    expect(mutations).toHaveLength(0);
+    expect(notice(root).textContent).toBe(message);
+    expect(field(root, missing).attributes['aria-invalid']).toBe('true');
+
+    field(root, missing).value = missing === 'scope' ? 'project' : 'knowledge-canonical';
+    findAll(reviewForm(root), 'input').find((node) => node.attributes.value === 'create').checked = true;
+    buttonByText(root, '確認して正本へ保存').dispatch('click');
+    await settle();
+    expect(mutations.map((entry) => entry.init.method)).toEqual(['PATCH', 'POST']);
+    expect(mutations[1].init.body.decision_domain).toBe('knowledge-canonical');
+  });
+
+  it('does not ask for a decision domain on screen when the host resolves it', async () => {
+    const { root, controller, mutations } = setup({ resolveDecisionDomain: () => 'knowledge-canonical' });
+    await controller.resumeDraft('draft-n1');
+    field(root, 'scope').value = 'project';
+    findAll(reviewForm(root), 'input').find((node) => node.attributes.value === 'create').checked = true;
+    buttonByText(root, '確認して正本へ保存').dispatch('click');
+    await settle();
+    expect(mutations.map((entry) => entry.init.method)).toEqual(['PATCH', 'POST']);
+  });
+
+  it('words a reopened draft as a draft, not as an AI proposal', async () => {
+    const { root, controller } = setup();
+    await controller.resumeDraft('draft-n1');
+    const screen = collectText(reviewForm(root).parentNode.parentNode.parentNode);
+    for (const words of AI_WORDS) expect(screen).not.toContain(words);
+    expect(screen).toContain('下書きの続き');
+    expect(screen).toContain('原文を見ながら、内容を確認して直してください。確認が終わるまで正本へ保存されません。');
+    expect(screen).toContain('下書きの内容（未確定）');
+  });
+
+  it('keeps the AI proposal wording for a proposal made just now, also after saving it as a draft', async () => {
+    const { root, controller } = setup({ proposal: { type: 'fact', kind: 'fact', title: '架空の候補', summary: '架空の要旨' } });
+    await controller.createDraft({ input_text: '架空の本文' });
+    const review = () => collectText(reviewForm(root).parentNode.parentNode.parentNode);
+    for (const words of AI_WORDS) expect(review()).toContain(words);
+    expect(review()).not.toContain('下書きの続き');
+    buttonByText(root, '入力欄に反映').dispatch('click');
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(controller.state.candidate.draft_id).toBe('draft-n1');
+    for (const words of AI_WORDS) expect(review()).toContain(words);
+  });
+
+  it('keeps the write-by-hand wording', () => {
+    const { root, controller } = setup();
+    controller.startManualDraft({ input_text: '架空の本文' });
+    const screen = collectText(reviewForm(root).parentNode.parentNode.parentNode);
+    for (const words of AI_WORDS) expect(screen).not.toContain(words);
+    expect(screen).toContain('登録する内容を書く');
+    expect(screen).toContain('書いた内容（未確定）');
+    expect(screen).not.toContain('下書きの続き');
+  });
+
+  it('chooses the only offered kind instead of an AI kind outside draftKinds and says so', async () => {
+    const { root, controller, mutations } = setup({ draftKinds: ['decision'], proposal: { type: 'policy', kind: 'policy', title: '架空の方針', summary: '架空の要旨' } });
+    await controller.createDraft({ input_text: '架空の本文' });
+    buttonByText(root, '入力欄に反映').dispatch('click');
+    expect(field(root, 'type').value).toBe('decision');
+    expect(field(root, 'type').children.map((option) => option.attributes.value)).toEqual(['decision']);
+    expect(collectText(reviewForm(root))).toContain('AIが提案した種別「方針」は選べないため、「判断」にしました。');
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations.at(-1).init.body).toMatchObject({ kind: 'decision', type: 'decision' });
+  });
+
+  it('clears an AI kind outside several draftKinds and asks for a choice before saving', async () => {
+    const { root, controller, mutations } = setup({ draftKinds: ['decision', 'procedure'], proposal: { type: 'policy', kind: 'policy', title: '架空の方針', summary: '架空の要旨' } });
+    await controller.createDraft({ input_text: '架空の本文' });
+    buttonByText(root, '入力欄に反映').dispatch('click');
+    expect(field(root, 'type').value).toBe('');
+    expect(field(root, 'type').children.map((option) => option.attributes.value)).toEqual(['', 'decision', 'procedure']);
+    expect(collectText(reviewForm(root))).toContain('AIが提案した種別「方針」は選べないため、種別を選び直してください。');
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations.filter((entry) => entry.path.endsWith('/drafts'))).toHaveLength(0);
+    expect(notice(root).textContent).toBe('下書きへ保存するには種別が必要です。');
+    field(root, 'type').value = 'procedure';
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations.at(-1).init.body).toMatchObject({ kind: 'procedure', type: 'procedure' });
+    expect(notice(root)).toBeUndefined();
+  });
+
+  it('keeps an AI kind outside the usual six when draftKinds is not given', async () => {
+    const { root, controller } = setup({ proposal: { type: 'knowledge', kind: 'knowledge', title: '架空の候補', summary: '架空の要旨' } });
+    await controller.createDraft({ input_text: '架空の本文' });
+    expect(field(root, 'type').value).toBe('knowledge');
+    expect(collectText(reviewForm(root))).not.toContain('選べないため');
   });
 });
