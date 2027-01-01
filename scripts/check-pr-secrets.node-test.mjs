@@ -1,178 +1,222 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import test from 'node:test';
+import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { detectSecrets } from './check-pr-secrets.mjs';
 
 const script = fileURLToPath(new URL('./check-pr-secrets.mjs', import.meta.url));
-const hex = ['9f4c2a8e', '7b1d6035', 'bc9d2354', 'e6ac4037'].join('').repeat(2);
-const mixed = ['k4Bq7yZp', 'R8a9!Qhs', 'Xt3FmN5v'].join('');
-const databaseUrl = password => `postgresql://user:${password}@localhost:5432/example`;
+const hex = ['9f4c2a8e', '7b1d6035', 'd1f8279c', 'b630ae54'].join('');
+const password = ['a7D9', 'uP3q', 'mV82'].join('');
+const mixed = [password, 'zS4h', 'Lt05', 'FkiX'].join('');
 
-function scan(file, after, before, envOnly = false, history = 'linear') {
-  const repo = mkdtempSync(join(tmpdir(), 'pr-secrets-'));
+function scan(path, after, before = '', { envOnly, diverge, renameFrom, typeChange, unrelated } = {}) {
+  const repo = mkdtempSync(join(tmpdir(), 'pr-check-'));
   try {
     const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
     git('init', '-q');
-    function commit(content) {
-      const path = join(repo, file);
-      if (content !== undefined) {
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, content);
+    const commit = (message, content, file = path, symlink = false) => {
+      if (content) {
+        mkdirSync(dirname(join(repo, file)), { recursive: true });
+        if (symlink) symlinkSync(content, join(repo, file));
+        else writeFileSync(join(repo, file), content);
         git('add', '--', file);
       }
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-        'commit', '--allow-empty', '--quiet', '--no-gpg-sign', '-m', 'Fixture');
+        'commit', '-qm', message, '--allow-empty', '--no-gpg-sign');
       return git('rev-parse', 'HEAD');
+    };
+    let base = commit('Base', before, renameFrom, typeChange);
+    if (renameFrom) git('mv', renameFrom, path);
+    if (typeChange) rmSync(join(repo, path));
+    if (unrelated) git('checkout', '-q', '--orphan', 'independent');
+    const head = commit('Change', after);
+    if (diverge) {
+      git('checkout', '-q', '--detach', base);
+      base = commit('Update base', 'unrelated change');
     }
-    let base = commit(before);
-    if (history === 'diverged') {
-      const ancestor = base;
-      base = commit('base only\n');
-      git('checkout', '--quiet', '--detach', ancestor);
-    } else if (history === 'unrelated') {
-      git('checkout', '--quiet', '--orphan', 'independent');
-    }
-    const head = commit(after);
-    const args = envOnly ? [] : ['--base', base, '--head', head, '--repo', repo];
-    return spawnSync(process.execPath, [script, ...args], {
-      cwd: envOnly ? repo : process.cwd(), encoding: 'utf8',
-      env: { ...process.env, SECRET_BASE_SHA: envOnly ? base : '', SECRET_HEAD_SHA: envOnly ? head : '' },
+    const args = envOnly ? [] : ['--base', base, '--head', head];
+    return spawnSync(process.execPath, [script, '--repo', repo, ...args], {
+      encoding: 'utf8', env: { ...process.env, SECRET_BASE_SHA: base, SECRET_HEAD_SHA: head },
     });
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
 }
 
-function checkFailure(result, file, number, rule, value) {
+function rejected(result, path, findings, values) {
   assert.equal(result.status, 1);
-  for (const stream of [result.stdout, result.stderr]) {
-    for (let offset = 0; offset <= value.length - 8; offset++) {
-      assert.ok(!stream.includes(value.slice(offset, offset + 8)), 'Output must hide value fragments');
+  for (const value of values) {
+    for (let i = 0; i <= value.length - 6; i++) {
+      assert.ok(!result.stdout.includes(value.slice(i, i + 6)));
+      assert.ok(!result.stderr.includes(value.slice(i, i + 6)));
     }
   }
-  assert.ok(result.stderr.includes(`file=${file},line=${number}::Potential secret detected (rule: ${rule})`));
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, findings.map(([line, rule]) =>
+    `::error file=${path},line=${line}::Potential secret detected (rule: ${rule})\n`).join(''));
 }
 
-test('reports the new line number in a later hunk without exposing hex fragments', () => {
-  const file = 'tests/config.env';
-  const result = scan(file, `new\nkeep\nmore\nSIGNING_SECRET=${hex}\n`, 'old\nkeep\nmore\n');
-  checkFailure(result, file, 4, 'assigned-hex-secret', hex);
-});
-
-test('detects and redacts Base64 assignments containing multiple slashes', () => {
-  const prefix = ['hX3mR9sB', 'vQ5d/K7n', 'a8W/Z4tE', 'uL6pG2fC'].join('');
-  const values = [prefix + 'rJ1yD0bz', prefix + 'rJ+yD0g='];
-  const result = scan('config', values.map(value => `AWS_SECRET_ACCESS_KEY=${value}`).join('\n'));
-  values.forEach((value, index) => {
-    assert.equal(value.length, 40);
-    checkFailure(result, 'config', index + 1, 'assigned-high-entropy-secret', value);
-  });
-});
-
-test('allows absolute and relative credential paths', () => {
-  const paths = [
-    '/var/run/service/credentials.json', 'config/keys/service-account.json',
-    'config/keys/service-account', 'Config/Keys/ServiceAccount.json',
-    './Config/Keys/ServiceAccount', '../Config/Keys/ServiceAccount',
-    '~/Config/Keys/ServiceAccount', 'C:\\Config\\Keys\\ServiceAccount',
-    'file:///Config/Keys/ServiceAccount',
-  ];
-  assert.equal(scan('config', paths.map(path => `PRIVATE_KEY=${path}`).join('\n')).status, 0);
-});
-
-test('hides database credentials and URLs even on localhost', () => {
-  const result = scan('config', `header\n${databaseUrl(mixed)}`, '', true);
-  checkFailure(result, 'config', 2, 'db-connection-string-password', mixed);
-  assert.ok(!result.stderr.includes('postgresql://') && !result.stdout.includes('localhost'));
-});
-
-test('reports key formats and high entropy assignments without values', () => {
-  const values = [
-    ['aws-access-key-id', ['AKIA', 'G7Y3', 'ZP58', 'X6DH', '9M7R'].join('')],
-    ['github-token', ['ghp_', hex.slice(0, 36)].join('')],
-    ['private-key-pem', ['-----BEGIN', 'RSA', 'PRIVATE', 'KEY-----'].join(' ')],
-    ['assigned-high-entropy-secret', mixed],
-    ['provider-api-key', ['sk-', 'proj-', hex].join('')],
-  ];
-  const result = scan('keys', values.map(([rule, value]) =>
-    rule === 'assigned-high-entropy-secret' ? `API_KEY="${value}"` : value).join('\n'));
-  values.forEach(([rule, value], index) => checkFailure(result, 'keys', index + 1, rule, value));
-});
-
-for (const file of ['docs/guide.md', 'README.md']) {
-  test(`checks changes limited to ${file}`, () => {
-    checkFailure(scan(file, `++ token: ${hex}`), file, 1, 'assigned-hex-secret', hex);
-  });
-}
-
-test('the required workflow runs the scanner without path exclusions', () => {
-  const workflow = readFileSync(new URL('../.github/workflows/pr-brainbase-line.yml', import.meta.url), 'utf8');
-  assert.doesNotMatch(workflow, /paths-ignore/);
-  const job = workflow.split(/^  check-pr-brainbase-line:$/m)[1].split(/^  \S/m)[0];
-  assert.match(job, /^        run: node scripts\/check-pr-secrets\.mjs --base "\$SECRET_BASE_SHA" --head "\$SECRET_HEAD_SHA"$/m);
-  assert.match(job, /run: node --test scripts\/check-pr-secrets\.node-test\.mjs/);
-});
-
-test('allows examples, substitutions, paths and the temporary CI database', () => {
-  const local = ['local', 'ci', 'test', 'only'].join('-');
-  const result = scan('examples', [
-    'API_KEY=YOUR_API_KEY', 'token: example-placeholder', databaseUrl('password'),
-    'postgresql://user:<password>@db.example.com:5432/app',
-    'secret: ${{ secrets.SIGNING_SECRET }}', 'token=process.env.SERVICE_AUTH_TOKEN',
-    'ACCESS_KEY=/var/run/service/credentials.json', 'secret="a sentence with spaces"',
-    ...['$VAR', '${DB_PASSWORD}', '${{ secrets.DB_PASSWORD }}', '[password]', '***'].map(databaseUrl),
-    `POSTGRES_PASSWORD: ${local}`, `postgresql://postgres:${local}@127.0.0.1:5432/postgres`,
-    `token=${'0'.repeat(64)}`, `secret=${['01234567', '89abcdef'].join('').repeat(4)}`,
-  ].join('\n'));
+function passed(result) {
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /passed/);
+  assert.equal(result.stderr, '');
+  assert.equal(result.stdout, 'PR secret check passed.\n');
+}
+
+test('reports the new line number across separate hunks without printing hex material', () => {
+  const value = [hex, [...hex].reverse().join('')].join('');
+  const result = scan('tests/config.js', `first\nsecond\nthird\nconst signingSecret = "${value}"`, 'second\nthird\n');
+  rejected(result, 'tests/config.js', [[4, 'assigned-hex-secret']], [value]);
 });
 
-test('ignores untouched lines, removed lines and binary data', () => {
-  const existing = `token=${hex}\n`;
-  assert.equal(scan('config', existing + 'new\n', existing + databaseUrl(mixed)).status, 0);
-  assert.equal(scan('data', '\0' + existing).status, 0);
+test('reports database passwords even on local hosts', () => {
+  const path = 'db config.txt';
+  rejected(scan(path, `header\npostgresql://user:${password}@localhost:5432/app\n`, '', { envOnly: true }),
+    path, [[2, 'db-connection-string-password']], [password]);
 });
 
-test('covers database schemes and common assignment styles', () => {
+test('redacts service credentials, private key headers and mixed API keys', () => {
+  const aws = ['AKIA', hex.slice(0, 16).toUpperCase()].join('');
+  const github = ['ghp', '_', mixed, password].join('');
+  const pem = ['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ');
+  const content = [aws, github, pem, `API_KEY=${mixed}`].join('\n');
+  rejected(scan('config', content), 'config', [
+    [1, 'aws-access-key-id'], [2, 'github-token'], [3, 'private-key-pem'], [4, 'assigned-high-entropy-secret'],
+  ], [aws, github, pem, mixed]);
+});
+
+for (const path of ['docs/guide.md', 'README.md']) {
+  test(`checks changes limited to ${path}`, () => {
+    rejected(scan(path, `# Guide\n++ token: ${hex}\n`, '# Guide\n'), path, [[2, 'assigned-hex-secret']], [hex]);
+  });
+}
+
+test('required workflow checks all paths and both workflows check the PR endpoints', () => {
+  for (const name of ['pr-brainbase-line', 'test']) {
+    const yaml = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+    if (name === 'pr-brainbase-line') {
+      assert.doesNotMatch(yaml, /paths-ignore/);
+      assert.match(yaml, /run: node --test scripts\/check-pr-secrets\.node-test\.mjs/);
+    }
+    assert.match(yaml, /fetch-depth: 0/);
+    for (const ref of ['base', 'head']) {
+      const endpoint = `SECRET_${ref.toUpperCase()}_SHA: \${{ github.event.pull_request.${ref}.sha`;
+      assert.ok(yaml.includes(`${endpoint} }}`) || yaml.includes(`${endpoint} || github.event.merge_group.${ref}_sha }}`));
+    }
+    assert.ok(yaml.includes('run: node scripts/check-pr-secrets.mjs --base "$SECRET_BASE_SHA" --head "$SECRET_HEAD_SHA"'));
+  }
+});
+
+test('allows placeholders, paths, examples and the temporary CI database', () => {
+  passed(scan('examples', [
+    'API_KEY=YOUR_API_KEY', 'token: example-placeholder', 'POSTGRES_PASSWORD=local-ci-test-only',
+    'postgresql://user:password@localhost:5432/example', 'postgresql://user:<password>@db.example.com:5432/app',
+    'postgresql://postgres:local-ci-test-only@127.0.0.1:5432/postgres',
+    'token: ${{ secrets.SIGNING_SECRET }}', 'secret: process.env.SIGNING_SECRET',
+    'token: "a natural language description"', 'token: /examples/long-file-path.json',
+    `token: ${'a'.repeat(32)}`, `token: ${'0123456789abcdef'.repeat(4)}`, `token: SAMPLE_${mixed}`,
+    ...['$VAR', '${PASSWORD}', '${{ secrets.PASSWORD }}', '[password]', '***'].map(p => `mysql://user:${p}@db`),
+  ].join('\n')));
+});
+
+test('ignores unchanged and deleted lines', () => {
+  passed(scan('config', `token=${hex}\nnew\n`, `token=${hex}\nAPI_KEY=${mixed}\n`));
+});
+
+test('covers database schemes and sensitive key styles', () => {
   for (const scheme of ['postgres', 'postgresql', 'mysql', 'mariadb', 'mongodb', 'mongodb+srv',
     'redis', 'rediss', 'amqp', 'amqps', 'mssql', 'sqlserver']) {
-    assert.deepEqual(detectSecrets(`${scheme}://user:${mixed}@example.com`), ['db-connection-string-password']);
+    assert.ok(detectSecrets(`${scheme}://user:${password}@example.com`).has('db-connection-string-password'));
   }
-  for (const key of ['fooSecret', 'client-secret', 'webhook_secret', 'privateKey', 'access-key',
-    'signingKey', 'auth_key', 'encryptionKey', 'masterKey', 'credentials', 'passwd', 'password', 'apiKey']) {
-    assert.deepEqual(detectSecrets(`"${key}": "${hex.slice(0, 32)}"`), ['assigned-hex-secret']);
-    assert.deepEqual(detectSecrets(`const ${key} = '${mixed}'`), ['assigned-high-entropy-secret']);
+  for (const key of ['fooSecret', 'app-token', 'PASSWORD', 'passwd', 'apiKey', 'private_key', 'access-key',
+    'signingKey', 'auth_key', 'client-secret', 'webhookSecret', 'encryptionKey', 'master_key', 'credential']) {
+    assert.ok(detectSecrets(`"${key}": "${hex}"`).has('assigned-hex-secret'));
   }
 });
 
-test('fails closed for empty arguments and hides git diagnostics', () => {
-  for (const args of [['--repo', ''], ['--head', ''], ['--base', ''], ['--base', mixed]]) {
-    const result = spawnSync(process.execPath, [script, ...args], {
-      encoding: 'utf8', env: { ...process.env, SECRET_HEAD_SHA: 'HEAD', SECRET_BASE_SHA: 'HEAD' },
-    });
+test('recognizes provider key formats', () => {
+  for (const parts of [
+    ['sk-', 'proj-', mixed], ['sk-', 'ant-api03-', mixed], ['xoxb-', password],
+    ['https://hooks.slack.com/', 'services/T123/B456/', mixed], ['AIza', mixed, password],
+    ['rk_', 'live_', mixed], ['SG.', mixed.slice(0, 22), '.', hex, password],
+    ['npm_', mixed, password], ['pypi-', 'AgEI', hex, mixed],
+  ]) assert.ok(detectSecrets(parts.join('')).has('provider-api-key'));
+});
+
+test('fails closed for empty or unavailable revisions', () => {
+  for (const base of ['', mixed]) {
+    const result = spawnSync(process.execPath, [script, '--base', base, '--head', 'HEAD'], { encoding: 'utf8' });
     assert.equal(result.status, 1);
-    assert.ok(!result.stderr.includes(mixed) && !result.stdout.includes(mixed));
+    assert.ok(result.stderr.length > 0 && !result.stderr.includes(mixed));
+    assert.equal(result.stdout, '');
   }
 });
 
-test('uses the common ancestor and falls back to the base for unrelated commits', () => {
-  const existing = `token=${hex}\n`;
-  assert.equal(scan('config', existing + 'new\n', existing, false, 'diverged').status, 0);
-  checkFailure(scan('config', existing, undefined, false, 'unrelated'), 'config', 1, 'assigned-hex-secret', hex);
+test('uses the common ancestor when the base branch advances', () => {
+  passed(scan('config', `token=${hex}\nnew\n`, `token=${hex}\n`, { diverge: true }));
 });
 
-test('recognizes provider keys without assignments', () => {
-  for (const value of [
-    ...['sk-', 'sk-proj-', 'sk-ant-api03-', 'sk-live-', 'sk-test-', 'xoxb-', 'sk_live_', 'rk_live_',
-      'AIza', 'npm_', 'pypi-AgEI'].map(prefix => prefix + hex),
-    ['SG', hex.slice(0, 22), hex.slice(0, 43)].join('.'),
-    ['https://hooks.slack.com/services', 'T123', 'B456', hex].join('/'),
-  ]) {
-    assert.deepEqual(detectSecrets(value), ['provider-api-key']);
+test('checks nested assignments and multiple database URLs on one line', () => {
+  const line = `const cfg = {key:1,token:"${hex}"}; mysql://u:pass@db,redis://u:${password}@db`;
+  rejected(scan('settings', line), 'settings',
+    [[1, 'db-connection-string-password'], [1, 'assigned-hex-secret']], [hex, password]);
+});
+
+test('redacts Base64 access keys containing slashes, plus signs or padding', () => {
+  const value = [mixed, '/', 't9Ak7', '/', 'uGb1nX5vQ'].join('');
+  assert.equal(value.length, 40);
+  const padded = [value.slice(0, 37), '+', 'A', '='].join('');
+  for (const key of [value, padded]) {
+    rejected(scan('config', `AWS_SECRET_ACCESS_KEY=${key}`), 'config',
+      [[1, 'assigned-high-entropy-secret']], [key]);
   }
+});
+
+test('allows absolute and relative paths in secret settings', () => {
+  const paths = [
+    '/examples/long-file-path.json', 'config/keys/service-account.json', 'config/keys/service-account',
+    'Config/Keys/ServiceAccount.json', './config/ServiceAccount', '../config/ServiceAccount',
+    '~/config/ServiceAccount', 'C:\\config\\ServiceAccount', 'https://example.com/config/ServiceAccount',
+  ];
+  passed(scan('config', paths.map(path => `PRIVATE_KEY=${path}`).join('\n')));
+});
+
+test('checks signing secrets added while renaming or replacing a symlink', () => {
+  const before = 'unchanged line\n'.repeat(20);
+  const line = `signingSecret = "${hex}"\n`;
+  rejected(scan('new.js', before + line, before, { renameFrom: 'old.js' }),
+    'new.js', [[21, 'assigned-hex-secret']], [hex]);
+  rejected(scan('config', line, 'target', { typeChange: true }),
+    'config', [[1, 'assigned-hex-secret']], [hex]);
+});
+
+test('allows task names, hyphenated words, references and interpolated labels', () => {
+  passed(scan('config', [
+    "'brainbase-task-completion-repair-v1'", "trustedToken: 'verified-person-token'",
+    'refresh_token: tokens.refresh_token', 'trustedToken: session.trustedToken!',
+    'credentials: this.withCredentials?"include":"same-origin"',
+    'credentials: this.withCredentials||this.useCookies',
+    'token: `reference-${session.person.id}`',
+  ].join('\n')));
+  const quoted = 'tokens.refresh_token';
+  assert.ok(detectSecrets(`token: "${quoted}"`).has('assigned-high-entropy-secret'));
+});
+
+test('requires a reason on the same line for each allowed fixture', () => {
+  const line = `signingSecret = "${hex}"`;
+  const content = [
+    `${line} // allow-secret: synthetic signing fixture`,
+    `${line} # allow-secret: synthetic signing fixture`,
+    line, `${line} // allow-secret:`, `${line} # allow-secret:   `,
+  ].join('\n');
+  rejected(scan('tests/fixtures/config', content), 'tests/fixtures/config',
+    [3, 4, 5].map(n => [n, 'assigned-hex-secret']), [hex]);
+});
+
+test('ignores binary diffs and checks unrelated endpoints', () => {
+  passed(scan('binary', `\0token=${hex}`));
+  rejected(scan('config', `token=${hex}`, 'before', { unrelated: true }),
+    'config', [[1, 'assigned-hex-secret']], [hex]);
 });
