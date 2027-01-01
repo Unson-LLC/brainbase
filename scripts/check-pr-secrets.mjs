@@ -12,7 +12,7 @@ const example = /^(?:password|passwd|pass|change[_-]?me|example|placeholder|dumm
 const reference = /^(?:\$\{.+\}|\$[\w]+|<[\w.-]+>|\[[\w.-]+\])$/;
 const assignment = /(?<![\w$-])([\w$-]+)["'`]?\s*(?::\s*string\s*=|[:=])\s*/g;
 const literal = /(?:"([^"]*)"|'([^']*)'|`([^`]*)`|([^\s"',;`)}\]]+))/y;
-const sensitive = /(?:secret|token|password|passwd|(?:api|private|access|signing|auth|encryption|master)key|credentials?)(?:hex|base64|b64)?$/i;
+const sensitive = /(?:secret|token|password|passwd|(?:api|private|access|signing|secret|auth|encryption|master)key|credentials?)(?:hex|base64|b64)?$/i;
 
 const signatures = [
   ['private-key-pem', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/],
