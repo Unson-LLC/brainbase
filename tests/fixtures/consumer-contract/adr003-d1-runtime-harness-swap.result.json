@@ -1,17 +1,17 @@
 {
   "schema_version": "brainbase-adr003-d1-runtime-harness-swap.v2",
   "run": {
-    "id": "2209ebeb-7bcf-461c-ae52-c45e9032d3d9",
-    "started_at": "2026-12-31T22:54:04.529Z",
-    "finished_at": "2026-12-31T22:55:38.133Z",
+    "id": "8b8ea87b-8123-40a9-b9e5-a1f63e7fb779",
+    "started_at": "2027-01-01T04:51:37.664Z",
+    "finished_at": "2027-01-01T04:53:42.584Z",
     "node": "v22.23.5"
   },
   "consumer_head": "b3540cbe0cd29832f74149b7c1827fcef7de0a18",
   "tarball": {
-    "file": "unson-brainbase-mcp-0.52.68.tgz",
-    "version": "0.52.68",
+    "file": "unson-brainbase-mcp-0.52.69.tgz",
+    "version": "0.52.69",
     "file_count": 769,
-    "contents_sha256": "3841e3ddb5f5468b386808dcbba0ad72e1b06cd9e7a8ba58525689715545fa61",
+    "contents_sha256": "f79abb92bbe5c381d1dba99d1f5d18664b1e27639dd53adb64970854dc0e51fb",
     "files": {
       "LICENSE": "8d44e6bee8e3d736975b0204a8184edcb70a5e60deff4e11993c304972a207b5",
       "README.md": "9423bd36c6c856a6a23187a44a8771e5f590dc7d76219fc9d7a3eb9e8e680ae2",
@@ -693,7 +693,7 @@
       "dist/world-work.js": "8738ac3f78eb50b57e393d1b28e56609ce62a250869970f2a284850960b09089",
       "docs/architecture/judgment-dag-core.md": "c3d9c9020fc3013ea1018f89a9d4d5d04b7066e1b871a7a27b7ca624b43efc6f",
       "docs/management/judgment-dag-milestones.md": "e028f084708aa4ef2dea9437b81d3c2de15cb62b2c9448f2c7fa7d9d32b1e6b2",
-      "package.json": "aea25c8ed72d49620527c611fc876a1f7787b2e6e9d9591651fedd3a38291e5b",
+      "package.json": "e36281b9713df1e2730ab4700be67b666279bbd4d81a3125d2ea17b3e3e2eaaa",
       "ui/README.md": "ec6d9a848bcb0d337c85d8bfb26fe4fb9863593ce69fc9fd931c34f5bd84caa0",
       "ui/area-nav.css": "694c21536cf5c9b4eeb8636cff96bb7a7897d867c5a54d77dc63da4563c34219",
       "ui/area-nav.js": "6896b850d0a1bccdbc113d81c140cfc304442caf62100881e374695c48ec134a",
@@ -719,7 +719,7 @@
       "ui/judgment-history/references.js": "3191f5acc2eecfacac7e95c262eeb109e91acc0ebd9c46b6ce4d21e133bfd13b",
       "ui/judgment-view.css": "4889ff351f645132dac81e41df4ef3929cf61861b3f4baf447002c75322b0d0f",
       "ui/judgment-view.js": "56e4d4ebbcd3811fbbfc02c1b587ce2f959dfdce7bbda8d2e180e377d538dc45",
-      "ui/knowledge-directory.js": "d665a6ebdffb224847ff51c592e0fc271d3750ebaa7b09f494f2d0117aed3522",
+      "ui/knowledge-directory.js": "8760b432967234422b74a65c3636aba78b1bc22add9faa4a310a7f6cf7a6052d",
       "ui/local-web-shell.css": "5fe312f65744a482687be0b6899184f0eef7b1c6f20bf7fe45d8813bde916ec4",
       "ui/local-web-shell.js": "a947dca5a6675883d840a2c0fb2e769f652cd55674689691935574a321e5634b",
       "ui/meeting-minutes-lineage-http.js": "132e9b3ba8199b9a005b3b8c5a301fd1a8d5db0376179738af9f069e96544cfa",
@@ -743,7 +743,7 @@
       "ui/objective-readback-contract.js": "9862cad807bedd4c942304e0c417eac8fc59ddf736b23448ef846371fcb63124",
       "ui/optimistic-action.js": "a757b0aff8513622df07d32cc6e277ece46d9ed773ac832c0fb30415458d8714",
       "ui/outcome-knowledge.css": "1cc92333f561fd4486917435fd9cd9973e47fc7b51c67832dedf7878a0502e00",
-      "ui/outcome-knowledge.js": "cf4f5352cb341d070b63f23cbefba1713bd851990a7cfd14fa782989085441a8",
+      "ui/outcome-knowledge.js": "f893e91c129738c8502e03b5e4f88f841d6ba40a53ba3e128a1f75c8e4688dcc",
       "ui/people-and-companies-view.css": "132a220858e95583dae4e65223ae6a334d723825764629c2b91989f42850de47",
       "ui/people-and-companies-view.js": "a753f735418a84dfcc01825b770591c266f454c0df26bb0c5575c920b28e4f08",
       "ui/people-and-companies/detail-page.js": "c2eafebe0c190db07b2f8f671fb600c015971d7e1893c7a4a1087e78a1d970e8",
@@ -851,5 +851,5 @@
     }
   },
   "passed": true,
-  "evidence_sha256": "bcfa9c67e43bf65139d494d8ef0e72ca99a76f7bce5791252631f3f6879b1b85"
+  "evidence_sha256": "0cee313563ad9a6aa98c639a5c9d1a6978f231c28e2a307224eaecd95146321e"
 }
