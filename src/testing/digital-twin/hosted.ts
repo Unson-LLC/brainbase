@@ -23,17 +23,18 @@ import type { DigitalTwinSeed, MeetingProvider } from './state.js';
  *   POST /<p>/mcp                                         MCP over streamable HTTP, Bearer token
  *   GET  /healthz
  *
- * OAuth state per provider. Each step reads and writes only the state named here:
+ * OAuth state is scoped by provider. The count limits apply across the listener:
  *   client  (none) --POST /register--> registered
  *   code    (none) --GET /authorize (registered client, registered redirect_uri, S256 challenge)--> issued
  *           issued --POST /token (same client, redirect_uri and PKCE verifier)--> consumed (deleted)
  *           issued --POST /token that does not match--> issued (unchanged)
- *           issued --CODE_TTL_MS (10 minutes) passes, or MAX_CODES newer codes exist--> expired (deleted)
+ *           issued --code TTL passes, code count exceeds the limit, or client is removed--> expired (deleted)
  *   client  registered --CLIENT_TTL_MS (1 hour) passes, or MAX_CLIENTS newer clients exist--> expired (deleted);
- *           a grant already issued to it keeps refreshing, as the token route does not read the client
- *   grant   (none) --code consumed--> active; there is no revoke route, so a grant stays active for the process
+ *           refresh continues for active grants bound to that client ID
+ *   grant   (none) --code consumed--> active
+ *           active --GRANT_TTL_MS (24 hours) passes from issuance, or MAX_GRANTS newer grants exist--> expired (deleted)
  *   access  (none) --code consumed or refresh on an active grant--> valid
- *           valid --wall clock reaches expiresAt (1 hour)--> expired (deleted at the next request)
+ *           valid --access TTL passes or its grant is removed--> expired (deleted)
  * All state lives in memory. A restart forgets every client, code, grant and token. The limits keep a public
  * listener from growing without bound when anyone registers clients or asks for codes.
  */
@@ -50,7 +51,9 @@ export interface HostedTwinConfig {
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]']);
 const REQUEST_LOG_LIMIT = 500;
 export const HOSTED_LIMITS = Object.freeze({
-  CODE_TTL_MS: 10 * 60_000, MAX_CODES: 200, CLIENT_TTL_MS: 60 * 60_000, MAX_CLIENTS: 200,
+  CODE_TTL_MS: 10 * 60_000, MAX_CODES: 200,
+  CLIENT_TTL_MS: 60 * 60_000, MAX_CLIENTS: 200,
+  GRANT_TTL_MS: 24 * 60 * 60_000, MAX_GRANTS: 200,
 });
 
 function parsePort(value: string | undefined): number {
@@ -113,11 +116,13 @@ export function resolveHostedTwinConfig(env: Record<string, string | undefined>)
 }
 
 /**
- * Expires codes and clients by age and by count. Issue times come from the Twin clock and are kept here, beside
+ * Expires hosted OAuth state by age and by count. Issue times come from the Twin clock and are kept here, beside
  * the shared TwinState, so the loopback fixture is unchanged.
  */
 function createLimits(state: TwinState) {
-  const issued = { codes: new Map<string, number>(), clients: new Map<string, number>() };
+  const issued = {
+    codes: new Map<string, number>(), clients: new Map<string, number>(), grants: new Map<string, number>(),
+  };
   function sweep(entries: Map<string, unknown>, times: Map<string, number>, ttl: number, max: number) {
     for (const key of times.keys()) if (!entries.has(key)) times.delete(key);
     for (const key of entries.keys()) if (!times.has(key)) times.set(key, state.now);
@@ -129,9 +134,15 @@ function createLimits(state: TwinState) {
     }
   }
   return function enforce() {
-    sweep(state.meetingCodes, issued.codes, HOSTED_LIMITS.CODE_TTL_MS, HOSTED_LIMITS.MAX_CODES);
     sweep(state.meetingClients, issued.clients, HOSTED_LIMITS.CLIENT_TTL_MS, HOSTED_LIMITS.MAX_CLIENTS);
-    for (const [token, access] of state.meetingAccess) if (access.expiresAt <= state.now) state.meetingAccess.delete(token);
+    for (const [code, grant] of state.meetingCodes) {
+      if (!state.meetingClients.has(grant.clientId)) state.meetingCodes.delete(code);
+    }
+    sweep(state.meetingCodes, issued.codes, HOSTED_LIMITS.CODE_TTL_MS, HOSTED_LIMITS.MAX_CODES);
+    sweep(state.meetingGrants, issued.grants, HOSTED_LIMITS.GRANT_TTL_MS, HOSTED_LIMITS.MAX_GRANTS);
+    for (const [token, access] of state.meetingAccess) {
+      if (access.expiresAt <= state.now || !state.meetingGrants.has(access.refresh)) state.meetingAccess.delete(token);
+    }
   };
 }
 
@@ -185,7 +196,7 @@ export async function startHostedTwin(config: HostedTwinConfig & { seed?: Digita
   async function route(req: IncomingMessage, res: ServerResponse) {
     // The Twin clock follows the wall clock, so access tokens expire and refresh as they do at the provider.
     state.now = Math.max(state.now, clock());
-    // Expire before handling, so a code or client past its time is never used.
+    // Remove expired OAuth state before handling the request.
     enforceLimits();
     const url = new URL(req.url ?? '/', origin);
     const path = url.pathname;

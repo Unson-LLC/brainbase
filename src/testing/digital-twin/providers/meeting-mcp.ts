@@ -137,7 +137,8 @@ export async function handleMeeting(
       const code = field(body, 'code');
       const grant = state.meetingCodes.get(code);
       const challenge = createHash('sha256').update(field(body, 'code_verifier')).digest('base64url');
-      if (grant?.provider !== provider || grant.clientId !== clientId || grant.redirectUri !== field(body, 'redirect_uri')
+      if (state.meetingClients.get(clientId)?.provider !== provider
+        || grant?.provider !== provider || grant.clientId !== clientId || grant.redirectUri !== field(body, 'redirect_uri')
         || grant.challenge !== challenge) return json(res, { error: 'invalid_grant' }, 400);
       state.meetingCodes.delete(code);
       return json(res, issueMeetingTokens(state, provider, grant.user, clientId));
