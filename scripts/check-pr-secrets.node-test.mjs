@@ -220,3 +220,17 @@ test('ignores binary diffs and checks unrelated endpoints', () => {
   rejected(scan('config', `token=${hex}`, 'before', { unrelated: true }),
     'config', [[1, 'assigned-hex-secret']], [hex]);
 });
+
+test('allows TypeScript calls, type annotations, constant references and version labels', () => {
+  passed(scan('sample.ts', [
+    "export const CREDENTIALS_SCHEMA_VERSION = 'brainbase-credentials-v1';",
+    "const token = nonEmptyString(value, 'cursor');",
+    'const credentials: BrainbaseCredentials = {',
+    'token: validateToken(rawToken!),',
+    'credentials: Readonly<BrainbaseCredentials>,',
+    'const token = DEFAULT_ACCESS_TOKEN_LABEL;',
+    'token: session.getTokenFromCache(input),',
+  ].join('\n')));
+  rejected(scan('sample.ts', `const token = "${mixed}";\nconst credentials: string = "${hex}";`),
+    'sample.ts', [[1, 'assigned-high-entropy-secret'], [2, 'assigned-hex-secret']], [mixed, hex]);
+});

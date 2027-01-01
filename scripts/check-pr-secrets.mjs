@@ -10,7 +10,7 @@ const databaseExceptions = [
 const database = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/(?:\$\{\{[^}]+\}\}|[^:/@\s]*):([^/@\r\n]+)@(?=[^/\s])/gi;
 const example = /^(?:password|passwd|pass|change[_-]?me|example|placeholder|dummy|sample|your[_-]password|secret|postgres|root|admin|test|x{3,}|\*{3,})$/i;
 const reference = /^(?:\$\{.+\}|\$[\w]+|<[\w.-]+>|\[[\w.-]+\])$/;
-const assignment = /(?<![\w$-])([\w$-]+)["'`]?\s*[:=]\s*/g;
+const assignment = /(?<![\w$-])([\w$-]+)["'`]?\s*(?::\s*string\s*=|[:=])\s*/g;
 const literal = /(?:"([^"]*)"|'([^']*)'|`([^`]*)`|([^\s"',;`)}\]]+))/y;
 const sensitive = /secret|token|password|passwd|(?:api|private|access|signing|auth|encryption|master)[_-]?key|credential/i;
 
@@ -28,10 +28,19 @@ function isPath(value) {
     || /^(?:[a-z][a-z\d_.-]*[\\/])+[a-z][a-z\d_.-]*$/.test(value);
 }
 
+function isCodeReference(value, prefix) {
+  // Calls, generic types and indexed lookups can be truncated at a comma or space.
+  if (/^[\w$.?!]+[([<]/.test(value)) return true;
+  if (/^[a-zA-Z_$][\w$]*(?:!?\??\.[a-zA-Z_$][\w$]*)+!?(?:$|\?|\|\|)/.test(value)) return true;
+  if (/^[A-Z]+(?:_[A-Z]+)+$/.test(value)) return true;
+  // Bare PascalCase types after a colon. Keep quoted strings and raw keys in scope.
+  return prefix.trimEnd().endsWith(':') && /^(?:[A-Z][a-z]+){2,}$/.test(value);
+}
+
 function highEntropy(value) {
   if (value.length < 20 || /\s/.test(value) || reference.test(value)) return false;
   if (/^(?:(?:your|example|placeholder|dummy|sample|replace|test)_|changeme|process\.env\.)/i.test(value)) return false;
-  if (/^[a-z]+(?:-[a-z]+)+$/.test(value)) return false;
+  if (/^[a-z]+(?:-[a-z]+)+(?:-v?\d+)?$/.test(value)) return false;
   if (isPath(value)) return false;
   if (/[a-z]/.test(value) + /[A-Z]/.test(value) + /\d/.test(value) + /[^a-zA-Z0-9]/.test(value) < 2) return false;
   const counts = new Map();
@@ -60,12 +69,11 @@ export function detectSecrets(line) {
     const parts = literal.exec(line);
     if (!parts) continue;
     const [, double, single, template, bare] = parts;
-    if (bare && /^[a-zA-Z_$][\w$]*(?:\??\.[a-zA-Z_$][\w$]*)+!?(?:$|\?|\|\|)/.test(bare)) continue;
     if (template && /^[a-z_-]*:?\$\{[\w$.]+\}$/.test(template)) continue;
     const value = double ?? single ?? template ?? bare;
     if (/^[a-f\d]{32,}$/i.test(value)) {
       if (!/^(?:([a-f\d])\1+|(?:0123456789abcdef)+)$/i.test(value)) rules.add('assigned-hex-secret');
-    } else if (highEntropy(value)) {
+    } else if (!(bare && isCodeReference(bare, match[0])) && highEntropy(value)) {
       rules.add('assigned-high-entropy-secret');
     }
   }
