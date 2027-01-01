@@ -152,6 +152,7 @@
   /* Additive tokens for opt-in compact list controls. */
   --bb-control-compact-height: 32px;
   --bb-toolbar-height: 44px;
+  --bb-ws-detail-closebar-height: 44px;
   --bb-toolbar-clear-width: 28px;
   --bb-toolbar-query-width: 220px;
   --bb-toolbar-popover-width: 360px;
