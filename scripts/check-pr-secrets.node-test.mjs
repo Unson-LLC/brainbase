@@ -263,3 +263,13 @@ test('checks the same signing key with and without a rename and database URLs in
   rejected(scan('docs/guide.md', `postgresql://user:${password}@localhost/db`),
     'docs/guide.md', [[1, 'db-connection-string-password']], [password]);
 });
+
+test('detects hex and Base64 values under secret key names without printing them', () => {
+  const signing = hex.repeat(2);
+  const encoded = [mixed, '/', password, '+A='].join('');
+  for (const name of ['SECRET_KEY', 'secretKey', 'STRIPE_SECRET_KEY', 'DJANGO_SECRET_KEY']) {
+    const lines = [`${name}=${signing}`, `${name}: "${encoded}"`];
+    rejected(scan('config', lines.join('\n')), 'config',
+      [[1, 'assigned-hex-secret'], [2, 'assigned-base64-secret']], [signing, encoded]);
+  }
+});
