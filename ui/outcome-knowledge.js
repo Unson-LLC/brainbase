@@ -1,5 +1,5 @@
 import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
-import { draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
+import { compareDraftSources, draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
 export { knowledgeItemProjectLabel, renderKnowledgeProjectFilter };
 
 /*
@@ -510,7 +510,8 @@ function draftReadbackFrom(value, expectedDraftId = null) {
     draft_id: String(draftId),
     revision: revision === undefined || revision === null || optionalText(revision).trim() === '' ? null : revision,
     ...(content !== undefined && content !== null ? { content: String(content) } : {}),
-    ...(isRecord(source) ? { source } : {}),
+    ...(isRecord(source) ? { source: { ...source, pointer: sourcePointer(source) } } : {}),
+    ...(draft.source_pointer !== undefined ? { source_pointer: draft.source_pointer } : {}),
   };
 }
 
@@ -717,21 +718,15 @@ function statusNotice(model, options = {}) {
         makeElement('h4', { text: `確認した最新版${latest.revision !== undefined && latest.revision !== null ? `（版 ${text(latest.revision)}）` : ''}` }),
         makeElement('p', { className: 'knowledge-long-text', text: latest.content !== undefined ? latest.content : '最新版の本文を確認できません。' }),
       );
-      const latestSource = latest.source;
-      const latestSourceLabel = latestSource && typeof latestSource === 'object'
-        ? [sourceKindLabel(latestSource.kind), sourcePointer(latestSource)].filter((value) => optionalText(value).trim()).join(' / ')
-        : optionalText(latestSource).trim();
-      if (latestSourceLabel) latestColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: `確認した最新版の出典: ${latestSourceLabel}` }));
+      const sources = compareDraftSources(latest, pending.local_source_pointer, sourceKindLabel);
+      for (const line of sources.latest) latestColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: line }));
       const localColumn = makeElement('section', { className: 'knowledge-proposal-column' });
       append(localColumn,
         makeElement('h4', { text: '入力中の原文（保持）' }),
         makeElement('p', { className: 'knowledge-long-text', text: localInput !== undefined ? localInput : '入力中の原文を確認できません。' }),
       );
-      const localSource = pending.local_source;
-      const sourceLabelText = localSource && typeof localSource === 'object'
-        ? [sourceKindLabel(localSource.kind), sourcePointer(localSource)].filter((value) => optionalText(value).trim()).join(' / ')
-        : optionalText(localSource).trim();
-      if (sourceLabelText) localColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: `保持中の出典: ${sourceLabelText}` }));
+      for (const line of sources.kept) localColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: line }));
+      if (sources.warning) localColumn.append(makeElement('p', { className: 'knowledge-notice warning', text: sources.warning }));
       append(comparison, latestColumn, localColumn);
       notice.append(comparison);
     }
@@ -1870,6 +1865,7 @@ export function createKnowledgeOutcomeController(options = {}) {
       renderCandidateReview(review, {
         ...state.candidate,
         decision_domains: state.authority.domains ?? [],
+        ...(state.candidate.latest_draft_metadata ? { pending_draft_update: { latest_draft_metadata: state.candidate.latest_draft_metadata, local_input_text: state.draft.input_text, local_source_pointer: draftSourcePointer(readDraftSources(state.draft)) } } : {}),
         ...(saveStopped ? { save_stopped: true, save_continuing: state.commit.state === 'saving', continue_locked: state.commit.state === 'saving' || state.draft.state === 'loading', selection: 'create' } : {}),
       }, {
         editLocked: candidateEditLocked,
@@ -2139,7 +2135,7 @@ export function createKnowledgeOutcomeController(options = {}) {
     const draftId = state.candidate.draft_id ?? state.draft.id;
     if (!state.candidate.proposal_applied) { state.candidate = { ...state.candidate, state: 'unknown', message: 'AI提案を入力欄へ反映してから下書きを保存してください。' }; render(); return null; }
     const editedCandidate = { ...(state.candidate.candidate ?? {}), ...values };
-    state.candidate = { ...state.candidate, candidate: editedCandidate, state: 'saving', input_text: state.draft.input_text }; render();
+    state.candidate = { ...state.candidate, candidate: editedCandidate, state: 'saving', latest_draft_metadata: null, input_text: state.draft.input_text }; render();
     try {
       const candidateBody = serializeCandidate ? serializeCandidate(values, state.candidate) : defaultCandidateBody(values, state.draft);
       const revision = state.candidate.version ?? state.draft.revision ?? state.draft.version;
@@ -2182,6 +2178,7 @@ export function createKnowledgeOutcomeController(options = {}) {
     state.candidate = {
       ...state.candidate,
       state: 'saving',
+      latest_draft_metadata: null,
       candidate_readback_pending: true,
       candidate: localCandidate,
       input_text: localInput,
@@ -2215,6 +2212,7 @@ export function createKnowledgeOutcomeController(options = {}) {
           draft_id: latestDraft.draft_id,
           version: latestRevision,
           latest_revision: latestRevision,
+          latest_draft_metadata: latestDraft,
           candidate: localCandidate,
           input_text: localInput,
           source: localSource,
@@ -2322,6 +2320,7 @@ export function createKnowledgeOutcomeController(options = {}) {
         latest_revision: previousDraftConflict?.latest_revision ?? null,
         local_input_text: state.draft.input_text,
         local_source: state.draft.source,
+        local_source_pointer: draftSourcePointer(readDraftSources(state.draft)),
       };
       state.commit = { ...state.commit, pending_draft_update: draftUpdate };
       const updated = await callKnowledgeApi(apiMutation, knowledgePath(code, `${KNOWLEDGE_ROUTES.drafts}/${encodeURIComponent(draftId)}`), { method: 'PATCH', body: draftUpdate.body, key: draftUpdate.key });
@@ -2385,12 +2384,7 @@ export function createKnowledgeOutcomeController(options = {}) {
           pending_draft_update: {
             ...pending,
             latest_revision: latestRevision,
-            latest_draft_metadata: {
-              draft_id: latestDraft.draft_id,
-              revision: latestRevision,
-              ...(latestDraft.content !== undefined ? { content: latestDraft.content } : {}),
-              ...(latestDraft.source ? { source: latestDraft.source } : {}),
-            },
+            latest_draft_metadata: latestDraft,
           },
           message: latestRevision === null
             ? '下書きの対象は確認しましたが、最新版の版を確認できません。入力と出典は保持しています。再試行してください。'

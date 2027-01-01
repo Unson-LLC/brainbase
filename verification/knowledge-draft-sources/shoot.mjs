@@ -1,5 +1,6 @@
-// Usage: node shoot.mjs <repo-root> <playwright-core path> [before]
+// Usage: node shoot.mjs <repo-root> <playwright-core path> [before|conflict]
 // Opens stored drafts with sources, saves them without touching the source, and records what was sent.
+// `conflict` lets someone else change the draft before the save, reads the latest version, and then applies the kept input.
 // Real knowledge screen in Chromium against a synthetic in-memory API that stores what it is sent.
 // The host options match the organization edition (directory presentation, drawer details).
 import { createServer } from 'node:http';
@@ -26,7 +27,11 @@ const CASES = {
   '3-several': [document, 'https://example.test/other'],
   '4-unreadable': { uri: { id: 7 }, kind: 'document' },
 };
-let draft; let sent;
+const CONFLICTS = {
+  '5-conflict-commit': { stored: document, latest: { uri: 'https://example.test/newer', kind: 'document' } },
+  '6-conflict-draft': { stored: document, latest: [{ uri: 'https://example.test/newer', kind: 'document' }, 'https://example.test/other'] },
+};
+let draft; let sent; let someoneElse;
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
@@ -37,6 +42,10 @@ const server = createServer(async (req, res) => {
     if (path === '/items') return send(200, { state: 'empty', records: [], absence_confirmed: true });
     if (path === '/authority-domains') return send(200, { domains: [{ id: 'product', label: 'プロダクト' }] });
     if (path === '/drafts/draft-sample') {
+      if (req.method === 'PATCH' && someoneElse) {
+        draft = { ...draft, content: '初回提案では、予算の上限も確認する。', source_pointer: someoneElse, revision: draft.revision + 1 }; someoneElse = undefined;
+        return send(409, { error: { code: 'knowledge_draft_revision_conflict' } });
+      }
       if (req.method === 'PATCH') { const body = JSON.parse(raw); sent = body.source_pointer; draft = { ...draft, ...body, revision: draft.revision + 1 }; }
       return send(200, draft);
     }
@@ -49,21 +58,38 @@ const base = `http://127.0.0.1:${server.address().port}/?knowledge_project=sampl
 const browser = await chromium.launch();
 const report = [];
 for (const [width, height] of [[1440, 900], [390, 844]]) {
-  for (const [name, stored] of Object.entries(CASES)) {
+  for (const [name, entry] of Object.entries(MODE === 'conflict' ? CONFLICTS : CASES)) {
+    const stored = MODE === 'conflict' ? entry.stored : entry;
     if (MODE === 'before' && name !== '1-object') continue;
     draft = { draft_id: 'draft-sample', project_code: 'sample', kind: 'decision', title: '初回提案の前に確認すること', summary: '利用目的と判断期限を先に確認する。', content: '初回提案では、まず利用目的と判断期限を確認する。', applicability: { scope: 'project' }, source_pointer: stored, relations: [], revision: 1, status: 'draft' };
-    sent = undefined;
+    sent = undefined; someoneElse = MODE === 'conflict' ? entry.latest : undefined;
     const page = await (await browser.newContext({ viewport: { width, height } })).newPage();
     page.setDefaultTimeout(8000);
     page.on('pageerror', (error) => { console.error('PAGEERROR', error.message); process.exitCode = 1; });
     await page.goto(base);
     await page.waitForFunction(() => window.controller?.state.candidate.state !== 'idle' && window.controller.state.authority.state === 'ready');
     await page.locator('input[name=source_pointer]').evaluate((node) => node.scrollIntoView({ block: 'center' }));
-    await page.screenshot({ path: join(OUT, `${width}-${MODE === 'before' ? '0-before' : name}.png`) });
+    if (MODE !== 'conflict') await page.screenshot({ path: join(OUT, `${width}-${MODE === 'before' ? '0-before' : name}.png`) });
     const shown = await page.locator('input[name^=source_]').evaluateAll((nodes) => nodes.map((node) => node.value));
     await page.locator('.knowledge-review-form select[name=scope]').selectOption('project');
     await page.locator('select[name=decision_domain]').selectOption('product');
     await page.locator('input[name=selection][value=create]').check();
+    if (MODE === 'conflict') {
+      const commit = name.endsWith('commit');
+      await page.getByRole('button', { name: commit ? '確認して正本へ保存' : '下書き保存', exact: true }).click();
+      await page.getByRole('button', { name: /^再試行/u }).click();
+      await page.waitForFunction(() => window.controller.state.commit.latest_revision === 2 || window.controller.state.candidate.latest_revision === 2);
+      const notice = page.locator('.knowledge-notice.error');
+      await notice.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await page.screenshot({ path: join(OUT, `${width}-${name}.png`) });
+      const shown = await notice.innerText();
+      const sentBefore = sent ?? null;
+      const noHorizontalScroll = await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+      await page.getByRole('button', { name: commit ? '保持した内容を再適用して保存' : '下書き保存', exact: true }).click();
+      await page.waitForFunction(() => window.controller.state.candidate.version === 3);
+      report.push({ width, name, shown, sentBefore, sent, noHorizontalScroll });
+      continue;
+    }
     await page.getByRole('button', { name: '下書き保存' }).click();
     await page.waitForFunction(() => window.controller.state.candidate.version === 2);
     report.push({ width, name, shown, stored, sent, noHorizontalScroll: await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth) });
