@@ -188,10 +188,10 @@ test('the guard never prints the token', () => withEvent(event(), async (file) =
 // Wiring checks: the four workflows that carry required or protective checks must
 // trigger on merge_group, gate self-hosted jobs on the guard, and keep PR triggers.
 const WORKFLOWS = {
-  'test.yml': { jobs: ['build-and-test'], pr: /pull_request:\n    branches:\n      - develop\n      - main/ },
-  'vibepro-producer-contract.yml': { jobs: ['producer-contract'], runner: 'unson-ci-light', pr: /\n  pull_request:\n  push:\n    branches: \[develop, main\]\n  workflow_dispatch:/ },
-  'adr-index.yml': { jobs: ['adr-index'], runner: 'unson-ci-light', pr: /\n  pull_request:\n  push:\n    branches: \[main, develop\]/ },
-  'pr-brainbase-line.yml': { jobs: ['check-pr-brainbase-line'], pr: /pull_request:\n    branches: \[develop, main\]\n    types: \[opened, edited, synchronize, reopened\]/ },
+  'test.yml': { jobs: ['build-and-test'], runner: 'ubuntu-latest', pr: /pull_request:\n    branches:\n      - develop\n      - main/ },
+  'vibepro-producer-contract.yml': { jobs: ['producer-contract'], runner: '[self-hosted, Linux, X64, unson-ci-light]', pr: /\n  pull_request:\n  push:\n    branches: \[develop, main\]\n  workflow_dispatch:/ },
+  'adr-index.yml': { jobs: ['adr-index'], runner: '[self-hosted, Linux, X64, unson-ci-light]', pr: /\n  pull_request:\n  push:\n    branches: \[main, develop\]/ },
+  'pr-brainbase-line.yml': { jobs: ['check-pr-brainbase-line'], runner: "${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '\"ubuntu-latest\"' || '[\"self-hosted\",\"Linux\",\"X64\",\"unson-ci-linux\"]') }}", pr: /pull_request:\n    branches: \[develop, main\]\n    types: \[opened, edited, synchronize, reopened\]/ },
 };
 
 function jobBlock(text, job) {
@@ -226,8 +226,7 @@ for (const [name, spec] of Object.entries(WORKFLOWS)) {
       assert.match(block, /test "\$GUARD_RESULT" = success/);
       assert.match(block, /MERGE_GROUP_HEAD_SHA: \$\{\{ github\.event\.merge_group\.head_sha \}\}/);
       assert.match(block, /test "\$\(git rev-parse HEAD\)" = "\$MERGE_GROUP_HEAD_SHA"/);
-      const runner = spec.runner ?? 'unson-ci-linux';
-      assert.ok(block.split('\n').includes(`    runs-on: [self-hosted, Linux, X64, ${runner}]`), `${job}: runs on ${runner}`);
+      assert.ok(block.split('\n').includes(`    runs-on: ${spec.runner}`), `${job}: runs on ${spec.runner}`);
       // The guard check precedes checkout so a rejected group never reaches the workspace.
       assert.ok(block.indexOf('GUARD_RESULT') < block.indexOf('actions/checkout'), `${job}: guard before checkout`);
     }
