@@ -1,17 +1,17 @@
 {
   "schema_version": "brainbase-adr003-d1-runtime-harness-swap.v2",
   "run": {
-    "id": "561a6109-6c80-4b9e-b5f9-c27176b23640",
-    "started_at": "2027-01-01T10:04:43.603Z",
-    "finished_at": "2027-01-01T10:06:17.290Z",
+    "id": "a015a111-6885-4649-b2f2-40b356ab759c",
+    "started_at": "2027-01-01T23:14:40.584Z",
+    "finished_at": "2027-01-01T23:16:53.147Z",
     "node": "v22.23.5"
   },
   "consumer_head": "b3540cbe0cd29832f74149b7c1827fcef7de0a18",
   "tarball": {
-    "file": "unson-brainbase-mcp-0.52.70.tgz",
-    "version": "0.52.70",
-    "file_count": 769,
-    "contents_sha256": "08613983d7e60a3f108899dd2a23ce887073e7e43c9513496935f8af013b5cde",
+    "file": "unson-brainbase-mcp-0.52.71.tgz",
+    "version": "0.52.71",
+    "file_count": 770,
+    "contents_sha256": "de62097e3ca0eb75b9050c1b1b0b3d20dd0c31abb6a871c3bcb9214d98173497",
     "files": {
       "LICENSE": "8d44e6bee8e3d736975b0204a8184edcb70a5e60deff4e11993c304972a207b5",
       "README.md": "9423bd36c6c856a6a23187a44a8771e5f590dc7d76219fc9d7a3eb9e8e680ae2",
@@ -515,8 +515,8 @@
       "dist/ontology-publication.js": "a57ed561c654a2932db3fd0807910a94b53fd79a61f7ebd1ecde89667904a112",
       "dist/ontology-registry.d.ts": "cbf37286471ab362381855214e886441d70de6a5b4d3e3e488815fa2354db5bd",
       "dist/ontology-registry.js": "d81e678e678b0bc1df8f6590be228de9ee93fc86dcdf2b50460f1becdb9540d2",
-      "dist/ontology-release-trust.d.ts": "f2c2d677d65ca31c076bb9475cf66320ca252282fd28b1c2a5310051a74eafe4",
-      "dist/ontology-release-trust.js": "8c68ef3fea077c167a64d33f3674e1249e1672d198c31f0311c9d6147496e2fe",
+      "dist/ontology-release-trust.d.ts": "9a9a2399162c590c379eed1a573ab8ef26580df302c34f1b780a5677c26909b4",
+      "dist/ontology-release-trust.js": "0268ea22b06ef4852db3fd2e04faa3cc8f1e41c8a2505862f3b7d01dbb19952f",
       "dist/ontology-ssot.d.ts": "6fa842e06980e871a0156e70cb7ce2e7d5aac850e5cb64c507a50780de8c39e3",
       "dist/ontology-ssot.js": "322a1c0ef5309effcac1e537d7fc45c0bc9c302f59c2824a04f368fee93c7da9",
       "dist/ontology.d.ts": "86a9ee77e9cc09c6e1da40175cb24ce35c26d79d72e12c938dd4c7bab48578eb",
@@ -693,7 +693,7 @@
       "dist/world-work.js": "8738ac3f78eb50b57e393d1b28e56609ce62a250869970f2a284850960b09089",
       "docs/architecture/judgment-dag-core.md": "c3d9c9020fc3013ea1018f89a9d4d5d04b7066e1b871a7a27b7ca624b43efc6f",
       "docs/management/judgment-dag-milestones.md": "e028f084708aa4ef2dea9437b81d3c2de15cb62b2c9448f2c7fa7d9d32b1e6b2",
-      "package.json": "2ebbbe774bd0be048370abdcf3b4f1aa962b7b83f445a0013705fd7af4adf81f",
+      "package.json": "ce733f38d488435f4d681f5b664d828c94948dcb8231ce493e64ad22dabf60c1",
       "ui/README.md": "ec6d9a848bcb0d337c85d8bfb26fe4fb9863593ce69fc9fd931c34f5bd84caa0",
       "ui/area-nav.css": "694c21536cf5c9b4eeb8636cff96bb7a7897d867c5a54d77dc63da4563c34219",
       "ui/area-nav.js": "6896b850d0a1bccdbc113d81c140cfc304442caf62100881e374695c48ec134a",
@@ -720,6 +720,7 @@
       "ui/judgment-view.css": "4889ff351f645132dac81e41df4ef3929cf61861b3f4baf447002c75322b0d0f",
       "ui/judgment-view.js": "56e4d4ebbcd3811fbbfc02c1b587ce2f959dfdce7bbda8d2e180e377d538dc45",
       "ui/knowledge-directory.js": "504475ae36bf59d284a2cd83b621df24c84069044d970de5f8b69c16967b1eea",
+      "ui/knowledge-draft-authoring.js": "d0dddf61199cbf0b99a7e582cabc60c481b8c496081fce4c1811f70a21c632b0",
       "ui/local-web-shell.css": "5fe312f65744a482687be0b6899184f0eef7b1c6f20bf7fe45d8813bde916ec4",
       "ui/local-web-shell.js": "a947dca5a6675883d840a2c0fb2e769f652cd55674689691935574a321e5634b",
       "ui/meeting-minutes-lineage-http.js": "132e9b3ba8199b9a005b3b8c5a301fd1a8d5db0376179738af9f069e96544cfa",
@@ -743,7 +744,7 @@
       "ui/objective-readback-contract.js": "9862cad807bedd4c942304e0c417eac8fc59ddf736b23448ef846371fcb63124",
       "ui/optimistic-action.js": "a757b0aff8513622df07d32cc6e277ece46d9ed773ac832c0fb30415458d8714",
       "ui/outcome-knowledge.css": "1cc92333f561fd4486917435fd9cd9973e47fc7b51c67832dedf7878a0502e00",
-      "ui/outcome-knowledge.js": "63cde5aa21f240da06042532d083f2ad4ee8a6020ef49be7f67807f8b877bc85",
+      "ui/outcome-knowledge.js": "2a19ec787d5f837b31bef8a4bf194772ae6b88eb6b4783ecb92b4c9a3c14770c",
       "ui/people-and-companies-view.css": "132a220858e95583dae4e65223ae6a334d723825764629c2b91989f42850de47",
       "ui/people-and-companies-view.js": "a753f735418a84dfcc01825b770591c266f454c0df26bb0c5575c920b28e4f08",
       "ui/people-and-companies/detail-page.js": "c2eafebe0c190db07b2f8f671fb600c015971d7e1893c7a4a1087e78a1d970e8",
@@ -851,5 +852,5 @@
     }
   },
   "passed": true,
-  "evidence_sha256": "09611b8264576ae70b0ee2c08f7a313a6278f192d81ca6bd5138dbaba4276ca7"
+  "evidence_sha256": "1bf2e6bb7c5d7a36394345288573b5ac4808049d910f253c5e6a5bdd175bb7b0"
 }
