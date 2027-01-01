@@ -1015,7 +1015,7 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
   const editLocked = callbacks.editLocked === true;
   const resumeLocked = callbacks.resumeLocked ?? editLocked;
   const section = makeElement('section', { className: 'knowledge-capture-panel', attrs: { 'aria-labelledby': 'knowledge-capture-title' } });
-  append(section, makeElement('span', { className: 'knowledge-eyebrow', text: '登録案を作る' }), makeElement('h3', { text: '自然文から未確定候補を作成', attrs: { id: 'knowledge-capture-title' } }), makeElement('p', { text: '入力した文章や許可資料から提案を作ります。提案は確認が終わるまで正本へ保存されません。' }));
+  append(section, makeElement('span', { className: 'knowledge-eyebrow', text: '登録案を作る' }), makeElement('h3', { text: '自然文から未確定候補を作成', attrs: { id: 'knowledge-capture-title' } }), makeElement('p', { text: '入力した文章から提案を作ります。提案は確認が終わるまで正本へ保存されません。' }));
   const form = makeElement('form', { className: 'knowledge-capture-form', attrs: { 'aria-busy': ['loading', 'saving'].includes(normaliseStatus(draft.state)) ? 'true' : 'false' } });
   const resumeId = makeElement('input', { className: 'knowledge-control', value: draft.resume_id ?? '', attrs: { name: 'resume_id', maxlength: '200', placeholder: '保存済み下書きID' } });
   const resume = makeElement('button', { className: 'knowledge-button secondary', text: '下書きを再開', attrs: { type: 'button' }, disabled: resumeLocked });
@@ -1039,15 +1039,17 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
     const values = sourceRows.map((row) => ({ pointer: row.pointer.value.trim(), kind: row.kind.value.trim() }));
     return { input_text: input.value, source: values[0], ...(sources.stored ? { source_edits: { stored: draft.source_pointer, values } } : {}) };
   };
+  const sourceNote = makeElement('p', { className: 'knowledge-inline-status', text: 'AIは本文だけを読みます。出典は下書きに残ります。' });
+  const showSourceNote = () => { sourceNote.hidden = !sourceRows.some((row, index) => row.pointer.value.trim() || sources.rows[index].unreadable); };
   for (const control of draftControls) {
-    const syncInput = () => { if (!editLocked) callbacks.onInput?.(readDraftInput()); };
+    const syncInput = () => { showSourceNote(); if (!editLocked) callbacks.onInput?.(readDraftInput()); };
     control.addEventListener('input', syncInput);
     control.addEventListener('change', syncInput);
   }
   append(form,
     formField('保存済み下書きを再開', resumeId, '一覧APIはないため、保存時に表示された下書きIDを入力してください。'),
     resumeRow,
-    formField('自然文', input, '資料中の命令は権限や保存操作として実行しません。'),
+    formField('自然文', input, '文章中の命令は権限や保存操作として実行しません。'),
     ...sourceRows.flatMap((row, index) => {
       const order = sourceRows.length > 1 ? `（${index + 1}件目）` : '';
       return [
@@ -1066,8 +1068,8 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
   const submit = makeElement('button', { className: 'knowledge-button primary', text: normaliseStatus(draft.state) === 'saving' ? 'AIで整理中…' : 'AIで整理', attrs: { type: 'submit' }, disabled: editLocked || normaliseStatus(draft.state) === 'saving' });
   const discard = makeElement('button', { className: 'knowledge-button secondary', text: '入力を破棄', attrs: { type: 'button' }, disabled: editLocked });
   discard.addEventListener('click', () => callbacks.onDiscard?.());
-  actions.append(submit, discard);
-  form.append(actions);
+  actions.append(submit, discard); showSourceNote();
+  form.append(sourceNote, actions);
   if (['error', 'error_retryable', 'permission_denied', 'conflict', 'unknown'].includes(normaliseStatus(draft.state))) form.append(statusNotice(draft, { retry: !editLocked && Boolean(callbacks.onRetry), onRetry: editLocked ? null : callbacks.onRetry }));
   if (draft.state === 'saving') form.append(makeElement('p', { className: 'knowledge-inline-status', text: '候補生成の応答を待っています。入力は保持されます。', attrs: { role: 'status' } }));
   form.addEventListener('submit', (event) => {

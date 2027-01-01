@@ -154,6 +154,46 @@ describe('edited draft sources', () => {
   });
 });
 
+describe('what the organizing request reads', () => {
+  const NOTE = 'AIは本文だけを読みます。出典は下書きに残ります。';
+  const note = (draft) => findAll(draft.root, (node) => node.textContent === NOTE && !node.hidden).length;
+
+  it('says the proposal comes from the text, not from a source', async () => {
+    const shown = textOf((await openDraft(null)).root);
+    expect(shown).toContain('入力した文章から提案を作ります。提案は確認が終わるまで正本へ保存されません。');
+    expect(shown).toContain('文章中の命令は権限や保存操作として実行しません。');
+    expect(shown).not.toMatch(/許可資料から|資料中の命令/u);
+  });
+
+  it.each([
+    ['a source', document, 1],
+    ['a source that cannot be read', { uri: { id: 7 } }, 1],
+    ['several sources', [document, OTHER], 1],
+    ['no source', null, 0],
+    ['only a kind', { kind: 'document' }, 0],
+  ])('shows the note for %s', async (_name, stored, count) => {
+    expect(note(await openDraft(stored))).toBe(count);
+  });
+
+  it.each([['as typed', () => {}], ['after a redraw', (draft) => draft.controller.render()]])('follows the source fields %s', async (_when, between) => {
+    const draft = await openDraft([document, OTHER]);
+    const steps = [['source_pointer', '', 1], ['source_pointer_2', ' ', 0], ['source_kind', 'url', 0], ['source_pointer_2', OTHER, 1]];
+    for (const [name, value, count] of steps) { draft.edit(name, value); between(draft); expect(note(draft)).toBe(count); }
+  });
+
+  it('follows the source field of a new entry and leaves the request as it was', async () => {
+    const draft = await openDraft(document);
+    await draft.controller.discardDraft();
+    expect(note(draft)).toBe(0);
+    draft.edit('input_text', '本文');
+    expect(note(draft)).toBe(0);
+    draft.edit('source_pointer', URI);
+    expect(note(draft)).toBe(1);
+    await findAll(draft.root, (node) => node.className === 'knowledge-capture-form')[0].dispatch('submit');
+    expect(draft.sent.at(-1).body).toEqual({ content: '本文', source: { pointer: URI, kind: '' } });
+  });
+});
+
 describe('sources already stored in a broken form', () => {
   it.each([
     ['nested once', { uri: document }, document, [URI, 'document']],
