@@ -83,6 +83,11 @@ export interface KnowledgeLookupReadData {
 export interface KnowledgeLookupProjection {
   readonly body: Record<string, unknown>;
   readonly entity_type?: string;
+  /**
+   * Fields whose value is an empty list because the host read the whole source
+   * and found nothing. Only these empty lists count as retrieved evidence.
+   */
+  readonly confirmed_empty_fields?: readonly string[];
 }
 
 export type KnowledgeLookupProjectEntity =
@@ -234,6 +239,18 @@ export const KNOWLEDGE_LOOKUP_ALLOWED_FIELD_ROOTS = new Set([
   'tags',
   'path',
   'role',
+  'bio',
+  'department',
+  'raci_roles',
+  'project_memberships',
+  'membership_roles',
+  'sources',
+  'org_ids',
+  'org_source',
+  'org_note',
+  'membership_status',
+  'project_membership_status',
+  'source_status',
   'orgType',
   'canonical',
   'term',
@@ -250,6 +267,7 @@ export const KNOWLEDGE_LOOKUP_ALLOWED_FIELD_ROOTS = new Set([
 ]);
 
 const FORBIDDEN_FIELD_ROOTS = new Set(['payload', 'filePath', 'retrieval_evidence', '__proto__', 'constructor', 'prototype']);
+const TEXT_FALLBACK_FIELDS = new Set(['content', 'description', 'summary']);
 const DEFAULT_ENTITY_TYPES = ['decision', 'project', 'org', 'app', 'philosophy', 'glossary_term', 'document', 'person', 'brand'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -626,7 +644,107 @@ function publicProjection(raw: Record<string, unknown>, projection: KnowledgeLoo
   if (!body.type && entityType !== 'unknown') body.type = entityType;
   const fields = new Set<string>();
   for (const [key, value] of Object.entries(body)) flattenFields(value, key, fields);
+  for (const field of projection.confirmed_empty_fields ?? []) {
+    const value = body[field];
+    if (Array.isArray(value) && value.length === 0) fields.add(field);
+  }
   return { body, entityType, fields: [...fields].sort() };
+}
+
+function nonEmptyStringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+}
+
+/**
+ * Build a factual text summary for a person entity solely from already-projected
+ * public fields. Returns null unless the person carries a substantive bio or
+ * both an identity (name/display_name) and at least one substantive profile
+ * attribute, so minimal or empty person records remain incomplete.
+ */
+function buildPersonProfileSummary(body: Record<string, unknown>): string | null {
+  const bio = typeof body.bio === 'string' && body.bio.trim() ? body.bio.trim() : undefined;
+  const identity = typeof body.name === 'string' && body.name.trim()
+    ? body.name.trim()
+    : typeof body.display_name === 'string' && body.display_name.trim()
+      ? body.display_name.trim()
+      : undefined;
+
+  const attributes: string[] = [];
+  if (typeof body.org === 'string' && body.org.trim()) attributes.push(`Organization: ${body.org.trim()}`);
+  if (typeof body.department === 'string' && body.department.trim()) attributes.push(`Department: ${body.department.trim()}`);
+  if (typeof body.title === 'string' && body.title.trim()) attributes.push(`Title: ${body.title.trim()}`);
+  if (typeof body.role === 'string' && body.role.trim()) attributes.push(`Role: ${body.role.trim()}`);
+
+  if (Array.isArray(body.membership_roles)) {
+    const roles = body.membership_roles.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const orgName = typeof entry.org_name === 'string' ? entry.org_name.trim() : '';
+      const role = typeof entry.role === 'string' ? entry.role.trim() : '';
+      if (!role) return [];
+      return [orgName ? `${orgName}: ${role}` : role];
+    });
+    if (roles.length > 0) attributes.push(`Membership Roles: ${roles.join(', ')}`);
+  }
+
+  const projects = nonEmptyStringList(body.projects);
+  if (projects.length > 0) attributes.push(`Projects: ${projects.join(', ')}`);
+
+  if (Array.isArray(body.project_memberships)) {
+    const memberships = body.project_memberships.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const label = (typeof entry.project_code === 'string' && entry.project_code.trim())
+        || (typeof entry.project_name === 'string' && entry.project_name.trim())
+        || (typeof entry.project_id === 'string' && entry.project_id.trim())
+        || '';
+      return label ? [label] : [];
+    });
+    if (memberships.length > 0) attributes.push(`Project Memberships: ${memberships.join(', ')}`);
+  }
+
+  if (Array.isArray(body.raci_roles)) {
+    const raci = body.raci_roles.flatMap((entry) => {
+      if (!isRecord(entry)) return [];
+      const roleCode = typeof entry.role_code === 'string' ? entry.role_code.trim() : '';
+      if (!roleCode) return [];
+      const project = (typeof entry.project_code === 'string' && entry.project_code.trim())
+        || (typeof entry.project_id === 'string' && entry.project_id.trim())
+        || '';
+      const scope = typeof entry.authority_scope === 'string' && entry.authority_scope.trim()
+        ? ` (${entry.authority_scope.trim()})`
+        : '';
+      return [project ? `${project}:${roleCode}${scope}` : `${roleCode}${scope}`];
+    });
+    if (raci.length > 0) attributes.push(`RACI: ${raci.join(', ')}`);
+  }
+
+  const aliases = nonEmptyStringList(body.aliases);
+  if (aliases.length > 0) attributes.push(`Aliases: ${aliases.join(', ')}`);
+
+  if (!bio && (!identity || attributes.length === 0)) return null;
+
+  const parts: string[] = [];
+  if (identity) parts.push(identity);
+  parts.push(...attributes);
+  if (bio) parts.push(bio);
+  const summary = parts.join(' / ').trim();
+  if (!summary) return null;
+  return summary.length > MAX_TEXT_LENGTH ? summary.slice(0, MAX_TEXT_LENGTH) : summary;
+}
+
+/**
+ * The continuation host rejects a reference with more evidence paths than this,
+ * so a person on many projects must not list every nested path.
+ */
+const MAX_EVIDENCE_FIELDS = 1_000;
+
+function boundedEvidenceFields(fields: string[], requiredFields: string[]): string[] {
+  if (fields.length <= MAX_EVIDENCE_FIELDS) return fields;
+  const required = new Set(requiredFields);
+  const rank = (field: string) => required.has(field) ? 0 : field.split('.').length;
+  return [...fields].sort((left, right) => rank(left) - rank(right)).slice(0, MAX_EVIDENCE_FIELDS).sort();
 }
 
 function requiredMissing(requiredFields: string[], availableFields: string[]): string[] {
@@ -810,16 +928,47 @@ async function runRead(input: CommonInput, action: KnowledgeLookupAction, deps: 
     };
   }
   const projected = publicProjection(raw, projection);
+  if (projected.entityType === 'person') {
+    const fieldSet = new Set(projected.fields);
+    const missingTextFields = action.required_fields.filter(
+      (field) => TEXT_FALLBACK_FIELDS.has(field) && !fieldSet.has(field),
+    );
+    if (missingTextFields.length > 0) {
+      const profileSummary = buildPersonProfileSummary(projected.body);
+      if (profileSummary) {
+        for (const field of missingTextFields) {
+          projected.body[field] = profileSummary;
+          fieldSet.add(field);
+        }
+        projected.fields = [...fieldSet].sort();
+      }
+    }
+  }
+  // An organization records one text about itself, under any of these names.
+  if (projected.entityType === 'org') {
+    const text = [...TEXT_FALLBACK_FIELDS].map((field) => projected.body[field])
+      .find((value) => typeof value === 'string' && value.trim() !== '');
+    if (text !== undefined) {
+      const fieldSet = new Set(projected.fields);
+      for (const field of action.required_fields) {
+        if (!TEXT_FALLBACK_FIELDS.has(field) || fieldSet.has(field)) continue;
+        projected.body[field] = text;
+        fieldSet.add(field);
+      }
+      projected.fields = [...fieldSet].sort();
+    }
+  }
+  const evidenceFields = boundedEvidenceFields(projected.fields, action.required_fields);
   const reference: KnowledgeLookupReference = {
     id: String(raw.id ?? raw.entity_id),
     entity_type: projected.entityType,
-    evidence_fields: projected.fields,
+    evidence_fields: evidenceFields,
   };
   const missingFields = requiredMissing(action.required_fields, projected.fields);
   return success(input, action, retrieval.scope.project_codes, {
     outcome: missingFields.length > 0 ? 'incomplete' : 'retrieved',
     references: [reference],
-    available_fields: projected.fields,
+    available_fields: evidenceFields,
     missing_fields: missingFields,
     coverage: coverageOf(data.coverage) === 'unknown' ? 'complete' : coverageOf(data.coverage),
     body: projected.body,

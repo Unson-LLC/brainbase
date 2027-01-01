@@ -1,4 +1,11 @@
-import { BODY_EVIDENCE_FIELDS, extractEvidence, hasSubstantiveValue, type BodyEvidenceField, type RetrievalEvidence } from './evidence.js';
+import {
+  BODY_EVIDENCE_FIELDS,
+  entityEvidenceFields,
+  extractEntityEvidence,
+  hasSubstantiveValue,
+  type BodyEvidenceField,
+  type RetrievalEvidence,
+} from './evidence.js';
 /**
  * Pure semantic and graph retrieval.
  *
@@ -535,9 +542,10 @@ export async function retrieveGraph(options: RetrieveGraphOptions): Promise<Retr
   }
 
   const allCandidates = sortByScore(candidateNodes.map(node => {
-    const extracted = extractEvidence(node.payload);
+    const extracted = extractEntityEvidence(node.payload, node.entity_type);
     const meaning = foundationMeaning(node, extracted);
     const evidence = meaning ? { ...extracted, statement: meaning } : extracted;
+    const presentEvidenceFields = entityEvidenceFields(node.entity_type, evidence);
     const missingEvidence = missingBodyEvidence(evidence);
     const name = displayField(node.payload, 'name');
     const title = displayField(node.payload, 'title') ?? meaning;
@@ -550,7 +558,7 @@ export async function retrieveGraph(options: RetrieveGraphOptions): Promise<Retr
     display_name: title || name,
     score: scores.get(node.id) ?? null,
     evidence,
-    evidence_status: missingEvidence.length < BODY_EVIDENCE_FIELDS.length ? 'present' as const : 'missing' as const,
+    evidence_status: presentEvidenceFields.length > 0 ? 'present' as const : 'missing' as const,
     missing_evidence: missingEvidence,
     source_pointer_resolved: false as const,
     paths: (pathsById.get(node.id) || []).map(path => ({
@@ -560,7 +568,7 @@ export async function retrieveGraph(options: RetrieveGraphOptions): Promise<Retr
   }; }), inputOrder);
   const candidates = allCandidates.slice(0, topK);
 
-  const sufficiency: RetrievalSufficiency = candidates.some(candidate => hasBodyEvidence(candidate.evidence))
+  const sufficiency: RetrievalSufficiency = candidates.some(candidate => candidate.evidence_status === 'present')
     ? 'needs_model_verification'
     : 'insufficient';
 

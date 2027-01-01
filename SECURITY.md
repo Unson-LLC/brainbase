@@ -2,7 +2,7 @@
 
 ## Scope
 
-Brainbase MCP v1 is a local-first package. It does not require hosted backends, Infisical, bb.unson.jp, Lightsail, API keys, OAuth tokens, or Unson internal data.
+Brainbase MCP v1 is a local-first package. It does not require hosted backends, Infisical, Lightsail, API keys, OAuth tokens, or Unson internal data.
 
 The default runtime reads canonical local files under `~/.brainbase/personal-os/` or the path supplied through `BRAINBASE_PERSONAL_OS_DIR`.
 

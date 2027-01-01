@@ -11,6 +11,8 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 const runtime = vi.hoisted(() => ({ doc: null, renderers: [], controls: [], frames: [], observers: [], districtSky: [], sceneSky: [] }));
 vi.mock('../../ui/world/world-vendor.js', async () => {
   const three = await import('three');
@@ -282,5 +284,5 @@ it('keeps read-only permissions in the standard world lead', () => {
   const { root } = mountStandard();
   expect(root.querySelector('.bb-ws-lead').textContent).toBe('見るための画面で、ここからは何も書き換えません。');
   expect(root.querySelector('.bb-ws-page .bb-ws-help-bubble')).toBeNull();
-  expect(root.querySelector('.bb-world-legend-panel p').textContent).toBe('事業を都市、案件を区画、判断の種類を広場の建物として描いています。都市を選ぶとその事業の区画に入り、仕事（タスク）が通りに面した現場として建ち、記録から把握できていないことが街の様子で見えます。');
+  expect(root.querySelector('.bb-world-legend-panel p').textContent).toBe('事業をプロジェクト、案件を区画、判断の種類を広場の建物として描いています。プロジェクトを選ぶとその事業の区画に入り、仕事（タスク）が通りに面した現場として建ち、記録から把握できていないことが街の様子で見えます。');
 });

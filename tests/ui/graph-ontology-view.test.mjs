@@ -17,7 +17,7 @@ import {
 
 /*
  * 情報の種類とつながり方 (ledger D14): the Graph's definitions, under the host's
- * settings and apart from 情報と関係.  Every relation has a plain Japanese name,
+ * settings and apart from 会社の正本.  Every relation has a plain Japanese name,
  * relations that mean the same are one row, and a count is shown only when the
  * host counted it.
  */
@@ -88,7 +88,7 @@ describe('情報の種類とつながり方', () => {
     expect(findAll(root, (node) => node.tagName === 'H1')[0].textContent).toBe(GRAPH_ONTOLOGY_TITLE);
     expect(collectText(byClass(root, 'bb-ws-breadcrumb')[0])).toBe('あなたのBrainbase/設定/情報の種類とつながり方');
     const text = visibleText(root);
-    expect(text).toContain('記録そのものは「情報と関係」で見ます');
+    expect(text).toContain('記録そのものは「会社の正本」で見ます');
     expect(text).toContain('定義の版');
     const kinds = ledger(root, 'bb-go-type-ledger');
     expect(headers(kinds)).toEqual(['種類', '意味', '件数']);

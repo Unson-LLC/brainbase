@@ -1115,12 +1115,12 @@ describe('Objective editor common UI contract', () => {
       let buffer = '';
       const pending = new Map();
       const loadWaiters = new Map();
-      const send = (method, params = {}, sessionId) => new Promise((resolve, reject) => {
+      const send = (method, params = {}, sessionId, limit = 10000) => new Promise((resolve, reject) => {
         const requestId = ++id;
         const timeout = setTimeout(() => {
           pending.delete(requestId);
           reject(new Error(`Chrome timed out: ${method}`));
-        }, 10000);
+        }, limit);
         pending.set(requestId, {
           resolve: result => { clearTimeout(timeout); resolve(result); },
           reject: error => { clearTimeout(timeout); reject(error); },
@@ -1155,6 +1155,15 @@ describe('Objective editor common UI contract', () => {
         }
       });
       try {
+        // Chrome answers nothing until it has started, which took over 10s beside the full suite in CI.
+        // Only this first answer may take longer; a Chrome that exits instead fails at once.
+        await Promise.race([
+          send('Browser.getVersion', {}, undefined, 60000),
+          new Promise((_, reject) => {
+            browser.once('error', reject);
+            browser.once('exit', (code, signal) => reject(new Error(`Chrome exited before it was ready: ${code ?? signal}`)));
+          }),
+        ]);
         for (const [page, sharedLast] of [
           ['objective', false], ['objective', true], ['knowledge', false], ['knowledge', true],
         ]) {

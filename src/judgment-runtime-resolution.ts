@@ -1194,12 +1194,15 @@ export function classify(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeM
 export function classify<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(input: JudgmentRuntimeInput<Domain>, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeReconciliation<Domain> {
     const matchers = manifest.semantic_matchers;
     const request = positiveClassificationRequest(classificationRequest(input.request), manifest);
-    // A client that submits a read domain can consume the corresponding
-    // classification in the receipt. Keep the legacy matcher vocabulary for
-    // clients that only submit the original domains.
-    const requestedDomains = new Set(input.model_interpretation?.domains);
+    // A client that submits a read domain can consume read-domain
+    // classifications in the receipt, so the matcher may add any read domain
+    // for it (BB-130: an owner-criteria request whose interpretation carried
+    // personal_knowledge but not judgment_history). Keep the legacy matcher
+    // vocabulary for clients that only submit the original domains.
+    const readDomainClient = (input.model_interpretation?.domains ?? [])
+        .some((domain) => READ_DOMAINS.has(domain));
     const domainOrder = manifest.selectors.domain_order.filter((domain) =>
-        domain !== 'general' && (!READ_DOMAINS.has(domain) || requestedDomains.has(domain))
+        domain !== 'general' && (!READ_DOMAINS.has(domain) || readDomainClient)
     );
     const detectedDomains = matchingKeys(request, matchers.domains, domainOrder);
     const detectedSignals = matchingKeys(request, matchers.signals, manifest.selectors.signal_order);

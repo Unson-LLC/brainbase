@@ -57,6 +57,14 @@ function sourceLabel(source) {
   return firstText(source.label, source.name, source.authority, source.dataDir);
 }
 
+function sourceText(...values) {
+  for (const value of values) {
+    const text = typeof value === 'string' ? textOrNull(value) : sourceLabel(value) ?? (isRecord(value) ? firstText(value.sourcePath, value.path, value.sourceKind, value.kind) : null);
+    if (text) return text;
+  }
+  return null;
+}
+
 function normalizeContextItem(item) {
   if (!isRecord(item)) return null;
   const id = cleanId(item.id);
@@ -1143,7 +1151,7 @@ function detailDefinition(doc, item) {
     ['期限', item.dueAt ? denseDate(item.dueAt) : null],
     ['更新', item.updatedAt ? denseDate(item.updatedAt) : null],
     ['発生', item.eventAt ? denseDate(item.eventAt) : null],
-    ['出典', item.source ?? item.sourcePath ?? item.provenance],
+    ['出典', sourceText(item.source, item.sourcePath, item.provenance)],
   ]);
 }
 
@@ -1944,8 +1952,8 @@ export function createProjectKnowledgeWorkspace({
     recordStates = makeElement(doc, 'div', { className: 'bb-pkw-record-sources', attrs: { 'aria-label': '記録一覧の取得状態' } });
     main.append(recordStates);
     const exits = makeElement(doc, 'div', { className: 'bb-pkw-record-exits' });
-    for (const [label, callback] of [['知識で見る', recordNavigation.onOpenKnowledge], ['情報と関係で見る', recordNavigation.onOpenGraph]]) if (typeof callback === 'function') {
-      const isGraph = label === '情報と関係で見る';
+    for (const [kind, label, callback] of [['knowledge', '知識で見る', recordNavigation.onOpenKnowledge], ['graph', '会社の正本で見る', recordNavigation.onOpenGraph]]) if (typeof callback === 'function') {
+      const isGraph = kind === 'graph';
       const button = denseButton(doc, label, 'bb-project-overview-link', () => {
         if (isGraph && typeof recordNavigation.canOpenGraph === 'function' && recordNavigation.canOpenGraph(project.id) !== true) return;
         callback(project.id);

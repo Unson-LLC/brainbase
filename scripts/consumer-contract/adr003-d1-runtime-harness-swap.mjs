@@ -31,12 +31,22 @@
  * Usage:
  *   node scripts/consumer-contract/adr003-d1-runtime-harness-swap.mjs \
  *     --consumer <brainbase-unson checkout> --tarball <unson-brainbase-mcp-*.tgz> [--work <dir>] [--out <file.json>]
+ *
+ * To record the committed evidence, commit the change first and replace
+ * --tarball with --record. That packs HEAD, runs everything above, and writes
+ * tests/fixtures/consumer-contract/adr003-d1-runtime-harness-swap.result.json
+ * only when the run passes. Nothing else may write that file;
+ * scripts/check-swap-evidence.mjs compares it with the package in the test suite.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  contentsProblems, describeContents, directoryContents, EVIDENCE_PATH, EVIDENCE_SCHEMA, evidenceProblems, packCommittedHead, sealEvidence, tarballContents
+} from '../lib/swap-evidence.mjs';
 
 const HTTP_TEST = 'mcp/brainbase/tests/server-http-contract.test.ts';
 const ENTRY_TEST = 'tests/integration/judgment-resolver-host-entrypoint.test.js';
@@ -51,17 +61,26 @@ function argument(name, fallback) {
 }
 
 const consumer = resolve(argument('--consumer', ''));
-const tarball = resolve(argument('--tarball', ''));
+const repository = fileURLToPath(new URL('../..', import.meta.url));
+const evidenceFile = join(repository, EVIDENCE_PATH);
+const record = process.argv.includes('--record');
 const work = resolve(argument('--work', mkdtempSync(join(tmpdir(), 'brainbase-d1-swap-'))));
 const out = argument('--out', null);
+if (record && (out || process.argv.includes('--tarball'))) throw new Error('--record packs HEAD and writes the evidence itself; drop --tarball and --out');
+if (out && resolve(out) === evidenceFile) throw new Error('only --record may write the committed evidence');
 for (const directory of [consumer, join(consumer, 'mcp/brainbase')]) {
   if (!existsSync(join(directory, 'package.json')) || !existsSync(join(directory, 'node_modules'))) {
     throw new Error('--consumer must be a brainbase-unson checkout with node_modules installed at the root and in mcp/brainbase');
   }
 }
+if (record && execFileSync('git', ['status', '--porcelain', '--untracked-files=no', '--', '.', `:!${EVIDENCE_PATH}`], { cwd: repository, encoding: 'utf8' })) {
+  throw new Error('--record tests the committed HEAD; commit the changes first');
+}
+const run = { id: randomUUID(), started_at: new Date().toISOString() };
+mkdirSync(work, { recursive: true });
+const tarball = record ? await packCommittedHead(repository, mkdtempSync(join(work, 'pack-'))) : resolve(argument('--tarball', ''));
 if (!existsSync(tarball)) throw new Error('--tarball must be an npm pack tarball');
-
-const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const packageFiles = tarballContents(tarball);
 
 function installPackage(root, relativeModules) {
   const packageDirectory = join(root, relativeModules, '@unson/brainbase-mcp');
@@ -373,6 +392,13 @@ swap(swappedRoot);
 const baseline = { http: runHttpContract(baselineRoot), entry: runEntryContract(baselineRoot, 'baseline') };
 const swapped = { http: runHttpContract(swappedRoot), entry: runEntryContract(swappedRoot, 'swapped') };
 const probes = probePublicPackage(baselineRoot);
+// The packages the tests ran against must still be the listed one.
+for (const root of [baselineRoot, swappedRoot]) {
+  for (const modules of ['node_modules', 'mcp/brainbase/node_modules']) {
+    const changed = contentsProblems(packageFiles, directoryContents(join(root, modules, '@unson/brainbase-mcp')));
+    if (changed.length) throw new Error(`the installed package changed during the run:\n${changed.join('\n')}`);
+  }
+}
 
 const differing = (left, right) => [...new Set([...Object.keys(left.tests), ...Object.keys(right.tests)])]
   .filter((name) => left.tests[name] !== right.tests[name])
@@ -383,10 +409,11 @@ const differingEntry = differing(baseline.entry, swapped.entry);
 
 const consumerHead = spawnSync('git', ['-C', consumer, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() || null;
 const packageVersion = JSON.parse(readFileSync(join(baselineRoot, 'node_modules/@unson/brainbase-mcp/package.json'), 'utf8')).version;
-const summary = {
-  schema_version: 'brainbase-adr003-d1-runtime-harness-swap.v1',
+const summary = sealEvidence({
+  schema_version: EVIDENCE_SCHEMA,
+  run: { ...run, finished_at: new Date().toISOString(), node: process.version },
   consumer_head: consumerHead,
-  tarball: { file: tarball.split('/').pop(), sha256: sha256(tarball), version: packageVersion },
+  tarball: { file: tarball.split('/').pop(), version: packageVersion, ...describeContents(packageFiles) },
   swapped_files: [HTTP_AUTH, SERVER, RESOLUTION_TOOLS, HOST_SCRIPT],
   tests: [HTTP_TEST, ENTRY_TEST],
   baseline: { http: summarize(baseline.http), entry: summarize(baseline.entry) },
@@ -396,8 +423,15 @@ const summary = {
   passed: differingHttp.length === 0 && differingEntry.length === 0
     && [baseline.http, swapped.http, baseline.entry, swapped.entry].every((run) => run.exit_code === 0 && run.failed === 0 && run.total > 0)
     && probes.ok === true
-};
+});
 const text = `${JSON.stringify(summary, null, 2)}\n`;
 if (out) writeFileSync(out, text);
+if (record) {
+  const problems = evidenceProblems(summary, JSON.parse(readFileSync(join(repository, 'package.json'), 'utf8')).version);
+  if (problems.length) {
+    process.stderr.write(`evidence not written:\n${problems.join('\n')}\n`);
+    process.exitCode = 1;
+  } else writeFileSync(evidenceFile, text);
+}
 process.stdout.write(text);
 if (!summary.passed) process.exitCode = 1;

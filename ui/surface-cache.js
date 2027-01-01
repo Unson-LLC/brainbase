@@ -53,6 +53,8 @@ export function createSurfaceCache(scope, {
     let active = false;
     let disposed = false;
     let scopeRevision = 0;
+    // Invalidations clearing this cache right now (a listener may invalidate again).
+    let invalidating = 0;
     const invalidationListeners = new Set();
 
     const read = () => ({ ...snapshot });
@@ -115,8 +117,19 @@ export function createSurfaceCache(scope, {
             throw new TypeError(`Unknown surface invalidation type: ${type}`);
         }
         if (disposed) return;
-        clear(type);
-        const message = { type, scopeKey };
+        // A listener of this cache may dispose it while it clears (a screen tearing itself down):
+        // the channel then stays open until the other tabs have been told, and closes after.
+        invalidating += 1;
+        try {
+            clear(type);
+        } finally {
+            invalidating -= 1;
+        }
+        broadcast({ type, scopeKey });
+        if (disposed && !invalidating) channel?.close();
+    }
+
+    function broadcast(message) {
         if (channel) {
             channel.postMessage(message);
             return;
@@ -217,7 +230,8 @@ export function createSurfaceCache(scope, {
         dispose() {
             disposed = true;
             attached = undefined;
-            channel?.close();
+            // Disposed from an invalidation listener: invalidate() closes it once its message has left.
+            if (!invalidating) channel?.close();
             host?.removeEventListener('storage', onStorage);
             receiversByHost.get(host)?.delete(receive);
             clear();

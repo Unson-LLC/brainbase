@@ -212,13 +212,38 @@ describe('tabbed record explorer', () => {
     const onOpenGraph = vi.fn();
     const view = createProjectKnowledgeWorkspace({ document: new FakeDocument(), detail: detail(), detailPresentation: 'tabs', recordNavigation: { onOpenGraph, canOpenGraph: () => known } });
     view.setTab('graph');
-    const exit = () => buttonsNamed(view.element, '情報と関係で見る')[0];
+    const exit = () => buttonsNamed(view.element, '会社の正本で見る')[0];
     expect(exit().disabled).toBe(true);
     exit().dispatch('click'); expect(onOpenGraph).not.toHaveBeenCalled();
     known = true; view.setTab('overview'); view.setTab('graph');
     expect(exit().disabled).toBe(false);
     exit().dispatch('click'); expect(onOpenGraph).toHaveBeenCalledWith(project.id);
     view.destroy();
+  });
+
+  it('names the Graph exit 会社の正本で見る and gates only that exit, each calling its own host callback', () => {
+    const onOpenKnowledge = vi.fn();
+    const onOpenGraph = vi.fn();
+    const view = createProjectKnowledgeWorkspace({ document: new FakeDocument(), detail: detail(), detailPresentation: 'tabs', recordNavigation: { onOpenKnowledge, onOpenGraph, canOpenGraph: () => false } });
+    view.setTab('graph');
+    const exits = findAll(view.element, node => node.className === 'bb-pkw-record-exits')[0];
+    const [knowledge, graph] = findAll(exits, node => node.tagName === 'BUTTON');
+    expect([knowledge, graph].map(node => node.textContent)).toEqual(['知識で見る', '会社の正本で見る']);
+    expect(graph.className).toBe(knowledge.className);
+    expect(graph.className).toContain('bb-project-overview-link');
+    expect([Boolean(knowledge.disabled), graph.disabled]).toEqual([false, true]);
+    expect(graph.attributes['aria-disabled']).toBe('true');
+    knowledge.dispatch('click'); graph.dispatch('click');
+    expect(onOpenKnowledge.mock.calls).toEqual([[project.id]]);
+    expect(onOpenGraph).not.toHaveBeenCalled();
+    view.destroy();
+
+    // A host without canOpenGraph gets an exit that always opens.
+    const open = createProjectKnowledgeWorkspace({ document: new FakeDocument(), detail: detail(), detailPresentation: 'tabs', recordNavigation: { onOpenGraph } });
+    open.setTab('graph');
+    buttonsNamed(open.element, '会社の正本で見る')[0].dispatch('click');
+    expect(onOpenGraph.mock.calls).toEqual([[project.id]]);
+    open.destroy();
   });
 
   it('keeps root relations compact while retaining edge evidence at the selected counterpart', () => {
@@ -245,6 +270,17 @@ describe('tabbed record explorer', () => {
     view.setTab('overview'); view.setTab('graph'); await tick();
     expect(mountGraph.mock.calls.at(-1)[1]).toMatchObject({ freshNodeIds: ['person-a', 'service-a', 'doc-a'], cameraState: null, revealDelay: 80, revealStagger: 28 });
     expect(view.getViewState()).toMatchObject({ selectedId: project.id, graphSearch: '', graphType: '' });
+    view.destroy();
+  });
+
+  it('renders object-shaped provenance as readable text in the 出典と状態 panel, never [object Object]', () => {
+    const view = createProjectKnowledgeWorkspace({ document: new FakeDocument(), detail: recordDetail(), context: recordContext(), detailPresentation: 'tabs' });
+    view.setTab('graph'); view.select('record-a');
+    const open = findAll(section(view.element, '選択した記録'), node => node.tagName === 'DETAILS' && node.open);
+    const text = collectText(open[0]);
+    expect(text).toContain('出典と状態');
+    expect(text).not.toContain('[object Object]');
+    expect(text).toContain('import');
     view.destroy();
   });
 

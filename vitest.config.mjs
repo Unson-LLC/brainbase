@@ -16,6 +16,7 @@ const ISOLATED_TEST_PATTERNS = [
   'tests/ui/world-*.test.mjs',
   'tests/ui/meeting-minutes-page.test.mjs',
   'tests/judgment-history-scan-cache.test.ts',
+  'tests/judgment-journal-scope.test.ts',
   'tests/judgment-value-proof-journal-cache.test.ts',
   'tests/build-stage3b-candidate-bundle.test.ts',
   // These vi.mock() node:fs/promises to step in while judgment:install writes.

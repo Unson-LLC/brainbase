@@ -77,6 +77,7 @@ const WRITE_TOOL_NAMES = new Set([
   'delete_task',
   'record_approval',
   'add_task_comment',
+  'link_tasks',
   'graph_record_human_gate_receipt',
   'graph_plan_mutations',
   'graph_apply_plan',

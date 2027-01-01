@@ -42,6 +42,19 @@ npm pack --dry-run
 git diff --check
 ```
 
+### 交換試験の証拠
+
+版を上げる PR では、版の変更をコミットした後に交換試験を回し、証拠を取り直す。
+証拠の JSON を手で書き換えない。版や sha256 だけを直しても CI で落ちる。
+
+```bash
+node scripts/consumer-contract/adr003-d1-runtime-harness-swap.mjs --consumer <checkout> --record
+node scripts/check-swap-evidence.mjs --base <base-sha>
+```
+
+`<checkout>` は、証拠の `consumer_head` の版を取り出し、root と `mcp/brainbase` で `npm ci` したもの（ネイティブ部品が要るので `--ignore-scripts` は付けない）。
+版を上げない PR では、中身の照合は N/A になり、取り直しは要らない。
+
 ### マージ前の VERIFY
 
 マージ前の検証依頼では、上の Brainbase checks を対象 PR の exact head で実行する。

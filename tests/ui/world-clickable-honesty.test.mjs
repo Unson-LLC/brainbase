@@ -7,6 +7,8 @@ import { FakeDocument, collectText, jsonResponse, waitFor } from './world-canvas
 import { projectWorldFromGraph, projectWorldWork } from '../../src/world-extension.js';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 const runtime = vi.hoisted(() => ({ doc: null, renderers: [], controls: [], frames: [], observers: [] }));
 vi.mock('../../ui/world/world-vendor.js', async () => {
   const three = await import('three');
@@ -244,7 +246,7 @@ describe('the world of an organization web, whose judgments are not connected', 
     signs[0].click();
     expect(pulse().querySelector('.bb-world-pulse-crumb.is-current').textContent).toBe('世界の画面を直す');
 
-    app.root.querySelector('[aria-label="都市の詳細を閉じる"]').click();
+    app.root.querySelector('[aria-label="プロジェクトの詳細を閉じる"]').click();
     expect(app.drawerOpen()).toBe(false);
     const hall = sceneObject(districtRenderer(), 'hall');
     expect(hall).not.toBeNull();

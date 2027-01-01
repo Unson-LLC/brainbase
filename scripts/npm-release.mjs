@@ -143,7 +143,7 @@ async function pathExists(file) {
   }
 }
 
-async function stagePackageForPacking(root, stagingDirectory, { includeGenerated = true, gitHead = undefined } = {}) {
+export async function stagePackageForPacking(root, stagingDirectory, { includeGenerated = true, gitHead = undefined } = {}) {
   const manifest = await currentPackage(root);
   const packageRoot = path.join(stagingDirectory, 'pack-input');
   const files = includeGenerated ? manifest.files ?? [] : (manifest.files ?? []).filter((entry) => entry !== 'dist');
@@ -379,6 +379,28 @@ export async function packFilesInIsolation(root, execute = run) {
   }
 }
 
+// Retry only when npm could not retrieve a report. Findings and persistent
+// endpoint failures must still block release validation.
+export async function auditProduction(audit, delay = wait) {
+  const delays = [1000, 2000, 4000];
+  for (const milliseconds of delays) {
+    try {
+      return audit();
+    } catch (error) {
+      const stderr = String(error?.stderr ?? '');
+      const quick = 'https://registry.npmjs.org/-/npm/v1/security/audits/quick';
+      if (!stderr.includes('audit endpoint returned an error') &&
+          !stderr.includes(`400 Bad Request - POST ${quick}`) &&
+          !stderr.includes(`request to ${quick} failed, reason:`)) {
+        throw error;
+      }
+      process.stderr.write(`npm audit endpoint unavailable, retrying in ${milliseconds}ms\n`);
+      await delay(milliseconds);
+    }
+  }
+  return audit();
+}
+
 export async function validateRelease(
   root,
   proofFile,
@@ -403,7 +425,7 @@ export async function validateRelease(
       else process.env.BRAINBASE_TEST_SKIP_BUILD = previousSkipBuild;
     }
   }
-  execute('npm', ['audit', '--omit=dev'], root);
+  await auditProduction(() => execute('npm', ['audit', '--omit=dev'], root));
   const artifactDirectory = path.resolve(path.dirname(proofFile));
   const artifact = await createArtifact(root, artifactDirectory, expectedVersion, expectedSha, execute);
   await consumerSmoke(artifact.tarballPath);

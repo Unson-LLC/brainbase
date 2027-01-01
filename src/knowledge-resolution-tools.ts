@@ -16,7 +16,10 @@ import {
   knowledgeLookupTools,
   type KnowledgeLookupDependencies,
 } from './knowledge-lookup.js';
-import { handleGraphRetrievalToolCall, retrieveGraphEntity } from './tools/graph-retrieval.js';
+import {
+  handleGraphRetrievalToolCall,
+  retrieveGraphEntityForLookup,
+} from './tools/graph-retrieval.js';
 import { getPublicType } from './entity-indexer.js';
 import { BODY_EVIDENCE_FIELDS } from './retrieval/evidence.js';
 import { GraphAPISource, publicProfileString, type GraphEntity } from './sources/graphapi-source.js';
@@ -44,6 +47,16 @@ export type KnowledgeResolutionToolDependencies = AuthenticatedApiDependencies &
 const defaultAuthenticatedApi = { authenticateProject, fetchAuthenticatedJson };
 
 const LOOKUP_EXCERPT_LIMIT = 1_000;
+const PERSON_LOOKUP_STRING_FIELDS = ['bio', 'display_name', 'org', 'role', 'title', 'department'] as const;
+const PERSON_EXTRA_PROJECTED_FIELDS = [
+  'bio',
+  'display_name',
+  'department',
+  'raci_roles',
+  'project_memberships',
+  'membership_roles',
+  'sources',
+] as const;
 
 /**
  * The body evidence a knowledge lookup reports for one entity. Search and read
@@ -53,7 +66,8 @@ const LOOKUP_EXCERPT_LIMIT = 1_000;
  * projection keeps.
  */
 function lookupBodyFields(entityType: string, values: Record<string, unknown>): Record<string, string> {
-  const app = getPublicType(entityType) === 'app';
+  const publicType = getPublicType(entityType);
+  const app = publicType === 'app';
   const fields: Record<string, string> = {};
   for (const field of BODY_EVIDENCE_FIELDS) {
     const value = values[field];
@@ -62,6 +76,13 @@ function lookupBodyFields(entityType: string, values: Record<string, unknown>): 
       ? publicProfileString(value) !== undefined
       : field === 'description' && value.trim().length <= LOOKUP_EXCERPT_LIMIT)) continue;
     fields[field] = value.length > LOOKUP_EXCERPT_LIMIT ? `${value.slice(0, LOOKUP_EXCERPT_LIMIT - 3)}...` : value;
+  }
+  if (publicType === 'person') {
+    for (const field of PERSON_LOOKUP_STRING_FIELDS) {
+      const value = values[field];
+      if (!isNonEmptyString(value)) continue;
+      fields[field] = value.length > LOOKUP_EXCERPT_LIMIT ? `${value.slice(0, LOOKUP_EXCERPT_LIMIT - 3)}...` : value;
+    }
   }
   return fields;
 }
@@ -110,7 +131,7 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
         ? withLookupFields(result)
         : toolError('unavailable', 'brainbase_knowledge_lookup_unavailable', 'Graph retrieval action was not handled', []);
     },
-    read: async (input) => retrieveGraphEntity({
+    read: async (input) => retrieveGraphEntityForLookup({
       id: input.entity_id,
       type: input.entity_type,
       required_fields: input.required_fields,
@@ -149,6 +170,8 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
         ...(typeof raw.lifecycle_status === 'string' ? { lifecycle_status: raw.lifecycle_status } : {}),
         ...(typeof raw.lifecycle_state === 'string' ? { lifecycle_state: raw.lifecycle_state } : {}),
         ...(typeof raw.semantic_state === 'string' ? { semantic_state: raw.semantic_state } : {}),
+        ...(isRecord(raw.membership) ? { membership: raw.membership as unknown as GraphEntity['membership'] } : {}),
+        ...(isRecord(raw.projectRoles) ? { projectRoles: raw.projectRoles as unknown as GraphEntity['projectRoles'] } : {}),
       };
       const { apiUrl, tokenManager, configuredProjectCodes, graphSourceFactory } = dependencies;
       const source = graphSourceFactory
@@ -164,8 +187,52 @@ function knowledgeLookupDependencies(dependencies: KnowledgeResolutionToolDepend
       for (const [field, value] of Object.entries(lookupFields)) {
         if (body[field] === undefined || body[field] === '') body[field] = value;
       }
+      if (getPublicType(entityType) === 'person') {
+        for (const field of PERSON_EXTRA_PROJECTED_FIELDS) {
+          if (body[field] !== undefined && body[field] !== '') continue;
+          const candidateValue = raw[field] ?? graphEntity.payload[field];
+          if (typeof candidateValue === 'string') {
+            if (candidateValue.trim()) body[field] = candidateValue.trim();
+          } else if (Array.isArray(candidateValue)) {
+            if (candidateValue.length > 0) body[field] = candidateValue;
+          } else if (candidateValue !== undefined && candidateValue !== null) {
+            body[field] = candidateValue;
+          }
+        }
+      }
+      // List fields. A complete read that found nothing answers the question
+      // with an empty list; a refused or cut-off read stays missing.
+      const confirmedEmpty: string[] = [];
+      const confirmEmpty = (field: string, status: unknown) => {
+        if (status !== 'none' || body[field] !== undefined) return;
+        body[field] = [];
+        confirmedEmpty.push(field);
+      };
+      // An organization or person can also have aliases in separate alias
+      // entities; the read sets `aliasesComplete` only after covering those.
+      // A recorded value in another shape stays missing.
+      const recordedAliases = graphEntity.payload.aliases;
+      if ((raw.aliasesComplete === true || !['org', 'person'].includes(getPublicType(entityType)))
+        && Array.isArray(body.aliases) && body.aliases.length === 0
+        && (recordedAliases === undefined || recordedAliases === null || recordedAliases === ''
+          || (Array.isArray(recordedAliases) && recordedAliases.length === 0))) {
+        confirmedEmpty.push('aliases');
+      }
+      if (isRecord(raw.projectRoles)) {
+        confirmEmpty('project_memberships', raw.projectRoles.status);
+        confirmEmpty('raci_roles', raw.projectRoles.raci_status);
+      }
+      if (isRecord(raw.relatedOrgs)) {
+        if (Array.isArray(raw.relatedOrgs.orgs) && raw.relatedOrgs.orgs.length > 0) body.related_orgs = raw.relatedOrgs.orgs;
+        else {
+          const recorded = graphEntity.payload.related_orgs;
+          if (Array.isArray(recorded) && recorded.length > 0 && recorded.every(isNonEmptyString)) body.related_orgs = recorded;
+          else confirmEmpty('related_orgs', raw.relatedOrgs.status);
+        }
+      }
       return {
         body,
+        ...(confirmedEmpty.length > 0 ? { confirmed_empty_fields: confirmedEmpty } : {}),
         ...(typeof body.type === 'string' ? { entity_type: body.type } : {}),
       };
     },

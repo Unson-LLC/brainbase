@@ -1,3 +1,5 @@
+import { journalPath, readJournalTextSync, scopedRoot, withJournalScope, type JudgmentJournalScope } from './judgment-journal-scope.js';
+export { resolveScopedJudgmentJournalRoot, type JudgmentJournalScope } from './judgment-journal-scope.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
@@ -278,6 +280,8 @@ export interface JudgmentDelegationEvent {
 }
 
 export interface JudgmentHostOptions {
+  /** Omit for the legacy journal. An explicitly missing or invalid scope fails closed. */
+  journalScope?: JudgmentJournalScope;
   /** Runs for an open turn before the built-in Stop policies. */
   stopPolicy?: (input: JudgmentStopPolicyInput) => JudgmentStopBlock | null | Promise<JudgmentStopBlock | null>;
   /** Observes verified child tool events. Consumers can deduplicate by child turn and tool use ID. */
@@ -725,7 +729,7 @@ function instructionBindings(cwd: string, discoveredRoot: string | null): Array<
 }
 
 function journalRoot(env: Environment): string {
-  return resolveJudgmentJournalRoot(env);
+  return scopedRoot() ?? resolveJudgmentJournalRoot(env);
 }
 
 /**
@@ -790,7 +794,7 @@ function readAdoptionEntry(
   const expectedBinding = normalizeExpectedHostBinding(expectedHostBinding);
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, 'utf8'));
+    parsed = JSON.parse(readJournalTextSync(path));
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') throw error;
     throw new Error(`judgment_journal_corrupt:${basename(path)}`, { cause: error });
@@ -848,7 +852,7 @@ function priorReceipts(
   const { directory, target } = journalPaths(sessionRef, currentTurnId, env);
   let names: string[];
   try {
-    names = readdirSync(directory).filter((name) => /^[a-f0-9]{64}\.json$/u.test(name));
+    names = readdirSync(journalPath(directory)).filter((name) => /^[a-f0-9]{64}\.json$/u.test(name));
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
@@ -1201,7 +1205,7 @@ function adoptReceipt(
   expectedHostBinding: JudgmentHostBinding = DEFAULT_HOST_BINDING
 ): JudgmentAdoptionEntry {
   const { directory, target } = journalPaths(request.conversation_context.session_ref, request.turn_id, env);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  mkdirSync(journalPath(directory), { recursive: true, mode: 0o700 });
   const ownerAudit = buildOwnerAudit(request, receipt);
   const entry: JudgmentAdoptionEntry = {
     schema_version: 'brainbase-judgment-adoption-v2',
@@ -1215,13 +1219,13 @@ function adoptReceipt(
   const temp = join(directory, `.${basename(target)}.${process.pid}.${randomUUID()}.tmp`);
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(temp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+    descriptor = openSync(journalPath(temp), fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
     writeFileSync(descriptor, `${JSON.stringify(entry)}\n`);
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
     try {
-      linkSync(temp, target);
+      linkSync(journalPath(temp), journalPath(target));
       return entry;
     } catch (error) {
       if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
@@ -1236,7 +1240,7 @@ function adoptReceipt(
       }
     }
     try {
-      unlinkSync(temp);
+      unlinkSync(join(journalPath(directory), basename(temp)));
     } catch {
       // The target link is authoritative; temporary cleanup is best effort.
     }
@@ -1251,7 +1255,7 @@ function artifactDigest(value: Record<string, unknown>, digestKey: string): stri
 
 function readJsonArtifact(path: string): Record<string, unknown> {
   try {
-    const value = JSON.parse(readFileSync(path, 'utf8'));
+    const value = JSON.parse(readJournalTextSync(path));
     if (!record(value)) throw new Error('not an object');
     return value;
   } catch (error) {
@@ -1262,30 +1266,30 @@ function readJsonArtifact(path: string): Record<string, unknown> {
 
 function writeImmutableJson(path: string, value: Record<string, unknown>): void {
   const directory = dirname(path);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  mkdirSync(journalPath(directory), { recursive: true, mode: 0o700 });
   const temp = join(directory, `.${basename(path)}.${process.pid}.${randomUUID()}.tmp`);
   let descriptor: number | null = null;
   try {
-    descriptor = openSync(temp, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+    descriptor = openSync(journalPath(temp), fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
     writeFileSync(descriptor, `${JSON.stringify(value)}\n`);
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
-    linkSync(temp, path);
+    linkSync(journalPath(temp), journalPath(path));
   } finally {
     if (descriptor !== null) {
       try { closeSync(descriptor); } catch { /* Preserve the primary error. */ }
     }
-    try { unlinkSync(temp); } catch { /* The immutable target is authoritative. */ }
+    try { unlinkSync(join(journalPath(directory), basename(temp))); } catch { /* The immutable target is authoritative. */ }
   }
 }
 
 async function withTurnLock<T>(lockPath: string, operation: () => Promise<T>): Promise<T> {
-  mkdirSync(dirname(lockPath), { recursive: true, mode: 0o700 });
+  mkdirSync(journalPath(dirname(lockPath)), { recursive: true, mode: 0o700 });
   let descriptor: number | null = null;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
-      descriptor = openSync(lockPath, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
+      descriptor = openSync(journalPath(lockPath), fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY, 0o600);
       writeFileSync(descriptor, `${process.pid}\n`);
       break;
     } catch (error) {
@@ -1303,7 +1307,7 @@ async function withTurnLock<T>(lockPath: string, operation: () => Promise<T>): P
   } finally {
     let releaseError: unknown;
     try { closeSync(descriptor); } catch (error) { releaseError = error; }
-    try { unlinkSync(lockPath); } catch (error) {
+    try { unlinkSync(journalPath(lockPath)); } catch (error) {
       releaseError ??= error;
     }
     if (releaseError && operationError === undefined) {
@@ -1385,7 +1389,7 @@ function readToolEvent(path: string): JudgmentToolEvent {
 function readEvents(directory: string): JudgmentToolEvent[] {
   let names: string[];
   try {
-    names = readdirSync(directory).filter((name) => name.endsWith('.json')).sort();
+    names = readdirSync(journalPath(directory)).filter((name) => name.endsWith('.json')).sort();
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return [];
     throw error;
@@ -1432,8 +1436,10 @@ export type JudgmentFinalArtifactReader = (ref: JudgmentFinalArtifactRef) =>
 /** Read a committed record by its independently obtained digest. */
 export async function readJudgmentFinalArtifact(
   ref: JudgmentFinalArtifactRef,
-  { env = process.env, finalArtifactReader }: { env?: Environment; finalArtifactReader?: JudgmentFinalArtifactReader } = {}
+  options: { env?: Environment; finalArtifactReader?: JudgmentFinalArtifactReader; journalScope?: JudgmentJournalScope } = {}
 ): Promise<JudgmentFinalReceipt> {
+  const { env = process.env, finalArtifactReader } = options;
+  if (finalArtifactReader && ('journalScope' in options || scopedRoot())) throw new TypeError('judgment_journal_scope_invalid');
   const { session_ref, turn_id, final_digest } = ref;
   if (typeof session_ref !== 'string' || !/^[a-f0-9]{64}$/u.test(session_ref)
     || typeof turn_id !== 'string' || !turn_id.trim()
@@ -1442,7 +1448,7 @@ export async function readJudgmentFinalArtifact(
   }
   const final = finalArtifactReader
     ? verifyFinal(await finalArtifactReader({ session_ref, turn_id, final_digest }), 'reader')
-    : readFinal(journalPaths(session_ref, turn_id, env).final);
+    : withJournalScope(options, () => readFinal(journalPaths(session_ref, turn_id, env).final));
   if (final.session_ref !== session_ref || final.turn_id !== turn_id || final.final_digest !== final_digest) {
     throw new Error('judgment_final_reference_mismatch');
   }
@@ -1736,6 +1742,10 @@ function successOutput(
 }
 
 export async function runJudgmentHost(payload: JudgmentHookPayload, options: SupportedJudgmentHostOptions = {}): Promise<JudgmentHookOutput> {
+  return withJournalScope(options, () => runJudgmentHostInScope(payload, options));
+}
+
+async function runJudgmentHostInScope(payload: JudgmentHookPayload, options: SupportedJudgmentHostOptions): Promise<JudgmentHookOutput> {
   const env = options.env ?? process.env;
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
   // Fail fast on invalid reasoning gate configuration before acquiring locks or invoking a resolver.
@@ -2075,7 +2085,7 @@ async function recordPersonalKgAnswer(
       throw new Error('judgment_episode_binding_mismatch');
     }
     const target = join(paths.answerRecords, `${sha256(toolUseId)}.json`);
-    if (existsSync(target)) return;
+    if (existsSync(journalPath(target))) return;
     writeImmutableJson(target, {
       schema_version: 'brainbase-personal-kg-answer-record-event-v1',
       session_ref: sessionRef,
@@ -2088,7 +2098,7 @@ async function recordPersonalKgAnswer(
 
 function hasPersonalKgAnswerRecord(directory: string): boolean {
   try {
-    return readdirSync(directory).some((name) => name.endsWith('.json'));
+    return readdirSync(journalPath(directory)).some((name) => name.endsWith('.json'));
   } catch (error) {
     if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false;
     throw error;
@@ -2108,9 +2118,9 @@ async function evaluatePersonalKgAnswerStop(
   if (payload.stop_hook_active === true) return null;
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, env);
-  if (!existsSync(paths.episode) || existsSync(paths.final) || existsSync(paths.personalKgRepair)) return null;
+  if (!existsSync(journalPath(paths.episode)) || existsSync(journalPath(paths.final)) || existsSync(journalPath(paths.personalKgRepair))) return null;
   return withTurnLock(paths.lock, async () => {
-    if (existsSync(paths.final) || existsSync(paths.personalKgRepair)) return null;
+    if (existsSync(journalPath(paths.final)) || existsSync(journalPath(paths.personalKgRepair))) return null;
     const read = readEvents(paths.events).some((event) => event.success
       && portableKnowledgeTool(event.tool_name) === 'search_personal_kg');
     if (!read || hasPersonalKgAnswerRecord(paths.answerRecords)) return null;
@@ -2289,8 +2299,8 @@ async function evaluateTaskProgressStop(
     const scopeRef = sha256(canonicalJson(scope));
     const directory = join(journalRoot(env), 'task-progress', scopeRef);
     return withTurnLock(`${directory}.lock`, async () => {
-      mkdirSync(directory, { recursive: true, mode: 0o700 });
-      const entries = readdirSync(directory).sort().map((name) => {
+      mkdirSync(journalPath(directory), { recursive: true, mode: 0o700 });
+      const entries = readdirSync(journalPath(directory)).sort().map((name) => {
         const entry = readJsonArtifact(join(directory, name));
         if (entry.entry_digest !== artifactDigest(entry, 'entry_digest')) {
           throw new Error('judgment_task_progress_journal_corrupt');
@@ -2764,10 +2774,17 @@ export async function processJudgmentHook(
   payload: JudgmentHookPayload,
   options: SupportedJudgmentHostOptions = {}
 ): Promise<JudgmentHookOutput | JudgmentFinalReceipt | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
+  return withJournalScope(options, () => processJudgmentHookInScope(payload, options));
+}
+
+async function processJudgmentHookInScope(
+  payload: JudgmentHookPayload,
+  options: SupportedJudgmentHostOptions
+): Promise<JudgmentHookOutput | JudgmentFinalReceipt | JudgmentStopBlock | { systemMessage: string } | Record<string, never>> {
   const eventName = payload.hook_event_name ?? payload.hookEventName ?? 'UserPromptSubmit';
   const env = options.env ?? process.env;
   const expectedHostBinding = normalizeExpectedHostBinding(options.expectedHostBinding);
-  if (eventName === 'UserPromptSubmit') return runJudgmentHost(payload, options);
+  if (eventName === 'UserPromptSubmit') return runJudgmentHostInScope(payload, options);
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
     if (options.onDelegationEvent
       && await notifyDelegationEvent(payload, env, expectedHostBinding, eventName, options.onDelegationEvent)) return {};

@@ -72,6 +72,7 @@ async function mount(options = {}) {
     undoWindowMs: options.undoWindowMs,
     doneShownMs: options.doneShownMs,
     timers: options.timers,
+    ...(Object.hasOwn(options, 'waitingLabel') ? { waitingLabel: options.waitingLabel } : {}),
     onRouteChange: (route) => { routes.push(route); view.applyRoute(route); },
     onNavigate: (href) => navigations.push(href),
     onCount: (count) => counts.push(count),
@@ -785,6 +786,29 @@ describe('createLocalInboxDispositions', () => {
     return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), values };
   }
 
+  it('reads saved v1 dispositions in cards without rewriting them', async () => {
+    const storage = memoryStorage();
+    const key = 'brainbase.inbox.dispositions.v1:per_a';
+    const at = '2026-10-17T00:00:00.000Z';
+    const saved = JSON.stringify([
+      { itemId: 'task-a', revision: 'r1', state: 'cleared', until: null, at },
+      { itemId: 'task-b', revision: 'r1', state: 'later', until: '2026-10-19T00:00:00.000Z', at },
+      { itemId: 'triage', revision: '2', state: 'cleared', until: null, at },
+      { itemId: 'candidates', revision: '12', state: 'later', until: NOW.toISOString(), at },
+    ]);
+    storage.setItem(key, saved);
+    const store = createLocalInboxDispositions(storage, { personId: 'per_a', now: () => NOW });
+    const { root, counts } = await mount({ layout: 'cards', port: withLocalInboxDispositions(fakePort(), store) });
+    const ids = () => rowsOf(root).map(row => row.attributes['data-inbox-item']).sort();
+    expect(ids()).toEqual(['candidates', 'triage']);
+    expect(counts.at(-1).count).toBe(15);
+    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
+    expect(ids()).toEqual(['task-b']);
+    findAll(root, n => n.attributes?.role === 'tab')[3].dispatch('click');
+    expect(ids()).toEqual(['task-a']);
+    expect(storage.getItem(key)).toBe(saved);
+  });
+
   it('人ごとの鍵に片付けた・あとでを残し、過ぎたあとでと30日を過ぎた片付けたを落とす', () => {
     const storage = memoryStorage();
     let clock = NOW;
@@ -1019,6 +1043,25 @@ describe('行の操作の手触り', () => {
 });
 
 describe('opt-in compact inbox cards', () => {
+  it('links both openers to one unambiguous detail id per card and inbox', async () => {
+    const items = [item('task: a/b'), item('task:%20a/b')];
+    const port = fakePort({ readInbox: async () => okResult({ items }) });
+    const ids = new Set();
+    for (let instance = 0; instance < 2; instance++) {
+      const { root } = await mount({ layout: 'cards', port });
+      for (const entry of items) {
+        const row = rowsOf(root).find(n => n.attributes['data-inbox-item'] === entry.id);
+        const detail = findAll(row, n => n.className === 'bb-inbox-card-detail')[0];
+        const id = detail.attributes.id;
+        expect(id).toMatch(/^\S+$/u);
+        expect(buttonIn(row, entry.title).attributes['aria-controls']).toBe(id);
+        expect(buttonIn(row, '確認').attributes['aria-controls']).toBe(id);
+        ids.add(id);
+      }
+    }
+    expect(ids.size).toBe(4);
+  });
+
   it('maps four tabs to existing routes without fabricating notices', async () => {
     const { root, routes } = await mount({ layout: 'cards' });
     const tabs = () => findAll(root, n => n.attributes?.role === 'tab');
@@ -1089,6 +1132,23 @@ describe('cards preserve exceptional source states and focus', () => {
     expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[0])).toBe('対応待ち2');
     expect(counts.at(-1).count).toBe(2);
   });
+  it('keeps future groups consistent with kind filters and requires an ok source', async () => {
+    const group = 'future_group';
+    const items = ['assigned_task', 'future_kind', 'failed', 'missing'].map(kind => item(kind, { group, kind }));
+    const sources = items.slice(0, 3).map(({ kind }) => ({ kind, group, status: kind === 'failed' ? 'unavailable' : 'ok' }));
+    const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: async () => okResult({ items, sources }) }) });
+    const ids = () => rowsOf(root).map(row => row.attributes['data-inbox-item']).sort();
+    expect(ids()).toEqual(['assigned_task', 'future_kind']);
+    expect(counts.at(-1).count).toBe(2);
+    expect(buttonIn(root, 'タスク').attributes['aria-label']).toBe('タスク、1件');
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(ids()).toEqual(['assigned_task']);
+    buttonIn(root, '会議振り分け').dispatch('click');
+    expect(ids()).toEqual([]);
+    buttonIn(root, 'すべて').dispatch('click');
+    expect(ids()).toEqual(['assigned_task', 'future_kind']);
+  });
+
   it('does not state an empty held/cleared queue as fact when sources cannot be read', async () => {
     const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [], sources: [{ kind: 'assigned_task', group: 'task', label: 'タスク', status: 'error' }] })) }) });
     for (const index of [2, 3]) {
@@ -1097,17 +1157,26 @@ describe('cards preserve exceptional source states and focus', () => {
       expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[index])).toContain('0+');
     }
   });
-  it('returns focus to the clicked filter and the exact detail disclosure control', async () => {
+  it.each(['題名 request', '確認', '却下'])('restores the exact %s opener on Escape without acting', async label => {
     const document = new FakeDocument();
     document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
     const root = document.createElement('div');
-    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
+    const request = item('request', { actions: [{ id: 'deny', label: '断る', confirm: '取り消せません。' }] });
+    const port = fakePort({ readInbox: async () => okResult({ items: [item('other'), request] }), runAction: vi.fn() });
+    const view = createInboxUI({ root, document, layout: 'cards', port, now: () => NOW });
     await view.load();
-    buttonIn(root, 'タスク').dispatch('click'); expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
-    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
-    buttonIn(row(), '確認').dispatch('click');
-    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
-    expect(document.activeElement.textContent).toBe('確認');
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(document.activeElement).toBe(buttonIn(root, 'タスク'));
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === request.id);
+    const detail = () => findAll(row(), n => n.className === 'bb-inbox-card-detail')[0];
+    buttonIn(row(), label).dispatch('click');
+    expect(detail().attributes).not.toHaveProperty('hidden');
+    expect(findAll(detail(), n => n === document.activeElement)).toHaveLength(1);
+    detail().dispatch('keydown', { key: 'Escape' });
+    expect(detail().attributes).toHaveProperty('hidden');
+    expect(document.activeElement).toBe(buttonIn(row(), label));
+    expect(port.runAction).not.toHaveBeenCalled();
+    expect(port.setDisposition).not.toHaveBeenCalled();
   });
 });
 
@@ -1181,4 +1250,73 @@ it('cards retain the kind in the urgent badge as well as the deadline warning', 
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
   expect(badge.textContent).toBe('利用申請・期限切れ');
+});
+
+describe('waitingLabel（最初のタブの表示名）', () => {
+  const announcerOf = (root) => findAll(root, (node) => String(node.className).includes('bb-inbox-announcer'))[0];
+  const tabsOf = (root) => findAll(root, (node) => node.attributes?.role === 'tab');
+  const rowOf = (root, id) => rowsOf(root).find((node) => node.attributes['data-inbox-item'] === id);
+  const emptyPort = () => fakePort({ readInbox: vi.fn(async () => okResult({ items: [] })) });
+
+  for (const [name, options] of [['省略', {}], ['空文字', { waitingLabel: '' }], ['空白だけ', { waitingLabel: '  ' }], ['文字列でない', { waitingLabel: 42 }]]) {
+    it(`${name}のときは従来どおり「対応待ち」と出す`, async () => {
+      const port = fakePort();
+      const { root, routes } = await mount({ ...options, port });
+      expect(collectText(tabsOf(root)[0])).toBe('対応待ち17');
+      buttonIn(rowOf(root, 'task-b'), '片付けた').dispatch('click');
+      await waitFor(() => announcerOf(root).textContent === '対応待ち 16件');
+      buttonIn(root, '片付けた 1件').dispatch('click');
+      expect(routes.at(-1)).toEqual({ tab: 'waiting', view: 'cleared' });
+      expect(buttonIn(root, '対応待ちへ')).toBeTruthy();
+      expect(buttonIn(rowOf(root, 'task-b'), '対応待ちに戻す')).toBeTruthy();
+      const empty = await mount({ ...options, port: emptyPort() });
+      expect(text(empty.root)).toContain('待っているものはありません。');
+      const cards = await mount({ ...options, layout: 'cards', port: emptyPort() });
+      expect(tabsOf(cards.root).map((node) => node.textContent)).toEqual(['対応待ち', 'お知らせ', '保留', '対応済']);
+      expect(text(cards.root)).toContain('待っているものはありません。');
+    });
+  }
+
+  it('指定した名前をタブ・読み上げ・戻す操作・失敗の文・空の一覧に揃える', async () => {
+    let failRestore = false;
+    const port = fakePort({
+      setDisposition: vi.fn(async (_id, change) => (failRestore && change.state === 'open' ? { status: 'unavailable', reason: 'forbidden' } : { status: 'ok' })),
+    });
+    const { root } = await mount({ waitingLabel: '要判断', port });
+    expect(collectText(tabsOf(root)[0])).toBe('要判断17');
+    buttonIn(rowOf(root, 'task-b'), '片付けた').dispatch('click');
+    await waitFor(() => announcerOf(root).textContent === '要判断 16件');
+    buttonIn(root, '片付けた 1件').dispatch('click');
+    expect(buttonIn(root, '対応待ちへ')).toBeUndefined();
+    expect(buttonIn(root, '要判断へ')).toBeTruthy();
+    failRestore = true;
+    buttonIn(rowOf(root, 'task-b'), '要判断に戻す').dispatch('click');
+    await waitFor(() => text(root).includes('要判断に戻せませんでした'));
+    expect(text(root)).not.toContain('対応待ち');
+
+    const empty = await mount({ waitingLabel: '要判断', port: emptyPort() });
+    expect(text(empty.root)).toContain('要判断の項目はありません。');
+    expect(text(empty.root)).not.toContain('待っているものはありません');
+  });
+
+  it('cards のタブ・再開の失敗の文・空の一覧も指定した名前に揃える', async () => {
+    const port = fakePort({ runAction: vi.fn(), setDisposition: vi.fn(async (_id, change) => (change.state === 'open' ? { status: 'unavailable', reason: 'forbidden' } : { status: 'ok' })) });
+    const { root } = await mount({ waitingLabel: '要判断', layout: 'cards', port });
+    expect(tabsOf(root).map((node) => node.textContent)).toEqual(['要判断', 'お知らせ', '保留', '対応済']);
+    buttonIn(rowOf(root, 'task-a'), '対応済').dispatch('click');
+    tabsOf(root)[3].dispatch('click');
+    buttonIn(rowOf(root, 'task-a'), '再開').dispatch('click');
+    await waitFor(() => text(root).includes('要判断に戻せませんでした'));
+    expect(text(root)).not.toContain('対応待ち');
+    const empty = await mount({ waitingLabel: '要判断', layout: 'cards', port: emptyPort() });
+    expect(text(empty.root)).toContain('要判断の項目はありません。');
+  });
+
+  it('today の読み上げも指定した名前を使う', async () => {
+    const port = fakePort({ readInbox: vi.fn(async () => todayResult()), runAction: vi.fn(async () => ({ status: 'ok' })) });
+    const { root } = await mount({ waitingLabel: '要判断', layout: 'today', port });
+    expect(text(root)).not.toContain('対応待ち');
+    buttonIn(rowOf(root, 'approve-a'), '承認').dispatch('click');
+    await waitFor(() => announcerOf(root).textContent === '「承認」を実行しました。要判断 7件');
+  });
 });

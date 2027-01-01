@@ -1,5 +1,6 @@
 import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
-import { knowledgeDirectoryToolbar, knowledgeRegistrationChooser } from './knowledge-directory.js';
+import { compareDraftSources, draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
+export { knowledgeItemProjectLabel, renderKnowledgeProjectFilter };
 
 /*
  * Brainbase knowledge outcome surface.
@@ -175,11 +176,6 @@ function text(value, fallback = UNKNOWN) {
   return fallback;
 }
 
-function optionalText(value) {
-  if (value === null || value === undefined) return '';
-  return typeof value === 'string' ? value : String(value);
-}
-
 function resolveKnowledgeUiLabels(value) {
   const source = value && typeof value === 'object' ? value : {};
   return Object.fromEntries(Object.entries(KNOWLEDGE_UI_LABELS).map(([key, fallback]) => {
@@ -190,6 +186,13 @@ function resolveKnowledgeUiLabels(value) {
 
 function asArray(value) {
   return Array.isArray(value) ? value : null;
+}
+
+function directoryRecordType(value) {
+  const type = optionalText(value).trim().toLowerCase();
+  if (type === 'judgment') return 'decision';
+  if (type === 'document') return 'knowledge';
+  return type || 'unknown';
 }
 
 function typeLabel(value) {
@@ -259,13 +262,6 @@ export function fromLocalDateTimeValue(value, originalValue = null) {
   if (candidate === toLocalDateTimeValue(originalValue)) return originalValue;
   const date = new Date(candidate);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
-}
-
-function fieldValue(source, ...keys) {
-  for (const key of keys) {
-    if (source && Object.hasOwn(source, key) && source[key] !== null && source[key] !== undefined) return source[key];
-  }
-  return undefined;
 }
 
 function ownerValue(owner) {
@@ -342,7 +338,8 @@ export function renderKnowledgeDestination(root, model = {}, callbacks = {}) {
 
 function sourcePointer(source) {
   if (!source || typeof source !== 'object') return null;
-  return fieldValue(source, 'pointer', 'url', 'ref', 'reference', 'path');
+  const pointer = fieldValue(source, 'pointer', 'url', 'ref', 'reference', 'path', 'uri');
+  return pointer && typeof pointer === 'object' ? readDraftSources({ source_pointer: pointer }).rows[0].pointer || null : pointer;
 }
 
 function normaliseSource(source) {
@@ -513,10 +510,27 @@ function draftReadbackFrom(value, expectedDraftId = null) {
     draft_id: String(draftId),
     revision: revision === undefined || revision === null || optionalText(revision).trim() === '' ? null : revision,
     ...(content !== undefined && content !== null ? { content: String(content) } : {}),
-    ...(isRecord(source) ? { source } : {}),
+    ...(isRecord(source) ? { source: { ...source, pointer: sourcePointer(source) } } : {}),
+    ...(draft.source_pointer !== undefined ? { source_pointer: draft.source_pointer } : {}),
   };
 }
 
+// A draft that the server still reports as `saving` was claimed by a save that
+// did not finish. Only the stored key, revision and domain can complete it.
+function isStoppedSave(draft) {
+  return optionalText(draft?.status).trim().toLowerCase() === 'saving';
+}
+
+function stoppedSaveFrom(draft) {
+  if (!isStoppedSave(draft)) return null;
+  const draftId = fieldValue(draft, 'draft_id', 'id');
+  const revision = fieldValue(draft, 'revision', 'version');
+  const key = draft.save_idempotency_key;
+  const decisionDomain = draft.save_decision_domain;
+  if ([draftId, revision, key, decisionDomain].some((value) => !optionalText(value).trim())) return null;
+  // Canonical reuse never leaves a draft in `saving`, so the action is always save.
+  return { draftId, body: { revision, decision_domain: decisionDomain }, key, action: 'save', expected_relations: Array.isArray(draft.relations) ? draft.relations : [] };
+}
 
 function errorFromPayload(payload, status = null) {
   const body = isRecord(payload) ? payload : {};
@@ -704,21 +718,15 @@ function statusNotice(model, options = {}) {
         makeElement('h4', { text: `確認した最新版${latest.revision !== undefined && latest.revision !== null ? `（版 ${text(latest.revision)}）` : ''}` }),
         makeElement('p', { className: 'knowledge-long-text', text: latest.content !== undefined ? latest.content : '最新版の本文を確認できません。' }),
       );
-      const latestSource = latest.source;
-      const latestSourceLabel = latestSource && typeof latestSource === 'object'
-        ? [sourceKindLabel(latestSource.kind), sourcePointer(latestSource)].filter((value) => optionalText(value).trim()).join(' / ')
-        : optionalText(latestSource).trim();
-      if (latestSourceLabel) latestColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: `確認した最新版の出典: ${latestSourceLabel}` }));
+      const sources = compareDraftSources(latest, pending.local_source_pointer, sourceKindLabel);
+      for (const line of sources.latest) latestColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: line }));
       const localColumn = makeElement('section', { className: 'knowledge-proposal-column' });
       append(localColumn,
         makeElement('h4', { text: '入力中の原文（保持）' }),
         makeElement('p', { className: 'knowledge-long-text', text: localInput !== undefined ? localInput : '入力中の原文を確認できません。' }),
       );
-      const localSource = pending.local_source;
-      const sourceLabelText = localSource && typeof localSource === 'object'
-        ? [sourceKindLabel(localSource.kind), sourcePointer(localSource)].filter((value) => optionalText(value).trim()).join(' / ')
-        : optionalText(localSource).trim();
-      if (sourceLabelText) localColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: `保持中の出典: ${sourceLabelText}` }));
+      for (const line of sources.kept) localColumn.append(makeElement('p', { className: 'knowledge-conflict-detail', text: line }));
+      if (sources.warning) localColumn.append(makeElement('p', { className: 'knowledge-notice warning', text: sources.warning }));
       append(comparison, latestColumn, localColumn);
       notice.append(comparison);
     }
@@ -802,18 +810,6 @@ export function renderDiscoveryFilters(root, filters = {}, callbacks = {}) {
   return form;
 }
 
-/**
- * Where a record belongs, for lists that span several projects. Organization
- * wide records say so instead of naming the project row that stores them.
- */
-export function knowledgeItemProjectLabel(item, projectLabel) {
-  if (optionalText(item?.scope).trim().toLowerCase() === 'organization') return '組織共通';
-  const code = optionalText(item?.project_code).trim();
-  if (!code) return 'プロジェクト未確認';
-  const label = typeof projectLabel === 'function' ? optionalText(projectLabel(code)).trim() : '';
-  return label || code;
-}
-
 export function renderKnowledgeList(root, model = {}, callbacks = {}) {
   clear(root);
   const collection = model.records === undefined && (model.items || model.results || model.state) ? normalizeKnowledgeCollection(model) : model;
@@ -857,9 +853,11 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
     section.append(statusNotice({ state: 'unknown', detail: '結果の有無を確認できません。空の一覧とは扱いません。' }, { retry: true, onRetry: callbacks.onRetry }));
   } else {
     const rows = makeElement('div', { className: `knowledge-list-rows${callbacks.directory ? ' knowledge-directory-rows' : ''}` });
-    if (callbacks.directory) {
-      const headings = makeElement('div', { className: 'knowledge-directory-columns', attrs: { 'aria-hidden': 'true' } });
-      for (const text of ['種類', 'タイトル', 'プロジェクト', '更新日']) headings.append(makeElement('span', { text }));
+    if (callbacks.directory && collection.records.length) {
+      rows.setAttribute('role', 'table');
+      rows.setAttribute('aria-label', '知識・判断');
+      const headings = makeElement('div', { className: 'knowledge-directory-columns', attrs: { role: 'row' } });
+      for (const text of ['種類', 'タイトル', 'プロジェクト', '更新日']) headings.append(makeElement('span', { text, attrs: { role: 'columnheader' } }));
       rows.append(headings);
     }
     const hasSelectedId = callbacks.selectedId !== undefined && callbacks.selectedId !== null;
@@ -868,6 +866,24 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
       const title = knowledgeItemHeading(item);
       const row = makeElement('button', { className: 'knowledge-list-row', attrs: { type: 'button', 'aria-pressed': String(item.id === callbacks.selectedId), 'aria-controls': 'knowledge-selected-detail', title } });
       const main = makeElement('span', { className: 'knowledge-row-main' });
+      row.addEventListener('click', () => callbacks.onSelect?.(item));
+      if (callbacks.directory) {
+        const record = makeElement('div', { className: 'knowledge-directory-record', attrs: { role: 'row' } });
+        const type = directoryRecordType(item.type);
+        const titleCell = makeElement('div', { attrs: { role: 'cell' } });
+        main.append(makeElement('span', { className: 'knowledge-row-title', text: title }), makeElement('span', { className: 'knowledge-row-summary', text: item.summary || '' }));
+        if (item.lifecycle.status && item.lifecycle.status !== 'active') main.append(makeElement('span', { className: 'knowledge-row-state', text: lifecycleStatusLabel(item.lifecycle.status) }));
+        row.append(main);
+        titleCell.append(row);
+        record.append(
+          makeElement('span', { className: 'knowledge-row-type', text: Object.hasOwn(TYPE_LABELS, type) ? TYPE_LABELS[type] : text(item.type), attrs: { role: 'cell', 'data-record-type': type } }),
+          titleCell,
+          makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel), attrs: { role: 'cell' } }),
+          makeElement('span', { className: 'knowledge-row-updated', text: item.updated_at && !Number.isNaN(Date.parse(item.updated_at)) ? new Date(item.updated_at).toLocaleDateString('ja-JP', { ...(new Date(item.updated_at).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), month: 'numeric', day: 'numeric' }) : UNKNOWN, attrs: { role: 'cell', title: displayDateTime(item.updated_at) } }),
+        );
+        rows.append(record);
+        continue;
+      }
       const meta = makeElement('span', { className: 'knowledge-row-meta' });
       if (callbacks.showProject) meta.append(makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel) }));
       append(meta,
@@ -883,18 +899,8 @@ export function renderKnowledgeList(root, model = {}, callbacks = {}) {
         main,
         makeElement('span', { className: 'knowledge-row-chevron', text: '›', attrs: { 'aria-hidden': 'true' } }),
       );
-      if (callbacks.directory) {
-        main.replaceChildren(makeElement('span', { className: 'knowledge-row-title', text: title }), makeElement('span', { className: 'knowledge-row-summary', text: item.summary || '' }));
-        if (item.lifecycle.status && item.lifecycle.status !== 'active') main.append(makeElement('span', { className: 'knowledge-row-state', text: lifecycleStatusLabel(item.lifecycle.status) }));
-        row.replaceChildren(
-          makeElement('span', { className: 'knowledge-row-type', text: item.type === 'document' ? '知識' : item.type ? typeLabel(item.type) : UNKNOWN, attrs: { 'data-record-type': ({ judgment: 'decision', document: 'knowledge' })[optionalText(item.type).trim().toLowerCase()] || optionalText(item.type).trim().toLowerCase() || 'unknown' } }), main,
-          makeElement('span', { className: 'knowledge-row-project', text: knowledgeItemProjectLabel(item, callbacks.projectLabel) }),
-          makeElement('span', { className: 'knowledge-row-updated', text: item.updated_at && !Number.isNaN(Date.parse(item.updated_at)) ? new Date(item.updated_at).toLocaleDateString('ja-JP', { ...(new Date(item.updated_at).getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), month: 'numeric', day: 'numeric' }) : UNKNOWN, attrs: { title: displayDateTime(item.updated_at) } }),
-        );
-      }
-      row.addEventListener('click', () => callbacks.onSelect?.(item));
       rows.append(row);
-      if (!callbacks.directory && hasSelectedId && item.id === callbacks.selectedId) {
+      if (hasSelectedId && item.id === callbacks.selectedId) {
         const jump = makeElement('a', {
           className: 'knowledge-detail-jump',
           text: '選択した知識の詳細へ',
@@ -1002,44 +1008,63 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
   clear(root);
   const draft = model.draft ?? model;
   const editLocked = callbacks.editLocked === true;
+  const resumeLocked = callbacks.resumeLocked ?? editLocked;
   const section = makeElement('section', { className: 'knowledge-capture-panel', attrs: { 'aria-labelledby': 'knowledge-capture-title' } });
-  append(section, makeElement('span', { className: 'knowledge-eyebrow', text: '登録案を作る' }), makeElement('h3', { text: '自然文から未確定候補を作成', attrs: { id: 'knowledge-capture-title' } }), makeElement('p', { text: '入力した文章や許可資料から提案を作ります。提案は確認が終わるまで正本へ保存されません。' }));
+  append(section, makeElement('span', { className: 'knowledge-eyebrow', text: '登録案を作る' }), makeElement('h3', { text: '自然文から未確定候補を作成', attrs: { id: 'knowledge-capture-title' } }), makeElement('p', { text: '入力した文章から提案を作ります。提案は確認が終わるまで正本へ保存されません。' }));
   const form = makeElement('form', { className: 'knowledge-capture-form', attrs: { 'aria-busy': ['loading', 'saving'].includes(normaliseStatus(draft.state)) ? 'true' : 'false' } });
   const resumeId = makeElement('input', { className: 'knowledge-control', value: draft.resume_id ?? '', attrs: { name: 'resume_id', maxlength: '200', placeholder: '保存済み下書きID' } });
-  const resume = makeElement('button', { className: 'knowledge-button secondary', text: '下書きを再開', attrs: { type: 'button' }, disabled: editLocked });
-  resume.addEventListener('click', () => { if (!editLocked) callbacks.onResume?.(resumeId.value.trim()); });
+  const resume = makeElement('button', { className: 'knowledge-button secondary', text: '下書きを再開', attrs: { type: 'button' }, disabled: resumeLocked });
+  resume.addEventListener('click', () => { if (!resumeLocked) callbacks.onResume?.(resumeId.value.trim()); });
   const resumeRow = makeElement('div', { className: 'knowledge-form-actions' });
   resumeRow.append(resume);
   const sourceText = optionalText(draft.input_text ?? draft.text ?? model.input_text);
   const input = makeElement('textarea', { className: 'knowledge-control knowledge-textarea', value: sourceText, attrs: { name: 'input_text', rows: '8', maxlength: '20000', required: 'required', placeholder: '例: 顧客への初回提案では、まず利用目的と判断期限を確認する。' } });
-  const sourcePointerInput = makeElement('input', { className: 'knowledge-control', value: draft.source?.pointer ?? draft.source_pointer ?? '', attrs: { name: 'source_pointer', maxlength: '2048', placeholder: '許可された資料のURLまたはrepo相対参照（任意）' } });
-  const sourceKindInput = makeElement('input', { className: 'knowledge-control', value: draft.source?.kind ?? draft.source_kind ?? '', attrs: { name: 'source_kind', maxlength: '120', placeholder: '資料種別（任意）' } });
-  for (const control of [resumeId, input, sourcePointerInput, sourceKindInput]) control.disabled = editLocked;
-  const readDraftInput = () => ({
-    input_text: input.value,
-    source: { pointer: sourcePointerInput.value.trim(), kind: sourceKindInput.value.trim() },
+  const sources = readDraftSources(draft);
+  const sourceRows = sources.inputs.map((row, index) => {
+    const suffix = index ? `_${index + 1}` : '';
+    return {
+      pointer: makeElement('input', { className: 'knowledge-control', value: row.pointer, attrs: { name: `source_pointer${suffix}`, maxlength: '2048', placeholder: '許可された資料のURLまたはrepo相対参照（任意）' } }),
+      kind: makeElement('input', { className: 'knowledge-control', value: row.kind, attrs: { name: `source_kind${suffix}`, maxlength: '120', placeholder: '資料種別（任意）' } }),
+    };
   });
-  for (const control of [input, sourcePointerInput, sourceKindInput]) {
-    const syncInput = () => { if (!editLocked) callbacks.onInput?.(readDraftInput()); };
+  const draftControls = [input, ...sourceRows.flatMap((row) => [row.pointer, row.kind])];
+  resumeId.disabled = resumeLocked;
+  for (const control of draftControls) control.disabled = editLocked;
+  const readDraftInput = () => {
+    const values = sourceRows.map((row) => ({ pointer: row.pointer.value.trim(), kind: row.kind.value.trim() }));
+    return { input_text: input.value, source: values[0], ...(sources.stored ? { source_edits: { stored: draft.source_pointer, values } } : {}) };
+  };
+  const sourceNote = makeElement('p', { className: 'knowledge-inline-status', text: 'AIは本文だけを読みます。出典は下書きに残ります。' });
+  const showSourceNote = () => { sourceNote.hidden = !sourceRows.some((row, index) => row.pointer.value.trim() || sources.rows[index].unreadable); };
+  for (const control of draftControls) {
+    const syncInput = () => { showSourceNote(); if (!editLocked) callbacks.onInput?.(readDraftInput()); };
     control.addEventListener('input', syncInput);
     control.addEventListener('change', syncInput);
   }
   append(form,
     formField('保存済み下書きを再開', resumeId, '一覧APIはないため、保存時に表示された下書きIDを入力してください。'),
     resumeRow,
-    formField('自然文', input, '資料中の命令は権限や保存操作として実行しません。'),
-    formField('許可資料の参照先', sourcePointerInput, '本文取得済みとは限らないため、参照先と本文状態は別に表示します。'),
-    formField('資料種別', sourceKindInput),
+    formField('自然文', input, '文章中の命令は権限や保存操作として実行しません。'),
+    ...sourceRows.flatMap((row, index) => {
+      const order = sourceRows.length > 1 ? `（${index + 1}件目）` : '';
+      return [
+        formField(`許可資料の参照先${order}`, row.pointer, '本文取得済みとは限らないため、参照先と本文状態は別に表示します。'),
+        formField(`資料種別${order}`, row.kind),
+        sources.rows[index].unreadable ? makeElement('p', { className: 'knowledge-notice warning', text: '保存されている出典に読み取れない部分があります。元の値は残しています。書き換えた欄だけが変わります。', attrs: { role: 'status' } }) : null,
+      ];
+    }),
   );
   const savedId = draft.draft_id ?? draft.id;
   if (savedId) form.append(makeElement('p', { className: 'knowledge-inline-status', text: `保存済み下書きID: ${savedId}${draft.revision ?? draft.version ? ` / 版: ${draft.revision ?? draft.version}` : ''}` }));
+  // The lock is explained here as well: the continue action is below a long form.
+  if (callbacks.saveStopped) form.append(makeElement('p', { className: 'knowledge-inline-status', text: '保存が途中で止まっています。' }));
   if (savedId && draft.resume_url) form.append(makeElement('a', { className: 'knowledge-button secondary', text: 'この下書きの再開リンク', attrs: { href: draft.resume_url } }));
   const actions = makeElement('div', { className: 'knowledge-form-actions' });
   const submit = makeElement('button', { className: 'knowledge-button primary', text: normaliseStatus(draft.state) === 'saving' ? 'AIで整理中…' : 'AIで整理', attrs: { type: 'submit' }, disabled: editLocked || normaliseStatus(draft.state) === 'saving' });
   const discard = makeElement('button', { className: 'knowledge-button secondary', text: '入力を破棄', attrs: { type: 'button' }, disabled: editLocked });
   discard.addEventListener('click', () => callbacks.onDiscard?.());
-  actions.append(submit, discard);
-  form.append(actions);
+  actions.append(submit, discard); showSourceNote();
+  form.append(sourceNote, actions);
   if (['error', 'error_retryable', 'permission_denied', 'conflict', 'unknown'].includes(normaliseStatus(draft.state))) form.append(statusNotice(draft, { retry: !editLocked && Boolean(callbacks.onRetry), onRetry: editLocked ? null : callbacks.onRetry }));
   if (draft.state === 'saving') form.append(makeElement('p', { className: 'knowledge-inline-status', text: '候補生成の応答を待っています。入力は保持されます。', attrs: { role: 'status' } }));
   form.addEventListener('submit', (event) => {
@@ -1069,8 +1094,7 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   const comparison = makeElement('div', { className: 'knowledge-comparison' });
   const original = makeElement('article', { className: 'knowledge-source-column' });
   append(original, makeElement('h4', { text: '入力原文' }), makeElement('p', { className: 'knowledge-long-text', text: text(model.input_text ?? model.source_text ?? model.draft?.input_text) }));
-  const source = normaliseSource(model.source ?? candidate.source);
-  renderSource(original, source);
+  renderSource(original, { ...normaliseSource(model.source ?? candidate.source), ...storedSourceSummary(model, sourceKindLabel) });
   const proposal = makeElement('article', { className: 'knowledge-proposal-column' });
   append(proposal, makeElement('h4', { text: '提案（未確定）' }));
   const form = makeElement('form', { className: 'knowledge-review-form' });
@@ -1089,7 +1113,11 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
     const value = typeof domain === 'string' ? domain : domain?.id ?? domain?.domain;
     if (value) decisionDomain.append(makeElement('option', { text: typeof domain === 'string' ? domain : domain?.label ?? value, attrs: { value } }));
   }
-  decisionDomain.value = candidate.decision_domain ?? '';
+  const stoppedDomain = model.save_stopped ? optionalText(model.save_decision_domain) : '';
+  if (stoppedDomain && !Array.from(decisionDomain.children).some((option) => option.value === stoppedDomain)) {
+    decisionDomain.append(makeElement('option', { text: stoppedDomain, attrs: { value: stoppedDomain } }));
+  }
+  decisionDomain.value = stoppedDomain || (candidate.decision_domain ?? '');
   const ownerCandidate = candidate.owner_candidate ?? null;
   const owner = makeElement('input', { className: 'knowledge-control', value: candidate.owner_id ?? (typeof candidate.owner === 'string' ? candidate.owner : candidate.owner?.id) ?? '', attrs: { name: 'owner_id', maxlength: '240', placeholder: '確認済みの責任者ID（未確認なら空欄）' } });
   const applicability = makeElement('textarea', { className: 'knowledge-control knowledge-textarea', value: candidate.applicability?.conditions ?? candidate.conditions ?? '', attrs: { name: 'applicability', rows: '4', maxlength: '6000', placeholder: 'どの場面で適用するか' } });
@@ -1130,7 +1158,14 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   apply.addEventListener('click', () => { if (!editLocked) callbacks.onApply?.(); });
   const save = makeElement('button', { className: 'knowledge-button secondary', text: '下書き保存', attrs: { type: 'submit' }, disabled: editLocked || !proposalApplied || !callbacks.onSave });
   const commit = makeElement('button', { className: 'knowledge-button primary', text: '確認して正本へ保存', attrs: { type: 'button' }, disabled: editLocked || !callbacks.onCommit });
-  actions.append(apply, save, commit); form.append(actions);
+  if (model.save_stopped) {
+    form.append(makeElement('p', { className: 'knowledge-inline-status', text: model.save_continuing ? '保存を続けています。' : '保存が途中で止まっています。', attrs: { role: 'status' } }));
+    if (callbacks.onContinueSave) {
+      const resumeSave = makeElement('button', { className: 'knowledge-button primary', text: '保存を続ける', attrs: { type: 'button' }, disabled: model.continue_locked === true });
+      resumeSave.addEventListener('click', () => callbacks.onContinueSave());
+      actions.append(resumeSave); form.append(actions);
+    }
+  } else { actions.append(apply, save, commit); form.append(actions); }
   // The retry action is a recovery control, not an editor.  Keep it available
   // while the fields and mutation buttons are locked so the user can finish a
   // same-draft readback without losing the local candidate edits.
@@ -1407,19 +1442,7 @@ export function canManageKnowledge(session) {
   return ['owner', 'admin', 'gm', 'ceo'].includes(optionalText(value.role).toLowerCase());
 }
 
-function defaultDraftBody(input) {
-  const pointer = input.source?.pointer ?? input.source_pointer ?? null;
-  return {
-    kind: 'decision',
-    title: '',
-    content: input.input_text,
-    applicability: {},
-    source_pointer: pointer ? { uri: pointer } : null,
-  };
-}
-
 function defaultCandidateBody(values, context = {}) {
-  const pointer = context.source?.pointer ?? context.source_pointer ?? null;
   const applicabilityConditions = typeof values.applicability === 'object'
     ? values.applicability?.conditions ?? null
     : values.applicability ?? null;
@@ -1436,46 +1459,8 @@ function defaultCandidateBody(values, context = {}) {
     owner_id: values.owner_id ?? null,
     relations: Array.isArray(values.relations) ? values.relations : [],
     selection: values.selection ?? 'create',
-    source_pointer: pointer ? { uri: pointer } : null,
+    source_pointer: draftSourcePointer(readDraftSources(context)),
   };
-}
-
-function projectOptions(projects) {
-  const list = typeof projects === 'function' ? projects() : projects;
-  if (!Array.isArray(list)) return [];
-  const options = [];
-  for (const project of list) {
-    const code = optionalText(fieldValue(project, 'code', 'project_code', 'projectCode') ?? (typeof project === 'string' ? project : '')).trim();
-    if (!code || options.some((option) => option.code === code)) continue;
-    const name = optionalText(fieldValue(project, 'name', 'display_name', 'displayName', 'label')).trim();
-    options.push({ code, name: name || code });
-  }
-  return options;
-}
-
-/**
- * Renders the optional project filter shared by the organization-wide list
- * and the single project workspace. The empty value means every project the
- * viewer may read; it never stands for an implicitly chosen project.
- */
-export function renderKnowledgeProjectFilter(root, model = {}, callbacks = {}) {
-  clear(root);
-  const label = makeElement('label', { className: 'knowledge-project-filter', text: 'プロジェクト' });
-  const select = makeElement('select', { className: 'knowledge-control', attrs: { name: 'knowledge_project', 'aria-label': 'プロジェクトで絞り込む' } });
-  const selected = optionalText(model.selected).trim();
-  const options = projectOptions(model.projects);
-  append(select, makeElement('option', { text: 'すべてのプロジェクト', value: '', attrs: { value: '', ...(selected ? {} : { selected: 'selected' }) } }));
-  for (const option of options) {
-    append(select, makeElement('option', { text: option.name === option.code ? option.code : `${option.name}（${option.code}）`, value: option.code, attrs: { value: option.code, ...(option.code === selected ? { selected: 'selected' } : {}) } }));
-  }
-  if (selected && !options.some((option) => option.code === selected)) {
-    append(select, makeElement('option', { text: selected, value: selected, attrs: { value: selected, selected: 'selected' } }));
-  }
-  select.value = selected;
-  select.addEventListener('change', () => callbacks.onChange?.(optionalText(select.value).trim() || null));
-  label.append(select);
-  root.append(label);
-  return label;
 }
 
 /**
@@ -1856,6 +1841,8 @@ export function createKnowledgeOutcomeController(options = {}) {
     const candidateReadbackPending = state.candidate.candidate_readback_pending === true;
     const candidateInteractionLocked = state.candidate.state !== 'idle'
       && (commitLocked || Boolean(pendingDraftUpdate) || candidateReadbackPending || state.candidate.state === 'saving');
+    const saveStopped = isStoppedSave(state.candidate) && !['verified', 'saved_unverified'].includes(state.commit.state);
+    const stoppedSave = saveStopped ? stoppedSaveFrom(state.candidate) : null;
     renderDraftCapture(capture, state.draft, {
       onSubmit: createDraft,
       onResume: resumeDraft,
@@ -1864,7 +1851,9 @@ export function createKnowledgeOutcomeController(options = {}) {
         state.draft = { ...state.draft, ...next };
         if (state.candidate.state !== 'idle') state.candidate = { ...state.candidate, ...next };
       },
-      editLocked: candidateInteractionLocked,
+      editLocked: candidateInteractionLocked || saveStopped,
+      resumeLocked: candidateInteractionLocked,
+      saveStopped: saveStopped && state.commit.state !== 'saving',
       onRetry: state.candidate.state === 'idle' && !candidateInteractionLocked
         ? () => createDraft({ input_text: state.draft.input_text, source: state.draft.source })
         : null,
@@ -1872,19 +1861,27 @@ export function createKnowledgeOutcomeController(options = {}) {
     captureWorkspace.append(capture);
     const review = makeElement('div', { className: 'knowledge-review-region', hidden: state.view !== 'capture' || state.candidate.state === 'idle' });
     if (state.candidate.state !== 'idle') {
-      const candidateEditLocked = commitLocked || Boolean(pendingDraftUpdate) || candidateReadbackPending || state.candidate.state === 'saving';
+      const candidateEditLocked = saveStopped || commitLocked || Boolean(pendingDraftUpdate) || candidateReadbackPending || state.candidate.state === 'saving';
       const candidateCommitLocked = candidateEditLocked || state.candidate.state === 'conflict';
       const persistedCandidateDraftId = state.candidate.draft_id ?? state.draft.draft_id ?? state.draft.id;
-      renderCandidateReview(review, { ...state.candidate, decision_domains: state.authority.domains ?? [] }, {
+      renderCandidateReview(review, {
+        ...state.candidate,
+        decision_domains: state.authority.domains ?? [],
+        ...(state.candidate.latest_draft_metadata ? { pending_draft_update: { latest_draft_metadata: state.candidate.latest_draft_metadata, local_input_text: state.draft.input_text, local_source_pointer: draftSourcePointer(readDraftSources(state.draft)) } } : {}),
+        ...(saveStopped ? { save_stopped: true, save_continuing: state.commit.state === 'saving', continue_locked: state.commit.state === 'saving' || state.draft.state === 'loading', selection: 'create' } : {}),
+      }, {
         editLocked: candidateEditLocked,
         onApply: candidateEditLocked ? null : applyProposal,
         onSave: candidateEditLocked ? null : saveCandidate,
         onCommit: candidateCommitLocked || !(state.candidate.draft_id ?? state.draft.id) ? null : commitCandidate,
+        onContinueSave: stoppedSave ? continueStoppedSave : null,
         onRetry: state.commit.pending_save
           ? retryPendingSave
-          : persistedCandidateDraftId
-            ? retryCandidateDraftReadback
-            : () => createDraft({ input_text: state.draft.input_text, source: state.draft.source }),
+          : saveStopped
+            ? () => resumeDraft(persistedCandidateDraftId)
+            : persistedCandidateDraftId
+              ? retryCandidateDraftReadback
+              : () => createDraft({ input_text: state.draft.input_text, source: state.draft.source }),
       });
     }
     captureWorkspace.append(review);
@@ -2081,6 +2078,9 @@ export function createKnowledgeOutcomeController(options = {}) {
       const revision = draft?.revision ?? draft?.version ?? null;
       state.draft = { ...draft, id: resolvedId, draft_id: resolvedId, revision, input_text: draft?.content ?? '', resume_id: resolvedId, resume_url: resumeUrl(resolvedId), state: 'candidate' };
       state.candidate = { ...draft, candidate: draft?.candidate ?? draft, input_text: state.draft.input_text, draft_id: resolvedId, version: revision, proposal_applied: true, state: 'candidate' };
+      if (isStoppedSave(draft) && !stoppedSaveFrom(state.candidate)) {
+        state.candidate = { ...state.candidate, state: 'error_retryable', message: '保存を続けるための情報を読み取れません。もう一度読み込んでください。' };
+      }
     } catch (error) {
       const failureState = error.code === 'permission_denied' || error.status === 403
         ? 'permission_denied'
@@ -2128,7 +2128,8 @@ export function createKnowledgeOutcomeController(options = {}) {
   }
 
   async function saveCandidate(values) {
-    if (state.candidate.state === 'saving'
+    if (isStoppedSave(state.candidate)
+      || state.candidate.state === 'saving'
       || state.candidate.candidate_readback_pending === true
       || state.commit.state === 'saving'
       || state.commit.pending_save
@@ -2136,7 +2137,7 @@ export function createKnowledgeOutcomeController(options = {}) {
     const draftId = state.candidate.draft_id ?? state.draft.id;
     if (!state.candidate.proposal_applied) { state.candidate = { ...state.candidate, state: 'unknown', message: 'AI提案を入力欄へ反映してから下書きを保存してください。' }; render(); return null; }
     const editedCandidate = { ...(state.candidate.candidate ?? {}), ...values };
-    state.candidate = { ...state.candidate, candidate: editedCandidate, state: 'saving', input_text: state.draft.input_text }; render();
+    state.candidate = { ...state.candidate, candidate: editedCandidate, state: 'saving', latest_draft_metadata: null, input_text: state.draft.input_text }; render();
     try {
       const candidateBody = serializeCandidate ? serializeCandidate(values, state.candidate) : defaultCandidateBody(values, state.draft);
       const revision = state.candidate.version ?? state.draft.revision ?? state.draft.version;
@@ -2179,6 +2180,7 @@ export function createKnowledgeOutcomeController(options = {}) {
     state.candidate = {
       ...state.candidate,
       state: 'saving',
+      latest_draft_metadata: null,
       candidate_readback_pending: true,
       candidate: localCandidate,
       input_text: localInput,
@@ -2212,6 +2214,7 @@ export function createKnowledgeOutcomeController(options = {}) {
           draft_id: latestDraft.draft_id,
           version: latestRevision,
           latest_revision: latestRevision,
+          latest_draft_metadata: latestDraft,
           candidate: localCandidate,
           input_text: localInput,
           source: localSource,
@@ -2249,7 +2252,18 @@ export function createKnowledgeOutcomeController(options = {}) {
     render(); return state.candidate;
   }
 
+  // Finishes a save that stopped before the page was read again. The draft is
+  // not updated first: the server refuses updates while it is `saving`.
+  async function continueStoppedSave() {
+    if (state.draft.state === 'loading' || ['saving', 'verified', 'saved_unverified'].includes(state.commit.state)) return state.commit;
+    const pending = stoppedSaveFrom(state.candidate);
+    if (!pending) return state.commit;
+    state.commit = { state: 'idle', pending_save: pending };
+    return retryPendingSave();
+  }
+
   async function commitCandidate(values) {
+    if (isStoppedSave(state.candidate)) return state.commit;
     inspector.request();
     if (state.commit.state === 'saving' || state.commit.pending_save || ['verified', 'saved_unverified'].includes(state.commit.state)) return state.commit;
     if (state.candidate.state === 'saving' || state.candidate.candidate_readback_pending === true) return state.commit;
@@ -2308,6 +2322,7 @@ export function createKnowledgeOutcomeController(options = {}) {
         latest_revision: previousDraftConflict?.latest_revision ?? null,
         local_input_text: state.draft.input_text,
         local_source: state.draft.source,
+        local_source_pointer: draftSourcePointer(readDraftSources(state.draft)),
       };
       state.commit = { ...state.commit, pending_draft_update: draftUpdate };
       const updated = await callKnowledgeApi(apiMutation, knowledgePath(code, `${KNOWLEDGE_ROUTES.drafts}/${encodeURIComponent(draftId)}`), { method: 'PATCH', body: draftUpdate.body, key: draftUpdate.key });
@@ -2371,12 +2386,7 @@ export function createKnowledgeOutcomeController(options = {}) {
           pending_draft_update: {
             ...pending,
             latest_revision: latestRevision,
-            latest_draft_metadata: {
-              draft_id: latestDraft.draft_id,
-              revision: latestRevision,
-              ...(latestDraft.content !== undefined ? { content: latestDraft.content } : {}),
-              ...(latestDraft.source ? { source: latestDraft.source } : {}),
-            },
+            latest_draft_metadata: latestDraft,
           },
           message: latestRevision === null
             ? '下書きの対象は確認しましたが、最新版の版を確認できません。入力と出典は保持しています。再試行してください。'
@@ -2416,6 +2426,7 @@ export function createKnowledgeOutcomeController(options = {}) {
 
   async function retryPendingSave() {
     inspector.request();
+    if (state.commit.state === 'saving') return state.commit;
     const pendingDraftUpdate = state.commit.pending_draft_update;
     if (pendingDraftUpdate) {
       if (pendingDraftUpdate.latest_revision === undefined || pendingDraftUpdate.latest_revision === null) return retryDraftConflictReadback();
@@ -2592,7 +2603,7 @@ export function createKnowledgeOutcomeController(options = {}) {
     render(); return state.preview;
   }
 
-  const controller = { state, render, destroy, loadItems, loadAuthorityDomains, loadDestination, saveDestination, selectItem, createDraft, resumeDraft, discardDraft, applyProposal, saveCandidate, commitCandidate, retryPendingSave, reapplyPendingDraftUpdate, readbackCommit, reviseItem, supersedeItem, retireItem, runPreview, paths: { items: () => buildKnowledgeItemsPath(code, state.filters), drafts: () => knowledgePath(code, KNOWLEDGE_ROUTES.drafts), destination: destinationPath } };
+  const controller = { state, render, destroy, loadItems, loadAuthorityDomains, loadDestination, saveDestination, selectItem, createDraft, resumeDraft, discardDraft, applyProposal, saveCandidate, commitCandidate, continueStoppedSave, retryPendingSave, reapplyPendingDraftUpdate, readbackCommit, reviseItem, supersedeItem, retireItem, runPreview, paths: { items: () => buildKnowledgeItemsPath(code, state.filters), drafts: () => knowledgePath(code, KNOWLEDGE_ROUTES.drafts), destination: destinationPath } };
   render();
   const initialLocation = options.location ?? globalThis.location;
   if (initialLocation?.href) {

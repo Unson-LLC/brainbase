@@ -5,9 +5,30 @@
  * same-origin request function.  This module owns presentation only: it does
  * not select a tenant, copy member/RACI data, or turn unresolved data into an
  * empty state.
+ *
+ * `createJudgmentViewUI` reads through `ui/surface-cache.js` (stale-while-revalidate
+ * under `${orgId || 'personal'}:${personId}:${sessionEpoch}`): the common
+ * `workspaceSkeleton` until the first complete read, the last complete read at once
+ * on a revisit (`attach()` after `detach()`), and 最新ではありません when a re-read
+ * fails.  The surface only reads.  It has no adoption, confirmation or any other
+ * write; a host that adds one beside it sends it with `mode: 'confirmed_only'`
+ * (`ui/optimistic-action.js`, INV-5) and reads this view again afterwards.
  */
 
+import { workspaceButton, workspaceNotice } from './workspace-kit.js';
+import { workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
+import { createSurfaceCache } from './surface-cache.js';
+
 export const JUDGMENT_VIEW_UI_CONTRACT_VERSION = 'judgment-view-ui.v1';
+/** The scope a local single-owner host reads under when it names none. */
+export const JUDGMENT_VIEW_LOCAL_SCOPE = Object.freeze({ orgId: null, personId: 'owner', sessionEpoch: 'local' });
+/** What this surface may send: reads only (INV-5 has nothing to hold here). */
+export const JUDGMENT_VIEW_WRITE_MODE = 'none';
+const STALE_TEXT = '最新の内容を読み込めませんでした。表示しているのは前回読み込んだ内容で、最新ではありません。';
+const INVALIDATED_REASONS = Object.freeze({
+  'session-invalidated': 'ログインの状態が変わったため、表示していた内容を消しました。もう一度読み込んでください。',
+  'scope-invalidated': '別の画面で表示の範囲が変わったため、表示していた内容を消しました。もう一度読み込んでください。',
+});
 
 const STATUSES = Object.freeze(['resolved', 'unknown', 'permission_denied', 'unavailable', 'undecidable', 'invalid']);
 const STATUS_LABELS = Object.freeze({
@@ -466,41 +487,184 @@ function buildPath(runId, evaluationId, basePath = '/judgment-views') {
   return evaluationId ? `${path}?evaluationId=${encodeURIComponent(evaluationId)}` : path;
 }
 
-export function createJudgmentViewUI({ root, document: explicitDocument, api, fetcher, runId, evaluationId, basePath, autoLoad = true } = {}) {
+/** The read cache of one judgment trace for one scope, for a host that keeps it across `destroy()`. */
+export function createJudgmentViewSurface(scope = JUDGMENT_VIEW_LOCAL_SCOPE, { window: host } = {}) {
+  return createSurfaceCache(scope, { window: host });
+}
+
+/** The HTTP status a rejected read carries (`status`, or `response.status`), or 0 when none. */
+function httpStatusOf(error) {
+  const status = error?.status ?? error?.response?.status;
+  return Number.isInteger(status) && status > 0 ? status : 0;
+}
+
+class JudgmentViewReadError extends Error {
+  constructor(status, reason) {
+    super(reason);
+    this.status = status;
+    this.reason = reason;
+  }
+}
+
+/**
+ * Mounts one judgment trace.  Options beyond the read: `scope`, `surface` (a cache from
+ * `createJudgmentViewSurface` the host keeps) and `surfaceWindow` (where cross-tab
+ * invalidation is heard).  The controller has `state`, `surface`, `attached`, `render()`,
+ * `load()`, `detach()`, `attach()` and `destroy()`.
+ */
+export function createJudgmentViewUI({
+  root,
+  document: explicitDocument,
+  api,
+  fetcher,
+  runId,
+  evaluationId,
+  basePath,
+  autoLoad = true,
+  scope = JUDGMENT_VIEW_LOCAL_SCOPE,
+  surface: hostSurface,
+  surfaceWindow,
+} = {}) {
   if (!root) throw new TypeError('root is required');
   if (!nonEmpty(runId)) throw new TypeError('runId is required');
   const doc = getDocument(explicitDocument);
   const read = typeof api === 'function' ? api : api && typeof api.read === 'function' ? (path) => api.read(path) : null;
   const request = read ?? (typeof fetcher === 'function' ? fetcher : typeof globalThis.fetch === 'function' ? (path) => globalThis.fetch(path) : null);
-  const state = { model: normalizeJudgmentView({ mode: 'historical', status: 'unknown' }), loading: false, error: null };
+  const surfaceHost = surfaceWindow ?? (typeof doc?.defaultView?.addEventListener === 'function' ? doc.defaultView : undefined);
+  const cache = hostSurface ?? createJudgmentViewSurface(scope, { window: surfaceHost });
+  const ownsSurface = !hostSurface;
+  const state = { model: normalizeJudgmentView({ mode: 'historical', status: 'unknown' }), loading: true, error: null, stale: null, cleared: null };
+  let configured = null;
+  let attachedView = true;
+  let disposed = false;
+
+  function onSnapshot(snapshot) {
+    // The warning stays through a re-read and goes only with a complete success (INV-2).
+    if (snapshot.state === 'stale_error') state.stale = snapshot.error ?? {};
+    else if (!['revalidating', 'partial_streaming'].includes(snapshot.state)) state.stale = null;
+    state.loading = !snapshot.isComplete && ['loading_initial', 'partial_streaming'].includes(snapshot.state);
+    if (snapshot.isComplete && ['ready', 'revalidating', 'stale_error'].includes(snapshot.state)) {
+      state.model = snapshot.data;
+      state.error = snapshot.state === 'stale_error' ? state.stale?.message ?? 'request_failed' : null;
+    } else if (snapshot.state === 'error') {
+      state.error = snapshot.error?.message ?? 'request_failed';
+      state.model = normalizeJudgmentView({ mode: 'historical', status: 'unavailable', reason: '判断ビューを取得できません' });
+    } else if (snapshot.state === 'empty' && !state.cleared && !configured) {
+      state.loading = true;
+    }
+    controller.render();
+  }
+
+  // Sign-out, 401/403 or an organization switch (here or in another tab) clears the trace (INV-1).
+  let stopInvalidation = () => {};
+  function watchInvalidation() {
+    stopInvalidation = cache.onInvalidate((event) => {
+      if (disposed) return;
+      state.cleared = INVALIDATED_REASONS[event?.type] ?? INVALIDATED_REASONS['scope-invalidated'];
+      state.model = normalizeJudgmentView({ mode: 'historical', status: 'unknown', reason: state.cleared });
+      state.stale = null;
+      state.loading = false;
+      watchInvalidation();
+      controller.render();
+    });
+  }
+  watchInvalidation();
+
+  function staleNotice() {
+    if (!state.stale) return null;
+    const warning = workspaceNotice(doc, { label: '最新ではありません', tone: 'warning', text: STALE_TEXT });
+    warning.setAttribute?.('data-surface-state', 'stale_error');
+    warning.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: () => void controller.load() }));
+    return warning;
+  }
+
   const controller = {
     get state() { return state; },
-    render() { renderJudgmentView(root, state.model, { document: doc }); return controller; },
+    get surface() { return cache; },
+    get attached() { return attachedView; },
+    render() {
+      if (disposed || !attachedView) return controller;
+      if (state.cleared) {
+        const notice = workspaceNotice(doc, { label: '表示を消しました', tone: 'warning', text: state.cleared, role: 'status' });
+        notice.append(workspaceButton(doc, { text: 'もう一度読み込む', variant: 'quiet', onClick: () => void controller.load() }));
+        root.replaceChildren(notice);
+        return controller;
+      }
+      if (state.loading && !configured) {
+        root.replaceChildren(workspaceSkeleton(doc, { variant: 'cards', count: 3, ariaLabel: '判断の追跡を読み込み中' }));
+        return controller;
+      }
+      const shown = renderJudgmentView(root, state.model, { document: doc });
+      const warning = staleNotice();
+      if (warning && typeof shown.prepend === 'function') shown.prepend(warning);
+      else if (warning) shown.append(warning);
+      return controller;
+    },
+    /** Reads the trace.  A shown trace stays on screen while it is read again (revalidating). */
     async load() {
+      if (disposed) return state.model;
+      state.cleared = null;
       if (!request) {
+        configured = 'api_unavailable';
+        state.loading = false;
         state.model = normalizeJudgmentView({ mode: 'historical', status: 'unavailable', reason: '判断ビューのAPIが未設定です' });
         state.error = 'api_unavailable';
         controller.render();
         return state.model;
       }
-      state.loading = true;
-      controller.render();
+      const requestGen = cache.begin();
+      let model;
+      let failure;
       try {
         const response = await request(buildPath(runId, evaluationId, basePath));
+        if (response && typeof response.json === 'function' && response.ok === false) {
+          throw new JudgmentViewReadError(response.status, `HTTP ${response.status}`);
+        }
         const body = response && typeof response.json === 'function' ? await response.json() : response;
-        state.model = normalizeJudgmentView(body);
-        state.error = null;
+        model = normalizeJudgmentView(body);
       } catch (error) {
-        state.error = error instanceof Error ? error.message : 'request_failed';
-        state.model = normalizeJudgmentView({ mode: 'historical', status: 'unavailable', reason: '判断ビューを取得できません' });
-      } finally {
-        state.loading = false;
+        // An injected api or fetcher may reject with the HTTP status it got: keep it, so a
+        // 401/403 ends the session here as a Response answering 401/403 does (INV-1).
+        failure = error instanceof JudgmentViewReadError
+          ? error
+          : new JudgmentViewReadError(httpStatusOf(error), error instanceof Error ? error.message : 'request_failed');
       }
-      controller.render();
+      // A 401/403 ends the session even after destroy() so a host-held surface is cleared (INV-1).
+      if (failure?.status === 401 || failure?.status === 403) {
+        cache.invalidate({ type: 'session-invalidated' });
+        return state.model;
+      }
+      if (disposed) return state.model;
+      // A newer read or leaving the screen has superseded this one: it is dropped (INV-4).
+      if (failure) cache.fail(requestGen, failure);
+      else cache.accept(requestGen, { data: model, isComplete: true });
       return state.model;
     },
+    /** Leaves the screen without forgetting the trace: a read in flight cannot redraw it (INV-4). */
+    detach() {
+      if (disposed || !attachedView) return;
+      attachedView = false;
+      cache.detach();
+      cache.supersede();
+      clear(root);
+    },
+    /** Comes back: the last complete read shows at once, then is read again behind it. */
+    attach({ revalidate = true } = {}) {
+      if (disposed || attachedView) return;
+      attachedView = true;
+      cache.attach(onSnapshot);
+      if (revalidate) void controller.load();
+    },
+    destroy() {
+      if (disposed) return;
+      disposed = true;
+      stopInvalidation();
+      cache.detach();
+      if (ownsSurface) cache.dispose();
+      clear(root);
+    },
   };
-  controller.render();
+  cache.attach(onSnapshot);
   if (autoLoad) void controller.load();
   return controller;
 }

@@ -583,6 +583,34 @@ describe('per-connection sync (AC-04, AC-05, AC-06, AC-08)', () => {
     expect(deliveries.map((delivery) => delivery.meeting.externalId).sort()).toEqual(['recent-20', 'recent-29', 'recent-3']);
   });
 
+  it('re-lists 30 days once from a revision-2 cursor and does not deliver already-delivered meetings again', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const daysAgo = (days: number) => new Date(NOW.getTime() - days * dayMs).toISOString();
+    const account: PlaudAccount = {
+      files: [
+        { id: 'done-5', start_at: daysAgo(5), segments: words(1) },
+        { id: 'missed-6', start_at: daysAgo(6), segments: words(1) },
+        { id: 'stale-40', start_at: daysAgo(40), segments: words(1) },
+      ],
+      calls: [],
+    };
+    const runtime = fakeRuntime(() => plaudHandler(account));
+    const conn = connection();
+    const stateStore = new MemoryMeetingSourceSyncStateStore();
+    const seeded = emptyMeetingSourceSyncState(conn);
+    seeded.listedThrough = NOW.toISOString();
+    seeded.listRevision = 2;
+    seeded.delivered['done-5'] = { digest: 'already', version: 1, deliveredAt: daysAgo(5) };
+    await stateStore.save(seeded);
+    const { deliveries, deliver } = collector();
+
+    const result = await syncMeetingSourceConnection({ connection: conn, runtime, stateStore, deliver, now: clock() });
+    expect(result.status).toBe('ok');
+    expect(result.delivered.map((entry) => entry.meetingId)).toEqual(['missed-6']);
+    expect(deliveries.map((delivery) => delivery.meeting.externalId)).toEqual(['missed-6']);
+    expect(result.state.listRevision).toBe(3);
+  });
+
   it('suggests the same meeting across providers only within one tenant and owner, without merging', () => {
     const plaud = connection();
     const tactiq = connection({ provider: 'tactiq' });

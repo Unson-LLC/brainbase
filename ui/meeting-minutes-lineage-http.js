@@ -1,4 +1,9 @@
-import { createMeetingMinutesLineageView } from './meeting-minutes-lineage.js';
+import {
+  createMeetingMinutesLineageSurface,
+  createMeetingMinutesLineageView,
+  MEETING_MINUTES_LINEAGE_LOCAL_SCOPE,
+  meetingMinutesLineageReferenceKey,
+} from './meeting-minutes-lineage.js';
 
 /** Browser-side transport and host action-slot bridge for the lineage screen. */
 export const MEETING_MINUTES_LINEAGE_HTTP_UI_CONTRACT_VERSION = 'brainbase.meeting-minutes-lineage-http-ui.v1';
@@ -131,6 +136,7 @@ export function connectMeetingMinutesLineageActionSlot({
   idempotencyKeyFor,
   candidateDefaults,
   documentRef = globalThis.document,
+  cache,
 } = {}) {
   if (!slot || typeof slot.mount !== 'function') throw new TypeError('a host action slot with mount(view) is required');
   const transport = createMeetingMinutesLineageHttpActions({
@@ -148,6 +154,7 @@ export function connectMeetingMinutesLineageActionSlot({
     actions: transport.actions,
     candidateDefaults,
     documentRef,
+    cache,
   });
   slot.mount(view);
   return view;
@@ -190,7 +197,14 @@ function exactVersionReference(version, detail, documentRecord) {
   };
 }
 
-/** Add the real lineage transport/view to the same selected-version action slot. */
+/**
+ * Add the real lineage transport/view to the same selected-version action slot.
+ *
+ * Reads are kept per minutes version in a lineage surface (`createMeetingMinutesLineageSurface`),
+ * so a version opened again shows its last read at once.  A host that keeps one for its scope
+ * passes it as `surface`, or `getSurface()` when it changes with the session; the extension then
+ * makes none.  Otherwise it keeps one for its own lifetime under `scope`.
+ */
 export function createMeetingMinutesLineageExtension({
   basePath = '/api/meeting-minutes-lineage',
   fetcher,
@@ -199,9 +213,26 @@ export function createMeetingMinutesLineageExtension({
   idFor,
   idempotencyKeyFor,
   candidateDefaults = null,
+  scope = MEETING_MINUTES_LINEAGE_LOCAL_SCOPE,
+  surface: hostSurface,
+  getSurface,
+  surfaceWindow,
 } = {}) {
+  let ownSurface = null;
+  const surfaceFor = (documentRef) => {
+    const hosted = typeof getSurface === 'function' ? getSurface() : hostSurface;
+    if (hosted) return hosted;
+    if (!ownSurface || ownSurface.disposed) {
+      const view = documentRef?.defaultView;
+      const host = surfaceWindow ?? (typeof view?.addEventListener === 'function' ? view : undefined);
+      ownSurface = createMeetingMinutesLineageSurface(scope, { window: host });
+    }
+    return ownSurface;
+  };
   return Object.freeze({
     id: 'meeting-minutes-lineage',
+    /** The surface this extension made for itself (null while a host supplies one). */
+    get surface() { return ownSurface; },
     mount({ root, document: documentRef, detail, documentRecord, version, request, setStatus }) {
       const reference = exactVersionReference(version, detail, documentRecord);
       if (!reference) {
@@ -226,6 +257,7 @@ export function createMeetingMinutesLineageExtension({
         idempotencyKeyFor,
         documentRef,
         candidateDefaults,
+        cache: surfaceFor(documentRef).version(meetingMinutesLineageReferenceKey(reference)),
       });
       // `connect...` owns the view, while this extension owns the initial
       // refresh and shares the core's status line for transport failures.

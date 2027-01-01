@@ -131,7 +131,7 @@ export function exitLegend(vocabulary) {
     ['is-exit-restricted', `改札が閉じた駅＝${word('restricted')}`],
     ['is-exit-fog', `霧の駅＝${word('unknown')}・${word('unavailable')}`],
     ['is-exit-sign', '駅の看板の数＝その道具が知らせている件数（ホストが渡した値。数が無いときは「件数未確認」）'],
-    ['is-exit-pick', '駅＝この事業で使う外の道具。選ぶと都市の詳細でその道具の行が選ばれます（駅からは外へ移りません）'],
+    ['is-exit-pick', '駅＝この事業で使う外の道具。選ぶとプロジェクトの詳細でその道具の行が選ばれます（駅からは外へ移りません）'],
   ];
 }
 

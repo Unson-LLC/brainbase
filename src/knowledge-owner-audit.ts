@@ -1,4 +1,9 @@
-import { extractEvidence, bodyEvidenceFields } from './knowledge-retrieval-evidence.js';
+import {
+  entityEvidenceFields,
+  extractEntityEvidence,
+  hasSubstantiveValue,
+  PERSON_EVIDENCE_FIELDS,
+} from './knowledge-retrieval-evidence.js';
 
 export interface KnowledgeOwnerAudit {
   schema_version: 'brainbase-knowledge-owner-audit-v1';
@@ -332,6 +337,19 @@ export function buildKnowledgeToolContent(
   return content;
 }
 
+function mergePersonEntityEvidence(
+  rawRecord: Record<string, unknown>,
+  candidate: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...rawRecord };
+  for (const field of PERSON_EVIDENCE_FIELDS) {
+    if (!hasSubstantiveValue(merged[field]) && hasSubstantiveValue(candidate[field])) {
+      merged[field] = candidate[field];
+    }
+  }
+  return merged;
+}
+
 function buildRetrievalEvidence(tool: string, result: string, entity?: unknown) {
   let data: Record<string, unknown> = {};
   try {
@@ -394,11 +412,16 @@ function buildRetrievalEvidence(tool: string, result: string, entity?: unknown) 
           : {}),
       }];
     }
+    const entityType = String(candidate.entity_type ?? candidate.type ?? 'unknown');
     const raw = (tool === 'search' || tool === 'search_personal_kg' ? candidate.evidence : candidate.retrieval_evidence)
       ?? (tool === 'get_entity' ? candidate : {});
-    const evidence = extractEvidence(raw && typeof raw === 'object' ? raw as Record<string, unknown> : {});
-    const fields = bodyEvidenceFields(evidence);
-    return [{ id, entity_type: String(candidate.entity_type ?? candidate.type ?? 'unknown'),
+    const rawRecord = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
+    const mergedRaw = tool === 'get_entity' && entityType === 'person'
+      ? mergePersonEntityEvidence(rawRecord, candidate)
+      : rawRecord;
+    const evidence = extractEntityEvidence(mergedRaw, entityType);
+    const fields = entityEvidenceFields(entityType, evidence);
+    return [{ id, entity_type: entityType,
       evidence_status: fields.length ? 'present' : 'missing', evidence_fields: fields }];
   });
   const coverage = tool === 'get_entity' || tool === 'brainbase_knowledge_retrieve' ? 'complete'

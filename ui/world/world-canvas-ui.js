@@ -94,7 +94,7 @@ export function createWorldCanvasUI({
   let overlayLayer = 10;
   const worldContext = {
     purpose: context.purpose ?? '事業と案件、関連する仕事を地図で確認します。',
-    knownCityAction: context.knownCityAction ?? '都市を選ぶと、その事業の区画に入ります。',
+    knownCityAction: context.knownCityAction ?? 'プロジェクトを選ぶと、その事業の区画に入ります。',
     unavailableCity: context.unavailableCity ?? '現在、選べる事業を確認できません。',
   };
 
@@ -166,7 +166,7 @@ export function createWorldCanvasUI({
   const root = element('div', `bb-world-canvas-ui${reducedMotion ? ' is-reduced-motion' : ''}`);
   const toolbar = element('div', 'bb-world-canvas-toolbar', null, { 'aria-label': '世界の表示操作' });
   const reset = button('bb-world-canvas-control bb-world-canvas-reset', '世界全体に戻る', '全体に戻る');
-  const city = element('select', 'bb-world-canvas-control bb-world-canvas-city', null, { 'aria-label': '都市を選ぶ' });
+  const city = element('select', 'bb-world-canvas-control bb-world-canvas-city', null, { 'aria-label': 'プロジェクトを選ぶ' });
   const sky = button('bb-world-canvas-control bb-world-canvas-sky', '空：時刻に合わせる', '');
   const skyIcon = element('span', 'bb-world-canvas-sky-icon', '', { 'aria-hidden': 'true' });
   sky.append(skyIcon);
@@ -207,13 +207,13 @@ export function createWorldCanvasUI({
     quests.append(constraints);
   }
 
-  const edge = button('bb-world-canvas-edge', '都市の詳細を開く', '');
+  const edge = button('bb-world-canvas-edge', 'プロジェクトの詳細を開く', '');
   edge.setAttribute('aria-controls', `${id}-rail`);
   edge.setAttribute('aria-expanded', 'false');
-  const rail = panel('bb-world-canvas-drawer', '都市の詳細', `${id}-rail`);
+  const rail = panel('bb-world-canvas-drawer', 'プロジェクトの詳細', `${id}-rail`);
   const railTop = element('div', 'bb-world-canvas-panel-top');
-  const railTitle = element('h2', '', '都市の詳細', { tabindex: '-1' });
-  const railClose = button('bb-world-canvas-close', '都市の詳細を閉じる', '×');
+  const railTitle = element('h2', '', 'プロジェクトの詳細', { tabindex: '-1' });
+  const railClose = button('bb-world-canvas-close', 'プロジェクトの詳細を閉じる', '×');
   const railBody = element('div', 'bb-world-canvas-rail-body');
   railTop.append(railTitle, railClose);
   rail.append(railTop, railBody);
@@ -245,7 +245,7 @@ export function createWorldCanvasUI({
   function setCities(items = [], selectedCode = null) {
     if (disposed) return;
     businesses = new Set();
-    const placeholder = element('option', '', '都市を選ぶ', { value: '', disabled: 'disabled' });
+    const placeholder = element('option', '', 'プロジェクトを選ぶ', { value: '', disabled: 'disabled' });
     placeholder.value = '';
     const options = [placeholder];
     for (const business of items) {
@@ -325,7 +325,7 @@ export function createWorldCanvasUI({
     railHovered = false;
     queueRailClose();
   }
-  function showRail(nodes, { title = '都市の詳細' } = {}) {
+  function showRail(nodes, { title = 'プロジェクトの詳細' } = {}) {
     if (disposed) return;
     railTitle.textContent = title;
     rail.setAttribute('aria-label', title);
@@ -397,6 +397,8 @@ export function createWorldCanvasUI({
     if (!helpOpen) return;
     const shouldRestore = focusedWithin(help);
     helpOpen = false;
+    // 「世界のいま」は、説明を開いている間だけ隠す（たたみ・開きの状態には触らない）。
+    stage.classList?.remove('is-world-help-open');
     reveal(help, false);
     helpButton.setAttribute('aria-expanded', 'false');
     forget('help');
@@ -405,6 +407,7 @@ export function createWorldCanvasUI({
   function toggleHelp() {
     if (helpOpen) return closeHelp();
     helpOpen = true;
+    stage.classList?.add('is-world-help-open');
     reveal(help, true);
     helpButton.setAttribute('aria-expanded', 'true');
     activate('help', help);
@@ -528,6 +531,7 @@ export function createWorldCanvasUI({
     dispose() {
       if (disposed) return;
       disposed = true;
+      stage.classList?.remove('is-world-help-open');
       cancelRailTimer();
       observer?.disconnect();
       for (const remove of listeners) remove();

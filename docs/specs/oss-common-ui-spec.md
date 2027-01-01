@@ -192,6 +192,18 @@ Application must be explicit: do not style every `role=tablist` globally. Task l
 
 議事録は `toolbarPresentation: 'search-band'` でこの共通部品を選ぶ。`hostFilters` は `placement: 'scope', multiple: true, values, options, renderIcon, showHints: false, onChange` を受け取る。任意の `matches(entry, values)` は取得済みの一覧を絞り込む。候補の可視性・許可、複数scopeの取得と合算、URL状態はホストが所有し、OSSが組織の認可や取得経路を変更しない。
 
+議事録の `serverSearch: true` は、キーワードを一覧APIの `query` として送る。入力が300ms止まってから送り、IMEで変換している間は送らない。変換が確定してから送る。続きを読むときは同じ `query` に `cursor` を付ける。古い応答は捨てる。検索の応答では `absence_confirmed` が `false` でもよいが、真偽値でなければ受け付けない。サーバーが本文や参加者で一致させた会議は、タイトルに語がなくても一覧から外さない。タブ・期間・参加者・確認状態・並べ替えは、読み込んだ一致結果に対してこれまでどおり画面側で適用する。`pagePresentation: 'table'` でも同じ。未指定または `false` なら、従来どおり読み込んだ会議名と議事録名だけを画面側で絞り込む。
+
+議事録の `hideConfirmationState`（既定 `false`）は、確認の状態を使わない利用側のための汎用引数で、`true`（真偽値の `true` だけ）のときに限り効く。省略と `false` は従来と同じ表示・並び・操作を保つ。`true` では次を一覧・詳細・版の全経路で出さない。再描画、タブ切り替え、読み込み直し、キーボード操作でも戻らない。
+
+- 一覧の確認済み／確認待ちの印（表では「確認」列。残りの列は1つ詰める）、詳細の見出し下の印と「確認」の行、版の履歴の状態表示と古い版の案内内の状態。
+- 「この版を確認済みにする」操作と、その成功表示、保存後の「確認待ちです」の案内。確認操作の送信は行わない。
+- 「確認待ち」タブ、「確認の状態」絞り込み、その条件チップ、おすすめの並び順「確認待ちを先に」。
+
+古い保存値や古いURLが `waiting`、確認の状態による絞り込み、確認待ち優先の並びを指していても、それは使わない。`initialView: 'waiting'` は `all` として開き、並びは常に「会議が新しい順」、確認の状態の絞り込みは空に戻す。確認の状態そのものは変えず、正本の記録、API、権限、DBも変えない。ホストが渡す `versionActionExtensions` の中身は引数の対象外で、ホストが決める。
+
+この引数で変わった `meeting-minutes-page.js` と `meeting-minutes/detail-view.js` は、`?capability=hide-confirmation-state-v1` の別名で読み込む。引数を知らない古い版を読み込んだままのタブでも、新旧の部品が混ざらない。
+
 `refresh({ quiet: true })` は既存結果を保って再取得し、正常な更新時に一時読込文で本文を押し下げない。失敗と再試行は隠さない。選択中のscope rootと開いたメニューを差し替えず、スクロールとfocusを保つ。
 
 会議作成は一覧scopeとは独立して `createProjectOptions()` と `createProjectValue()` で保存先を選べる。候補にない保存先は送信せず、`createMeeting(payload, projectCode)` へ明示scopeを渡す。ホストが既存の認可・mutation・詳細readbackを担当する。callback未指定は従来の `mutate` を保つ。作成可否は引き続きホストの `canCreateMeeting` で決まる。
@@ -326,6 +338,12 @@ The shared review orange is `--bb-color-review`; the inbox approval stripe alias
 - `participantIdentities()` は現在の本人を表す既存ID・表示名の候補、`meetingProject(meeting)` は既存project文脈の `{ label, icon, stripe }` を渡す。UIが組織の人物や権限を推測しない。
 - 一覧summaryの任意の `current_version_states` は文書ごとの `{ minutes_id, version_id, status: 'pending' | 'confirmed' | 'unknown' }`。既存snapshotから許可確認後に投影し、本文・外部参照・確認者ID・過去版を含めない。複数文書はpending優先、全現行版がconfirmedの時のみconfirmed、不明を確認済みや確認待ちに変換しない。古い応答でversionsも状態もない場合は確認条件を提供しない。
 - 日付の見出しを使わず、2桁の日付・曜日・時刻を各行に置く。未登録日時を取り込み日時で偽装せず、日時なしとして表示・範囲選択から区別する。件数と絞り込みは読み込み済みの範囲で計算し、続きありの表示を保持する。
+- 一覧APIは任意で `total_count` を返せる。0以上の安全な整数だけを総件数として使い、無い・`null`・負の数・小数・文字列などは不明として扱う。不明のときは、これまでどおり「50+」と続きの注記を出す。古いサーバーやBFFはそのまま動く。
+  - 最初の読込・再読込・scopeの変更・検索の切り替えでは、そのときの応答の値で置き換える。「もっと見る」の応答に `total_count` が無ければ前の値を残し、`null` なら不明に戻し、正しい値なら新しい値にする。401・403・404などで一覧を空にしたときは不明に戻す。再試行できる失敗では残す。取り下げで一覧から外した会議の数だけ総件数を減らす。ただし読込済みの件数より小さくしない。
+  - 全ページを読み終えたら、読み込んだ件数を総件数とする。続きがあり、総件数が読込済みの件数より少ないときは、応答が矛盾しているので不明として扱う。
+  - タブの件数は、続きがあり総件数が分かるとき「すべて」だけ総件数を出す（`141`、`aria-label="141件"`）。おすすめ・自分が出た会議・確認待ちは、読んでいないページの内訳が分からないので `N+`（`N件以上`）のままにする。
+  - 下の件数は、続きがあり総件数が分かるときだけ次のように書く。横一覧の `.mp-count` は、絞り込みなしで「全141件（50件を表示中）」、絞り込みありで「18件（全141件のうち50件を読込済み・絞り込みは読込済みの会議が対象）」とする。従来の一覧の `.bb-minutes-sort-note` は「全141件（50件を表示中・絞り込みは読込済みの会議が対象）」と「50件中18件（全141件のうち50件を読込済み・絞り込みは読込済みの会議が対象）」とする。`serverSearch` で検索しているときは「一致した全141件」と書き、注記を「タブや期間などの絞り込みは読込済みの会議が対象」にする。読んでいない分の件数を推測する書き方（「141件中18件」など）はしない。
+  - 画面は `meeting-minutes-page.js?capability=total-count-v1` を読み込む。古いタブに残った部品とは別の部品として扱う。
 - 未保存本文のX・Escape・「やめる」・版/文書選択は破棄確認を通る。ホストの画面/プロジェクト切替は `requestLeave(action)` がfalseなら中断する。破棄を明示した時だけactionを呼ぶ。保存中は本文と切替を凍結し、readback成功前に保存済みと表示しない。失敗は本文と理由を保持する。
 - `workspaceDetailDrawer` / `workspaceInputFrame` の `beforeClose()` がfalseならX・Escape・背景・closeを中止。disposeは画面の清掃として常に実行する。未指定時は従来動作。`workspaceFormRow({ appearance: 'quiet' })` は入力時も細い区切りのみ、`workspaceTopbar({ wrap: true })` は狭い表示でタブと道具を2行にする。
 - 作成入力は会議名と保存先を必須にし、参加候補と自由入力を分ける。既存create callbackで保存/readbackした後、現在の表示条件を変えずに、作った会議の詳細を同じ引き出しで開く（表示条件の外にあっても見える）。選択範囲外の作成も既存host readbackを維持する。作成中のボタンは「作成しています…」。

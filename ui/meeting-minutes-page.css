@@ -5,6 +5,11 @@
   font:13px/1.6 var(--bb-font-sans); background:var(--bb-color-canvas);
 }
 .bb-minutes-table > .bb-minutes-heading { display:none; }
+.bb-minutes-table .bb-ws-tab-count.is-loading { visibility:hidden; }
+/* A count place holds up to two digits and "+" ("50+"), so the tabs and the period counts keep
+   their positions from before loading to after it. An unknown 0 keeps the place without a number. */
+.bb-minutes-table .bb-ws-tabs--header .bb-ws-tab-count { min-width:calc(3.4ch + 14px); font-variant-numeric:tabular-nums; }
+.bb-minutes-table .bb-ws-tab-count.is-partial-zero { background:none; }
 .bb-minutes-table > .bb-minutes-columns { display:flex; flex-direction:column; gap:0; min-height:0; padding:14px 24px 24px; overflow:visible; }
 .bb-minutes-table .bb-minutes-list-pane { display:block; border:0; border-radius:0; padding:0; background:none; overflow:visible; }
 .bb-minutes-table > .bb-minutes-status { margin:8px 24px; }
@@ -13,6 +18,8 @@
 .mp-chips { min-width:0; }
 .mp-summary { display:flex; align-items:center; flex:none; gap:14px; margin-left:auto; height:24px; color:var(--bb-color-slate); font-size:12px; white-space:nowrap; }
 .mp-summary > button,.mp-nodate { display:inline-grid; place-items:center; height:24px; padding:0 10px; border:0; border-radius:999px; background:var(--bb-color-warning-soft); color:var(--bb-color-warning); font:600 12px var(--bb-font-sans); }
+.mp-period-counts { display:flex; gap:14px; }
+.mp-period-number { display:inline-block; min-width:3.4ch; font-weight:inherit; font-variant-numeric:tabular-nums; }
 .mp-summary > button:hover { background:var(--bb-color-warning-soft); box-shadow:var(--bb-shadow-card-preview); }
 .mp-table-head { display:grid; grid-template-columns:var(--bb-card-columns); column-gap:20px; align-items:center; height:34px; padding:0 16px 0 22px; margin-bottom:8px; border-bottom:2px solid var(--bb-color-action); color:var(--bb-color-action); font-size:12px; font-weight:600; }
 .mp-table-head > :nth-child(4) { text-align:center; }
@@ -22,14 +29,15 @@
 .mp-date.is-today b,.mp-date.is-today i { color:var(--bb-color-action); font-weight:700; }
 .mp-nodate { width:64px; height:22px; padding:0; font-size:11.5px; }
 .mp-time { font-size:13px; color:var(--bb-color-slate); font-variant-numeric:tabular-nums; }
-.mp-title { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; }
+.mp-title { display:-webkit-box; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:normal; overflow-wrap:anywhere; line-clamp:2; -webkit-box-orient:vertical; -webkit-line-clamp:2; font-size:14px; font-weight:600; line-height:1.45; }
+.mp-row { padding-block:8px; }
 .mp-row > :nth-child(4) { justify-self:center; }
 .mp-confirm { display:inline-grid; place-items:center; width:68px; height:22px; border-radius:999px; font-size:11.5px; font-weight:var(--bb-font-weight-medium); white-space:nowrap; }
 .mp-confirm.is-pending { background:var(--bb-color-warning-soft); color:var(--bb-color-warning); font-weight:600; }
 .mp-confirm.is-confirmed { background:var(--bb-color-accent-soft); color:var(--bb-color-success); }
 .mp-unknown { color:var(--bb-color-muted); font-size:12px; }
 .mp-project { display:flex; gap:8px; align-items:center; min-width:0; }
-.mp-project > :last-child { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mp-project > :last-child { display:-webkit-box; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:normal; overflow-wrap:anywhere; line-clamp:2; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-height:1.45; }
 .mp-project-initial { display:grid; place-items:center; width:20px; height:20px; flex:none; border-radius:4px; background:var(--bb-color-accent-soft); color:var(--bb-color-action); }
 .mp-people { display:flex; align-items:center; min-width:0; }
 .mp-avatar { display:inline-grid; place-items:center; width:22px; height:22px; border-radius:50%; background:var(--bb-inbox-context-surface); color:var(--bb-color-slate); font-size:10px; font-weight:600; margin-right:-5px; box-shadow:0 0 0 2px var(--bb-color-paper); }
@@ -67,7 +75,10 @@
 .bb-ws-input-frame.mp-drawer .bb-ws-input-top > h2 { margin:0 0 10px; padding-right:0; color:var(--bb-color-ink); font-size:20px; font-weight:700; line-height:1.45; }
 .bb-ws-input-frame.mp-drawer .bb-ws-input-fields { box-shadow:none; }
 .mp-detail-card h2 { font-size:20px; font-weight:700; line-height:1.45; margin:0 0 10px; overflow-wrap:anywhere; }
-.mp-detail-card .mp-card-meta { display:flex; gap:12px; align-items:center; }
+.mp-detail-card .mp-card-meta { display:flex; gap:12px; align-items:flex-start; }
+.mp-detail-card .mp-card-meta > :first-child { flex:none; }
+.mp-detail-card .mp-project { align-items:flex-start; }
+.mp-detail-card .mp-project > :last-child { display:block; overflow:visible; text-overflow:clip; white-space:normal; overflow-wrap:anywhere; line-clamp:unset; -webkit-line-clamp:unset; -webkit-box-orient:initial; }
 .mp-facts { padding:8px var(--mp-drawer-gutter,28px) 16px; background:var(--bb-color-paper); }
 .mp-facts > .bb-ws-form-row, .mp-facts > .bb-ws-form-row.is-quiet:focus-within { grid-template-columns:84px minmax(0,1fr); min-height:30px; box-shadow:none; }
 .mp-facts .bb-ws-form-label { color:var(--bb-color-muted); font-size:12px; }
@@ -106,7 +117,12 @@
 .mp-detail-section .bb-minutes-version-content ul { margin:0 0 8px; padding-left:16px; }
 .mp-detail-section .bb-minutes-version-content li { font-size:14px; line-height:1.75; padding:3px 0; }
 .mp-detail-section .bb-minutes-version-content li::marker { color:var(--bb-color-mint); }
+/* hideConfirmationState drops the confirmation column, so the later columns move up by one. */
+.bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns: 92px 48px minmax(0,1fr) 200px 170px 96px; }
+.is-confirmation-hidden .mp-table-head > :nth-child(4) { text-align:left; }
+.is-confirmation-hidden .mp-row > :nth-child(4) { justify-self:start; }
 @media(max-width:1300px) and (min-width:1201px) { .bb-minutes-screen.bb-minutes-table { --bb-card-columns:72px 44px minmax(150px,1fr) 80px 140px 100px 80px; } .mp-summary { white-space:normal; } }
+@media(max-width:1300px) and (min-width:1201px) { .bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns:72px 44px minmax(150px,1fr) 140px 100px 80px; } }
 @media(max-width:1200px) {
   .bb-minutes-screen.bb-minutes-table { --bb-card-columns:64px 44px minmax(0,1fr); }
   .bb-minutes-table > .bb-minutes-columns { padding:12px; }
@@ -116,6 +132,8 @@
   .mp-row > :nth-child(4),.mp-row > :nth-child(5),.mp-row > :nth-child(6),.mp-row > :nth-child(7) { grid-column:3; justify-self:start; }
   .mp-row > :nth-child(4) { grid-column:1 / 3; grid-row:2; }
   .mp-table-head > :nth-child(n+4) { display:none; }
+  .bb-minutes-screen.bb-minutes-table.is-confirmation-hidden { --bb-card-columns:64px 44px minmax(0,1fr); }
+  .is-confirmation-hidden .mp-row > :nth-child(4),.is-confirmation-hidden .mp-row > :nth-child(5),.is-confirmation-hidden .mp-row > :nth-child(6) { grid-column:3; grid-row:auto; justify-self:start; }
   .mp-detail-footer { flex-wrap:wrap; }
 }
 

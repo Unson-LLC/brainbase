@@ -106,6 +106,7 @@ interface InboxPort {
 - 行の題名は `href` へのリンク。`clearOnOpen` の行は、開いたときに `setDisposition(id, { state: 'cleared' })` を呼ぶ。失敗しても移動は止めない。
 - 「あとで」「片付けた」は行の右に置く。押したら、ホストの成功を待たずに行を隠し、失敗したら行を戻して理由を出す。
 - 読み込みの途中は前の表示を保つ。
+- 最初のタブの表示名は既定で「対応待ち」。ホストは `createInboxUI({ waitingLabel: '<名前>', ... })` で差し替えられる（オプトイン）。空文字・空白だけ・文字列でない値・省略のときは「対応待ち」のままで、見た目・文言・DOM・ARIA は従来と同じ。指定したときは、タブ見出し（tabs・cards）、件数の読み上げ（`<名前> N件`）、「<名前>へ」「<名前>に戻す」、戻せなかったときの「<名前>に戻せませんでした」、0件のときの「<名前>の項目はありません。」をすべてその名前に揃える。route の `tab`・`view` の値（`waiting`）は変えない。
 
 ## 行の操作の手触り
 
@@ -174,4 +175,8 @@ AffectUI の Decision Inbox（MIT）の動きを参考に、共通UIで次を守
 
 A host may opt into `createInboxUI({ layout: 'cards', ... })`. This changes presentation only: the existing `waiting`/`notices` routes and `waiting`/`later`/`cleared` dispositions remain the contract. Four visible tabs are 対応待ち・お知らせ・保留・対応済. Category filters operate on already-readable rows; source failures and uncollected kinds remain explicit. A `+` on a count means some sources could not be read.
 
-The title and row action first expand an inline detail, without calling the business operation. The detail contains the supplied facts and description, an original source link, and the existing actions. The close control is at the upper right; Escape closes the detail and restores the title's focus. The source link is left of the footer actions. No generated facts, fake approvals, task completions, or notices are added. Existing confirmations, action failures, revision checks and local disposition persistence remain unchanged. The shared title bar owns the space above the sticky tab/filter row; the host adds no extra top gap.
+Cards require a matching source with status `ok`. Readable items in an unknown group appear under その他. The same category rules apply to filter counts and visible cards, so a task in a new group still appears under タスク. Items matching no category appear only under すべて.
+
+Item IDs remain unchanged for dispositions and `data-inbox-item`. The title and 確認 button reference the same detail through `aria-controls`. Its DOM ID combines the inbox instance prefix and the encoded item ID so spaces cannot split the reference.
+
+The title and row action first expand an inline detail, without calling the business operation. The detail contains the supplied facts and description, an original source link, and the existing actions. The close control is at the upper right; Escape closes the detail, cancels any pending confirmation and returns focus to the control that opened it (the title, 確認 or 却下) on the same card. The source link is left of the footer actions. No generated facts, fake approvals, task completions, or notices are added. Existing confirmations, action failures, revision checks and local disposition persistence remain unchanged. The shared title bar owns the space above the sticky tab/filter row; the host adds no extra top gap.

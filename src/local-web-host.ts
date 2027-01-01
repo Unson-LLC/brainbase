@@ -115,6 +115,7 @@ export const LOCAL_WEB_FOUNDATION_BODY_LIMIT_BYTES = 64 * 1024;
 export const LOCAL_WEB_PROVENANCE_SOURCE_ID = 'brainbase-local-web';
 
 const CANONICAL_FILES = ['graph.json', 'relationships.json', 'personal-kg.jsonl', 'decisions.jsonl'] as const;
+const JUDGMENT_HISTORY_PARTS: readonly string[] = ['judgment-history/normalize.js', 'judgment-history/references.js', 'judgment-history/labels.js'];
 const BASE_UI_FILES = ['brainbase-tokens.css', 'local-web-shell.js', 'local-web-shell.css', 'workspace-kit.js', 'workspace-kit.css', 'native-scrollbars.js', 'native-scrollbars.css', 'area-nav.js', 'area-nav.css'] as const;
 const CONTENT_TYPES: Readonly<Record<string, string>> = Object.freeze({
   '.js': 'text/javascript; charset=utf-8',
@@ -399,7 +400,7 @@ export function createValueProofModule(context: LocalWebModuleContext): LocalWeb
     // legacy assets listed as well: the old public UI export remains a
     // supported compatibility route for downstream consumers.
     // judgment-history.js imports the shared surface cache and write intent modules.
-    uiFiles: ['judgment-history.js', 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
+    uiFiles: ['judgment-history.js', ...JUDGMENT_HISTORY_PARTS, 'judgment-history.css', 'surface-cache.js', 'optimistic-action.js', 'value-proof-review.js', 'value-proof-review.css'],
     handle: handler
   };
 }
@@ -454,6 +455,11 @@ export function createMeetingMinutesModule(context: LocalWebModuleContext): Loca
     id: 'meeting-minutes',
     uiFiles: [
       'meeting-minutes.js',
+      'meeting-minutes-page.js',
+      'meeting-minutes/normalize.js',
+      'meeting-minutes/create-form.js',
+      'meeting-minutes/detail-view.js',
+      'meeting-minutes/reading-layout.js',
       'meeting-minutes.css',
       'meeting-minutes-storage.js',
       'meeting-minutes-storage.css',
@@ -1065,7 +1071,7 @@ export function createWorldModelReadModule(context: LocalWebModuleContext): Loca
 }
 
 /**
- * 「プロジェクトと関係者」 and 「情報と関係」: the local Graph read and correction
+ * 「プロジェクトと関係者」 and 「会社の正本」: the local Graph read and correction
  * routes under `/api/graph`.  Graph v1 and a missing data set are answered by
  * the handler itself (`migration_required` / `not_initialized`), never as zero
  * items.  The host has already required the launch token and the same origin
@@ -1103,6 +1109,9 @@ export function createGraphWebModule(context: LocalWebModuleContext): LocalWebMo
       'graph-ontology-view.js',
       'graph-ontology-view.css',
       'people-and-companies-view.js',
+      'people-and-companies/model.js',
+      'people-and-companies/detail-page.js',
+      'people-and-companies/directory-workspace.js',
       'people-and-companies-view.css'
     ],
     handle: handler
@@ -1141,7 +1150,7 @@ export function createPersonalMemoryModule(context: LocalWebModuleContext): Loca
   };
 }
 
-/** 今日 (value proofs), 目的と現状 (objectives + world model), プロジェクトと関係者 and 情報と関係 (Graph). */
+/** 今日 (value proofs), 目的と現状 (objectives + world model), プロジェクトと関係者 and 会社の正本 (Graph). */
 export function defaultLocalWebModules(context: LocalWebModuleContext): LocalWebModule[] {
   return [
     createLocalStatusModule(context),
@@ -1200,7 +1209,7 @@ const meta = (name) => document.querySelector(\`meta[name="\${name}"]\`)?.getAtt
 // Keep the query portion intact; the shell parses the Graph entity query and
 // only treats the entity id as a target of the Graph screen.
 const screenFromHash = () => location.hash.replace(/^#/, '') || undefined;
-// A screen that opened its own address (a record of 情報と関係) goes back with the
+// A screen that opened its own address (a record of 会社の正本) goes back with the
 // browser's history, so 「一覧に戻る」 and the back button land on the same list.
 // Each entry remembers how many records deep it is, which stays right when the
 // owner also uses the browser's back and forward.
@@ -1265,7 +1274,17 @@ export function createLocalWebHost(options: LocalWebHostOptions = {}): LocalWebH
   for (const file of [...BASE_UI_FILES, ...modules.flatMap((module) => module.uiFiles)]) {
     const extension = file.slice(file.lastIndexOf('.'));
     const type = CONTENT_TYPES[extension];
-    if (!type || !validExtensionFile(file)) throw new TypeError(`Unsupported UI file ${file}`);
+    const nestedCoreFile = JUDGMENT_HISTORY_PARTS.includes(file)
+      || file === 'meeting-minutes/normalize.js'
+      || file === 'meeting-minutes/create-form.js'
+      || file === 'meeting-minutes/detail-view.js'
+      || file === 'meeting-minutes/reading-layout.js'
+      || file === 'people-and-companies/model.js'
+      || file === 'people-and-companies/detail-page.js'
+      || file === 'people-and-companies/directory-workspace.js';
+    if (!type || (!nestedCoreFile && !validExtensionFile(file))) {
+      throw new TypeError(`Unsupported UI file ${file}`);
+    }
     uiFiles.set(`/ui/${file}`, { type, root: uiDir, file });
   }
   for (const extension of extensions) {

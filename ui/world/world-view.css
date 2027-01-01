@@ -780,7 +780,7 @@
 }
 
 .bb-world--canvas .bb-world-pulse { bottom: 54px; }
-.bb-world-pulse[hidden] { display: none; }
+.bb-world-pulse[hidden] { display: none; } .bb-world-stage.is-world-help-open .bb-world-pulse { visibility: hidden; pointer-events: none; } /* 「世界の見方」を開いている間は、同じ左下にある「世界のいま」を隠す。visibility だけを使うので、閉じれば開いていた形・たたんでいた形のまま戻る。 */
 .bb-world-pulse *, .bb-world-pulse *::before { box-sizing: border-box; }
 .bb-world-pulse button { font: inherit; color: inherit; cursor: pointer; }
 .bb-world-pulse :focus-visible { outline: 2px solid var(--bb-color-focus); outline-offset: 2px; }
@@ -1077,8 +1077,10 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
 .bb-world-labels.is-street-mode .bb-world-site-actors { display: flex; margin: 2px 0 0; }
 .bb-world-labels.is-street-mode .bb-world-site-actor-state { display: inline; }
 
-@media (max-width: 640px) {
+@media (max-width: 760px) {
+  /* Above the host's fixed メニュー button (bottom-left, ~56-72px): the folded bar must never cover it. */
   .bb-world-pulse { left: 8px; width: min(300px, calc(100% - 16px)); max-height: 46%; }
+  .bb-world--canvas .bb-world-pulse, .bb-world-pulse { bottom: 84px; }
   .bb-world-stage:has(.bb-world-canvas-drawer.is-open) .bb-world-pulse { z-index: 5; }
 }
 
@@ -1216,11 +1218,11 @@ button.bb-world-pulse-crumb:hover { background: var(--bb-color-accent-soft); col
 }
 .bb-world-agent-row .bb-world-agent-name { grid-column: 2; font-weight: var(--bb-font-weight-medium); }
 .bb-world-agent-row .bb-world-agent-row-state { grid-column: 2; font-size: 12px; color: var(--bb-color-muted); }
+.bb-world-agent-row .bb-world-agent-row-blocker { grid-column: 2; font-size: 12px; color: var(--bb-color-inline-error); }
 .bb-world-agent-row .bb-world-agent-avatar { grid-row: 1 / span 2; align-self: center; }
 .bb-world-agent-row.is-needs_you { border: 2px solid var(--bb-color-warning); }
 .bb-world-agent-row.is-blocked { border: 2px solid var(--bb-color-danger); }
-.bb-world-agent-row.is-unconfirmed,
-.bb-world-agent-row.is-stale { border-style: dashed; }
+.bb-world-agent-row.is-unconfirmed, .bb-world-agent-row.is-stale { border-style: dashed; }
 .bb-world-agent-row:focus-visible { outline: 2px solid var(--bb-color-accent); outline-offset: 2px; }
 .bb-world-agent-drilldown.is-unavailable { color: var(--bb-color-muted); cursor: not-allowed; }
 .bb-world-agent-source { margin: 8px 0 0; font-size: 11px; color: var(--bb-color-muted); }

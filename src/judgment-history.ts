@@ -1,6 +1,7 @@
+import { journalPath, readJournalText, resolveScopedJudgmentJournalRoot, withJournalScope, type JudgmentJournalScope } from './judgment-journal-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 
 /** Public normal-judgment history contract. Value-proof records use a separate contract. */
@@ -968,7 +969,7 @@ function verifyArtifactDigest(value: JsonObject, digestKey: string, required = f
 async function readBoundedJson(path: string, maxBytes: number): Promise<BoundedJsonResult> {
   let fileStats;
   try {
-    fileStats = await lstat(path);
+    fileStats = await lstat(journalPath(path));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { value: null, missing: true, invalid: false };
     return { value: null, missing: false, invalid: true };
@@ -977,7 +978,7 @@ async function readBoundedJson(path: string, maxBytes: number): Promise<BoundedJ
     return { value: null, missing: false, invalid: true };
   }
   try {
-    const parsed = JSON.parse(await readFile(path, 'utf8')) as unknown;
+    const parsed = JSON.parse(await readJournalText(path)) as unknown;
     return isObject(parsed)
       ? { value: parsed, missing: false, invalid: false }
       : { value: null, missing: false, invalid: true };
@@ -1015,7 +1016,7 @@ async function readLocalFeedback(
   if (feedbackStats.isSymbolicLink() || !feedbackStats.isDirectory()) return { events: new Map(), invalidCount: 1 };
   let recordEntries;
   try {
-    recordEntries = await readdir(feedbackRoot, { withFileTypes: true });
+    recordEntries = await readdir(journalPath(feedbackRoot), { withFileTypes: true });
   } catch {
     return { events: new Map(), invalidCount: 1 };
   }
@@ -1029,7 +1030,7 @@ async function readLocalFeedback(
     }
     let eventEntries;
     try {
-      eventEntries = await readdir(join(feedbackRoot, recordEntry.name), { withFileTypes: true });
+      eventEntries = await readdir(journalPath(join(feedbackRoot, recordEntry.name)), { withFileTypes: true });
     } catch {
       invalidCount += 1;
       continue;
@@ -1473,7 +1474,7 @@ async function loadNewestJournalGroups(
   cache: JudgmentHistoryJournalScanCache,
   readParallel: number
 ): Promise<{ groups: Map<string, JournalGroup>; invalidCount: number; candidateCount: number; capped: boolean; cacheHits: number; cacheMisses: number }> {
-  const sessions = await readdir(root, { withFileTypes: true });
+  const sessions = await readdir(journalPath(root), { withFileTypes: true });
   const groups = new Map<string, JournalGroup>();
   const discovered: DiscoveredJournalFile[] = [];
   let invalidCount = 0;
@@ -1486,7 +1487,7 @@ async function loadNewestJournalGroups(
     const sessionPath = join(root, session.name);
     let names;
     try {
-      names = await readdir(sessionPath, { withFileTypes: true });
+      names = await readdir(journalPath(sessionPath), { withFileTypes: true });
     } catch {
       invalidCount += 1;
       continue;
@@ -1521,7 +1522,7 @@ async function loadNewestJournalGroups(
         }
         let eventEntries;
         try {
-          eventEntries = await readdir(path, { withFileTypes: true });
+          eventEntries = await readdir(journalPath(path), { withFileTypes: true });
         } catch {
           group.invalid += 1;
           continue;
@@ -1553,7 +1554,7 @@ async function loadNewestJournalGroups(
   const stated = await mapWithConcurrencyLimit(discovered, readParallel, async (candidate) => {
     let mtimeNs = 0n;
     try {
-      mtimeNs = (await lstat(candidate.path, { bigint: true })).mtimeNs;
+      mtimeNs = (await lstat(journalPath(candidate.path), { bigint: true })).mtimeNs;
     } catch {
       mtimeNs = 0n;
     }
@@ -1750,7 +1751,21 @@ function unavailableCoverage(storage: JudgmentHistoryStorage, reason: string): J
 }
 
 /** Reads only the configured local owner journal; it never searches or uploads another journal. */
-export function createLocalJudgmentHistorySource(options: LocalJudgmentHistorySourceOptions): JudgmentHistorySource {
+export type ScopedJudgmentHistorySourceOptions = Omit<LocalJudgmentHistorySourceOptions, 'root' | 'cache'> & {
+  readonly journalScope: JudgmentJournalScope;
+  readonly root?: never;
+  readonly cache?: never;
+};
+
+export function createLocalJudgmentHistorySource(options: LocalJudgmentHistorySourceOptions | ScopedJudgmentHistorySourceOptions): JudgmentHistorySource {
+  if ('journalScope' in options) {
+    if ('root' in options || 'cache' in options) throw new TypeError('judgment_journal_scope_invalid');
+    const { journalScope, ...settings } = options;
+    const scope = { journalScope: { ...journalScope } };
+    // Cache keys omit the root, so a scoped source must own its cache.
+    const source = createLocalJudgmentHistorySource({ ...settings, root: resolveScopedJudgmentJournalRoot(scope.journalScope) });
+    return { ...source, async read() { return withJournalScope(scope, () => source.read()); } };
+  }
   if (typeof options.root !== 'string' || !options.root.trim()) throw new TypeError('root is required');
   const configuredEntrypoint = options.entrypoint ?? 'unknown';
   if (!(JUDGMENT_HISTORY_ENTRYPOINTS as readonly string[]).includes(configuredEntrypoint)) {

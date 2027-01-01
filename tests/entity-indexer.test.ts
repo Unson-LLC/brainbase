@@ -69,6 +69,21 @@ describe('entity index builder', () => {
     expect(indexer.getGraphFetchTypes()).toContain('raci_assignment');
   });
 
+  it('registers the Foundation types as non-default extensions without changing core search', () => {
+    const foundationTypes = ['objective', 'variable', 'model', 'constraint'];
+    for (const type of foundationTypes) {
+      expect(indexer.EXTENSION_ENTITY_TYPE_SET.has(type), type).toBe(true);
+      expect(indexer.getExtensionRegistrations().find(item => item.type === type), type)
+        .toMatchObject({ type, category: 'extension', defaultSearch: false });
+      expect(indexer.getGraphFetchTypes(), type).toContain(type);
+    }
+    expect([...indexer.CORE_ENTITY_TYPES]).toEqual([
+      'project', 'person', 'org', 'brand', 'app', 'customer', 'partner', 'decision', 'raci', 'glossary_term', 'document',
+    ]);
+    const defaultSearch = indexer.ENTITY_TYPE_REGISTRY.filter(item => item.defaultSearch).map(item => item.type);
+    expect(defaultSearch).toEqual([...indexer.CORE_ENTITY_TYPES]);
+  });
+
   it('rejects initialization and getter failures without returning an index', async () => {
     for (const getter of ['initialize', ...collections.map(([name]) => name), 'getExtensionTypeRegistrations', 'getExtensionEntities'] as const) {
       const source = sourceStub();

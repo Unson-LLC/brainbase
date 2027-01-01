@@ -4,6 +4,8 @@ import { createWorldCanvasUI } from '../../ui/world/world-canvas-ui.js';
 import { FakeDocument, collectText } from './world-canvas-harness.mjs';
 
 vi.mock('../../workspace-kit.js', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../workspace-kit.js?capability=workspace-skeleton-v1', () => import('../../ui/workspace-kit.js'));
+vi.mock('../../surface-cache.js', () => import('../../ui/surface-cache.js'));
 
 const mounted = [];
 function mount({ width = 1200, height = 740, reducedMotion = false } = {}) {
@@ -307,6 +309,35 @@ describe('anchored task bubble: full details, visibility and geometry', () => {
   });
 });
 
+describe('help hides the world pulse sharing the lower-left corner', () => {
+  it('marks the stage while 世界の見方 is open and clears it on close, Escape, reset and dispose', () => {
+    const { ui, stage, find } = mount();
+    const marked = () => stage.classList.contains('is-world-help-open');
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    expect(marked()).toBe(true);
+    find('help-button').click();
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    expect(ui.dismissOverlay()).toBe(true);
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    find('reset').click();
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    ui.dispose();
+    expect(marked()).toBe(false);
+  });
+
+  it('hides the pulse by visibility only, so its folded or open state is untouched, and does not rely on z-index', () => {
+    const css = readFileSync(new URL('../../ui/world/world-view.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.bb-world-stage\.is-world-help-open \.bb-world-pulse \{([^}]*)\}/u)?.[1] ?? '';
+    expect(rule).toContain('visibility: hidden');
+    expect(rule).toContain('pointer-events: none');
+    expect(rule).not.toMatch(/display|z-index/u);
+  });
+});
+
 describe('warnings, help and one-overlay Escape ownership', () => {
   it('shows only explicit warning summaries as quests, keeping all long notes in help', () => {
     const { ui, find, node } = mount();
@@ -447,6 +478,20 @@ describe('scoped presentation contract', () => {
     expect(css).toContain('padding-right: var(--bb-world-right-inset)');
     expect(css).toContain('gap: 8px');
     expect(css).not.toMatch(/(^|\n)(?:body|:root|#world-shell)\s*\{/u);
+  });
+  it('stacks the quests under the wrapping notice on a narrow canvas and leaves the wide layout alone', () => {
+    const { stage } = mount({ width: 390 });
+    const parts = [...stage.querySelector('.bb-world-canvas-ui').children].map((node) => node.className);
+    expect(parts.indexOf('bb-world-canvas-quests')).toBe(parts.indexOf('bb-world-canvas-context') + 1);
+    const start = css.indexOf('@media (max-width: 900px) {');
+    const narrow = css.slice(start, css.indexOf('@media (max-width: 460px) {')).replace(/\s+/gu, ' ');
+    expect(narrow).toContain('display: flex; flex-direction: column;');
+    expect(narrow).toContain('.bb-world-canvas-ui .bb-world-canvas-context, .bb-world-canvas-ui .bb-world-canvas-quests { position: relative; inset: auto; flex: none; }');
+    // A fixed offset cannot follow a notice that wraps, so neither one may be pinned by top again.
+    expect(css.slice(start)).not.toMatch(/\.bb-world-canvas-(?:context|quests) \{[^}]*[\s;{]top:/u);
+    const wide = css.slice(0, start).replace(/\s+/gu, ' ');
+    expect(wide).toContain('.bb-world-canvas-quests { position: absolute; top: 16px; left: 16px;');
+    expect(wide).toContain('.bb-world-canvas-context { position: absolute; top: calc(var(--bb-world-toolbar-top) + 50px);');
   });
   it('gives compact help, noninteractive single-line warnings and reduced-motion transitions', () => {
     const { stage } = mount({ reducedMotion: true });

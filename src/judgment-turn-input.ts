@@ -1,3 +1,4 @@
+import { journalPath, readJournalTextSync } from './judgment-journal-scope.js';
 import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
@@ -56,12 +57,12 @@ function writeImmutable(path: string, text: string): void {
     fsyncSync(descriptor);
     closeSync(descriptor);
     descriptor = null;
-    linkSync(temp, path);
+    linkSync(journalPath(temp), journalPath(path));
   } finally {
     if (descriptor !== null) {
       try { closeSync(descriptor); } catch { /* keep the primary error */ }
     }
-    try { unlinkSync(temp); } catch { /* the linked target is authoritative */ }
+    try { unlinkSync(join(journalPath(directory), basename(temp))); } catch { /* the linked target is authoritative */ }
   }
 }
 
@@ -79,12 +80,12 @@ export function persistJudgmentTurnInput(input: {
   const path = judgmentTurnInputPath(input.journalRoot, input.turnRef);
   const text = `${JSON.stringify(input.turnInput)}\n`;
   try {
-    writeImmutable(path, text);
+    writeImmutable(journalPath(path), text);
   } catch (error) {
     if (!(error instanceof Error && 'code' in error && error.code === 'EEXIST')) throw error;
     let existing: unknown;
     try {
-      existing = JSON.parse(readFileSync(path, 'utf8'));
+      existing = JSON.parse(readJournalTextSync(path));
     } catch {
       throw new Error('judgment_turn_input_conflict');
     }

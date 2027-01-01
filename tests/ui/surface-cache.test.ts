@@ -33,7 +33,11 @@ function createTabs(useBroadcast: boolean) {
       channels.push(this);
     }
 
+    closed = false;
+
     postMessage(data: unknown) {
+      // As in browsers, a closed channel refuses to send.
+      if (this.closed) throw new DOMException('BroadcastChannel is closed.', 'InvalidStateError');
       posted.push({ name: this.name, data });
       for (const peer of channels) {
         if (peer !== this && peer.name === this.name) {
@@ -43,6 +47,7 @@ function createTabs(useBroadcast: boolean) {
     }
 
     close() {
+      this.closed = true;
       channels.splice(channels.indexOf(this), 1);
     }
   }
@@ -123,6 +128,24 @@ describe('ui/surface-cache', () => {
         expect(stored).toEqual([`${SURFACE_INVALIDATION_CHANNEL}=${JSON.stringify(message)}`]);
       }
       source.dispose();
+      other.dispose();
+    });
+  }
+
+  for (const useBroadcast of [true, false]) {
+    const via = useBroadcast ? 'BroadcastChannel' : 'storage';
+    it(`INV-1 tells other tabs even when a listener disposes the invalidated cache via ${via}`, () => {
+      const { newTab } = createTabs(useBroadcast);
+      const source = createSurfaceCache(scope, { window: newTab() });
+      const other = createSurfaceCache(scope, { window: newTab() });
+      other.accept(other.begin(), { data: ['kept'], isComplete: true });
+      // A screen that owns its cache tears down (and disposes it) when it is invalidated.
+      source.onInvalidate(() => source.dispose());
+
+      expect(() => source.invalidate({ type: 'session-invalidated' })).not.toThrow();
+
+      expect(source.read()).toMatchObject({ state: 'empty', data: undefined });
+      expect(other.read()).toMatchObject({ state: 'empty', data: undefined });
       other.dispose();
     });
   }

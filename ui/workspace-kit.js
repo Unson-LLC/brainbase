@@ -411,9 +411,13 @@ function ledgerColumnCount(columns) {
  * its id underneath and an optional leading element (for example a project icon).
  */
 export function workspaceLedger(doc, { columns = [], rows = [], className = '', ariaLabel, empty } = {}) {
+  const ledgerClass = withCallerClass('bb-ws-ledger', className);
   const ledger = el(doc, 'div', {
-    className: withCallerClass('bb-ws-ledger', className),
-    attrs: { role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns) },
+    className: ledgerClass,
+    attrs: {
+      role: 'table', 'aria-label': ariaLabel, 'data-cols': ledgerColumnCount(columns),
+      'data-kit-layout': ledgerClass === 'bb-ws-ledger',
+    },
   });
   const head = el(doc, 'div', { className: 'bb-ws-ledger-row bb-ws-ledger-head', attrs: { role: 'row' } });
   for (const column of columns) head.append(el(doc, 'span', { text: column, attrs: { role: 'columnheader' } }));
@@ -849,7 +853,7 @@ export function workspaceSwitch(doc, { label, checked = false, disabled = false,
 
 /** One filter choice; callers retain selection and lifecycle ownership. */
 export function workspaceFilterOption(doc, { label, count, checked = false, disabled = false, role = 'radio', attrs = {}, onClick } = {}) {
-  const button = workspaceButton(doc, { attrs: { ...attrs, role, 'aria-checked': String(checked) }, disabled, onClick });
+  const button = workspaceButton(doc, { variant: 'quiet', attrs: { ...attrs, role, 'aria-checked': String(checked) }, disabled, onClick });
   button.className += ' bb-ws-filter-option';
   const check = el(doc, 'span', { className: 'bb-ws-filter-option-check', attrs: { 'aria-hidden': 'true' } });
   button.append(check, el(doc, 'span', { className: 'bb-ws-filter-option-label', text: `${label}${count === undefined || count === null ? '' : ' '}` }));
@@ -1566,27 +1570,27 @@ const isSelectedTab = node => node?.getAttribute?.('aria-selected') === 'true' |
  */
 export function workspaceTabStrip(root, { memoryKey, appearance } = {}) {
   workspaceTabList(root);
-  if (appearance === 'prominent') toggleWorkspaceClass(root, 'bb-ws-tabs--prominent', true);
-  if (appearance === 'segmented') toggleWorkspaceClass(root, 'bb-ws-tabs--segmented', true);
-  if (appearance === 'header') toggleWorkspaceClass(root, 'bb-ws-tabs--header', true);
+  if (['prominent', 'segmented', 'header'].includes(appearance)) toggleWorkspaceClass(root, `bb-ws-tabs--${appearance}`, true);
   if (tabStrips.has(root)) return tabStrips.get(root);
-  const doc = root.ownerDocument;
-  const view = doc?.defaultView;
+  const doc = root.ownerDocument, view = doc?.defaultView;
   const schedule = typeof view?.requestAnimationFrame === 'function' ? fn => view.requestAnimationFrame(fn) : fn => { Promise.resolve().then(fn); };
   const key = typeof memoryKey === 'string' && memoryKey ? memoryKey : null;
   if (key && !tabStripMemory.has(key)) tabStripMemory.set(key, { x: null, width: null, focusUntil: 0 });
-  const local = { x: null, width: null, focusUntil: 0 };
-  const memory = () => (key ? tabStripMemory.get(key) : local);
+  const local = { x: null, width: null, focusUntil: 0 }, memory = () => (key ? tabStripMemory.get(key) : local);
   const children = () => Array.from(root.children ?? []);
   const tabs = () => children().filter(isEnabledTab);
   const selectedTab = () => children().find(isSelectedTab) ?? null;
-  let placed = false;
-  let destroyed = false;
-
-  const setIndicator = ({ x, width }) => {
-    root.style.setProperty('--bb-tab-indicator-x', `${x}px`);
-    root.style.setProperty('--bb-tab-indicator-width', `${width}px`);
+  let placed = false, destroyed = false, revealed = -1;
+  // Sideways only, on the first or a changed selection: the page never scrolls, and a redraw of the same selection keeps a hand-scrolled strip.
+  const reveal = tab => {
+    const index = children().indexOf(tab), width = root.clientWidth, max = (root.scrollWidth || 0) - width, at = root.scrollLeft || 0;
+    if (index < 0 || index === revealed || !(width > 0)) return; revealed = index; // Before layout the next update tries again.
+    const box = tab.getBoundingClientRect?.(), origin = root.getBoundingClientRect?.(); if (!(max > 0) || !box || !origin) return;
+    const start = box.left - origin.left - (root.clientLeft || 0) + at, end = start + box.width; let next = end > at + width ? end - width + 8 : at;
+    if (start < next) next = start - 8; next = Math.max(0, Math.min(max, Math.round(next))); if (next !== at) root.scrollLeft = next;
   };
+
+  const setIndicator = ({ x, width }) => { root.style.setProperty('--bb-tab-indicator-x', `${x}px`); root.style.setProperty('--bb-tab-indicator-width', `${width}px`); };
   const placeIndicator = tab => {
     const width = tab?.offsetWidth;
     if (!(width > 0) || typeof root.style?.setProperty !== 'function') {
@@ -1631,7 +1635,7 @@ export function workspaceTabStrip(root, { memoryKey, appearance } = {}) {
     const selected = selectedTab();
     const focusable = all.includes(selected) ? selected : all[0];
     for (const tab of all) tab.setAttribute('tabindex', tab === focusable ? '0' : '-1');
-    placeIndicator(selected);
+    placeIndicator(selected); reveal(selected);
     restoreFocus();
   };
   const keydown = event => {
