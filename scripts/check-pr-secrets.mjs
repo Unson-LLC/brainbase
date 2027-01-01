@@ -20,7 +20,10 @@ const signatures = [
 function highEntropy(value) {
   if (value.length < 20 || /\s|\$\{|^process\.env\./.test(value)) return false;
   if (/^(?:(?:YOUR|EXAMPLE|PLACEHOLDER|DUMMY|SAMPLE|REPLACE|TEST)_|CHANGEME)/i.test(value)) return false;
-  if (/^(?:[a-z]+:\/\/|[a-z]:[\\/]|[.~]{0,2}[\\/]|[\w.-]+[\\/][\w.-]+[\\/])|[\\/][\w.-]+\.\w+$/i.test(value)) return false;
+  if (/^(?:[a-z][a-z0-9+.-]*:\/\/|[a-z]:[\\/]|(?:\.{1,2}|~)?[\\/])/i.test(value)) return false;
+  // Slashes alone are also common in Base64. Require a path-like relative name.
+  if (/^(?:[a-z][a-z0-9_.-]*[\\/])+[a-z][a-z0-9_.-]*$/.test(value)) return false;
+  if (/^(?:[\w.-]+[\\/])+[\w.-]+\.[a-z0-9]+$/i.test(value)) return false;
   if ([/[A-Z]/, /[a-z]/, /\d/, /[^a-zA-Z0-9]/].filter(re => re.test(value)).length < 2) return false;
 
   const counts = new Map();

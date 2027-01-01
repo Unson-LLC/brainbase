@@ -63,6 +63,27 @@ test('reports the new line number in a later hunk without exposing hex fragments
   checkFailure(result, file, 4, 'assigned-hex-secret', hex);
 });
 
+test('detects and redacts Base64 assignments containing multiple slashes', () => {
+  const prefix = ['hX3mR9sB', 'vQ5d/K7n', 'a8W/Z4tE', 'uL6pG2fC'].join('');
+  const values = [prefix + 'rJ1yD0bz', prefix + 'rJ+yD0g='];
+  const result = scan('config', values.map(value => `AWS_SECRET_ACCESS_KEY=${value}`).join('\n'));
+  values.forEach((value, index) => {
+    assert.equal(value.length, 40);
+    checkFailure(result, 'config', index + 1, 'assigned-high-entropy-secret', value);
+  });
+});
+
+test('allows absolute and relative credential paths', () => {
+  const paths = [
+    '/var/run/service/credentials.json', 'config/keys/service-account.json',
+    'config/keys/service-account', 'Config/Keys/ServiceAccount.json',
+    './Config/Keys/ServiceAccount', '../Config/Keys/ServiceAccount',
+    '~/Config/Keys/ServiceAccount', 'C:\\Config\\Keys\\ServiceAccount',
+    'file:///Config/Keys/ServiceAccount',
+  ];
+  assert.equal(scan('config', paths.map(path => `PRIVATE_KEY=${path}`).join('\n')).status, 0);
+});
+
 test('hides database credentials and URLs even on localhost', () => {
   const result = scan('config', `header\n${databaseUrl(mixed)}`, '', true);
   checkFailure(result, 'config', 2, 'db-connection-string-password', mixed);
