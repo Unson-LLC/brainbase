@@ -6,6 +6,93 @@
 
 次期版では、Slack の文字起こしファイルを処理する公開モジュールを撤去します。公開済みの 0.52.34〜0.52.41 には変更ありません。議事録の作成は、Slack チャンネルに参加している Orca Bot に直接依頼してください。
 
+## 0.52.68 candidate — npm公開前
+
+3 件の変更が公開に含まれます（#1687・#1697・#1699）。URL・公開 export・保存キーは変わりません。
+
+- **画面の既定の文言が変わります**（プロジェクト画面のボタン「情報と関係で見る」→「会社の正本で見る」）。このボタンの文字そのものを比べている利用側は直しが必要です。
+- **止まった保存の再開には、API 側の対応が要ります**（#1699）。下書きの取得で、保存中の状態（`status=saving`）と、保存に使ったキー（`save_idempotency_key`）・分野（`save_decision_domain`）・版（`revision`）を返し、同じキーでの保存の再送を受け付ける必要があります。組織版では Unson-LLC/brainbase-organization#3368 が前提です。これらが返らない `saving` の下書きでは、画面は保存を送らず、読み直しを案内します。
+- #1687: 議事録の詳細（`createMeetingMinutesUI`）に任意オプション `readingLayout` と、後から渡す `setReadingLayout` を足しました。利用側が渡したときだけ、抜き出し付きの「議事録／文字起こし」の2タブで表示します。渡さないときの表示は変わりません。使う利用側は `ui/meeting-minutes/reading-layout.js` を配信してください。配信していないときは、警告を出して今までの詳細を表示します。
+- #1697: プロジェクト画面で、利用側が `onOpenGraph` を渡したときに出るボタンを「会社の正本で見る」へ替えました。押したときの動き、オプション名、CSS クラスは変わりません。
+- #1699（元 #1698）: 知識の下書きの保存が途中で止まったとき、画面を読み直した後でも最後まで保存できるようにしました。`saving` の下書きを開くと編集を止め、ボタンを「保存を続ける」1つに替えます。押すと、更新は送らず、保存済みのキー・版・分野で保存だけを送り、成功後に正本を読み戻します。普通の下書きの操作は変わりません。
+
+## 0.52.67 candidate — npm公開前
+
+1 件の変更が公開に含まれます（#1695。元の変更は #1688・#1689・#1691）。URL・公開 export・保存キーは変わりません。
+
+- **画面の既定の文言が変わります**（「情報と関係」→「会社の正本」、人物詳細の 0 件の文言）。この文言そのものを比べている利用側は直しが必要です。URL・公開 export・保存キーは変わりません。
+- #1695（元 #1688）: ローカル Web の画面名「情報と関係」を「会社の正本」へ替えました。左メニュー、見出し、一覧へ戻るボタン、ほかの画面からの案内、`brainbase web:serve` の起動時の案内が対象です。URL は `#graph` のままです。プロジェクト画面で、利用側が `onOpenGraph` を渡したときに出るボタン「情報と関係で見る」は、この版では変わりません。
+- #1695（元 #1688）: 世界の画面で「世界の見方」を開いている間は、同じ左下にある「世界のいま」を隠します。閉じると、開いていた形・たたんでいた形のまま戻ります。
+- #1695（元 #1689）: 人物詳細で、関わるプロジェクトをすべて読めて 0 件だったときの文言を「あなたが見られる範囲に、関わるプロジェクトの記録はありません。」へ替えました。一部を読めなかったときの文言は変わりません。
+- #1695（元 #1691）: 人と会社の画面（`createPeopleAndCompaniesView`）に任意オプション `personProjectLabel` を足しました。人の一覧に出すプロジェクトの呼び方（列の見出しと各行）を差し替えられます。渡さないとき・空白のときは、これまでの文言のままです。会社の行と人物詳細の見出しには影響しません。
+
+## 0.52.66 candidate — npm公開前
+
+3 件の変更が公開に含まれます（#1686・#1692・#1694）。後方互換で、利用者操作は不要です。
+
+- #1686: 議事録画面の共通 UI（`ui/meeting-minutes-page.js`・`ui/meeting-minutes-page.css`・`ui/workspace-kit.js`）で、続きの会議がある間の件数表示を整えました。読み込んだ件数が 0 のときは数字を出さず「読み込んだ分には 0 件、続きあり」と読み上げ、1 件以上なら「N+」、すべて読み込んだ後は正確な数を出します。今週・先週は、それより古い日時の会議が読み込まれて初めて確定とし、日時なしの会議は根拠にしません。サーバー検索中は下限値のままです。総件数が分かっているときの「すべて」の件数は正確なままです。件数の置き場所は 2 桁と「+」の幅を確保し、読み込み完了でタブや期間の位置が動きません。`workspaceTabStrip` は、最初の選択と選択が変わったときだけタブ列を横にスクロールし、390px の画面でも選択中の「すべて」タブが全部見えます。ページ自体は縦にスクロールせず、同じ選択の再描画では手で動かしたタブ列の位置を保ちます。新規ファイルの追加はなく、既存の公開 export は維持しています。
+- #1692: グラフ保守の計画（`src/graph-maintenance-engine.ts` の `applyGraphOperations` / `buildGraphPlan`）で、同一組織の会社（org）から計画のプロジェクトへの `related_to` と、計画のプロジェクトから同一組織の別プロジェクトの App への `depends_on` を `upsert_edge` で張れるようにしました。どちらも Ontology 2.2.0 に既にある関係で、Ontology は変更せず、後方互換です。逆向き・他の rel_type・別組織の参照・退役済みの端点はこれまでどおり拒否します。
+- #1694: 依存パッケージ `js-yaml` を 4.3.2 から 4.3.3 へ上げ（`package-lock.json` のみ、`^4.1.1` の範囲内のパッチ更新）、`npm audit --omit=dev` で報告されていた high の脆弱性 1 件（GHSA-2xrw-5p2q-h55j）を解消しました。実行コードの変更はなく、利用者操作は不要です。
+
+## 0.52.65 candidate — npm公開前
+
+2 件の変更が公開に含まれます（#1681・#1685）。後方互換で、利用者操作は不要です。
+
+- #1685: MCP タスク作成ツール `create_task`（人向けおよびエージェント向け、`src/tools/task-tools.ts`）に、任意の依頼者 ID `requester_person_id`（`per_` 始まり）を追加しました。省略時はリクエスト本文へ含めず、形式不正な値は API 呼び出し前に拒否します。既存の入力契約（`execution_mode` を含む）は維持しています。
+- #1681: 議事録画面の共通 UI（`ui/meeting-minutes.js`・`ui/meeting-minutes-page.js`・`ui/meeting-minutes/detail-view.js`）で、一覧 API の任意フィールド `total_count`（0 以上の安全な整数）から総件数を表示できるようにしました。続きがある間も「すべて」タブと件数表示（`.mp-count`・`.bb-minutes-sort-note`）に総件数を出し、未返却・`null`・不正値・読込済み件数未満の矛盾値は従来どおり「50+」と続きの注記へ戻します。取り下げ時の総件数減算と従来一覧での `hostFilters` 絞り込み判定もあわせて対応し、キャッシュ混在防止のため `meeting-minutes-page.js?capability=total-count-v1` で読み込みます。新規ファイルの追加はなく、既存の公開 export は維持しています。
+
+## 0.52.64 candidate — npm公開前
+
+4 件の変更が公開に含まれます（#1677・#1678・#1680・#1682）。後方互換で、利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の `judgment-history/labels.js` を配信対象へ足す必要があります。
+
+- #1682: 議事録画面の共通 UI `createMeetingMinutesUI`（`ui/meeting-minutes.js`・`ui/meeting-minutes-page.js`・`ui/meeting-minutes-page.css`・`ui/meeting-minutes/detail-view.js`）に、確認の状態を出さない表示を選べる任意引数 `hideConfirmationState`（既定 `false`）を追加しました。`true` のときだけ確認済み／確認待ちの印・操作・タブ・絞り込み・確認待ち優先の並びを非表示にし、旧 `waiting` 指定は「すべて」かつ新しい順へ戻します。省略時と `false` は従来どおりです。
+- #1678: 判断履歴画面の文言・日付・ラベル変換ヘルパーを `ui/judgment-history/labels.js` へ分離する内部整理です。`ui/judgment-history.js` の公開 export と動作は維持しています。同梱のローカル Web ホスト（`src/local-web-host.ts`・`src/value-proof-review-http.ts`）の配信列挙へ追加済みです。
+
+  - `judgment-history/labels.js`
+
+- #1677: Antigravity 判断フック（`src/antigravity-judgment-hook.ts`・`src/antigravity-transcript-roots.ts`）で、Orca のセッション別 `agy-sessions/<32-hex>/brain/<conversationId>/.system_generated/{logs,steps}` ルートおよび `ANTIGRAVITY_APP_DATA_DIR` による最小スコープ固定に対応しました。従来の `.gemini/antigravity-cli/brain`・`.gemini/antigravity/brain` と `BRAINBASE_ANTIGRAVITY_TRANSCRIPT_ROOTS`、およびシンボリックリンク・親ディレクトリ逸脱の拒否条件は維持しています。
+- #1680: 公開リポジトリの CI テストワークフロー（`.github/workflows/test.yml`）の実行ランナーを `ubuntu-latest` へ移行し、運用ガイドとランナー方針テストを更新しました。公開 API や実行時の動作には影響しません。
+
+## 0.52.63 candidate — npm公開前
+
+1 件の変更が公開に含まれます（#1675）。後方互換で、利用者操作は不要です。
+
+- #1675: 公開共通 UI（受信箱キュー・議事録・世界画面）の表示と文言を改善しました。既存の export 名や API 契約は維持しています。
+
+  - 受信箱キュー（`ui/inbox-queue.js`・`ui/inbox.css`）: 任意フィールド `priority`（`urgent` / `high` / `medium` / `low`）による優先度表示とグループ内ソートに対応し、「急がない」を「期限なし」、「保留」を「あとで」へ統一しました。未収集種別の注記もタブ帯横の「一部だけ」＋「?」ボタンへ整理しています。
+  - 議事録画面（`ui/meeting-minutes-page.js`・`ui/meeting-minutes-page.css`）: 初回一覧の読み込み完了前にタブ件数へ `0` を仮表示しないようにしました。
+  - 世界画面（`ui/world/`）: 案内文言を「AI の動き」「プロジェクト」表記へ整理し、停止状態の AI の `blocker_code` を日本語へ変換して表示する `WORLD_AGENT_BLOCKER_LABELS`・`worldAgentBlockerText` を追加しました。
+
+## 0.52.62 candidate — npm公開前
+
+1 件の変更が公開に含まれます（#1670）。後方互換で、利用者操作は不要です。
+
+- #1670: 受信箱キューの共通 UI `createInboxQueueUI`（`ui/inbox-queue.js`・`ui/inbox.css`）で、未収集の種別があるときの注意書きを「ここに出ない種類があります」の 1 行と「?」ボタンに折りたたみました。種別の一覧と「件数には入っていません。」の説明は「?」を開いた詳細パネルに表示し、開閉状態は再描画しても保持されます。ボタンは 24px 以上でキーボード操作に対応し、API 契約は変わりません。
+
+## 0.52.61 candidate — npm公開前
+
+1 件の変更が公開に含まれます（#1666）。後方互換で、利用者操作は不要です。
+
+- #1666: 判断 DAG の再生と版の比較に、省略可能な 3 つの機能を追加しました。使わない場合の artifact ID・outcome の ID・event set の ID・比較結果は変わりません。
+
+  - ノードの `params`: 各ノードに JSON の設定値を持てます。runner には凍結した値を渡し、値は artifact ID に含めます。`params` を使った記録は 0.52.60 以前では読めません。
+  - 割合の採点: `scoring.aggregator: 'ratio'` と `denominator_metric_id` で、合計どうしの割合を比べます。分母の合計が 0 のときは既定で失敗し、`zero_denominator_policy: 'zero'` を指定したときだけ 0 点にします。
+  - 段ごとの悪化の禁止: `evaluateJudgmentDAGVersions` に `node_contracts` を渡すと、ノードごとに `pass` / `fail` / `skip` を返します。許容幅の既定は 0、観測の欠落と対象ノードなしの既定は `fail` です。判定は event set 全体の集計値で行うため、1 件ずつ確かめるときは event ごとに event set を作って評価してください。
+
+## 0.52.60 candidate — npm公開前
+
+7 件の変更が公開に含まれます（#1655・#1657〜#1659・#1662〜#1664）。後方互換で、利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の 4 ファイルを配信対象へ足す必要があります。
+
+- #1664: Canonical Task に実行モード契約 `execution_mode`（`agent_executable` / `record_only`、既定値 `agent_executable`）を追加しました。契約型・正規化関数・PostgreSQL スキーマ（`contracts/canonical-task/store-schema.sql`）・サービス・MCP タスクツール（`create_task` / `update_task`）で受け付け・検証・保存・更新に対応します。省略時は従来どおり `agent_executable` を維持します。
+- #1655・#1658・#1659・#1662: 議事録・人と会社・判断履歴・世界の画面コードを別モジュールへ分ける内部整理です。従来の公開名と動作は維持しています。この整理で `ui/` に次の 4 ファイルが増え、うち `meeting-minutes/`・`people-and-companies/`・`judgment-history/` の 3 ファイルは同梱のローカル Web ホスト（`src/local-web-host.ts`、判断履歴は `src/value-proof-review-http.ts` も含む）の配信列挙へ追加し、`world/world-scene.js` は `src/world-extension.ts` の配信対象へ追加しました。
+
+  - `meeting-minutes/detail-view.js`
+  - `people-and-companies/directory-workspace.js`
+  - `judgment-history/references.js`
+  - `world/world-scene.js`
+
+- #1657・#1663: 本番ソースファイルの行数上限を検証するラチェット検査（`npm run check:file-line-ratchet`）と高変更頻度ファイルの参考レポートを追加し、PR の CI テストワークフローへ組み込みました。公開 API や実行時の動作には影響しません。
+
 ## 0.52.59 candidate — npm公開前
 
 12 件の変更が公開に含まれます（#1642〜#1650・#1652・#1653・#1656）。利用者操作は通常は不要です。ただし、`ui/` のファイルを 1 つずつ列挙して自前で配信しているホストは、下記の 7 ファイルを配信対象へ足す必要があります。また #1646 により、`list_extension_entities` は登録されていない型を渡すと `unsupported_extension_type` を返します。

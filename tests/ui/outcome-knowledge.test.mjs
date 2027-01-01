@@ -1641,6 +1641,194 @@ describe('outcome knowledge UI contract', () => {
     expect(saves[1].init.body).toEqual(firstSave.init.body);
   });
 
+  describe('a draft whose save stopped partway, opened again after a page reload', () => {
+    const CONTINUE = '保存を続ける';
+    const STOPPED = '保存が途中で止まっています';
+    const DRAFT_PATH = '/api/projects/proj-1/knowledge/drafts/draft-1';
+    const savingDraft = (overrides = {}) => ({
+      draft_id: 'draft-1', project_code: 'proj-1', kind: 'decision', title: '止まった判断', summary: '止まった要旨', content: '止まった本文',
+      applicability: { scope: 'project' }, relations: [{ relation: 'related_to', to_id: 'k-9' }], revision: 2, status: 'saving',
+      save_idempotency_key: 'stored-key-1', save_decision_domain: 'stored-domain', ...overrides,
+    });
+    const savedPayload = { canonical: { id: 'k-1', version: '2' }, expected_version: '2', canonical_content_hash: 'sha256:ok', persistence: { event_saved: true, graph_saved: true, readback_verified: true } };
+    const apiError = (status, code) => Object.assign(new Error(code), { status, payload: { error: { code } } });
+    const button = (root, label) => findAll(root, 'button').find((entry) => entry.textContent === label);
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Synthetic API with the save contract of the organization service: a
+    // stopped draft refuses updates and accepts only its stored key and domain.
+    async function reload({ draft = savingDraft(), onSave = () => savedPayload, ...options } = {}) {
+      globalThis.document = new FakeDocument();
+      const root = new FakeElement('div');
+      const requests = [];
+      const committed = [];
+      const controller = createKnowledgeOutcomeController({
+        root, project: { code: 'proj-1' }, autoLoad: false,
+        location: { href: 'https://brainbase.example/app?knowledge_project=proj-1&knowledge_draft=draft-1' },
+        resolveDecisionDomain: () => 'another-domain',
+        onCommitted: (result) => committed.push(result),
+        api: async (path) => {
+          requests.push({ method: 'GET', path });
+          if (path.endsWith('/items/k-1')) return { item: { id: 'k-1', version: '2', content_hash: 'sha256:ok', source: { content_state: 'fetched' }, relations: [{ relation: 'related_to', to_id: 'k-9' }] }, canonical_saved: true, graph_saved: true, content_hash: 'sha256:ok' };
+          return typeof draft === 'function' ? draft() : draft;
+        },
+        apiMutation: async (path, init) => {
+          requests.push({ method: init.method, path, body: init.body, key: init.key });
+          if (init.method === 'PATCH') throw apiError(409, 'knowledge_draft_not_editable');
+          if (init.key !== 'stored-key-1') throw apiError(409, 'knowledge_save_in_progress');
+          return onSave();
+        },
+        ...options,
+      });
+      await settle();
+      return { root, requests, committed, controller };
+    }
+
+    it('sends only the stored save, once, when the user presses continue and then reads the canonical back', async () => {
+      const { root, requests, committed, controller } = await reload();
+      expect(requests).toEqual([{ method: 'GET', path: DRAFT_PATH }]);
+      expect(collectText(root)).toContain(STOPPED);
+      expect(collectText(root)).not.toContain('stored-key-1');
+
+      const press = button(root, CONTINUE);
+      press.dispatch('click');
+      press.dispatch('click');
+      expect(button(root, CONTINUE).disabled).toBe(true);
+      await settle();
+
+      expect(requests).toEqual([
+        { method: 'GET', path: DRAFT_PATH },
+        { method: 'POST', path: `${DRAFT_PATH}/save`, body: { revision: 2, decision_domain: 'stored-domain' }, key: 'stored-key-1' },
+        { method: 'GET', path: '/api/projects/proj-1/knowledge/items/k-1' },
+      ]);
+      expect(controller.state.commit).toMatchObject({ state: 'verified', item_id: 'k-1' });
+      expect(committed).toHaveLength(1);
+      expect(collectText(root)).not.toContain(STOPPED);
+      expect(button(root, CONTINUE)).toBeUndefined();
+    });
+
+    it('replaces the normal actions and locks every editor so that no edit can be dropped', async () => {
+      const { root, requests, controller } = await reload();
+      for (const form of findAll(root, 'form').filter((entry) => ['knowledge-capture-form', 'knowledge-review-form'].includes(entry.className))) expect(collectText(form)).toContain(STOPPED);
+      for (const label of ['入力欄へ反映済み', '下書き保存', '確認して正本へ保存']) expect(button(root, label)).toBeUndefined();
+      expect(button(root, CONTINUE).disabled).toBe(false);
+      const forms = findAll(root, 'form').filter((form) => ['knowledge-capture-form', 'knowledge-review-form'].includes(form.className));
+      const editors = forms.flatMap((form) => ['input', 'textarea', 'select'].flatMap((tag) => findAll(form, tag)))
+        .filter((entry) => ['input_text', 'source_pointer', 'source_kind', 'type', 'title', 'summary', 'scope', 'decision_domain', 'owner_id', 'applicability', 'relation_type', 'relations', 'selection', 'canonical_id', 'canonical_version'].includes(entry.attributes.name));
+      expect(editors).toHaveLength(16);
+      expect(editors.every((entry) => entry.disabled)).toBe(true);
+      expect(editors.find((entry) => entry.attributes.name === 'decision_domain').value).toBe('stored-domain');
+      expect(editors.find((entry) => entry.attributes.value === 'create').checked).toBe(true);
+      for (const label of ['AIで整理', '入力を破棄']) expect(button(root, label).disabled).toBe(true);
+      expect(button(root, '下書きを再開').disabled).toBe(false);
+
+      await controller.saveCandidate({ title: '別の題名' });
+      await controller.commitCandidate({ title: '別の題名' });
+      expect(requests).toHaveLength(1);
+      expect(controller.state.candidate.title).toBe('止まった判断');
+    });
+
+    it.each([
+      [403, 'permission_denied', 'permission_denied'],
+      [409, 'knowledge_save_in_progress', 'conflict'],
+      [500, 'internal_error', 'error_retryable'],
+      [null, null, 'error_retryable'],
+    ])('keeps the draft and resends the same save after a %s failure', async (status, code, expected) => {
+      let fail = true;
+      const { root, requests, controller } = await reload({ onSave: () => {
+        if (!fail) return savedPayload;
+        fail = false;
+        throw status ? apiError(status, code) : new TypeError('Failed to fetch');
+      } });
+      button(root, CONTINUE).dispatch('click');
+      await settle();
+      expect(controller.state.commit.state).toBe(expected);
+      expect(controller.state.draft).toMatchObject({ draft_id: 'draft-1', revision: 2, input_text: '止まった本文' });
+      expect(controller.state.candidate).toMatchObject({ draft_id: 'draft-1', title: '止まった判断', summary: '止まった要旨' });
+      expect(collectText(root)).toContain(STOPPED);
+      expect(collectText(root)).not.toContain('stored-key-1');
+
+      button(root, CONTINUE).dispatch('click');
+      await settle();
+      const sent = requests.filter((entry) => entry.method !== 'GET');
+      expect(sent).toHaveLength(2);
+      expect(sent[1]).toEqual(sent[0]);
+      expect(controller.state.commit.state).toBe('verified');
+    });
+
+    it('sends one save when the existing retry action is pressed twice', async () => {
+      let fail = true;
+      const { root, requests, controller } = await reload({ onSave: () => {
+        if (!fail) return savedPayload;
+        fail = false;
+        throw apiError(500, 'internal_error');
+      } });
+      button(root, CONTINUE).dispatch('click');
+      await settle();
+      const retry = button(findAll(root, 'section').find((entry) => entry.className.startsWith('knowledge-commit-state')), '再試行');
+      retry.dispatch('click');
+      retry.dispatch('click');
+      await settle();
+      expect(requests.filter((entry) => entry.method === 'POST')).toHaveLength(2);
+      expect(controller.state.commit.state).toBe('verified');
+    });
+
+    it.each([
+      ['key', { save_idempotency_key: null }],
+      ['blank key', { save_idempotency_key: '  ' }],
+      ['domain', { save_decision_domain: undefined }],
+      ['revision', { revision: null }],
+    ])('never sends without a readable %s and offers to read the draft again', async (_name, missing) => {
+      let current = savingDraft(missing);
+      const { root, requests, controller } = await reload({ draft: () => current });
+      expect(button(root, CONTINUE)).toBeUndefined();
+      expect(button(root, '下書き保存')).toBeUndefined();
+      expect(controller.state.candidate.state).toBe('error_retryable');
+      expect(controller.state.draft.input_text).toBe('止まった本文');
+      await controller.continueStoppedSave();
+      expect(requests).toEqual([{ method: 'GET', path: DRAFT_PATH }]);
+
+      current = savingDraft();
+      button(root, '再試行').dispatch('click');
+      await settle();
+      expect(requests.every((entry) => entry.method === 'GET')).toBe(true);
+      expect(button(root, CONTINUE).disabled).toBe(false);
+    });
+
+    it('does not send the old draft while another draft is being read', async () => {
+      let release;
+      let reads = 0;
+      const { root, requests, controller } = await reload({ draft: () => {
+        reads += 1;
+        return reads === 1 ? savingDraft() : new Promise((resolve) => { release = () => resolve({ draft_id: 'draft-2', revision: 1, status: 'draft', title: '普通の下書き', content: '普通の本文' }); });
+      } });
+      const stale = button(root, CONTINUE);
+      const resumed = controller.resumeDraft('draft-2');
+      expect(button(root, CONTINUE).disabled).toBe(true);
+      stale.dispatch('click');
+      release();
+      await resumed;
+      expect(requests.every((entry) => entry.method === 'GET')).toBe(true);
+      expect(button(root, CONTINUE)).toBeUndefined();
+      expect(button(root, '下書き保存').disabled).toBe(false);
+      expect(button(root, '確認して正本へ保存').disabled).toBe(false);
+    });
+
+    it('still updates and then saves an ordinary draft with a new key', async () => {
+      const { root, requests } = await reload({
+        draft: savingDraft({ status: 'draft', save_idempotency_key: null, save_decision_domain: null }),
+        apiMutation: async (path, init) => { requests.push({ method: init.method, path, key: init.key }); return init.method === 'PATCH' ? savingDraft({ status: 'draft', revision: 3 }) : savedPayload; },
+      });
+      expect(button(root, CONTINUE)).toBeUndefined();
+      findAll(root, 'input').find((entry) => entry.attributes.value === 'create').checked = true;
+      button(root, '確認して正本へ保存').dispatch('click');
+      await settle();
+      const sent = requests.filter((entry) => entry.method !== 'GET');
+      expect(sent.map((entry) => [entry.method, entry.path])).toEqual([['PATCH', DRAFT_PATH], ['POST', `${DRAFT_PATH}/save`]]);
+      expect(sent[1].key).not.toBe('stored-key-1');
+    });
+  });
+
   it('keeps the patched revision and prevents a second commit while retry or verified state owns the save', async () => {
     globalThis.document = new FakeDocument();
     const root = new FakeElement('div');

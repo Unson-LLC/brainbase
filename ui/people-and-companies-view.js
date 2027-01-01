@@ -17,7 +17,7 @@
  * deleted, and the page says so next to the actions.  A viewer who cannot
  * write sees the actions disabled with the reason.  After a save the ledgers
  * and the record are read again from the host.  Other corrections stay in
- * 「情報と関係」, which the page links to.
+ * 「会社の正本」, which the page links to.
  *
  * The company text recorded on a person (`orgNote`) is shown only for
  * people whose company is not yet known, and only as a note: it never
@@ -233,7 +233,11 @@ const OWN_COMPANY_REASONS = Object.freeze({
  *   general sentence is shown; the part names no role itself.
  * @param {string} [options.recordFixNote] When the host cannot correct a person's or company's own
  *   record (name, aliases, summary), why; the page then shows this instead of the link to
- *   「情報と関係」.
+ *   「会社の正本」.
+ * @param {string} [options.personProjectLabel] Optional wording for a person's projects in the people list
+ *   (the third column heading and the directory row), for a host whose count is the person's own
+ *   projects (for example `所属プロジェクト`).  Blank or absent: the default wording, unchanged.  It never
+ *   touches a company's row or the heading of a person's page.
  * @param {string} [options.token] Launch token sent with a correction.
  * @param {string} [options.tokenHeader] Header name for the token.
  * @param {{ orgId?: string | null, personId: string, sessionEpoch: string }} [options.scope] The scope of
@@ -264,6 +268,7 @@ export function createPeopleAndCompaniesView({
   emptyNotice,
   readOnlyNote,
   recordFixNote,
+  personProjectLabel,
   correctionHref = (id) => `#graph?entity_id=${encodeURIComponent(id)}`,
   scope: readScope = PEOPLE_AND_COMPANIES_LOCAL_SCOPE,
   surface: hostSurface,
@@ -287,6 +292,8 @@ export function createPeopleAndCompaniesView({
     return response;
   });
   const graphClient = createGraphClient({ fetcher: trackedFetcher ?? undefined, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const projectLabel = typeof personProjectLabel === 'string' && personProjectLabel.trim() ? personProjectLabel.trim() : null;
+  const peopleColumns = projectLabel ? PEOPLE_LEDGER_COLUMNS.map((column, index) => (index === 2 ? projectLabel : column)) : PEOPLE_LEDGER_COLUMNS;
   const writable = canCorrect === true;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -618,7 +625,7 @@ export function createPeopleAndCompaniesView({
     return workspaceLedger(doc, {
       className: 'bb-pc-people-ledger',
       ariaLabel: label,
-      columns: PEOPLE_LEDGER_COLUMNS,
+      columns: peopleColumns,
       empty,
       rows: personRows(people),
     });
@@ -687,7 +694,7 @@ export function createPeopleAndCompaniesView({
     if (people === 0 && companies === 0) return null;
     return makeElement(doc, 'p', {
       className: 'bb-pc-ended',
-      text: `終わった記録（人 ${people}件、会社 ${companies}件）は一覧に出していません。「情報と関係」で見られます。`,
+      text: `終わった記録（人 ${people}件、会社 ${companies}件）は一覧に出していません。「会社の正本」で見られます。`,
     });
   }
 
@@ -724,7 +731,7 @@ export function createPeopleAndCompaniesView({
     openEntity: id => controller.openEntity(id),
     openCreateEntity,
     listNotice, listStaleNotice, ownCompanyReason, readOnlyText,
-    nameOf, personMark, companyMark, companyChips, kindBadges, groupTitle, endedNote, actionButton,
+    nameOf, personMark, companyMark, companyChips, kindBadges, groupTitle, endedNote, actionButton, projectLabel,
   }) : null;
 
   function renderDirectoryDrawer() {

@@ -1,5 +1,6 @@
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { listTasksRequest, listTasksTool, readListTasksResponse } from '../canonical-task-list-tools.js';
+import { TASK_EXECUTION_MODES } from '../canonical-task-execution-mode.js';
 export { addTaskCommentTool, listTaskCommentsTool } from '../canonical-task-comment-tools.js';
 export { linkTasksTool } from '../canonical-task-relation-tools.js';
 
@@ -19,7 +20,7 @@ export { linkTasksTool } from '../canonical-task-relation-tools.js';
 type FetchLike = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export interface TaskToolDependencies {
-  /** Canonical Task API base URL (e.g. https://bb.unson.jp) */
+  /** Canonical Task API base URL (e.g. https://brainbase.example.com) */
   apiUrl: string;
   /** bbsvc_ service token for the companion task API. Missing token → unavailable. */
   token?: string;
@@ -59,14 +60,7 @@ export interface TaskToolResult {
 
 const TASK_PRIORITIES = new Set(['low', 'medium', 'high', 'urgent']);
 const TASK_TRANSITION_STATUSES = new Set(['pending', 'in_progress', 'waiting', 'completed', 'cancelled']);
-export const AGENT_QUEUE_TOOL_NAMES = new Set([
-  'list_my_tasks',
-  'claim_next',
-  'claim_task',
-  'renew_claim',
-  'update_status',
-  'attach_evidence',
-]);
+export const AGENT_QUEUE_TOOL_NAMES = new Set(['list_my_tasks', 'claim_next', 'claim_task', 'renew_claim', 'update_status', 'attach_evidence']);
 // Org authorizes claim-by-id with the claim_next tool scope; no credential has a
 // claim_task scope, so claim_task is listed only when claim_next is granted.
 export function agentQueueToolVisible(toolName: string, scopeToolNames: readonly string[]): boolean {
@@ -82,11 +76,7 @@ const TASK_READ_TOOL_NAMES = new Set(['get_task', 'get_task_outcome', 'list_task
 const HUMAN_TASK_DELEGATION_TOOL_NAMES = new Set(['create_task_delegation', 'read_task_delegation']);
 const HUMAN_TASK_DELEGATION_READ_TOOL_NAMES = new Set(['read_task_delegation']);
 const CANONICAL_AGENT_TOOL_NAMES = new Set([
-  'agent_task_read',
-  'agent_task_run_bind',
-  'agent_task_submit_outcome',
-  'agent_task_outcome_read',
-  'agent_task_reviews_read',
+  'agent_task_read', 'agent_task_run_bind', 'agent_task_submit_outcome', 'agent_task_outcome_read', 'agent_task_reviews_read',
 ]);
 const RESERVED_IDEMPOTENCY_PREFIXES = ['api:', 'workflow:'];
 
@@ -101,6 +91,9 @@ const delegationResourceSchema = {
   },
   required: ['project_code', 'resource_id'],
 } as const;
+
+const requesterPersonIdPattern = /^per_\S+$/u;
+const requesterPersonIdSchema = { type: 'string', pattern: requesterPersonIdPattern.source, description: 'Optional person ID of the requester (per_...). Required for tasks awaiting approval.' } as const;
 
 const completionContractSchema = {
   type: 'object',
@@ -240,6 +233,7 @@ export const taskTools: Tool[] = [
         title: { type: 'string', description: 'Task title (required, max 200 chars).' },
         description: { type: 'string' },
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+        requester_person_id: requesterPersonIdSchema,
         assignee: {
           type: 'string',
           description: 'Optional agent member id like agent_...; only the CEO and the task assigner agents may set it; the server decides.',
@@ -259,6 +253,7 @@ export const taskTools: Tool[] = [
           type: 'string',
           description: 'What the work is for, in a few words (one line, max 30 chars). Reuse a label already used in the project when one fits.',
         },
+        execution_mode: { type: 'string', enum: ['agent_executable', 'record_only'], description: 'How this task is executed: agent_executable (default) or record_only.' },
         completion_contract: {
           ...completionContractSchema,
           description: 'Optional completion contract: one goal and 1 to 50 uniquely identified conditions. '
@@ -303,6 +298,7 @@ export const taskTools: Tool[] = [
           type: 'string',
           description: 'What the work is for, in a few words (one line, max 30 chars). An empty string clears it.',
         },
+        execution_mode: { type: 'string', enum: ['agent_executable', 'record_only'], description: 'How this task is executed: agent_executable or record_only.' },
         completion_contract: {
           ...nullableCompletionContractSchema,
           description: 'Completion contract to replace. Pass null to clear it.',
@@ -510,6 +506,7 @@ export const agentCreateTaskTool: Tool = {
       },
       description: { type: 'string' },
       priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+      requester_person_id: requesterPersonIdSchema,
       assignee: {
         type: 'string',
         description: 'Optional agent member id like agent_...; only the CEO and the task assigner agents may set it; the server decides.',
@@ -520,6 +517,7 @@ export const agentCreateTaskTool: Tool = {
         items: { type: 'object' },
         description: 'Optional source reference objects linking the task to its origin.',
       },
+      execution_mode: { type: 'string', enum: ['agent_executable', 'record_only'], description: 'How this task is executed: agent_executable (default) or record_only.' },
       idempotency_key: {
         type: 'string',
         description:
@@ -869,6 +867,13 @@ function readTaskDelegationRequest(args: Record<string, unknown>): TaskRequest {
   };
 }
 
+function requesterFields(args: Record<string, unknown>) {
+  const id = args.requester_person_id;
+  if (id === undefined) return {};
+  if (typeof id !== 'string' || !requesterPersonIdPattern.test(id)) throw new Error('requester_person_id must be a person ID starting with per_');
+  return { requester_person_id: id };
+}
+
 function createTaskRequest(args: Record<string, unknown>): TaskRequest {
   const title = requiredString(args, 'title');
   if (title.length > 200) throw new Error('title must be 200 characters or less');
@@ -885,6 +890,7 @@ function createTaskRequest(args: Record<string, unknown>): TaskRequest {
   const projectCodes = optionalStringList(args, 'project_codes');
   const purposeLabel = optionalPurposeLabel(args);
   const completionContract = completionContractInput(args, 'completion_contract');
+  const executionMode = optionalEnum(args, 'execution_mode', TASK_EXECUTION_MODES);
   const assignee = optionalBoundedAssignee(args, 'assignee');
   return {
     path: '/api/companion/tasks',
@@ -898,6 +904,8 @@ function createTaskRequest(args: Record<string, unknown>): TaskRequest {
       ...(projectCodes ? { project_codes: projectCodes } : {}),
       ...(purposeLabel ? { purpose_label: purposeLabel } : {}),
       ...(completionContract ? { completion_contract: completionContract } : {}),
+      ...(executionMode ? { execution_mode: executionMode } : {}),
+      ...requesterFields(args),
       ...(assignee ? { assignee_person_id: assignee } : {}),
     },
   };
@@ -916,20 +924,14 @@ function createAgentTaskRequest(args: Record<string, unknown>, operationId: stri
     throw new Error('Agent Task creation requires exactly one project_codes entry');
   }
   const allowedFields = new Set([
-    'title',
-    'project_codes',
-    'description',
-    'priority',
-    'assignee',
-    'due_at',
-    'source_refs',
-    'idempotency_key',
+    'title', 'project_codes', 'description', 'priority', 'assignee', 'requester_person_id', 'due_at', 'source_refs', 'execution_mode', 'idempotency_key',
   ]);
   const unsupported = Object.keys(args).filter((field) => !allowedFields.has(field));
   if (unsupported.length > 0) throw new Error(`Agent Task creation does not allow: ${unsupported.join(', ')}`);
   const description = optionalString(args, 'description');
   const priority = optionalEnum(args, 'priority', TASK_PRIORITIES);
   const assignee = optionalBoundedAssignee(args, 'assignee');
+  const executionMode = optionalEnum(args, 'execution_mode', TASK_EXECUTION_MODES);
   const dueAt = optionalString(args, 'due_at');
   const sourceRefs = args.source_refs;
   if (
@@ -947,9 +949,11 @@ function createAgentTaskRequest(args: Record<string, unknown>, operationId: stri
       title,
       ...(description ? { description } : {}),
       ...(priority ? { priority } : {}),
+      ...requesterFields(args),
       ...(assignee ? { assignee } : {}),
       ...(dueAt ? { due_at: dueAt } : {}),
       ...(sourceRefs ? { source_refs: sourceRefs } : {}),
+      ...(executionMode ? { execution_mode: executionMode } : {}),
     },
   };
 }
@@ -992,12 +996,13 @@ function updateTaskRequest(args: Record<string, unknown>): TaskRequest {
   const purposeLabel = optionalPurposeLabel(args);
   const completionContract = completionContractInput(args, 'completion_contract');
   const sourceRefsAppend = optionalSourceRefsAppend(args);
+  const executionMode = optionalEnum(args, 'execution_mode', TASK_EXECUTION_MODES);
   if (
     title === null && description === null && priority === null && assigneePersonId === null && dueAt === null
-    && projectCodes === null && purposeLabel === null && completionContract === undefined && sourceRefsAppend === undefined
+    && projectCodes === null && purposeLabel === null && completionContract === undefined && sourceRefsAppend === undefined && executionMode === null
   ) {
     throw new Error(
-      'update_task requires at least one of: title, description, priority, assignee_person_id, due_at, project_codes, purpose_label, completion_contract, source_refs_append',
+      'update_task requires at least one of: title, description, priority, assignee_person_id, due_at, project_codes, purpose_label, execution_mode, completion_contract, source_refs_append',
     );
   }
   return {
@@ -1013,6 +1018,7 @@ function updateTaskRequest(args: Record<string, unknown>): TaskRequest {
       ...(projectCodes !== null ? { project_codes: projectCodes } : {}),
       ...(purposeLabel !== null ? { purpose_label: purposeLabel } : {}),
       ...(completionContract !== undefined ? { completion_contract: completionContract } : {}),
+      ...(executionMode !== null ? { execution_mode: executionMode } : {}),
       ...(sourceRefsAppend !== undefined ? { source_refs_append: sourceRefsAppend } : {}),
     },
   };
@@ -1292,7 +1298,6 @@ async function handleAgentQueueToolCall(
       },
     };
   }
-
   if (!response.ok) {
     const serverCode = typeof body.code === 'string'
       ? body.code
@@ -1307,17 +1312,14 @@ async function handleAgentQueueToolCall(
       },
     };
   }
-
   if (!isPlainObject(payload)) {
     return {
       status: 'error',
       error: { code: 'task_contract_error', message: 'Expected an agent queue object response' },
     };
   }
-
   return { status: 'ok', queue: payload };
 }
-
 export async function handleTaskToolCall(
   name: string,
   args: Record<string, unknown>,
@@ -1344,7 +1346,6 @@ export async function handleTaskToolCall(
       };
     }
   }
-
   const actAsPerson = typeof dependencies.getPersonToken === 'function';
   if (isHumanDelegationTool && !actAsPerson) {
     return {
@@ -1386,7 +1387,6 @@ export async function handleTaskToolCall(
       };
     }
   }
-
   let agentTaskToken: string | null = null;
   if ((name === 'create_task' || name === 'get_task') && typeof dependencies.getAgentTaskToken === 'function') {
     try {
@@ -1402,7 +1402,6 @@ export async function handleTaskToolCall(
     }
   }
   const agentCreate = name === 'create_task' && Boolean(agentTaskToken);
-
   const readOnly = TASK_READ_TOOL_NAMES.has(name) || HUMAN_TASK_DELEGATION_READ_TOOL_NAMES.has(name);
   let request: TaskRequest;
   let key: string | null = null;
@@ -1451,7 +1450,6 @@ export async function handleTaskToolCall(
       },
     };
   }
-
   const url = `${dependencies.apiUrl.replace(/\/+$/, '')}${request.path}`;
   const authorizationToken = agentTaskToken || token;
   let response: Response;
@@ -1475,7 +1473,6 @@ export async function handleTaskToolCall(
       },
     };
   }
-
   let payload: unknown = null;
   const text = await response.text();
   try {
@@ -1483,7 +1480,6 @@ export async function handleTaskToolCall(
   } catch {
     payload = null;
   }
-
   if (!response.ok) {
     const body = payload as { code?: string; message?: string; error?: string } | null;
     const unavailable = response.status >= 500;

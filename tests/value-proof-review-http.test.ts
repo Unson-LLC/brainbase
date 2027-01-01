@@ -117,6 +117,9 @@ describe('value proof review host', () => {
     const referencesModule = await fetch(`${base}/ui/judgment-history/references.js`);
     expect(referencesModule.status).toBe(200);
     expect(referencesModule.headers.get('content-type')).toMatch(/text\/javascript/);
+    const labelsModule = await fetch(`${base}/ui/judgment-history/labels.js`);
+    expect(labelsModule.status).toBe(200);
+    expect(labelsModule.headers.get('content-type')).toMatch(/text\/javascript/);
     // Every module the part imports must be served, or the page cannot start.
     const imports = [...(await part.text()).matchAll(/from '\.\/([^']+)'/gu)].map((match) => match[1]);
     expect(imports).toContain('workspace-kit.js?capability=workspace-skeleton-v1');

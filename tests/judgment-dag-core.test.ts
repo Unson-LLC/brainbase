@@ -6,6 +6,8 @@ import {
 } from '../src/judgment-dag-core.js';
 import {
   JUDGMENT_DAG_ALLOWED_KEYS,
+  computeJudgmentDAGRunArtifactId,
+  executeJudgmentDAG,
   JUDGMENT_DAG_EDGE_RELATIONS,
   JUDGMENT_DAG_LAYERS,
   JUDGMENT_DAG_NODE_TYPE_TO_LAYER,
@@ -46,6 +48,73 @@ describe('Judgment DAG core contract', () => {
     expect(Object.isFrozen(validJudgmentDAG.nodes)).toBe(true);
     expect(Object.isFrozen(validJudgmentDAG.nodes[0])).toBe(true);
     expect(Object.isFrozen(validJudgmentDAG.nodes[0].depends_on)).toBe(true);
+  });
+
+  it('preserves the legacy v1 artifact ID when params are omitted', async () => {
+    const record = await executeJudgmentDAG({
+      run_id: 'run-j0-params',
+      dag: validJudgmentDAG,
+      input: null,
+      runners: { deterministic: { version: '1', run: () => null } }
+    });
+
+    expect(record.dag).toEqual(validJudgmentDAG);
+    expect(computeJudgmentDAGRunArtifactId(record)).toBe('sha256:643e55c10cc617d71fcd071d7aefff2c12191754ed8694a9c4f942d14c810599');
+  });
+
+  it('passes frozen params to runners and includes their canonical values in the artifact ID', async () => {
+    const run = async (params: { nested: { limit: number; flags: boolean[] } }) => {
+      const record = await executeJudgmentDAG({
+        run_id: 'run-j0-params',
+        dag: {
+          ...validJudgmentDAG,
+          nodes: validJudgmentDAG.nodes.map((node, index) => index === 0 ? { ...node, params } : node)
+        },
+        input: null,
+        runners: {
+          deterministic: {
+            version: '1',
+            run: ({ node }) => {
+              if (node.id === validJudgmentDAG.nodes[0].id) {
+                expect(node.params).toEqual(params);
+                const received = node.params as typeof params;
+                expect(Object.isFrozen(received)).toBe(true);
+                expect(Object.isFrozen(received.nested)).toBe(true);
+                expect(Object.isFrozen(received.nested.flags)).toBe(true);
+                expect(() => received.nested.flags.push(false)).toThrow(TypeError);
+              }
+              return null;
+            }
+          }
+        }
+      });
+      return computeJudgmentDAGRunArtifactId(record);
+    };
+
+    const first = await run({ nested: { limit: 1, flags: [true] } });
+    expect(await run({ nested: { flags: [true], limit: 1 } })).toBe(first);
+    expect(await run({ nested: { limit: 2, flags: [true] } })).not.toBe(first);
+  });
+
+  const cyclicParams: Record<string, unknown> = {};
+  cyclicParams.self = cyclicParams;
+  it.each([
+    ['NaN', { nested: [NaN] }],
+    ['Infinity', Infinity],
+    ['undefined', undefined],
+    ['nested undefined', { nested: undefined }],
+    ['function', () => null],
+    ['circular reference', cyclicParams],
+    ['non-plain object', new Date(0)]
+  ] as const)('rejects %s in params before execution', (_label, params) => {
+    const dag = {
+      ...validJudgmentDAG,
+      nodes: validJudgmentDAG.nodes.map((node, index) => index === 0 ? { ...node, params } : node)
+    };
+
+    expect(() => validateJudgmentDAG(dag)).toThrowError(
+      expect.objectContaining({ code: 'invalid_contract', message: expect.stringContaining('nodes[0].params') })
+    );
   });
 
   it('rejects a dependency that does not name a node before execution', () => {

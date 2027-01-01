@@ -251,6 +251,49 @@ a.bb-inbox-title:focus-visible {
   font-size: 13px;
 }
 
+.bb-inbox-uncollected-line {
+  color: var(--bb-color-ink);
+  display: flex;
+  align-items: center;
+  gap: var(--bb-space-2);
+  margin: 0;
+}
+
+.bb-inbox-uncollected-help {
+  flex: none;
+  box-sizing: border-box;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--bb-color-border);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--bb-color-ink);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.bb-inbox-uncollected-help:focus-visible {
+  outline: 2px solid var(--bb-color-ink);
+  outline-offset: 2px;
+}
+
+.bb-inbox-uncollected-detail {
+  margin-top: var(--bb-space-2);
+  padding: var(--bb-space-2) var(--bb-space-3);
+  border: 1px solid var(--bb-color-border);
+  border-radius: var(--bb-radius-sm);
+  color: var(--bb-color-ink);
+  overflow-wrap: anywhere;
+}
+
+.bb-inbox-uncollected-detail[hidden] { display: none; }
+.bb-inbox-uncollected-detail p { margin: 0; }
+.bb-inbox-uncollected-detail p + p { margin-top: var(--bb-space-1, 4px); }
+
 .bb-inbox-empty {
   margin: 0 0 var(--bb-space-3);
   color: var(--bb-color-ink);
@@ -366,9 +409,12 @@ a.bb-inbox-title:focus-visible {
 
 /* The queue (inbox-queue.js): one ordered list, the material in a sheet, and the bar that can take a press back. */
 .bb-inbox.is-queue { display: flex; flex-direction: column; min-width: 0; min-height: 100%; }
-.bb-inbox-queue-toolbar { position: sticky; top: var(--bb-page-header-height); z-index: 17; margin-bottom: var(--bb-space-4); background: var(--bb-color-canvas); border-bottom: 1px solid var(--bb-color-border); }
+.bb-inbox-queue-toolbar { position: sticky; top: var(--bb-page-header-height); z-index: 17; display: flex; flex-wrap: wrap; align-items: center; gap: var(--bb-space-1) var(--bb-space-3); margin-bottom: var(--bb-space-4); background: var(--bb-color-canvas); border-bottom: 1px solid var(--bb-color-border); }
 .bb-inbox-queue-toolbar .bb-inbox-tabs { margin: 0 0 -1px; }
 .bb-inbox-queue-toolbar .bb-inbox-tab.is-selected .bb-inbox-count { background: var(--bb-color-mint); color: var(--bb-color-accent); }
+.bb-inbox-queue-toolbar .bb-inbox-uncollected { margin: 0; font-size: 12px; }
+.bb-inbox-queue-toolbar .bb-inbox-uncollected-line { gap: var(--bb-space-1); color: var(--bb-color-slate); }
+.bb-inbox-queue-toolbar .bb-inbox-uncollected-detail { position: absolute; top: calc(100% + var(--bb-space-2)); left: 0; z-index: 20; box-sizing: border-box; max-width: min(360px, 100%); margin-top: 0; background: var(--bb-color-panel); box-shadow: var(--bb-shadow-help); font-size: 13px; }
 .bb-inbox-queue-panel { flex: 1; min-width: 0; padding-bottom: var(--bb-space-5); }
 .bb-inbox-queue-panel > .bb-ws-notice { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--bb-space-1); margin: 0 0 var(--bb-space-4); }
 .bb-inbox-queue-written { margin: var(--bb-space-2) 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }

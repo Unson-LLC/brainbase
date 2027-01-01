@@ -664,3 +664,58 @@ describe('meeting minutes table drawer multiple versions', () => {
     ui.destroy();
   });
 });
+
+describe('meeting minutes table delayed initial load tab counts', () => {
+  const badges = doc => doc.querySelectorAll('button[role=tab] b.bb-ws-tab-count');
+
+  it('does not show "0" on tabs while the initial list fetch is delayed, then shows real 0 after completion', async () => {
+    let resolveList;
+    const delayed = new Promise(resolve => { resolveList = resolve; });
+    const { doc, ui } = mount({
+      fetcher: () => delayed,
+      // Fast participant directory resolution triggers an intermediate renderList() while list loading is still pending.
+      loadParticipantNames: async () => new Map([['per_1', '担当者A']]),
+    });
+    await flush();
+    expect(badges(doc)).toHaveLength(4);
+    for (const badge of badges(doc)) {
+      expect(badge.textContent).toBe('');
+      expect(badge.classList.contains('is-loading')).toBe(true);
+      expect(badge.getAttribute('aria-hidden')).toBe('true');
+    }
+    resolveList(response({ absence_confirmed: true, meetings: [] }));
+    await flush();
+    for (const badge of badges(doc)) {
+      expect(badge.textContent).toBe('0');
+      expect(badge.classList.contains('is-loading')).toBe(false);
+      expect(badge.getAttribute('aria-hidden')).toBeNull();
+      expect(badge.getAttribute('aria-label')).toBe('0件');
+    }
+    ui.destroy();
+  });
+
+  it('populates real tab counts once a delayed initial list fetch resolves with meetings', async () => {
+    let resolveList;
+    const delayed = new Promise(resolve => { resolveList = resolve; });
+    const { doc, ui } = mount({
+      fetcher: () => delayed,
+      currentPrincipalId: 'per_self',
+    });
+    await flush();
+    for (const badge of badges(doc)) expect(badge.textContent).toBe('');
+    resolveList(response({
+      absence_confirmed: true,
+      meetings: [
+        {
+          meeting: { meeting_id: 'm1', title: '定例', project_codes: ['p1'], participant_ids: ['per_self'] },
+          minutes: [{ minutes_id: 'doc1', current_version_id: 'v1' }],
+          current_version_states: [{ minutes_id: 'doc1', version_id: 'v1', status: 'pending' }],
+        },
+      ],
+    }));
+    await flush();
+    expect(badges(doc).map(badge => badge.textContent)).toEqual(['1', '1', '1', '1']);
+    for (const badge of badges(doc)) expect(badge.classList.contains('is-loading')).toBe(false);
+    ui.destroy();
+  });
+});

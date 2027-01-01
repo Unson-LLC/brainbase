@@ -1,5 +1,5 @@
 /*
- * Shared look of the local Graph screens (プロジェクトと関係者・情報と関係).
+ * Shared look of the local Graph screens (プロジェクトと関係者・会社の正本).
  * Load after workspace-kit.css: the page head, notices, metrics, ledgers and
  * the right rail come from the kit (the organization edition's screen
  * pattern).  This file adds what the Graph screens need on top of it — the

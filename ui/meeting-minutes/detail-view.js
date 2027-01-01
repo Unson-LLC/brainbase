@@ -70,11 +70,12 @@ export function createMeetingDetailView(ctx) {
     meetingLabel,
     meetingLabelText,
     minutesConfirmation,
-    minutesListState,
+    minutesListState, hideConfirmationState: hide = false,
     versionActionExtensions,
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
+    reading,
   } = ctx;
 
   let versionBox = null;
@@ -325,9 +326,9 @@ function appendVersionActionExtensions(doc, section, {
 
     if (!allowed) {
       if (needsProject) {
-        appendOnce('project-selection', '確認・編集するには、プロジェクトを1つ選んでください。');
+        appendOnce('project-selection', hide ? '編集するには、プロジェクトを1つ選んでください。' : '確認・編集するには、プロジェクトを1つ選んでください。');
       } else {
-        appendOnce('permission', 'この画面では読むことだけができます。確認はプロジェクトの編集権限がある人が行います。');
+        appendOnce('permission', hide ? 'この画面では読むことだけができます。編集はプロジェクトの編集権限がある人が行います。' : 'この画面では読むことだけができます。確認はプロジェクトの編集権限がある人が行います。');
       }
     }
     if (url) {
@@ -520,6 +521,7 @@ function appendVersionActionExtensions(doc, section, {
 
   function refreshParticipants(meeting) {
     if (participantsSlot && state.detail?.meeting?.meeting_id === meeting.meeting_id) fillParticipants(participantsSlot, meeting);
+    reading.syncWho();
   }
 
   async function loadParticipants(detail, isCurrentRequest, { notice = '' } = {}) {
@@ -764,7 +766,7 @@ function appendVersionActionExtensions(doc, section, {
       const banner = makeElement(doc, 'div', { className: 'bb-minutes-old-version' });
       const latestName = latestState.code === 'confirmed' ? '確認済み' : latestState.label;
       banner.append(makeElement(doc, 'p', {
-        textContent: `古い版を表示しています。最新は${versionLabel(versions, latest)}（${latestName}）です。`,
+        textContent: `古い版を表示しています。最新は${versionLabel(versions, latest)}${hide ? '' : `（${latestName}）`}です。`,
       }));
       banner.append(button(doc, '最新の版を見る', () => rerender(detail, documentRecord, latest)));
       section.append(banner);
@@ -775,7 +777,7 @@ function appendVersionActionExtensions(doc, section, {
     if (selectedState.code === 'confirmed') {
       refreshActorLabels.push(() => { selectedChip.textContent = confirmationDetail(selected.confirmation, resolveActor); });
     }
-    actions.append(selectedChip);
+    if (!hide) actions.append(selectedChip);
     let confirmBtn = null;
     let editBtn = null;
     let withdrawBtn = null;
@@ -789,7 +791,7 @@ function appendVersionActionExtensions(doc, section, {
       for (const historyBtn of historyButtons) historyBtn.disabled = busy;
     };
     if (!withdrawal && !editing) {
-      if (selected && canEdit(detail, documentRecord) && !isRecord(selected.confirmation) && selectedState.code !== 'unknown' && selectedState.code !== 'creating') {
+      if (!hide && selected && canEdit(detail, documentRecord) && !isRecord(selected.confirmation) && selectedState.code !== 'unknown' && selectedState.code !== 'creating') {
         const confirm = button(doc, 'この版を確認済みにする', async () => {
           if (ctx.activeDocumentAction || confirm.disabled) return;
           if (!canEdit(detail, documentRecord)) {
@@ -844,7 +846,7 @@ function appendVersionActionExtensions(doc, section, {
       }
     }
     // The drawer's title already shows the state; the footer repeats it only for an old version.
-    if (tablePage) { detailDrawer.footer.replaceChildren(...[...actions.children].filter((child, index) => index > 0 || viewingOld)); }
+    if (tablePage) { detailDrawer.footer.replaceChildren(...[...actions.children].filter((child, index) => hide || index > 0 || viewingOld)); }
     else section.append(actions);
     if (!withdrawal && canEdit(detail, documentRecord) && !mayWithdraw(documentRecord)) {
       section.append(makeElement(doc, 'p', { className: 'bb-minutes-withdraw-guard', textContent: '取り下げられるのは、この議事録を作った人だけです。' }));
@@ -898,7 +900,7 @@ function appendVersionActionExtensions(doc, section, {
       if (viewingOld) {
         const latestName = latestState.code === 'confirmed' ? '確認済み' : latestState.label;
         meta.classList.add('is-old');
-        metaSpan.textContent = `古い版です。最新は${versionLabel(versions, latest)}（${latestName}）`;
+        metaSpan.textContent = `古い版です。最新は${versionLabel(versions, latest)}${hide ? '' : `（${latestName}）`}`;
         metaSpan.setAttribute('role', 'status');
         meta.append(button(doc, '最新の版に戻る', () => {
           if (ctx.activeDocumentAction) return;
@@ -935,14 +937,12 @@ function appendVersionActionExtensions(doc, section, {
         const line1 = makeElement(doc, 'span', { className: 'bb-minutes-version-line' });
         line1.append(
           makeElement(doc, 'strong', { textContent: `${versionLabel(versions, version)}${isLatest ? '（最新）' : ''}` }),
-          stateChip(itemState),
+          ...(hide ? [] : [stateChip(itemState)]),
           makeElement(doc, 'span', { className: 'bb-minutes-version-stamp', textContent: historyStamp(version, clock()) }),
         );
-        const secondaryLine = makeElement(doc, 'span', {
-          className: 'bb-minutes-version-line is-secondary',
-          textContent: historySecondLine(version, versions, latest, resolveActor),
-        });
-        refreshActorLabels.push(() => { secondaryLine.textContent = historySecondLine(version, versions, latest, resolveActor); });
+        const secondLine = () => hide ? [creatorFact(version, resolveActor), ...(version?.predecessor_version_id ? [`${versionLabel(versions, versions.find(c => c.version_id === version.predecessor_version_id))}を訂正`] : [])].join('・') : historySecondLine(version, versions, latest, resolveActor);
+        const secondaryLine = makeElement(doc, 'span', { className: 'bb-minutes-version-line is-secondary', textContent: secondLine() });
+        refreshActorLabels.push(() => { secondaryLine.textContent = secondLine(); });
         versionButton.append(line1, secondaryLine);
         versionButton.addEventListener('click', () => {
           if (ctx.activeDocumentAction) return;
@@ -1142,7 +1142,7 @@ function appendVersionActionExtensions(doc, section, {
         state.editingMinutesId = null;
         const savedDraft = ctx.draft; ctx.draft = null;
         await loadDetail(detail.meeting.meeting_id);
-        if (!state.detailError) setStatus(`第${versions.length + 1}版として保存しました。確認待ちです。`, 'success');
+        if (!state.detailError) setStatus(`第${versions.length + 1}版として保存しました。${hide ? '' : '確認待ちです。'}`, 'success');
         else if (tablePage && savedDraft) { savedDraft.saving=false; ctx.draft=savedDraft; state.editingMinutesId=documentRecord.minutes_id; rerender(detail,documentRecord,selected); }
       } catch (error) {
         if (ctx.activeDocumentAction?.minutesId === documentRecord.minutes_id && ctx.activeDocumentAction.kind === 'save') {
@@ -1204,22 +1204,20 @@ function appendVersionActionExtensions(doc, section, {
           : (Array.isArray(detail.minutes)
             ? detail.minutes.filter((item) => item?.minutes_id !== documentRecord.minutes_id && !isRecord(item?.withdrawal)).length
             : 0);
-        if (tablePage && remainingActive === 0) {
-          state.meetings = state.meetings.filter((entry) => entry?.meeting?.meeting_id !== detail.meeting.meeting_id);
-          state.meetingId = null;
-          state.minutesId = null;
-          state.versionId = null;
-          state.detail = null;
-          state.detailError = null;
-          renderList();
-          detailDrawer.close();
-          setStatus('議事録を取り下げました。', 'success');
-          await loadMeetings({ quiet: true, preserveStatus: true });
-          if (!ctx.disposed && !state.listError) setStatus('議事録を取り下げました。', 'success');
-          return;
-        }
         if (remainingActive === 0) {
+          const beforeCount = state.meetings.length;
           state.meetings = state.meetings.filter((entry) => entry?.meeting?.meeting_id !== detail.meeting.meeting_id);
+          const removed = beforeCount - state.meetings.length;
+          if (removed > 0 && typeof state.totalCount === 'number' && Number.isSafeInteger(state.totalCount) && state.totalCount >= 0) state.totalCount = Math.max(0, state.meetings.length, state.totalCount - removed);
+          if (tablePage) {
+            state.meetingId = null; state.minutesId = null; state.versionId = null; state.detail = null; state.detailError = null;
+            renderList();
+            detailDrawer.close();
+            setStatus('議事録を取り下げました。', 'success');
+            await loadMeetings({ quiet: true, preserveStatus: true });
+            if (!ctx.disposed && !state.listError) setStatus('議事録を取り下げました。', 'success');
+            return;
+          }
           renderList();
         }
         if (hasValidDetail) {
@@ -1248,7 +1246,7 @@ function appendVersionActionExtensions(doc, section, {
     return panel;
   }
 
-  function renderDetail(detail, documentRecord = null, selectedVersion = null) {
+  function renderDetailBase(detail, documentRecord = null, selectedVersion = null) {
     if (ctx.pendingWrite) return;
     // Reloading the list after create used to flash the "choose a meeting" text inside the closing create form.
     // Every other empty render (a canceled write included) still clears the drawer.
@@ -1296,7 +1294,7 @@ function appendVersionActionExtensions(doc, section, {
       const card = makeElement(doc, 'div', { className: 'mp-detail-card' });
       card.append(makeElement(doc, 'h2', { textContent: text(meeting.title, '無題の会議') }));
       const meta = makeElement(doc, 'div', { className: 'mp-card-meta' });
-      meta.append(minutesConfirmation(doc, minutesListState(detail)), context.root); card.append(meta);
+      meta.append(...(hide ? [] : [minutesConfirmation(doc, minutesListState(detail))]), context.root); card.append(meta);
       detailDrawer.top.replaceChildren(card);
       const facts = makeElement(doc, 'div', { className: 'mp-facts' });
       facts.append(workspaceKit.workspaceFormRow(doc, { label: '日時', control: makeElement(doc, 'span', { textContent: when }), appearance: 'quiet' }));
@@ -1312,7 +1310,7 @@ function appendVersionActionExtensions(doc, section, {
       const currentDocument = documentRecord ?? (detail.minutes ?? []).find(d => d.minutes_id === selectedDocumentId) ?? detail.minutes?.[0];
       const currentVersion = detail.versions.find(v => v.version_id === currentDocument?.current_version_id);
       // Before anyone confirms, the 確認待ち mark under the title already says so.
-      if (currentVersion?.confirmation) {
+      if (!hide && currentVersion?.confirmation) {
         const resolveActor = (id, explicitName) => actorLabel(id, explicitName, detail);
         const confirmFact = makeElement(doc, 'span', { textContent: confirmationDetail(currentVersion.confirmation, resolveActor) });
         refreshActorLabels.push(() => { confirmFact.textContent = confirmationDetail(currentVersion.confirmation, resolveActor); });
@@ -1361,6 +1359,8 @@ function appendVersionActionExtensions(doc, section, {
     if (tablePage && connectionsSlot) { connectionsSlot.classList.add('mp-detail-section'); detailPane.append(connectionsSlot); }
   }
 
+  // The optional reading layout decorates the finished detail; without it nothing changes.
+  const renderDetail = (...args) => { renderDetailBase(...args); reading.decorate(detailPane, ...args); };
 
   return {
     renderDetail,

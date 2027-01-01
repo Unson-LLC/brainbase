@@ -64,6 +64,17 @@ describe('task tool registration', () => {
     assert.deepEqual(tool?.inputSchema.required, ['task_id', 'expected_version']);
   });
 
+  it('exposes execution_mode on create_task and update_task but not transition_task', () => {
+    for (const name of ['create_task', 'update_task']) {
+      const tool = taskTools.find((candidate) => candidate.name === name);
+      const properties = tool?.inputSchema.properties as Record<string, { enum?: string[] }>;
+      assert.deepEqual(properties.execution_mode?.enum, ['agent_executable', 'record_only']);
+    }
+    const transition = taskTools.find((candidate) => candidate.name === 'transition_task');
+    const properties = transition?.inputSchema.properties as Record<string, unknown>;
+    assert.equal(properties.execution_mode, undefined);
+  });
+
   it('exposes source_refs_append without exposing source_refs replacement on update_task', () => {
     const tool = taskTools.find((candidate) => candidate.name === 'update_task');
     const properties = tool?.inputSchema.properties as Record<string, {
@@ -78,8 +89,9 @@ describe('task tool registration', () => {
   it('exposes the agent create_task schema with assignment but without approval fields', () => {
     const properties = agentCreateTaskTool.inputSchema.properties as Record<string, unknown>;
     assert.deepEqual(Object.keys(properties).sort(), [
-      'assignee', 'description', 'due_at', 'idempotency_key', 'priority', 'project_codes', 'source_refs', 'title',
+      'assignee', 'description', 'due_at', 'execution_mode', 'idempotency_key', 'priority', 'project_codes', 'requester_person_id', 'source_refs', 'title',
     ]);
+    assert.deepEqual((properties.execution_mode as { enum?: string[] }).enum, ['agent_executable', 'record_only']);
     assert.deepEqual(agentCreateTaskTool.inputSchema.required, ['title', 'project_codes']);
   });
 
@@ -329,6 +341,63 @@ describe('delete_task', () => {
 });
 
 describe('create_task', () => {
+  it('forwards execution_mode when provided, omits it when omitted, and rejects invalid values', async () => {
+    const captured: CapturedRequest[] = [];
+    const omitted = await handleTaskToolCall('create_task', { title: 'Default mode' }, dependencies({ fetch: capturingFetch(captured) }));
+    const recordOnly = await handleTaskToolCall('create_task', { title: 'Record', execution_mode: 'record_only' }, dependencies({ fetch: capturingFetch(captured) }));
+    assert.equal(omitted?.status, 'ok');
+    assert.equal(recordOnly?.status, 'ok');
+    assert.deepEqual(captured[0].body, { title: 'Default mode' });
+    assert.deepEqual(captured[1].body, { title: 'Record', execution_mode: 'record_only' });
+    let called = false;
+    const invalid = await handleTaskToolCall('create_task', { title: 'Invalid', execution_mode: 'manual' }, dependencies({
+      fetch: async () => { called = true; return new Response('{}'); },
+    }));
+    assert.equal(invalid?.error?.code, 'task_input_invalid');
+    assert.equal(called, false);
+  });
+
+  describe.each(['human', 'agent'])('%s requester_person_id', (path) => {
+    const agent = path === 'agent';
+    const args = { title: 'Review', project_codes: ['project_a'] };
+    const auth = agent ? { getAgentTaskToken: async () => 'bbsvc_agent-token' } : {};
+
+    it('exposes an optional requester and forwards it only when supplied', async () => {
+      const tool = agent ? agentCreateTaskTool : taskTools.find((item) => item.name === 'create_task');
+      assert.ok(tool?.inputSchema.properties?.requester_person_id);
+      assert.ok(!tool.inputSchema.required?.includes('requester_person_id'));
+      const captured: CapturedRequest[] = [];
+      const task = { id: 'ct1.task', version: 1, status: 'pending', title: args.title };
+      for (const input of [args, { ...args, requester_person_id: 'per_requester' }]) {
+        const result = await handleTaskToolCall('create_task', input, dependencies({
+          ...auth, fetch: capturingFetch(captured, Response.json(agent ? { task } : task)),
+        }));
+        assert.equal(result?.status, 'ok');
+      }
+      assert.equal(Object.hasOwn(captured[0].body, 'requester_person_id'), false);
+      assert.equal(captured[1].body.requester_person_id, 'per_requester');
+    });
+
+    it('rejects invalid requester IDs before calling the API', async () => {
+      const captured: CapturedRequest[] = [];
+      for (const requester_person_id of ['', '  ', null, 42, 'agent_other', 'per_', 'per_a b']) {
+        const result = await handleTaskToolCall('create_task', { ...args, requester_person_id },
+          dependencies({ ...auth, fetch: capturingFetch(captured) }));
+        assert.equal(result?.error?.code, 'task_input_invalid');
+      }
+      assert.equal(captured.length, 0);
+    });
+
+    it.each(['requester_person_id_required', 'requester_person_id_invalid'])('preserves API error %s', async (code) => {
+      const input = code === 'requester_person_id_required' ? args : { ...args, requester_person_id: 'per_unknown' };
+      const result = await handleTaskToolCall('create_task', input, dependencies({
+        ...auth, fetch: async () => Response.json({ code }, { status: 400 }),
+      }));
+      assert.equal(result?.error?.http_status, 400);
+      assert.equal(result?.error?.code, code);
+    });
+  });
+
   it('forwards a completion contract unchanged on create', async () => {
     const captured: CapturedRequest[] = [];
     const completionContract = {
@@ -472,6 +541,23 @@ describe('purpose_label', () => {
 });
 
 describe('update_task', () => {
+  it('PATCHes execution_mode as the only update field and rejects invalid values', async () => {
+    const captured: CapturedRequest[] = [];
+    const result = await handleTaskToolCall(
+      'update_task',
+      { task_id: 'ct1.task', expected_version: 2, execution_mode: 'record_only' },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    assert.equal(result?.status, 'ok');
+    assert.deepEqual(captured[0].body, { expected_version: 2, execution_mode: 'record_only' });
+    const invalid = await handleTaskToolCall(
+      'update_task',
+      { task_id: 'ct1.task', expected_version: 2, execution_mode: 'manual' },
+      dependencies(),
+    );
+    assert.equal(invalid?.error?.code, 'task_input_invalid');
+  });
+
   it('PATCHes a completion contract as the only update field', async () => {
     const captured: CapturedRequest[] = [];
     const completionContract = {
@@ -641,6 +727,17 @@ describe('update_task', () => {
 });
 
 describe('transition_task', () => {
+  it('does not forward execution_mode on transition requests', async () => {
+    const captured: CapturedRequest[] = [];
+    const result = await handleTaskToolCall(
+      'transition_task',
+      { task_id: 'ct1.task', expected_version: 2, to_status: 'in_progress', execution_mode: 'record_only' },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    assert.equal(result?.status, 'ok');
+    assert.deepEqual(captured[0].body, { expected_version: 2, to_status: 'in_progress' });
+  });
+
   it('POSTs the transition with expected_version and to_status', async () => {
     const captured: CapturedRequest[] = [];
     const result = await handleTaskToolCall(
@@ -946,6 +1043,30 @@ describe('create_task with an agent credential', () => {
     assert.equal(captured[0].headers.Authorization, 'Bearer bbsvc_agent-token');
   });
 
+  it('forwards execution_mode on the agent create path and rejects invalid values', async () => {
+    const captured: CapturedRequest[] = [];
+    const response = new Response(JSON.stringify({
+      task: { id: 'ct1.agent', version: 1, status: 'pending', title: 'Agent record' },
+      actor: { member_id: 'agent_worker', owner_person_id: 'per_owner', credential_id: 'credential_a' },
+      operation_id: 'mcp:fixed-request-id',
+    }), { status: 201, headers: { 'content-type': 'application/json' } });
+    const result = await handleTaskToolCall(
+      'create_task',
+      { title: 'Agent record', project_codes: ['project_a'], execution_mode: 'record_only' },
+      agentDependencies(captured, response),
+    );
+    assert.equal(result?.status, 'ok');
+    assert.equal(captured[0].body.execution_mode, 'record_only');
+    let called = false;
+    const invalid = await handleTaskToolCall(
+      'create_task',
+      { title: 'Bad mode', project_codes: ['project_a'], execution_mode: 'invalid' },
+      agentDependencies([], undefined, { fetch: async () => { called = true; return new Response('{}'); } }),
+    );
+    assert.equal(invalid?.error?.code, 'task_input_invalid');
+    assert.equal(called, false);
+  });
+
   it('does not follow redirects with the agent bearer', async () => {
     const calls: Array<{ url: string; init?: RequestInit }> = [];
     const thatFetch = async (url: string | URL | Request, init?: RequestInit) => {
@@ -967,6 +1088,7 @@ describe('create_task with an agent credential', () => {
     const cases = [
       { title: 'x', project_codes: ['a', 'b'] },
       { title: 'x', project_codes: [] },
+      { title: 'x', project_codes: ['a'], requester_person_id: 'per_requester', unknown: true },
       { title: 'x', project_codes: ['a'], assignee_person_id: 'per_other' },
       { title: 'x', project_codes: ['a'], completion_contract: { goal: 'g', criteria: [{ id: 'c', condition: 'd' }] } },
       { title: 'x', project_codes: ['a'], purpose_label: 'purpose' },

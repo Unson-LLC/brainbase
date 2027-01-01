@@ -46,15 +46,15 @@ import {
   listState,
 } from './meeting-minutes/normalize.js';
 import { createMeetingCreateForm } from './meeting-minutes/create-form.js';
-import { createMeetingDetailView } from './meeting-minutes/detail-view.js';
+import { createMeetingDetailView } from './meeting-minutes/detail-view.js?capability=hide-confirmation-state-v1';
 
 // A new lazy screen must not reuse the pre-search-band kit cached by an open tab.
 // The capability query gives this compatible kit its own browser module identity.
 import * as workspaceKit from './workspace-kit.js?capability=search-band-v1';
 const { workspaceActionIcon, workspaceSearchBand, workspaceCompactToolbar, workspaceCombobox, workspaceDetailDrawer } = workspaceKit;
 
-// Likewise, an open tab may hold a page module cached from before listCountNote existed.
-import { createMinutesPage, isWithdrawnMeetingEntry, listCountNote, minutesListState, minutesDateCell, minutesConfirmation } from './meeting-minutes-page.js?capability=list-count-note-v1';
+// Likewise, an open tab may hold page and detail modules cached from before hideConfirmationState and formatListCount existed.
+import { createMinutesPage, isWithdrawnMeetingEntry, formatListCount, mergeTotalCount, minutesListState, minutesDateCell, minutesConfirmation } from './meeting-minutes-page.js?capability=total-count-v1';
 
 export const MEETING_MINUTES_UI_CONTRACT_VERSION = 'brainbase.meeting-minutes-ui.v1';
 
@@ -127,32 +127,20 @@ function idempotencyKey() {
 }
 
 function createHttpError(status, payload) {
-  const rawError = payload?.error;
-  const errorObj = isRecord(rawError) ? rawError : {};
-  const stringError = typeof rawError === 'string' && rawError.trim() ? rawError.trim() : '';
-  const message = text(errorObj.message) || text(payload?.message) || `HTTP ${status}`;
-  const result = new Error(message);
-  result.name = 'MeetingMinutesUIHttpError';
-  result.status = status;
-  result.code = text(errorObj.code) || stringError || `http_${status}`;
-  return result;
+  const raw = payload?.error;
+  const info = isRecord(raw) ? raw : {};
+  return Object.assign(new Error(text(info.message) || text(payload?.message) || `HTTP ${status}`), {
+    name: 'MeetingMinutesUIHttpError', status, code: text(info.code) || (typeof raw === 'string' && raw.trim()) || `http_${status}`,
+  });
 }
 
 function isAccessDenied(error) {
-  const status = Number(error?.status);
-  const code = text(error?.code);
-  return status === 401 || status === 403 || status === 404
-    || code === 'authorization_denied' || code === 'not_found'
-    || code === 'meeting_minutes_scope_denied'
-    || code === 'authentication_required'
-    || code === 'meeting_minutes_authentication_required';
+  return [401, 403, 404].includes(Number(error?.status)) || ['authorization_denied', 'not_found', 'meeting_minutes_scope_denied', 'authentication_required', 'meeting_minutes_authentication_required'].includes(text(error?.code));
 }
 
 function preserveLoadedStateOnFailure(error) {
-  if (isAccessDenied(error)) return false;
   const status = Number(error?.status);
-  if (Number.isFinite(status)) return status === 408 || status === 429 || status >= 500;
-  return true;
+  return !isAccessDenied(error) && (!Number.isFinite(status) || status === 408 || status === 429 || status >= 500);
 }
 
 export function createMeetingMinutesUI({
@@ -161,7 +149,7 @@ export function createMeetingMinutesUI({
   detailPresentation = 'inline',
   toolbarPresentation = 'expanded',
   pagePresentation,
-  recommendGrouping,
+  recommendGrouping, hideConfirmationState = false,
   initialView,
   onViewChange,
   participantIdentities,
@@ -199,6 +187,8 @@ export function createMeetingMinutesUI({
   canEditMinutes,
   hostFilters = [],
   currentPrincipalId,
+  readingLayout,
+  loadReadingLayout = () => import('./meeting-minutes/reading-layout.js'),
   // Opt-in: send the keyword to the host list endpoint as `query` (title, participants and
   // published current body, AND-matched) instead of narrowing only the loaded titles.
   // Omitted or false keeps the client-side keyword filter exactly as before.
@@ -219,7 +209,7 @@ export function createMeetingMinutesUI({
     minutesId: null,
     versionId: null,
     loading: false,
-    nextCursor: null,
+    nextCursor: null, totalCount: null, // totalCount: the optional total_count of the list API, or null when unknown.
     moreError: null,
     listError: null,
     detailError: null,
@@ -236,7 +226,7 @@ export function createMeetingMinutesUI({
     participants: null,
   };
   let disposed = false;
-  const useServerSearch = serverSearch === true;
+  const useServerSearch = serverSearch === true, hideConfirmation = hideConfirmationState === true;
   // The keyword the next full list load sends. It changes only after the debounce settles
   // and never while an IME composition is open.
   let committedQuery = '';
@@ -298,7 +288,7 @@ export function createMeetingMinutesUI({
   heading.append(
     makeElement(doc, 'div', { className: 'bb-minutes-eyebrow', textContent: page?.source ?? '正本の議事録' }),
     makeElement(doc, 'h1', { textContent: '議事録' }),
-    makeElement(doc, 'p', { className: 'bb-minutes-lead', textContent: '新しい会議から読み、確認待ちを見つけて確認します。' }),
+    makeElement(doc, 'p', { className: 'bb-minutes-lead', textContent: hideConfirmation ? '新しい会議から読みます。' : '新しい会議から読み、確認待ちを見つけて確認します。' }),
   );
   const status = makeElement(doc, 'p', { className: 'bb-minutes-status', attrs: { role: 'status', 'aria-live': 'polite' } });
   const toolbar = makeElement(doc, 'div', {
@@ -402,9 +392,7 @@ export function createMeetingMinutesUI({
   }
   // Server search results already matched the keyword on fields the list does not carry
   // (participants, body), so the client keeps every other filter but not the keyword.
-  const matchesLocalFilters = useServerSearch
-    ? (entry, filters) => matchesFilters(entry, { ...filters, query: '' })
-    : matchesFilters;
+  const matchesLocalFilters = (entry, filters) => matchesFilters(entry, { ...filters, ...(useServerSearch ? { query: '' } : {}), ...(hideConfirmation ? { status: '' } : {}) });
   const fromInput = makeElement(doc, 'input', { className: 'bb-minutes-input', type: 'date', attrs: { 'aria-label': '期間の始め' } });
   const toInput = makeElement(doc, 'input', { className: 'bb-minutes-input', type: 'date', attrs: { 'aria-label': '期間の終わり' } });
   fromInput.addEventListener('change', () => { state.filters.from = fromInput.value; renderList(); });
@@ -412,20 +400,20 @@ export function createMeetingMinutesUI({
   const period = makeElement(doc, 'span', { className: 'bb-minutes-filter-period' });
   period.append(fromInput, makeElement(doc, 'span', { className: 'bb-minutes-filter-period-sep', textContent: '〜', attrs: { 'aria-hidden': 'true' } }), toInput);
   const participantBox = filterCombobox('参加者', [{ value: '', label: 'すべての参加者' }], '', (value) => { state.filters.participant = value; renderList(); });
-  const statusBox = filterCombobox('確認の状態', STATE_FILTERS, '', (value) => { state.filters.status = value; renderList(); });
+  const statusBox = hideConfirmation ? null : filterCombobox('確認の状態', STATE_FILTERS, '', (value) => { state.filters.status = value; renderList(); });
   const sortBox = filterCombobox('並べ替え', SORTS, state.sort, (value) => { state.sort = value; renderList(); });
   const hostSlot = makeElement(doc, 'div', { className: 'bb-minutes-filter-host' });
   const participantField = filterField('参加者', participantBox.root);
-  const statusField = filterField('確認の状態', statusBox.root);
+  const statusField = hideConfirmation ? null : filterField('確認の状態', statusBox.root), statusParts = statusField ? [statusField] : [];
   const reset = button(doc, '条件を外す', () => clearFilters(), { className: 'bb-minutes-button bb-minutes-filter-reset' });
   const keywordField = filterField('キーワード', keyword, 'is-keyword');
   const sortField = filterField('並べ替え', sortBox.root);
   let compactToolbar = null;
   if (compact && !tablePage) {
     const filters = makeElement(doc, 'div', { className: 'bb-minutes-compact-filters' });
-    filters.append(hostSlot, filterField('期間', period, 'is-period'), participantField, statusField);
+    filters.append(hostSlot, filterField('期間', period, 'is-period'), participantField, ...statusParts);
     compactToolbar = searchBand ? workspaceSearchBand(doc, { root: toolbar, query: keyword, filters, sort: sortBox, reset, onResetSort: () => { state.sort = SORTS[0].value; renderList(); } }) : workspaceCompactToolbar(doc, { root: toolbar, query: keyword, filters, sort: sortBox, reset });
-  } else if (!tablePage) toolbar.append(keywordField, hostSlot, filterField('期間', period, 'is-period'), participantField, statusField, sortField, reset);
+  } else if (!tablePage) toolbar.append(keywordField, hostSlot, filterField('期間', period, 'is-period'), participantField, ...statusParts, sortField, reset);
   const hostBoxes = new Map();
   if (tablePage) {
     pageUI = createMinutesPage({ doc, state, screen, toolbar, listPane, keyword, clock,
@@ -440,7 +428,7 @@ export function createMeetingMinutesUI({
       sortMeetings, matchesFilters: matchesLocalFilters, serverSearchActive: () => serverSearchActive(), listState: minutesListState, versionNumber: listedVersionNumber,
       onRender: renderList, onCreate: () => runLeave(renderCreateForm), canCreate,
       appendCreateUnavailable, onOpen: id => runLeave(() => loadDetail(id)), recommendGrouping,
-      initialView, onViewChange,
+      initialView, onViewChange, hideConfirmationState: hideConfirmation,
     });
   }
 
@@ -559,10 +547,10 @@ export function createMeetingMinutesUI({
       value: state.filters.participant,
     });
     participantField.hidden = participants.length === 0;
-    const hasStates = meetings.some((entry) => listState(entry));
+    const hasStates = !hideConfirmation && meetings.some((entry) => listState(entry));
     if (!hasStates) state.filters.status = '';
-    statusBox.update({ value: state.filters.status });
-    statusField.hidden = !hasStates;
+    statusBox?.update({ value: state.filters.status });
+    if (statusField) statusField.hidden = !hasStates;
     sortBox.update({ value: state.sort });
     reset.hidden = !filtersActive();
     compactToolbar?.setFiltered(filtersActive());
@@ -746,7 +734,7 @@ export function createMeetingMinutesUI({
     if (label) appendLinePart(line, makeElement(doc, 'span', { className: 'bb-minutes-meeting-label', textContent: label }));
     const participantIds = participantsOf(entry);
     if (participantIds.length) appendLinePart(line, makeElement(doc, 'span', { textContent: participantIds.map(participantText).join('、') }));
-    const rowState = listState(entry);
+    const rowState = hideConfirmation ? null : listState(entry);
     if (rowState) appendLinePart(line, stateChip(rowState));
     const versionNumber = listedVersionNumber(entry);
     if (versionNumber >= 2) appendLinePart(line, makeElement(doc, 'span', { textContent: `第${versionNumber}版` }));
@@ -788,10 +776,11 @@ export function createMeetingMinutesUI({
     } else {
       appendCreateUnavailable(head);
     }
-    const narrowed = clientFiltersActive();
+    const hostNarrowed = currentHostFilters().some(filter => filter.placement !== 'scope' && (filter.multiple ? (filter.values ?? []).length > 0 : Boolean(text(filter.value))));
+    const narrowed = visible.length !== meetings.length || clientFiltersActive() || hostNarrowed;
     head.append(makeElement(doc, 'p', {
       className: 'bb-minutes-sort-note',
-      textContent: `${narrowed ? `${meetings.length}件中${visible.length}件` : `${meetings.length}件`}${listCountNote(state.nextCursor, serverSearchActive())}`,
+      textContent: formatListCount({ loadedCount: meetings.length, visibleCount: visible.length, narrowed, nextCursor: state.nextCursor, totalCount: state.totalCount, searching: serverSearchActive() }),
     }));
     if (compactToolbar) {
       const create = head.querySelector('button');
@@ -861,6 +850,15 @@ export function createMeetingMinutesUI({
     appendMore(listPane);
   }
 
+  let reading = { decorate() {}, syncWho() {}, set() {} }, pendingReading, readingFits = (l, d = state.detail) => isRecord(l) && Boolean(text(state.versionId)) && text(l.meetingId) === text(d?.meeting?.meeting_id) && text(l.versionId) === text(state.versionId) && Boolean(d?.versions?.some(v => v?.version_id === state.versionId)); // reading-layout.js loads only if readingLayout is given (if unserved the plain detail stays); while it loads, keep only a host value for the meeting/version on screen and drop it once the screen moves on
+  const readingGate = { decorate: (...a) => { if (pendingReading !== undefined && !readingFits(pendingReading, a[1])) pendingReading = undefined; reading.decorate(...a); }, syncWho: () => reading.syncWho(), set: layout => { pendingReading = readingFits(layout) ? layout : undefined; reading.set(layout); } };
+  if (!tablePage && readingLayout != null && readingLayout !== false) {
+    Promise.resolve().then(loadReadingLayout).then(({ createReadingLayoutView }) => {
+      if (disposed) return;
+      reading = createReadingLayoutView({ doc, state, makeElement, button, readingLayout, busy: () => Boolean(pendingWrite || activeDocumentAction), render: (...args) => detailView.renderDetail(...args) });
+      reading.set(pendingReading ?? null);
+    }).catch(error => console.warn('meeting-minutes: reading layout unavailable', error));
+  }
   detailView = createMeetingDetailView({
     doc,
     state,
@@ -893,11 +891,12 @@ export function createMeetingMinutesUI({
     meetingLabel,
     meetingLabelText,
     minutesConfirmation,
-    minutesListState,
+    minutesListState, hideConfirmationState: hideConfirmation,
     versionActionExtensions,
     runMinutesWrite,
     createWriteScope,
     advanceDetailGeneration,
+    reading: readingGate,
     get disposed() { return disposed; },
     get detailRequestGeneration() { return detailRequestGeneration; },
     get pendingWrite() { return pendingWrite; },
@@ -1001,7 +1000,7 @@ export function createMeetingMinutesUI({
       const unique = new Map(entries.map(entry => [entry?.meeting?.meeting_id, entry]));
       state.meetings = sortMeetings([...unique.values()].filter(entry => !isWithdrawnMeetingEntry(entry)));
       refreshCreateParticipantOptions?.();
-      state.nextCursor = next;
+      state.nextCursor = next; state.totalCount = mergeTotalCount(state.totalCount, payload, append);
       if (!append) state.searchQuery = query;
       if (!append) seenListCursors = new Set();
       if (next) seenListCursors.add(next);
@@ -1042,7 +1041,7 @@ export function createMeetingMinutesUI({
       const hadDetail = Boolean(state.detail) || state.meetingId !== null;
       if (!preserve) {
         state.meetings = [];
-        state.nextCursor = null;
+        state.nextCursor = null; state.totalCount = null;
         if (hadDetail) {
           advanceDetailGeneration();
           state.detail = null;
@@ -1088,7 +1087,7 @@ export function createMeetingMinutesUI({
       const allWithdrawn = detail.minutes.length > 0 && detail.minutes.every(d => isRecord(d?.withdrawal));
       if (allWithdrawn) {
         const beforeCount = state.meetings.length;
-        state.meetings = state.meetings.filter(e => e.meeting?.meeting_id !== meetingId);
+        state.meetings = state.meetings.filter(e => e.meeting?.meeting_id !== meetingId); if (state.totalCount !== null) state.totalCount = Math.max(state.meetings.length, state.totalCount - (beforeCount - state.meetings.length));
         if (state.meetings.length !== beforeCount || tablePage) renderList();
       } else if (tablePage) {
         const index = state.meetings.findIndex(e => e.meeting?.meeting_id === meetingId);
@@ -1139,6 +1138,7 @@ export function createMeetingMinutesUI({
     contractVersion: MEETING_MINUTES_UI_CONTRACT_VERSION,
     refresh: loadMeetings,
     openMeeting: meetingId => loadDetail(meetingId),
+    setReadingLayout: readingGate.set,
     requestLeave: action => requestLeave(action),
     destroy() {
       disposed = true; listRequestGeneration += 1; advanceDetailGeneration(); cancelSearchTimer();
@@ -1146,7 +1146,7 @@ export function createMeetingMinutesUI({
       pageUI?.destroy(); detailView?.destroy();
       detailDrawer?.dispose();
       compactToolbar?.destroy();
-      participantBox.destroy(); statusBox.destroy(); sortBox.destroy();
+      participantBox.destroy(); statusBox?.destroy(); sortBox.destroy();
       for (const entry of hostBoxes.values()) entry.box.destroy();
     },
     state,
