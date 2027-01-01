@@ -233,10 +233,43 @@ export function draftSourcePointer(sources) {
   return value ?? null;
 }
 
+const shownPointer = (row, input = row) => input.pointer || (row.unreadable ? '読み取れない出典' : '');
+
 /** What the review panel shows for the stored sources: the first one, and the others as references. */
 export function storedSourceSummary(draft, kindLabel) {
   const sources = readDraftSources(draft);
   if (!sources.stored) return {};
-  const [first, ...others] = sources.inputs.map((input, index) => ({ kind: input.kind, pointer: input.pointer || (sources.rows[index].unreadable ? '読み取れない出典' : '') }));
+  const [first, ...others] = sources.inputs.map((input, index) => ({ kind: input.kind, pointer: shownPointer(sources.rows[index], input) }));
   return { ...first, refs: others.map((row) => [row.pointer, row.kind && kindLabel(row.kind)].filter(Boolean).join(' / ')) };
+}
+
+// Storage may return the same fields in another order.
+const sameSource = (left, right) => stableText(left) === stableText(right);
+const stableText = (source) => JSON.stringify(source, (_key, value) => (isSourceRecord(value)
+  ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
+  : value));
+
+/**
+ * Sets the sources of a newly read version (`latest`) beside `kept`, the
+ * `source_pointer` the next save sends. `warning` says what that save would do
+ * to the latest sources, and is null when both are the same.
+ */
+export function compareDraftSources(latest, kept, kindLabel) {
+  const known = [latest?.source_pointer, latest?.source].some((value) => value !== undefined);
+  const current = draftSourcePointer(readDraftSources(latest));
+  const texts = (pointer) => {
+    const { stored, rows } = readDraftSources({ source_pointer: pointer });
+    return stored ? rows.map((row) => [row.kind && kindLabel(row.kind), shownPointer(row)].filter(Boolean).join(' / ')).filter(Boolean) : [];
+  };
+  const lines = (label, entries) => (entries.length ? entries : ['なし']).map((entry, index) => `${label}${entries.length > 1 ? `（${index + 1}件目）` : ''}: ${entry}`);
+  const latestTexts = texts(current);
+  const keptTexts = texts(kept);
+  const difference = !known ? '最新版の出典を確認できません。'
+    : sameSource(current, kept ?? null) ? null
+      : sameSource(latestTexts, keptTexts) ? '最新版の出典は、参照先と種別以外が違います。' : '最新版と出典が違います。';
+  return {
+    latest: known ? lines('確認した最新版の出典', latestTexts) : ['確認した最新版の出典: 確認できません'],
+    kept: lines('保持中の出典', keptTexts),
+    warning: difference && `${difference}保存すると、${keptTexts.length ? '保持中の出典に置き換わります' : '最新版の出典は消えます'}。`,
+  };
 }
