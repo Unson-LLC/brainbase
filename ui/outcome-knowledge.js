@@ -1025,7 +1025,7 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
   const sourceText = optionalText(draft.input_text ?? draft.text ?? model.input_text);
   const input = makeElement('textarea', { className: 'knowledge-control knowledge-textarea', value: sourceText, attrs: { name: 'input_text', rows: '8', maxlength: '20000', required: 'required', placeholder: '例: 顧客への初回提案では、まず利用目的と判断期限を確認する。' } });
   const sources = readDraftSources(draft);
-  const sourceRows = sources.rows.map((row, index) => {
+  const sourceRows = sources.inputs.map((row, index) => {
     const suffix = index ? `_${index + 1}` : '';
     return {
       pointer: makeElement('input', { className: 'knowledge-control', value: row.pointer, attrs: { name: `source_pointer${suffix}`, maxlength: '2048', placeholder: '許可された資料のURLまたはrepo相対参照（任意）' } }),
@@ -1037,7 +1037,7 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
   for (const control of draftControls) control.disabled = editLocked;
   const readDraftInput = () => {
     const values = sourceRows.map((row) => ({ pointer: row.pointer.value.trim(), kind: row.kind.value.trim() }));
-    return { input_text: input.value, source: values[0], ...(sources.stored ? { source_pointer: draftSourcePointer(sources, values) } : {}) };
+    return { input_text: input.value, source: values[0], ...(sources.stored ? { source_edits: { stored: draft.source_pointer, values } } : {}) };
   };
   for (const control of draftControls) {
     const syncInput = () => { if (!editLocked) callbacks.onInput?.(readDraftInput()); };

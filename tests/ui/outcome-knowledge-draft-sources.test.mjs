@@ -115,11 +115,23 @@ describe('edited draft sources', () => {
     expect(await draft.save()).toEqual(expected);
   });
 
-  it('keeps the other fields when an address is cleared and then typed', async () => {
-    const draft = await openDraft(detailed);
-    draft.edit('source_pointer', '');
-    draft.edit('source_pointer', OTHER);
-    expect(await draft.save()).toEqual({ ...detailed, uri: OTHER });
+  // A finished background read redraws the form between two inputs.
+  describe.each([['without a redraw', () => {}], ['with a redraw', (draft) => draft.controller.render()], ['with a finished read', (draft) => draft.controller.loadAuthorityDomains()]])('%s between inputs', (_when, between) => {
+    it.each([
+      ['a cleared address typed again', detailed, [['source_pointer', ''], ['source_pointer', OTHER]], { ...detailed, uri: OTHER }],
+      ['a cleared address put back', detailed, [['source_pointer', ''], ['source_pointer', URI]], detailed],
+      ['a cleared kind put back', detailed, [['source_kind', ''], ['source_kind', 'document']], detailed],
+      ['a cleared entry of several typed again', [detailed, OTHER], [['source_pointer', ''], ['source_pointer', 'docs/a.md']], [{ ...detailed, uri: 'docs/a.md' }, OTHER]],
+      ['two entries of several edited', [detailed, OTHER], [['source_pointer', ''], ['source_pointer_2', 'docs/b.md']], [{ uri: 'docs/b.md' }]],
+      ['a nested source cleared and typed again', { uri: detailed }, [['source_pointer', ''], ['source_pointer', OTHER]], { ...detailed, uri: OTHER }],
+      ['an unreadable source typed over and cleared', { uri: { id: 7 } }, [['source_pointer', OTHER], ['source_pointer', '']], { uri: { id: 7 } }],
+      ['a source that stays cleared', detailed, [['source_pointer', ''], ['input_text', '直した本文']], null],
+    ])('%s', async (_name, stored, edits, expected) => {
+      const draft = await openDraft(stored);
+      for (const [name, value] of edits) { draft.edit(name, value); await between(draft); expect(draft.field(name).value).toBe(value); }
+      expect(await draft.save()).toEqual(expected);
+      expect(await draft.save()).toEqual(expected);
+    });
   });
 
   it('sends the edited source again after a version conflict', async () => {

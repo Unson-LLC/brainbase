@@ -183,17 +183,25 @@ function sourceRow(stored) {
   return { value, key, pointer: key ? fieldText(value[key]) : '', kind: kindReadable ? fieldText(value.kind) : '', unreadable: !kindReadable || (!key && !empty) };
 }
 
-/** Reads the sources of a draft as form rows; there is always at least one row. */
+/**
+ * Reads the sources of a draft: `rows` as stored (always at least one) and
+ * `inputs`, what the form shows. Unsaved input stays in `source_edits` beside
+ * the stored value it belongs to, so a redraw loses nothing of that value and
+ * a newly read or saved draft starts without it.
+ */
 export function readDraftSources(draft) {
   const stored = unwrapSource(draft?.source_pointer);
   if (stored === null || stored === undefined || stored === '') {
     // Nothing is stored yet: the form values are the source.
     const pointer = fieldText(draft?.source?.pointer);
     const kind = fieldText(draft?.source?.kind ?? draft?.source_kind);
-    return { stored: false, list: false, rows: [{ value: pointer ? { uri: pointer, ...(kind ? { kind } : {}) } : null, key: 'uri', pointer, kind, unreadable: false }] };
+    const rows = [{ value: pointer ? { uri: pointer, ...(kind ? { kind } : {}) } : null, key: 'uri', pointer, kind, unreadable: false }];
+    return { stored: false, list: false, rows, inputs: rows };
   }
   const list = Array.isArray(stored) && stored.length > 0;
-  return { stored: true, list, rows: list ? stored.map(sourceRow) : [sourceRow(stored)] };
+  const rows = list ? stored.map(sourceRow) : [sourceRow(stored)];
+  const edits = draft.source_edits;
+  return { stored: true, list, rows, inputs: edits && edits.stored === draft.source_pointer ? edits.values : rows };
 }
 
 function editedSource(row, input) {
@@ -212,9 +220,9 @@ function editedSource(row, input) {
   return next;
 }
 
-/** The `source_pointer` to send; without `inputs` the stored value goes back in its right form. */
-export function draftSourcePointer(sources, inputs = sources.rows) {
-  const values = sources.rows.map((row, index) => editedSource(row, inputs[index]));
+/** The `source_pointer` to send; an untouched source goes back in its right form. */
+export function draftSourcePointer(sources) {
+  const values = sources.rows.map((row, index) => editedSource(row, sources.inputs[index]));
   if (sources.list) {
     const kept = values.filter((value, index) => value !== null || sources.rows[index].value === null);
     return kept.length ? kept : null;
@@ -229,6 +237,6 @@ export function draftSourcePointer(sources, inputs = sources.rows) {
 export function storedSourceSummary(draft, kindLabel) {
   const sources = readDraftSources(draft);
   if (!sources.stored) return {};
-  const [first, ...others] = sources.rows.map((row) => ({ kind: row.kind, pointer: row.pointer || (row.unreadable ? '読み取れない出典' : '') }));
+  const [first, ...others] = sources.inputs.map((input, index) => ({ kind: input.kind, pointer: input.pointer || (sources.rows[index].unreadable ? '読み取れない出典' : '') }));
   return { ...first, refs: others.map((row) => [row.pointer, row.kind && kindLabel(row.kind)].filter(Boolean).join(' / ')) };
 }
