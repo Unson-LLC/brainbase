@@ -115,6 +115,24 @@ describe('evaluatePreviousReleaseRollback', () => {
         }
     });
 
+    it('rejects a top-level previous_version that points further back', () => {
+        expect(() => run('1.1.0', ({ fx }: any) => {
+            const file = 'config/ontology/releases/1.2.0.json';
+            const release = JSON.parse(fx.files.get(file).toString());
+            release.previous_version = '1.0.0';
+            fx.files.set(file, Buffer.from(`${JSON.stringify(release)}\n`));
+        })).toThrow(/not the declared previous release/);
+    });
+
+    it('rejects duplicate release versions in either index', () => {
+        expect(() => run('1.1.0', (ctx: any) => {
+            ctx.headIndex.releases.push({ ...ctx.headIndex.releases[1] });
+        })).toThrow(/duplicate release version/);
+        expect(() => run('1.1.0', (ctx: any) => {
+            ctx.baseIndex = { ...ctx.baseIndex, releases: [...ctx.baseIndex.releases, { ...ctx.baseIndex.releases[0], status: 'active' }] };
+        })).toThrow(/duplicate release version/);
+    });
+
     it('rejects rewriting or deleting published objects', () => {
         for (const file of ['config/ontology/releases/1.2.0.json', 'config/ontology/publications/1.2.0.receipt.json']) {
             expect(() => run('1.1.0', (ctx: any) => {

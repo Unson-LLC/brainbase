@@ -163,7 +163,13 @@ function parseJsonBytes(bytes: any, label: string): any {
 
 function entryMap(index: any, label: string): Map<string, any> {
     if (!Array.isArray(index?.releases)) rollbackFail(`${label} index has no releases list`);
-    return new Map(index.releases.map((entry: any) => [entry?.version, entry]));
+    const map = new Map<string, any>();
+    for (const entry of index.releases) {
+        // First entry wins, matching OntologyRegistry.resolve; any duplicate version is ambiguous and rejected.
+        if (map.has(entry?.version)) rollbackFail(`${label} index has duplicate release version: ${entry?.version}`);
+        map.set(entry?.version, entry);
+    }
+    return map;
 }
 
 function bytesEqual(left: any, right: any): boolean {
@@ -213,7 +219,7 @@ export function evaluatePreviousReleaseRollback({
 
     const at = (p: string) => (p.startsWith('config/') ? p : `config/ontology/${p}`);
     const fromRelease = parseJsonBytes(readBaseBytes(at(baseFrom.path)), `source release ${fromVersion}`);
-    const declared = [fromRelease?.rollback?.target_version, fromRelease?.rollback?.previous_version]
+    const declared = [fromRelease?.rollback?.target_version, fromRelease?.rollback?.previous_version, fromRelease?.previous_version]
         .filter((value: any) => value !== undefined && value !== null);
     if (!declared.length) rollbackFail(`source release declares no rollback target: ${fromVersion}`);
     if (declared.some((value: any) => value !== toVersion)) {
