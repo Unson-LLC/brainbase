@@ -1957,3 +1957,210 @@ describe('outcome knowledge UI contract', () => {
     expect(controller.state.lifecycle.supersessionDraft).toEqual(change);
   });
 });
+
+function buttonByText(root, label) {
+  return findAll(root, 'button').find((button) => button.textContent === label) ?? null;
+}
+
+function proposalUnavailableResponse() {
+  return { ok: false, status: 503, json: async () => ({ error: { code: 'knowledge_capture_proposal_unavailable', message: 'proposal provider is not configured' } }) };
+}
+
+describe('writing a knowledge draft by hand', () => {
+  it('shows a write-by-hand button next to the AI button and passes the typed text and source', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const manualCalls = [];
+    const form = renderDraftCapture(root, { state: 'idle', input_text: '架空の打ち合わせでは議題を先に送る。' }, { onManual: (input) => manualCalls.push(input) });
+    const actions = findAll(form, 'div').find((node) => node.className === 'knowledge-form-actions' && buttonByText(node, 'AIで整理'));
+    expect(actions.children.map((button) => button.textContent)).toEqual(['AIで整理', '自分で書く', '入力を破棄']);
+    const manual = buttonByText(root, '自分で書く');
+    expect(manual.className).toBe('knowledge-button secondary');
+    expect(manual.attributes.type).toBe('button');
+    expect(manual.disabled).toBe(false);
+    const pointer = findAll(root, 'input').find((node) => node.attributes.name === 'source_pointer');
+    pointer.value = 'https://example.test/memo';
+    manual.dispatch('click');
+    expect(manualCalls).toHaveLength(1);
+    expect(manualCalls[0]).toMatchObject({ input_text: '架空の打ち合わせでは議題を先に送る。', source: { pointer: 'https://example.test/memo' } });
+  });
+
+  it('disables the write-by-hand button while the draft cannot be edited', () => {
+    globalThis.document = new FakeDocument();
+    const locked = new FakeElement('div');
+    renderDraftCapture(locked, { state: 'candidate', input_text: '本文' }, { onManual: () => {}, editLocked: true });
+    expect(buttonByText(locked, '自分で書く').disabled).toBe(true);
+    const saving = new FakeElement('div');
+    renderDraftCapture(saving, { state: 'saving', input_text: '本文' }, { onManual: () => {} });
+    expect(buttonByText(saving, '自分で書く').disabled).toBe(true);
+  });
+
+  it('disables write-by-hand in the controller while a save is running or stopped', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const controller = createKnowledgeOutcomeController({ root, project: { code: 'proj-1' }, autoLoad: false, api: async () => ({}), apiMutation: async () => ({}) });
+    controller.state.draft = { state: 'candidate', input_text: '本文' };
+    controller.state.candidate = { state: 'saving', proposal_applied: true, candidate: { title: '題' } };
+    controller.render();
+    expect(buttonByText(root, '自分で書く').disabled).toBe(true);
+    controller.state.candidate = { state: 'candidate', status: 'saving', draft_id: 'draft-s', revision: 'r2', save_idempotency_key: 'k', save_decision_domain: 'domain-a', proposal_applied: true, candidate: { title: '題' } };
+    controller.render();
+    expect(buttonByText(root, '自分で書く').disabled).toBe(true);
+    const before = controller.state.candidate;
+    controller.startManualDraft({ input_text: '本文' });
+    expect(controller.state.candidate).toBe(before);
+  });
+
+  it('writes, saves, reopens and updates a draft without calling the AI proposal endpoint', async () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const mutations = [];
+    const reads = [];
+    const apiMutation = async (path, init) => {
+      mutations.push({ path, init });
+      if (path.endsWith('/capture/proposal')) return proposalUnavailableResponse();
+      if (path.endsWith('/drafts')) return { draft_id: 'draft-m1', revision: 1 };
+      return { draft_id: 'draft-m1', revision: 2 };
+    };
+    const api = async (path) => {
+      reads.push(path);
+      return { draft_id: 'draft-m1', revision: 1, kind: 'decision', type: 'decision', title: '議題を先に送る', summary: '架空の会議の準備', content: '架空の打ち合わせでは議題を先に送る。' };
+    };
+    const controller = createKnowledgeOutcomeController({ root, project: { code: 'proj-1' }, api, apiMutation, autoLoad: false });
+    controller.state.draft = { state: 'idle', input_text: '架空の打ち合わせでは議題を先に送る。', source: { pointer: 'https://example.test/memo' } };
+    controller.render();
+    buttonByText(root, '自分で書く').dispatch('click');
+    expect(controller.state.candidate).toMatchObject({ state: 'candidate', manual: true, proposal_applied: true, draft_id: null, input_text: '架空の打ち合わせでは議題を先に送る。' });
+    expect(controller.state.candidate.candidate).toMatchObject({ title: '', summary: '' });
+    expect(controller.state.draft.source).toEqual({ pointer: 'https://example.test/memo', kind: '' });
+    const screen = collectText(root);
+    expect(screen).not.toContain('候補はAIの提案です');
+    expect(screen).not.toContain('入力欄に反映');
+    expect(screen).not.toContain('提案の根拠');
+    expect(buttonByText(root, '下書き保存').disabled).toBe(false);
+    const title = findAll(root, 'input').find((node) => node.attributes.name === 'title');
+    const summary = findAll(root, 'textarea').find((node) => node.attributes.name === 'summary');
+    expect(title.value).toBe('');
+    expect(summary.value).toBe('');
+    expect(title.disabled).toBe(false);
+    const create = findAll(root, 'input').find((node) => node.attributes.value === 'create');
+    expect(create.checked).toBe(true);
+
+    await controller.saveCandidate({ type: 'decision', title: '議題を先に送る', summary: '架空の会議の準備', scope: 'project', applicability: { conditions: '' }, owner_id: null, relations: [], selection: 'create' });
+    expect(mutations.at(-1).path).toBe('/api/projects/proj-1/knowledge/drafts');
+    expect(mutations.at(-1).init.method).toBe('POST');
+    expect(mutations.at(-1).init.body).toMatchObject({ kind: 'decision', type: 'decision', title: '議題を先に送る', content: '架空の打ち合わせでは議題を先に送る。', summary: '架空の会議の準備', selection: 'create', source_pointer: { uri: 'https://example.test/memo' } });
+    expect(controller.state.draft.draft_id).toBe('draft-m1');
+
+    await controller.resumeDraft('draft-m1');
+    expect(reads).toEqual(['/api/projects/proj-1/knowledge/drafts/draft-m1']);
+    await controller.saveCandidate({ type: 'decision', title: '議題を前日に送る', summary: '架空の会議の準備', scope: 'project', applicability: { conditions: '' }, owner_id: null, relations: [] });
+    expect(mutations.at(-1).path).toBe('/api/projects/proj-1/knowledge/drafts/draft-m1');
+    expect(mutations.at(-1).init.method).toBe('PATCH');
+    expect(mutations.at(-1).init.body).toMatchObject({ revision: 1, title: '議題を前日に送る' });
+    expect(mutations.some((entry) => entry.path.endsWith('/capture/proposal'))).toBe(false);
+  });
+
+  it('explains that the AI is unavailable, offers no retry and keeps the input for writing by hand', async () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const mutations = [];
+    const controller = createKnowledgeOutcomeController({
+      root, project: { code: 'proj-1' }, autoLoad: false, api: async () => ({}),
+      apiMutation: async (path, init) => { mutations.push({ path, init }); return path.endsWith('/capture/proposal') ? proposalUnavailableResponse() : { draft_id: 'draft-u', revision: 1 }; },
+    });
+    await controller.createDraft({ input_text: '架空の手順: 受付の前に名札を配る。', source: { pointer: 'https://example.test/guide', kind: 'url' } });
+    expect(controller.state.draft).toMatchObject({ state: 'error', error: 'knowledge_capture_proposal_unavailable', input_text: '架空の手順: 受付の前に名札を配る。', source: { pointer: 'https://example.test/guide', kind: 'url' } });
+    expect(controller.state.candidate.state).toBe('idle');
+    expect(collectText(root)).toContain('AIの整理は今使えません。自分で書いて登録できます。');
+    const captureForm = () => findAll(root, 'form').find((node) => node.className === 'knowledge-capture-form');
+    expect(buttonByText(captureForm(), '再試行')).toBeNull();
+    const manual = buttonByText(root, '自分で書く');
+    expect(manual.disabled).toBe(false);
+    manual.dispatch('click');
+    expect(controller.state.draft).toMatchObject({ state: 'candidate', input_text: '架空の手順: 受付の前に名札を配る。' });
+    expect(controller.state.draft.source).toMatchObject({ pointer: 'https://example.test/guide', kind: 'url' });
+    expect(controller.state.draft).not.toHaveProperty('message');
+    expect(controller.state.candidate).toMatchObject({ manual: true, input_text: '架空の手順: 受付の前に名札を配る。' });
+    expect(collectText(root)).not.toContain('AIの整理は今使えません');
+    expect(mutations.filter((entry) => entry.path.endsWith('/capture/proposal'))).toHaveLength(1);
+  });
+
+  it('keeps the existing retry for other proposal failures', async () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const controller = createKnowledgeOutcomeController({
+      root, project: { code: 'proj-1' }, autoLoad: false, api: async () => ({}),
+      apiMutation: async () => ({ ok: false, status: 502, json: async () => ({ error: { code: 'upstream_unavailable' } }) }),
+    });
+    await controller.createDraft({ input_text: '架空の本文', source: { pointer: 'https://example.test/a' } });
+    expect(controller.state.draft).toMatchObject({ state: 'error_retryable', input_text: '架空の本文', source: { pointer: 'https://example.test/a' } });
+    expect(buttonByText(findAll(root, 'form').find((node) => node.className === 'knowledge-capture-form'), '再試行')).not.toBeNull();
+    expect(buttonByText(root, '自分で書く').disabled).toBe(false);
+  });
+
+  it('keeps the AI proposal flow wording and apply step unchanged', async () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const controller = createKnowledgeOutcomeController({
+      root, project: { code: 'proj-1' }, autoLoad: false, api: async () => ({}),
+      apiMutation: async () => ({ state: 'proposed', canonical: false, persisted: false, proposal: { kind: 'decision', type: 'decision', title: '候補', summary: '提案' }, evidence: [], readback: { state: 'proposal_only' } }),
+    });
+    await controller.createDraft({ input_text: '架空の本文' });
+    const screen = collectText(root);
+    expect(screen).toContain('候補はAIの提案です');
+    expect(buttonByText(root, '入力欄に反映')).not.toBeNull();
+    expect(controller.state.candidate.manual).toBeUndefined();
+    expect(findAll(root, 'input').find((node) => node.attributes.value === 'reuse').checked).toBe(true);
+  });
+
+  it('narrows the kinds with draftKinds and selects the only kind', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const controller = createKnowledgeOutcomeController({ root, project: { code: 'proj-1' }, autoLoad: false, draftKinds: ['decision'], api: async () => ({}), apiMutation: async () => ({}) });
+    controller.startManualDraft({ input_text: '架空の判断' });
+    const select = findAll(root, 'select').find((node) => node.attributes.name === 'type');
+    expect(select.children.map((option) => option.textContent)).toEqual(['判断']);
+    expect(select.value).toBe('decision');
+    expect(controller.state.candidate.candidate.type).toBe('decision');
+  });
+
+  it('offers all six kinds when draftKinds is not given', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const controller = createKnowledgeOutcomeController({ root, project: { code: 'proj-1' }, autoLoad: false, api: async () => ({}), apiMutation: async () => ({}) });
+    controller.startManualDraft({ input_text: '架空の本文' });
+    const select = findAll(root, 'select').find((node) => node.attributes.name === 'type');
+    expect(select.children.filter((option) => option.attributes.value).map((option) => option.textContent)).toEqual(['事実', '判断', '原則', '手順', '用語', '方針']);
+    expect(select.value).toBe('');
+  });
+
+  it('keeps a loaded kind that is outside the offered kinds', async () => {
+    globalThis.document = new FakeDocument();
+    const narrowed = new FakeElement('div');
+    renderCandidateReview(narrowed, { candidate: { type: 'policy', title: '題', summary: '要旨' }, proposal_applied: true, draft_kinds: ['decision'] }, {});
+    const select = findAll(narrowed, 'select').find((node) => node.attributes.name === 'type');
+    expect(select.children.map((option) => option.attributes.value)).toEqual(['decision', 'policy']);
+    expect(select.value).toBe('policy');
+
+    const all = new FakeElement('div');
+    renderCandidateReview(all, { candidate: { kind: 'knowledge', title: '題', summary: '要旨' }, proposal_applied: true }, {});
+    const allSelect = findAll(all, 'select').find((node) => node.attributes.name === 'type');
+    expect(allSelect.children.map((option) => option.attributes.value)).toContain('knowledge');
+    expect(allSelect.value).toBe('knowledge');
+  });
+
+  it('keeps a resumed draft kind outside draftKinds through the controller', async () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const controller = createKnowledgeOutcomeController({
+      root, project: { code: 'proj-1' }, autoLoad: false, draftKinds: ['decision'],
+      api: async () => ({ draft_id: 'draft-p', revision: 'r1', type: 'procedure', title: '架空の手順', summary: '要旨', content: '本文' }),
+      apiMutation: async () => ({}),
+    });
+    await controller.resumeDraft('draft-p');
+    const select = findAll(root, 'select').find((node) => node.attributes.name === 'type');
+    expect(select.value).toBe('procedure');
+    expect(select.children.map((option) => option.textContent)).toEqual(['判断', '手順']);
+  });
+});
