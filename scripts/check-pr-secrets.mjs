@@ -46,7 +46,7 @@ function highEntropy(value) {
 
 export function detectSecrets(line) {
   // Test fixtures may opt out on this line only with a trailing comment and reason.
-  if (/\s(?:\/\/|#)\s*allow-secret:\s*\S.*$/.test(line)) return new Set();
+  if (/\s(?:\/\/|#)\s*allow-secret:\s*[\p{L}\p{N}].*$/u.test(line)) return new Set();
   const rules = new Set();
   for (const [, password] of line.matchAll(database)) {
     if (!example.test(password) && !reference.test(password)
