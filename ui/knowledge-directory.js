@@ -140,3 +140,95 @@ export function renderKnowledgeProjectFilter(root, model = {}, callbacks = {}) {
   root.append(label);
   return label;
 }
+
+/*
+ * Draft sources. A stored `source_pointer` is an object, a text, a list of
+ * them, or null. The form edits only the address and the kind; every other
+ * field, and any value that cannot be read, goes back as it was stored.
+ */
+const SOURCE_ADDRESS_KEYS = ['uri', 'url', 'pointer', 'ref', 'reference', 'path'];
+// What an object became when it was written into a text field and saved.
+const LOST_SOURCE = /^\[object Object\](?:,\[object Object\])*$/u;
+const isObject = (value) => Boolean(value) && typeof value === 'object';
+const isSourceRecord = (value) => isObject(value) && !Array.isArray(value);
+// The same text a single-line input holds.
+const fieldText = (value) => optionalText(value).replace(/[\r\n]+/gu, '').trim();
+
+/** Takes a source out of the `uri` it was wrongly stored in; fields that disagree leave it as stored. */
+function unwrapSource(stored) {
+  let value = stored;
+  while (isSourceRecord(value) && isObject(value.uri)) {
+    const { uri: inner, ...beside } = value;
+    if (Array.isArray(inner)) return inner.length && !Object.keys(beside).length ? inner : stored;
+    if (Object.keys(beside).some((key) => Object.hasOwn(inner, key) && JSON.stringify(inner[key]) !== JSON.stringify(beside[key]))) return stored;
+    value = { ...beside, ...inner };
+  }
+  return value === stored || sourceAddressKey(value) ? value : stored;
+}
+
+function sourceAddressKey(record) {
+  const key = SOURCE_ADDRESS_KEYS.find((name) => record[name] !== null && record[name] !== undefined && record[name] !== '');
+  return key && typeof record[key] === 'string' && !LOST_SOURCE.test(record[key].trim()) ? key : null;
+}
+
+function sourceRow(stored) {
+  const value = unwrapSource(stored);
+  if (!isSourceRecord(value)) {
+    const readable = typeof value === 'string' && !LOST_SOURCE.test(value.trim());
+    return { value, pointer: readable ? fieldText(value) : '', kind: '', unreadable: !readable && value !== null && value !== undefined };
+  }
+  const key = sourceAddressKey(value);
+  const kindReadable = !isObject(value.kind);
+  const empty = Object.entries(value).every(([name, entry]) => name === 'kind' || entry === null || entry === '');
+  return { value, key, pointer: key ? fieldText(value[key]) : '', kind: kindReadable ? fieldText(value.kind) : '', unreadable: !kindReadable || (!key && !empty) };
+}
+
+/** Reads the sources of a draft as form rows; there is always at least one row. */
+export function readDraftSources(draft) {
+  const stored = unwrapSource(draft?.source_pointer);
+  if (stored === null || stored === undefined || stored === '') {
+    // Nothing is stored yet: the form values are the source.
+    const pointer = fieldText(draft?.source?.pointer);
+    const kind = fieldText(draft?.source?.kind ?? draft?.source_kind);
+    return { stored: false, list: false, rows: [{ value: pointer ? { uri: pointer, ...(kind ? { kind } : {}) } : null, key: 'uri', pointer, kind, unreadable: false }] };
+  }
+  const list = Array.isArray(stored) && stored.length > 0;
+  return { stored: true, list, rows: list ? stored.map(sourceRow) : [sourceRow(stored)] };
+}
+
+function editedSource(row, input) {
+  const pointer = fieldText(input.pointer);
+  const kind = fieldText(input.kind);
+  if (pointer === row.pointer && kind === row.kind) return row.value;
+  if (!pointer && row.pointer) return null;
+  const record = isSourceRecord(row.value);
+  if (!pointer && !record) return row.value;
+  const next = record ? { ...row.value } : {};
+  if (pointer !== row.pointer || !record) next[row.key || 'uri'] = pointer;
+  if (kind !== row.kind) {
+    if (kind) next.kind = kind;
+    else delete next.kind;
+  }
+  return next;
+}
+
+/** The `source_pointer` to send; without `inputs` the stored value goes back in its right form. */
+export function draftSourcePointer(sources, inputs = sources.rows) {
+  const values = sources.rows.map((row, index) => editedSource(row, inputs[index]));
+  if (sources.list) {
+    const kept = values.filter((value, index) => value !== null || sources.rows[index].value === null);
+    return kept.length ? kept : null;
+  }
+  const [value] = values;
+  // The receiver stores objects only, so a text source is sent as its address.
+  if (typeof value === 'string' && !sources.rows[0].unreadable) return value.trim() ? { uri: value } : null;
+  return value ?? null;
+}
+
+/** What the review panel shows for the stored sources: the first one, and the others as references. */
+export function storedSourceSummary(draft, kindLabel) {
+  const sources = readDraftSources(draft);
+  if (!sources.stored) return {};
+  const [first, ...others] = sources.rows.map((row) => ({ kind: row.kind, pointer: row.pointer || (row.unreadable ? '読み取れない出典' : '') }));
+  return { ...first, refs: others.map((row) => [row.pointer, row.kind && kindLabel(row.kind)].filter(Boolean).join(' / ')) };
+}

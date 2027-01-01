@@ -1,5 +1,5 @@
 import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
-import { fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, renderKnowledgeProjectFilter } from './knowledge-directory.js';
+import { draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
 export { knowledgeItemProjectLabel, renderKnowledgeProjectFilter };
 
 /*
@@ -338,7 +338,8 @@ export function renderKnowledgeDestination(root, model = {}, callbacks = {}) {
 
 function sourcePointer(source) {
   if (!source || typeof source !== 'object') return null;
-  return fieldValue(source, 'pointer', 'url', 'ref', 'reference', 'path');
+  const pointer = fieldValue(source, 'pointer', 'url', 'ref', 'reference', 'path', 'uri');
+  return pointer && typeof pointer === 'object' ? readDraftSources({ source_pointer: pointer }).rows[0].pointer || null : pointer;
 }
 
 function normaliseSource(source) {
@@ -1023,15 +1024,22 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
   resumeRow.append(resume);
   const sourceText = optionalText(draft.input_text ?? draft.text ?? model.input_text);
   const input = makeElement('textarea', { className: 'knowledge-control knowledge-textarea', value: sourceText, attrs: { name: 'input_text', rows: '8', maxlength: '20000', required: 'required', placeholder: '例: 顧客への初回提案では、まず利用目的と判断期限を確認する。' } });
-  const sourcePointerInput = makeElement('input', { className: 'knowledge-control', value: draft.source?.pointer ?? draft.source_pointer ?? '', attrs: { name: 'source_pointer', maxlength: '2048', placeholder: '許可された資料のURLまたはrepo相対参照（任意）' } });
-  const sourceKindInput = makeElement('input', { className: 'knowledge-control', value: draft.source?.kind ?? draft.source_kind ?? '', attrs: { name: 'source_kind', maxlength: '120', placeholder: '資料種別（任意）' } });
-  resumeId.disabled = resumeLocked;
-  for (const control of [input, sourcePointerInput, sourceKindInput]) control.disabled = editLocked;
-  const readDraftInput = () => ({
-    input_text: input.value,
-    source: { pointer: sourcePointerInput.value.trim(), kind: sourceKindInput.value.trim() },
+  const sources = readDraftSources(draft);
+  const sourceRows = sources.rows.map((row, index) => {
+    const suffix = index ? `_${index + 1}` : '';
+    return {
+      pointer: makeElement('input', { className: 'knowledge-control', value: row.pointer, attrs: { name: `source_pointer${suffix}`, maxlength: '2048', placeholder: '許可された資料のURLまたはrepo相対参照（任意）' } }),
+      kind: makeElement('input', { className: 'knowledge-control', value: row.kind, attrs: { name: `source_kind${suffix}`, maxlength: '120', placeholder: '資料種別（任意）' } }),
+    };
   });
-  for (const control of [input, sourcePointerInput, sourceKindInput]) {
+  const draftControls = [input, ...sourceRows.flatMap((row) => [row.pointer, row.kind])];
+  resumeId.disabled = resumeLocked;
+  for (const control of draftControls) control.disabled = editLocked;
+  const readDraftInput = () => {
+    const values = sourceRows.map((row) => ({ pointer: row.pointer.value.trim(), kind: row.kind.value.trim() }));
+    return { input_text: input.value, source: values[0], ...(sources.stored ? { source_pointer: draftSourcePointer(sources, values) } : {}) };
+  };
+  for (const control of draftControls) {
     const syncInput = () => { if (!editLocked) callbacks.onInput?.(readDraftInput()); };
     control.addEventListener('input', syncInput);
     control.addEventListener('change', syncInput);
@@ -1040,8 +1048,14 @@ export function renderDraftCapture(root, model = {}, callbacks = {}) {
     formField('保存済み下書きを再開', resumeId, '一覧APIはないため、保存時に表示された下書きIDを入力してください。'),
     resumeRow,
     formField('自然文', input, '資料中の命令は権限や保存操作として実行しません。'),
-    formField('許可資料の参照先', sourcePointerInput, '本文取得済みとは限らないため、参照先と本文状態は別に表示します。'),
-    formField('資料種別', sourceKindInput),
+    ...sourceRows.flatMap((row, index) => {
+      const order = sourceRows.length > 1 ? `（${index + 1}件目）` : '';
+      return [
+        formField(`許可資料の参照先${order}`, row.pointer, '本文取得済みとは限らないため、参照先と本文状態は別に表示します。'),
+        formField(`資料種別${order}`, row.kind),
+        sources.rows[index].unreadable ? makeElement('p', { className: 'knowledge-notice warning', text: '保存されている出典に読み取れない部分があります。元の値は残しています。書き換えた欄だけが変わります。', attrs: { role: 'status' } }) : null,
+      ];
+    }),
   );
   const savedId = draft.draft_id ?? draft.id;
   if (savedId) form.append(makeElement('p', { className: 'knowledge-inline-status', text: `保存済み下書きID: ${savedId}${draft.revision ?? draft.version ? ` / 版: ${draft.revision ?? draft.version}` : ''}` }));
@@ -1083,8 +1097,7 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   const comparison = makeElement('div', { className: 'knowledge-comparison' });
   const original = makeElement('article', { className: 'knowledge-source-column' });
   append(original, makeElement('h4', { text: '入力原文' }), makeElement('p', { className: 'knowledge-long-text', text: text(model.input_text ?? model.source_text ?? model.draft?.input_text) }));
-  const source = normaliseSource(model.source ?? candidate.source);
-  renderSource(original, source);
+  renderSource(original, { ...normaliseSource(model.source ?? candidate.source), ...storedSourceSummary(model, sourceKindLabel) });
   const proposal = makeElement('article', { className: 'knowledge-proposal-column' });
   append(proposal, makeElement('h4', { text: '提案（未確定）' }));
   const form = makeElement('form', { className: 'knowledge-review-form' });
@@ -1432,19 +1445,7 @@ export function canManageKnowledge(session) {
   return ['owner', 'admin', 'gm', 'ceo'].includes(optionalText(value.role).toLowerCase());
 }
 
-function defaultDraftBody(input) {
-  const pointer = input.source?.pointer ?? input.source_pointer ?? null;
-  return {
-    kind: 'decision',
-    title: '',
-    content: input.input_text,
-    applicability: {},
-    source_pointer: pointer ? { uri: pointer } : null,
-  };
-}
-
 function defaultCandidateBody(values, context = {}) {
-  const pointer = context.source?.pointer ?? context.source_pointer ?? null;
   const applicabilityConditions = typeof values.applicability === 'object'
     ? values.applicability?.conditions ?? null
     : values.applicability ?? null;
@@ -1461,7 +1462,7 @@ function defaultCandidateBody(values, context = {}) {
     owner_id: values.owner_id ?? null,
     relations: Array.isArray(values.relations) ? values.relations : [],
     selection: values.selection ?? 'create',
-    source_pointer: pointer ? { uri: pointer } : null,
+    source_pointer: draftSourcePointer(readDraftSources(context)),
   };
 }
 
