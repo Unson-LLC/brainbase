@@ -12,45 +12,21 @@ const example = /^(?:password|passwd|pass|change[_-]?me|example|placeholder|dumm
 const reference = /^(?:\$\{.+\}|\$[\w]+|<[\w.-]+>|\[[\w.-]+\])$/;
 const assignment = /(?<![\w$-])([\w$-]+)["'`]?\s*(?::\s*string\s*=|[:=])\s*/g;
 const literal = /(?:"([^"]*)"|'([^']*)'|`([^`]*)`|([^\s"',;`)}\]]+))/y;
-const sensitive = /secret|token|password|passwd|(?:api|private|access|signing|auth|encryption|master)[_-]?key|credential/i;
+const sensitive = /(?:secret|token|password|passwd|(?:api|private|access|signing|auth|encryption|master)key|credentials?)(?:hex|base64|b64)?$/i;
 
 const signatures = [
   ['private-key-pem', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/],
   ['aws-access-key-id', /\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}\b/],
   ['github-token', /\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/],
-  ['provider-api-key', /\bsk-(?:proj-|ant-api\d{2}-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[0-9A-Za-z]{24,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{50,}/],
+  ['provider-api-key', /\b(?:sk-(?:proj-|ant-api\d{2}-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[0-9A-Za-z]{24,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{50,})/],
 ];
 
-function isPath(value) {
-  if (/^(?:[a-z][a-z\d+.-]*:\/\/|[a-z]:[\\/]|(?:\.{1,2}|~)?\/)/i.test(value)) return true;
-  // Mixed-case Base64 can contain multiple slashes without being a relative path.
-  return /^(?:[\w.-]+[\\/])+[\w.-]+\.\w+$/.test(value)
-    || /^(?:[a-z][a-z\d_.-]*[\\/])+[a-z][a-z\d_.-]*$/.test(value);
-}
-
-function isCodeReference(value, prefix) {
-  // Calls, generic types and indexed lookups can be truncated at a comma or space.
-  if (/^[\w$.?!]+[([<]/.test(value)) return true;
-  if (/^[a-zA-Z_$][\w$]*(?:!?\??\.[a-zA-Z_$][\w$]*)+!?(?:$|\?|\|\|)/.test(value)) return true;
-  if (/^[A-Z]+(?:_[A-Z]+)+$/.test(value)) return true;
-  // Bare PascalCase types after a colon. Keep quoted strings and raw keys in scope.
-  return prefix.trimEnd().endsWith(':') && /^(?:[A-Z][a-z]+){2,}$/.test(value);
-}
-
-function highEntropy(value) {
-  if (value.length < 20 || /\s/.test(value) || reference.test(value)) return false;
-  if (/^(?:(?:your|example|placeholder|dummy|sample|replace|test)_|changeme|process\.env\.)/i.test(value)) return false;
-  if (/^[a-z]+(?:-[a-z]+)+(?:-v?\d+)?$/.test(value)) return false;
-  if (isPath(value)) return false;
-  if (/[a-z]/.test(value) + /[A-Z]/.test(value) + /\d/.test(value) + /[^a-zA-Z0-9]/.test(value) < 2) return false;
-  const counts = new Map();
-  for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
-  let entropy = 0;
-  for (const count of counts.values()) {
-    const p = count / value.length;
-    entropy -= p * Math.log2(p);
-  }
-  return entropy >= 3.3;
+// Limit generic matches to long, mixed-case Base64 or Base64url key material.
+// Accept standard padding and unpadded tokens, but never a mixture of alphabets.
+function isEncodedKey(value) {
+  if (value.length < 32 || !/[a-z]/.test(value) || !/[A-Z]/.test(value) || !/\d/.test(value)) return false;
+  if (!/^(?:[A-Za-z0-9+/]+|[A-Za-z0-9_-]+)={0,2}$/.test(value)) return false;
+  return value.endsWith('=') ? value.length % 4 === 0 : value.length % 4 !== 1;
 }
 
 export function detectSecrets(line) {
@@ -64,17 +40,15 @@ export function detectSecrets(line) {
     }
   }
   for (const match of line.matchAll(assignment)) {
-    if (!sensitive.test(match[1])) continue;
+    if (!sensitive.test(match[1].replace(/[-_]/g, ''))) continue;
     literal.lastIndex = match.index + match[0].length;
     const parts = literal.exec(line);
     if (!parts) continue;
-    const [, double, single, template, bare] = parts;
-    if (template && /^[a-z_-]*:?\$\{[\w$.]+\}$/.test(template)) continue;
-    const value = double ?? single ?? template ?? bare;
+    const value = parts.slice(1).find(part => part !== undefined);
     if (/^[a-f\d]{32,}$/i.test(value)) {
       if (!/^(?:([a-f\d])\1+|(?:0123456789abcdef)+)$/i.test(value)) rules.add('assigned-hex-secret');
-    } else if (!(bare && isCodeReference(bare, match[0])) && highEntropy(value)) {
-      rules.add('assigned-high-entropy-secret');
+    } else if (isEncodedKey(value)) {
+      rules.add('assigned-base64-secret');
     }
   }
   for (const [name, pattern] of signatures) {

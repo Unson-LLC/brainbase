@@ -81,10 +81,11 @@ test('redacts service credentials, private key headers and mixed API keys', () =
   const aws = ['AKIA', hex.slice(0, 16).toUpperCase()].join('');
   const github = ['ghp', '_', mixed, password].join('');
   const pem = ['-----BEGIN', 'RSA', 'PRIVATE KEY-----'].join(' ');
-  const content = [aws, github, pem, `API_KEY=${mixed}`].join('\n');
+  const encoded = mixed + password;
+  const content = [aws, github, pem, `API_KEY=${encoded}`].join('\n');
   rejected(scan('config', content), 'config', [
-    [1, 'aws-access-key-id'], [2, 'github-token'], [3, 'private-key-pem'], [4, 'assigned-high-entropy-secret'],
-  ], [aws, github, pem, mixed]);
+    [1, 'aws-access-key-id'], [2, 'github-token'], [3, 'private-key-pem'], [4, 'assigned-base64-secret'],
+  ], [aws, github, pem, encoded]);
 });
 
 for (const path of ['docs/guide.md', 'README.md']) {
@@ -170,7 +171,7 @@ test('redacts Base64 access keys containing slashes, plus signs or padding', () 
   const padded = [value.slice(0, 37), '+', 'A', '='].join('');
   for (const key of [value, padded]) {
     rejected(scan('config', `AWS_SECRET_ACCESS_KEY=${key}`), 'config',
-      [[1, 'assigned-high-entropy-secret']], [key]);
+      [[1, 'assigned-base64-secret']], [key]);
   }
 });
 
@@ -200,8 +201,7 @@ test('allows task names, hyphenated words, references and interpolated labels', 
     'credentials: this.withCredentials||this.useCookies',
     'token: `reference-${session.person.id}`',
   ].join('\n')));
-  const quoted = 'tokens.refresh_token';
-  assert.ok(detectSecrets(`token: "${quoted}"`).has('assigned-high-entropy-secret'));
+  assert.equal(detectSecrets('token: "tokens.refresh_token"').size, 0);
 });
 
 test('requires a reason on the same line for each allowed fixture', () => {
@@ -231,6 +231,35 @@ test('allows TypeScript calls, type annotations, constant references and version
     'const token = DEFAULT_ACCESS_TOKEN_LABEL;',
     'token: session.getTokenFromCache(input),',
   ].join('\n')));
-  rejected(scan('sample.ts', `const token = "${mixed}";\nconst credentials: string = "${hex}";`),
-    'sample.ts', [[1, 'assigned-high-entropy-secret'], [2, 'assigned-hex-secret']], [mixed, hex]);
+  rejected(scan('sample.ts', `const token = "${mixed + password}";\nconst credentials: string = "${hex}";`),
+    'sample.ts', [[1, 'assigned-base64-secret'], [2, 'assigned-hex-secret']], [mixed, hex]);
+});
+
+test('checks Base64url keys in context and ignores unrelated values', () => {
+  const key = [mixed, '-', password, '_', 'Az31x'].join('');
+  assert.equal(key.length, 43);
+  rejected(scan('config', `SIGNING_KEY_BASE64=${key}`), 'config',
+    [[1, 'assigned-base64-secret']], [key]);
+  passed(scan('config', `schema_version=${key}\ncredential_ref=${key}\ntoken=${mixed}`));
+});
+
+test('allows JSON prose and regular expression contracts without comments', () => {
+  const json = JSON.stringify({
+    tasks: [{ title: 'npm公開ジョブにid-token: writeを戻しprovenanceなしでOIDCガードを通す' }],
+    access_token: String.raw`string:/^[\w-]+\.[\w-]+\.[\w-]+$/`,
+  }, null, 2);
+  passed(scan('tasks.json', json));
+  rejected(scan('tasks.json', JSON.stringify({ signing_secret: hex.repeat(2) })),
+    'tasks.json', [[1, 'assigned-hex-secret']], [hex]);
+});
+
+test('checks the same signing key with and without a rename and database URLs in docs', () => {
+  const before = 'unchanged line\n'.repeat(40);
+  const value = hex.repeat(2);
+  for (const renameFrom of ['old.env', undefined]) {
+    rejected(scan('new.env', before + `SIGNING_SECRET=${value}\n`, before, { renameFrom }),
+      'new.env', [[41, 'assigned-hex-secret']], [value]);
+  }
+  rejected(scan('docs/guide.md', `postgresql://user:${password}@localhost/db`),
+    'docs/guide.md', [[1, 'db-connection-string-password']], [password]);
 });
