@@ -21,10 +21,17 @@ const signatures = [
   ['provider-api-key', /sk-(?:proj-|ant-api\d{2}-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[0-9A-Za-z]{24,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{50,}/],
 ];
 
+function isPath(value) {
+  if (/^(?:[a-z][a-z\d+.-]*:\/\/|[a-z]:[\\/]|(?:\.{1,2}|~)?\/)/i.test(value)) return true;
+  // Mixed-case Base64 can contain multiple slashes without being a relative path.
+  return /^(?:[\w.-]+[\\/])+[\w.-]+\.\w+$/.test(value)
+    || /^(?:[a-z][a-z\d_.-]*[\\/])+[a-z][a-z\d_.-]*$/.test(value);
+}
+
 function highEntropy(value) {
   if (value.length < 20 || /\s/.test(value) || reference.test(value)) return false;
   if (/^(?:(?:your|example|placeholder|dummy|sample|replace|test)_|changeme|process\.env\.)/i.test(value)) return false;
-  if (/^(?:[a-z]+:\/\/|[a-z]:\\|[.~]{0,2}\/)|^[\w.-]+(?:[\\/][\w.-]+){2,}$|^[\w.-]+[\\/][\w.-]+\.\w+$/i.test(value)) return false;
+  if (isPath(value)) return false;
   if (/[a-z]/.test(value) + /[A-Z]/.test(value) + /\d/.test(value) + /[^a-zA-Z0-9]/.test(value) < 2) return false;
   const counts = new Map();
   for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);

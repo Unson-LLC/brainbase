@@ -158,3 +158,22 @@ test('checks nested assignments and multiple database URLs on one line', () => {
   rejected(scan('settings', line), 'settings',
     [[1, 'db-connection-string-password'], [1, 'assigned-hex-secret']], [hex, password]);
 });
+
+test('redacts Base64 access keys containing slashes, plus signs or padding', () => {
+  const value = [mixed, '/', 't9Ak7', '/', 'uGb1nX5vQ'].join('');
+  assert.equal(value.length, 40);
+  const padded = [value.slice(0, 37), '+', 'A', '='].join('');
+  for (const key of [value, padded]) {
+    rejected(scan('config', `AWS_SECRET_ACCESS_KEY=${key}`), 'config',
+      [[1, 'assigned-high-entropy-secret']], [key]);
+  }
+});
+
+test('allows absolute and relative paths in secret settings', () => {
+  const paths = [
+    '/examples/long-file-path.json', 'config/keys/service-account.json', 'config/keys/service-account',
+    'Config/Keys/ServiceAccount.json', './config/ServiceAccount', '../config/ServiceAccount',
+    '~/config/ServiceAccount', 'C:\\config\\ServiceAccount', 'https://example.com/config/ServiceAccount',
+  ];
+  passed(scan('config', paths.map(path => `PRIVATE_KEY=${path}`).join('\n')));
+});
