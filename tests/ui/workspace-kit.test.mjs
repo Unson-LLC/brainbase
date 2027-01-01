@@ -280,6 +280,35 @@ describe('ledger column layout', () => {
       if (/overflow|min-width/u.test(body)) expect(selector).toContain('[data-kit-layout]');
     }
   });
+
+  // DESIGN.md (Item 6574): a one-line ledger row is 40-48px tall, and no text in
+  // a ledger row — head, second line or code — is smaller than 11.5px.
+  it('keeps a one-line row and the head between 40px and 48px tall', () => {
+    const px = (body, prop) => Number(body.match(new RegExp(`(?:^|[;\\s])${prop}:\\s*([\\d.]+)px`, 'u'))?.[1]);
+    for (const pattern of [/^\.bb-ws-ledger-row$/u, /^\.bb-ws-ledger-head$/u]) {
+      const [{ body }] = rulesFor(pattern);
+      const minHeight = px(body, 'min-height');
+      expect(minHeight).toBeGreaterThanOrEqual(40);
+      expect(minHeight).toBeLessThanOrEqual(48);
+    }
+    // A single line of cell text (12px with 9px padding above and below) fits
+    // inside the 48px ceiling, so the min-height is the row's actual height.
+    const [{ body: cell }] = rulesFor(/^\.bb-ws-ledger-row > span$/u);
+    expect(cell).toMatch(/padding:\s*9px 12px/u);
+    expect(9 * 2 + 12 * 1.5).toBeLessThanOrEqual(48);
+  });
+
+  it('never sets a font size below 11.5px on any ledger rule', () => {
+    const ledgerRules = rulesFor(/bb-ws-ledger/u).filter(({ body }) => /font-size/u.test(body));
+    expect(ledgerRules.length).toBeGreaterThanOrEqual(3);
+    for (const { selector, body } of ledgerRules) {
+      for (const [, size] of body.matchAll(/font-size:\s*([\d.]+)px/gu)) {
+        expect(Number(size), selector).toBeGreaterThanOrEqual(11.5);
+      }
+    }
+    expect(rulesFor(/^\.bb-ws-ledger-head$/u)[0].body).toMatch(/font-size:\s*11\.5px/u);
+    expect(rulesFor(/^\.bb-ws-ledger-object code$/u)[0].body).toMatch(/font-size:\s*11\.5px/u);
+  });
 });
 
 // Specificity [ids, classes/attributes/pseudo-classes, types] of one complex

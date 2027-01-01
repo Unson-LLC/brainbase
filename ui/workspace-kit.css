@@ -241,9 +241,14 @@
   border-top: 1px solid var(--bb-color-border-strong);
 }
 
+/*
+ * DESIGN.md: a one-line ledger row stands 40-48px tall and no text inside a
+ * row (head, second line, code) drops below 11.5px. Rows with a second line
+ * (.bb-ws-ledger-object) grow past the minimum on their own content.
+ */
 .bb-ws-ledger-row {
   width: 100%;
-  min-height: 60px;
+  min-height: 44px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: center;
@@ -282,9 +287,9 @@
 }
 
 .bb-ws-ledger-head {
-  min-height: 38px;
+  min-height: 40px;
   color: var(--bb-color-quiet);
-  font-size: 10px;
+  font-size: 11.5px;
   font-weight: var(--bb-font-weight-medium);
   letter-spacing: .08em;
   text-transform: uppercase;
@@ -309,7 +314,7 @@
 .bb-ws-ledger-object {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 4px;
+  gap: 2px;
 }
 
 .bb-ws-ledger-object:has(> .bb-project-icon) {
@@ -332,7 +337,7 @@
   overflow: hidden;
   color: var(--bb-color-quiet);
   font-family: var(--bb-font-mono);
-  font-size: 10px;
+  font-size: 11.5px;
   text-overflow: ellipsis;
 }
 
