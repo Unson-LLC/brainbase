@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -12,22 +12,26 @@ const hex = ['9f4c2a8e', '7b1d6035', 'd1f8279c', 'b630ae54'].join('');
 const password = ['a7D9', 'uP3q', 'mV82'].join('');
 const mixed = [password, 'zS4h', 'Lt05', 'FkiX'].join('');
 
-function scan(path, after, before = '', { envOnly, diverge } = {}) {
+function scan(path, after, before = '', { envOnly, diverge, renameFrom, typeChange, unrelated } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'pr-check-'));
   try {
     const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
     git('init', '-q');
-    const commit = (message, content) => {
+    const commit = (message, content, file = path, symlink = false) => {
       if (content) {
-        mkdirSync(dirname(join(repo, path)), { recursive: true });
-        writeFileSync(join(repo, path), content);
-        git('add', '--', path);
+        mkdirSync(dirname(join(repo, file)), { recursive: true });
+        if (symlink) symlinkSync(content, join(repo, file));
+        else writeFileSync(join(repo, file), content);
+        git('add', '--', file);
       }
       git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
         'commit', '-qm', message, '--allow-empty', '--no-gpg-sign');
       return git('rev-parse', 'HEAD');
     };
-    let base = commit('Base', before);
+    let base = commit('Base', before, renameFrom, typeChange);
+    if (renameFrom) git('mv', renameFrom, path);
+    if (typeChange) rmSync(join(repo, path));
+    if (unrelated) git('checkout', '-q', '--orphan', 'independent');
     const head = commit('Change', after);
     if (diverge) {
       git('checkout', '-q', '--detach', base);
@@ -98,7 +102,8 @@ test('required workflow checks all paths and both workflows check the PR endpoin
     }
     assert.match(yaml, /fetch-depth: 0/);
     for (const ref of ['base', 'head']) {
-      assert.ok(yaml.includes(`SECRET_${ref.toUpperCase()}_SHA: \${{ github.event.pull_request.${ref}.sha }}`));
+      const endpoint = `SECRET_${ref.toUpperCase()}_SHA: \${{ github.event.pull_request.${ref}.sha`;
+      assert.ok(yaml.includes(`${endpoint} }}`) || yaml.includes(`${endpoint} || github.event.merge_group.${ref}_sha }}`));
     }
     assert.ok(yaml.includes('run: node scripts/check-pr-secrets.mjs --base "$SECRET_BASE_SHA" --head "$SECRET_HEAD_SHA"'));
   }
@@ -176,4 +181,42 @@ test('allows absolute and relative paths in secret settings', () => {
     '~/config/ServiceAccount', 'C:\\config\\ServiceAccount', 'https://example.com/config/ServiceAccount',
   ];
   passed(scan('config', paths.map(path => `PRIVATE_KEY=${path}`).join('\n')));
+});
+
+test('checks signing secrets added while renaming or replacing a symlink', () => {
+  const before = 'unchanged line\n'.repeat(20);
+  const line = `signingSecret = "${hex}"\n`;
+  rejected(scan('new.js', before + line, before, { renameFrom: 'old.js' }),
+    'new.js', [[21, 'assigned-hex-secret']], [hex]);
+  rejected(scan('config', line, 'target', { typeChange: true }),
+    'config', [[1, 'assigned-hex-secret']], [hex]);
+});
+
+test('allows task names, hyphenated words, references and interpolated labels', () => {
+  passed(scan('config', [
+    "'brainbase-task-completion-repair-v1'", "trustedToken: 'verified-person-token'",
+    'refresh_token: tokens.refresh_token', 'trustedToken: session.trustedToken!',
+    'credentials: this.withCredentials?"include":"same-origin"',
+    'credentials: this.withCredentials||this.useCookies',
+    'token: `reference-${session.person.id}`',
+  ].join('\n')));
+  const quoted = 'tokens.refresh_token';
+  assert.ok(detectSecrets(`token: "${quoted}"`).has('assigned-high-entropy-secret'));
+});
+
+test('requires a reason on the same line for each allowed fixture', () => {
+  const line = `signingSecret = "${hex}"`;
+  const content = [
+    `${line} // allow-secret: synthetic signing fixture`,
+    `${line} # allow-secret: synthetic signing fixture`,
+    line, `${line} // allow-secret:`, `${line} # allow-secret:   `,
+  ].join('\n');
+  rejected(scan('tests/fixtures/config', content), 'tests/fixtures/config',
+    [3, 4, 5].map(n => [n, 'assigned-hex-secret']), [hex]);
+});
+
+test('ignores binary diffs and checks unrelated endpoints', () => {
+  passed(scan('binary', `\0token=${hex}`));
+  rejected(scan('config', `token=${hex}`, 'before', { unrelated: true }),
+    'config', [[1, 'assigned-hex-secret']], [hex]);
 });

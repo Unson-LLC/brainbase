@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 const databaseExceptions = [
   { value: 'local-ci-test-only', reason: 'Temporary PostgreSQL container in local CI tests' },
 ];
-const database = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/[^:/@\s]+:([^/@\r\n]+)@(?=[^/\s])/gi;
+const database = /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?|mssql|sqlserver):\/\/(?:\$\{\{[^}]+\}\}|[^:/@\s]*):([^/@\r\n]+)@(?=[^/\s])/gi;
 const example = /^(?:password|passwd|pass|change[_-]?me|example|placeholder|dummy|sample|your[_-]password|secret|postgres|root|admin|test|x{3,}|\*{3,})$/i;
 const reference = /^(?:\$\{.+\}|\$[\w]+|<[\w.-]+>|\[[\w.-]+\])$/;
 const assignment = /(?<![\w$-])([\w$-]+)["'`]?\s*[:=]\s*/g;
@@ -18,7 +18,7 @@ const signatures = [
   ['private-key-pem', /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/],
   ['aws-access-key-id', /\b(?:AKIA|ASIA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16}\b/],
   ['github-token', /\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{22,})\b/],
-  ['provider-api-key', /sk-(?:proj-|ant-api\d{2}-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[0-9A-Za-z]{24,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{50,}/],
+  ['provider-api-key', /\bsk-(?:proj-|ant-api\d{2}-|live-|test-)?[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]+\/B[A-Z0-9]+\/[A-Za-z0-9]+|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_live_[0-9A-Za-z]{24,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}|npm_[A-Za-z0-9]{36}|pypi-AgEI[A-Za-z0-9_-]{50,}/],
 ];
 
 function isPath(value) {
@@ -31,6 +31,7 @@ function isPath(value) {
 function highEntropy(value) {
   if (value.length < 20 || /\s/.test(value) || reference.test(value)) return false;
   if (/^(?:(?:your|example|placeholder|dummy|sample|replace|test)_|changeme|process\.env\.)/i.test(value)) return false;
+  if (/^[a-z]+(?:-[a-z]+)+$/.test(value)) return false;
   if (isPath(value)) return false;
   if (/[a-z]/.test(value) + /[A-Z]/.test(value) + /\d/.test(value) + /[^a-zA-Z0-9]/.test(value) < 2) return false;
   const counts = new Map();
@@ -44,6 +45,8 @@ function highEntropy(value) {
 }
 
 export function detectSecrets(line) {
+  // Test fixtures may opt out on this line only with a trailing comment and reason.
+  if (/\s(?:\/\/|#)\s*allow-secret:\s*[\p{L}\p{N}].*$/u.test(line)) return new Set();
   const rules = new Set();
   for (const [, password] of line.matchAll(database)) {
     if (!example.test(password) && !reference.test(password)
@@ -57,6 +60,8 @@ export function detectSecrets(line) {
     const parts = literal.exec(line);
     if (!parts) continue;
     const [, double, single, template, bare] = parts;
+    if (bare && /^[a-zA-Z_$][\w$]*(?:\??\.[a-zA-Z_$][\w$]*)+!?(?:$|\?|\|\|)/.test(bare)) continue;
+    if (template && /^[a-z_-]*:?\$\{[\w$.]+\}$/.test(template)) continue;
     const value = double ?? single ?? template ?? bare;
     if (/^[a-f\d]{32,}$/i.test(value)) {
       if (!/^(?:([a-f\d])\1+|(?:0123456789abcdef)+)$/i.test(value)) rules.add('assigned-hex-secret');
@@ -89,7 +94,7 @@ export async function checkDiff({ base, head, repo }, report) {
     // A shallow checkout may only have the two endpoints.
   }
   const git = spawn('git', ['-c', 'core.quotePath=false', 'diff', '--unified=0', '--no-color',
-    '--no-ext-diff', '--no-textconv', '--diff-filter=AM', '--default-prefix', `${start}..${head}`, '--'],
+    '--no-ext-diff', '--no-textconv', '--no-renames', '--diff-filter=AMT', '--default-prefix', `${start}..${head}`, '--'],
     { cwd: repo, stdio: ['ignore', 'pipe', 'ignore'] });
   const closed = once(git, 'close');
   const lines = createInterface({ input: git.stdout, crlfDelay: Infinity });
