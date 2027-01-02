@@ -151,7 +151,7 @@
         ],
         "code_refs": [{"file": "package.json", "anchor": "test:integration:release-evidence"}],
         "test_refs": [
-          {"file": "tests/npm-release-validation.integration.test.ts", "case": "audits production dependencies and hashes a real tarball without publication credentials"},
+          {"file": "tests/npm-release-validation.integration.test.ts", "case": "packs and hashes a real tarball without publication credentials"},
           {"file": "tests/npm-prepublication-evidence.integration.test.ts", "case": "binds production audit, tarball hashes, and registry absence to the clean current HEAD"}
         ]
       },
