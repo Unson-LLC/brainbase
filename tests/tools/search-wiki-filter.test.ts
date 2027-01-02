@@ -10,7 +10,7 @@ import { filterWikiPages } from '../../src/tools/wiki-search.js';
 const samplePages = [
   { path: 'projects/brainbase/setup', title: 'Setup Guide', project_id: 'brainbase' },
   { path: 'projects/brainbase/api', title: 'API Reference', project_id: 'brainbase' },
-  { path: 'projects/salestailor/strategy', title: 'Sales Strategy', project_id: 'salestailor' },
+  { path: 'projects/litware/strategy', title: 'Sales Strategy', project_id: 'litware' },
   { path: '_common/glossary', title: 'Glossary', project_id: null },
 ];
 
@@ -22,15 +22,15 @@ describe('filterWikiPages', () => {
   });
 
   it('query + project_id 指定時_該当プロジェクトのページのみ返される', () => {
-    const result = filterWikiPages(samplePages, 'strategy', 'salestailor');
+    const result = filterWikiPages(samplePages, 'strategy', 'litware');
     assert.strictEqual(result.length, 1);
-    assert.strictEqual(result[0].project_id, 'salestailor');
+    assert.strictEqual(result[0].project_id, 'litware');
   });
 
   it('project_id 指定時_他プロジェクトのページは除外される', () => {
     const result = filterWikiPages(samplePages, 'a', 'brainbase');
-    // 'a' matches 'API Reference' (brainbase) and 'Sales Strategy' (salestailor)
-    // but project_id filter should exclude salestailor
+    // 'a' matches 'API Reference' (brainbase) and 'Sales Strategy' (litware)
+    // but project_id filter should exclude litware
     assert.ok(result.every(p => p.project_id === 'brainbase'));
   });
 

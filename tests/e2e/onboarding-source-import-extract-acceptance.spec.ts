@@ -44,7 +44,7 @@ const gmailFixture = JSON.stringify([
     id: 'm1',
     threadId: 't1',
     from: { email: 'adopter@acme-example.com', name: '山田太郎' },
-    to: [{ email: 'k.sato.unson@gmail.com', name: '佐藤圭吾' }],
+    to: [{ email: 'owner@example.com', name: '佐藤圭吾' }],
     subject: 'Re: brainbaseご提案',
     date: '2026-06-05',
     labelIds: ['INBOX'],
@@ -54,7 +54,7 @@ const gmailFixture = JSON.stringify([
   {
     id: 'm2',
     from: '山田太郎 <adopter@acme-example.com>',
-    to: 'k.sato.unson@gmail.com',
+    to: 'owner@example.com',
     subject: '契約書の確認をお願いします',
     snippet: '確認ください'
   }
@@ -67,7 +67,7 @@ const calendarFixture = JSON.stringify({
       summary: 'Acme Example 週次定例',
       start: { dateTime: '2026-06-06T10:00:00+09:00' },
       organizer: { email: 'adopter@acme-example.com', displayName: '山田太郎' },
-      attendees: [{ email: 'k.sato.unson@gmail.com' }],
+      attendees: [{ email: 'owner@example.com' }],
       description: 'PRIVATE EVENT NOTES MUST NOT LEAK'
     },
     {
@@ -119,13 +119,13 @@ describe('Onboarding source import and candidate extraction acceptance', () => {
     expect(calendarSource, 'onboarding-source-import-extract ac:2 Import is metadata-first and never copies full event descriptions into sources/.').not.toContain('PRIVATE EVENT NOTES MUST NOT LEAK');
 
     // ac:3 extract reads sources and writes reviewable candidate set with provenance counts
-    const extracted = JSON.parse(await cli(['onboard:extract', '--dir', dataDir, '--self-email', 'k.sato.unson@gmail.com', '--write', '--format', 'json']));
+    const extracted = JSON.parse(await cli(['onboard:extract', '--dir', dataDir, '--self-email', 'owner@example.com', '--write', '--format', 'json']));
     const kinds = new Set(extracted.candidates.map((candidate: { kind: string }) => candidate.kind));
     expect(kinds.has('person') && kinds.has('org') && kinds.has('project') && kinds.has('relationship'), 'onboarding-source-import-extract ac:3 onboard:extract reads existing sources/*.jsonl and writes a reviewable candidate set under candidates/ containing person, org, project, relationship, and next-action candidates with provenance counts.').toBe(true);
     expect(extracted.candidates[0].provenance.count, 'onboarding-source-import-extract ac:3 candidate set contains provenance counts.').toBeGreaterThanOrEqual(1);
 
     // ac:4 extraction is deterministic and heuristic
-    const extractedAgain = JSON.parse(await cli(['onboard:extract', '--dir', dataDir, '--self-email', 'k.sato.unson@gmail.com', '--format', 'json']));
+    const extractedAgain = JSON.parse(await cli(['onboard:extract', '--dir', dataDir, '--self-email', 'owner@example.com', '--format', 'json']));
     expect(JSON.stringify(extractedAgain.candidates), 'onboarding-source-import-extract ac:4 Extraction is deterministic: the same sources/ input always yields the same candidate set using code heuristics rather than model judgment.').toBe(JSON.stringify(extracted.candidates));
 
     // Review explicitly binds people/relationships to the selected canonical project; free text is never used to infer edges.
@@ -177,7 +177,7 @@ describe('Onboarding source import and candidate extraction acceptance', () => {
     await writeFile(gmailPath, gmailFixture);
 
     await cli(['onboard:import', '--source', 'gmail', '--from', gmailPath, '--dir', dataDir]);
-    await cli(['onboard:extract', '--dir', dataDir, '--self-email', 'k.sato.unson@gmail.com', '--write']);
+    await cli(['onboard:extract', '--dir', dataDir, '--self-email', 'owner@example.com', '--write']);
 
     const os = await loadPersonalOs(dataDir);
     expect(os.graph.entities.length, 'onboarding-source-import-extract ac:9 import/extract never write canonical SSOT files; only apply --write changes canonical state.').toBe(0);

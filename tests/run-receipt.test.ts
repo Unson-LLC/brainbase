@@ -176,7 +176,7 @@ describe('normalizeRunReceipt', () => {
     it('同じexternal_run_idでもprojectまたはsourceが違う_identityは分離される', () => {
         const baseline = normalizeRunReceipt(makeReceipt()).identity.run_id;
         const otherProject = normalizeRunReceipt(makeReceipt({
-            run: { project_id: 'salestailor' }
+            run: { project_id: 'litware' }
         })).identity.run_id;
         const otherSource = normalizeRunReceipt(makeReceipt({
             source: { type: 'github_actions' }
