@@ -1,6 +1,6 @@
 import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 import { compareDraftSources, draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
-import { defaultCandidateBody, fillDraftKindSelect, manualDraftCandidate, manualDraftLocked, normalizeDraftKinds, PROPOSAL_UNAVAILABLE, PROPOSAL_UNAVAILABLE_MESSAGE } from './knowledge-draft-authoring.js';
+import { defaultCandidateBody, draftKindsGiven, fillDraftKindSelect, manualDraftCandidate, manualDraftLocked, normalizeDraftKinds, requiredFieldsCheck, PROPOSAL_UNAVAILABLE, PROPOSAL_UNAVAILABLE_MESSAGE, reviewWording } from './knowledge-draft-authoring.js';
 export { knowledgeItemProjectLabel, renderKnowledgeProjectFilter };
 
 /*
@@ -1094,8 +1094,8 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   const editLocked = callbacks.editLocked === true;
   const manual = model.manual === true;
   const section = makeElement('section', { className: 'knowledge-review-panel', attrs: { 'aria-labelledby': 'knowledge-review-title' } });
-  if (manual) append(section, makeElement('span', { className: 'knowledge-eyebrow', text: '自分で書く' }), makeElement('h3', { text: '登録する内容を書く', attrs: { id: 'knowledge-review-title' } }), makeElement('p', { text: '原文を見ながら、種別・タイトル・要旨を書いてください。根拠のない責任者・事実は書かずに残してください。確認が終わるまで正本へ保存されません。' }));
-  else append(section, makeElement('span', { className: 'knowledge-eyebrow', text: '確認が必要です' }), makeElement('h3', { text: '未確定候補を確認', attrs: { id: 'knowledge-review-title' } }), makeElement('p', { text: '候補はAIの提案です。根拠のない責任者・事実を確定せず、原文と提案の差分を確認してください。' }));
+  const [eyebrow, heading, lead, formHeading] = reviewWording({ manual, resumed: model.resumed === true });
+  append(section, eyebrow ? makeElement('span', { className: 'knowledge-eyebrow', text: eyebrow }) : null, makeElement('h3', { text: heading, attrs: { id: 'knowledge-review-title' } }), makeElement('p', { text: lead }));
   if (!manual && (model.canonical === false || model.persisted === false || model.readback?.state === 'proposal_only')) {
     section.append(makeElement('p', { className: 'knowledge-isolation-badge unknown', text: '未承認・未保存の提案' }));
   }
@@ -1104,26 +1104,24 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   append(original, makeElement('h4', { text: '入力原文' }), makeElement('p', { className: 'knowledge-long-text', text: text(model.input_text ?? model.source_text ?? model.draft?.input_text) }));
   renderSource(original, { ...normaliseSource(model.source ?? candidate.source), ...storedSourceSummary(model, sourceKindLabel) });
   const proposal = makeElement('article', { className: 'knowledge-proposal-column' });
-  append(proposal, makeElement('h4', { text: manual ? '書いた内容（未確定）' : '提案（未確定）' }));
+  append(proposal, makeElement('h4', { text: formHeading }));
   const form = makeElement('form', { className: 'knowledge-review-form' });
   const proposalApplied = model.proposal_applied === true;
   const type = makeElement('select', { className: 'knowledge-control', attrs: { name: 'type', required: 'required' } });
-  fillDraftKindSelect(type, { kinds: normalizeDraftKinds(model.draft_kinds), storedKind: candidate.type ?? candidate.kind, manual, label: typeLabel, option: (text, value, selected) => makeElement('option', { text, attrs: { value, ...(selected ? { selected: 'selected' } : {}) } }) });
+  const kindNote = fillDraftKindSelect(type, { kinds: normalizeDraftKinds(model.draft_kinds), storedKind: candidate.type ?? candidate.kind, manual, proposed: model.draft_kinds_given === true && !manual && model.resumed !== true, label: typeLabel, option: (text, value, selected) => makeElement('option', { text, attrs: { value, ...(selected ? { selected: 'selected' } : {}) } }) });
   const title = makeElement('input', { className: 'knowledge-control', value: candidate.title ?? '', attrs: { name: 'title', maxlength: '240', required: 'required' } });
   const summary = makeElement('textarea', { className: 'knowledge-control knowledge-textarea', value: candidate.summary ?? candidate.statement ?? '', attrs: { name: 'summary', rows: '5', maxlength: '10000', required: 'required' } });
-  const scope = makeElement('select', { className: 'knowledge-control', attrs: { name: 'scope', required: 'required' } });
-  for (const [value, label] of [['project', 'このプロジェクト'], ['organization', '組織共通']]) append(scope, makeElement('option', { text: label, attrs: { value, ...(candidate.scope === value ? { selected: 'selected' } : {}) } }));
+  const scope = makeElement('select', { className: 'knowledge-control', attrs: { name: 'scope' } });
+  for (const [value, label] of [['', '適用範囲を選択'], ['project', 'このプロジェクト'], ['organization', '組織共通']]) append(scope, makeElement('option', { text: label, attrs: { value, ...(candidate.scope === value ? { selected: 'selected' } : {}) } }));
   scope.value = candidate.scope ?? '';
-  const decisionDomain = makeElement('select', { className: 'knowledge-control', attrs: { name: 'decision_domain', required: 'required' } });
+  const decisionDomain = makeElement('select', { className: 'knowledge-control', attrs: { name: 'decision_domain' } });
   decisionDomain.append(makeElement('option', { text: '判断権限を選択', attrs: { value: '' } }));
   for (const domain of model.decision_domains ?? []) {
     const value = typeof domain === 'string' ? domain : domain?.id ?? domain?.domain;
     if (value) decisionDomain.append(makeElement('option', { text: typeof domain === 'string' ? domain : domain?.label ?? value, attrs: { value } }));
   }
   const stoppedDomain = model.save_stopped ? optionalText(model.save_decision_domain) : '';
-  if (stoppedDomain && !Array.from(decisionDomain.children).some((option) => option.value === stoppedDomain)) {
-    decisionDomain.append(makeElement('option', { text: stoppedDomain, attrs: { value: stoppedDomain } }));
-  }
+  if (stoppedDomain && !Array.from(decisionDomain.children).some((option) => option.value === stoppedDomain)) decisionDomain.append(makeElement('option', { text: stoppedDomain, attrs: { value: stoppedDomain } }));
   decisionDomain.value = stoppedDomain || (candidate.decision_domain ?? '');
   const ownerCandidate = candidate.owner_candidate ?? null;
   const owner = makeElement('input', { className: 'knowledge-control', value: candidate.owner_id ?? (typeof candidate.owner === 'string' ? candidate.owner : candidate.owner?.id) ?? '', attrs: { name: 'owner_id', maxlength: '240', placeholder: '確認済みの責任者ID（未確認なら空欄）' } });
@@ -1135,7 +1133,7 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   relationType.value = existingRelations.find((relation) => relation && typeof relation === 'object')?.relation ?? '';
   const relations = makeElement('input', { className: 'knowledge-control', value: existingRelations.map((relation) => typeof relation === 'object' ? relation.to_id ?? '' : '').filter(Boolean).join(', '), attrs: { name: 'relations', maxlength: '2000', placeholder: '関連先ID（カンマ区切り、任意）' } });
   append(form,
-    formField('種別', type),
+    formField('種別', type, kindNote),
     formField('タイトル', title),
     formField('要旨', summary),
     formField('適用範囲', scope),
@@ -1183,7 +1181,7 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
     title: title.value,
     summary: summary.value,
     scope: scope.value,
-    decision_domain: decisionDomain.value,
+    ...(decisionDomain.value ? { decision_domain: decisionDomain.value } : {}),
     owner_id: owner.value.trim() || null,
     applicability: { conditions: applicability.value },
     relations: relations.value.split(',').map((value) => value.trim()).filter(Boolean).map((to_id) => ({ relation: relationType.value, to_id })),
@@ -1191,7 +1189,9 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
     canonical_id: canonicalId.value.trim() || null,
     canonical_version: canonicalVersion.value.trim() || null,
   });
-  const collectValid = () => {
+  const requiredFilled = requiredFieldsCheck(form, { type, title, summary, scope, decision_domain: decisionDomain }, () => makeElement('p', { className: 'knowledge-inline-status', attrs: { role: 'alert' } }));
+  const collectValid = (commitValues = false) => {
+    if (!requiredFilled(collect(), { commit: commitValues, domainResolved: model.decision_domain_resolved === true })) return null;
     if (relations.value.trim() && !relationType.value) {
       relationType.setCustomValidity?.('関係の意味を選択してください。');
       form.reportValidity?.();
@@ -1201,7 +1201,7 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
     return collect();
   };
   form.addEventListener('submit', (event) => { event.preventDefault(); if (editLocked) return; if (typeof form.reportValidity === 'function' && !form.reportValidity()) return; const values = collectValid(); if (values) callbacks.onSave?.(values); });
-  commit.addEventListener('click', () => { if (editLocked) return; const values = collectValid(); if (values) callbacks.onCommit?.(values); });
+  commit.addEventListener('click', () => { if (editLocked) return; const values = collectValid(true); if (values) callbacks.onCommit?.(values); });
   proposal.append(form); comparison.append(original, proposal); section.append(comparison);
   const evidence = manual ? null : asArray(model.evidence);
   const exclusions = manual ? null : asArray(model.exclusions);
@@ -1856,7 +1856,7 @@ export function createKnowledgeOutcomeController(options = {}) {
       renderCandidateReview(review, {
         ...state.candidate,
         decision_domains: state.authority.domains ?? [],
-        draft_kinds: draftKinds,
+        draft_kinds: draftKinds, draft_kinds_given: draftKindsGiven(options.draftKinds), decision_domain_resolved: typeof resolveDecisionDomain === 'function',
         ...(state.candidate.latest_draft_metadata ? { pending_draft_update: { latest_draft_metadata: state.candidate.latest_draft_metadata, local_input_text: state.draft.input_text, local_source_pointer: draftSourcePointer(readDraftSources(state.draft)) } } : {}),
         ...(saveStopped ? { save_stopped: true, save_continuing: state.commit.state === 'saving', continue_locked: state.commit.state === 'saving' || state.draft.state === 'loading', selection: 'create' } : {}),
       }, {
@@ -2083,7 +2083,7 @@ export function createKnowledgeOutcomeController(options = {}) {
       const resolvedId = draft?.draft_id ?? draft?.id ?? id;
       const revision = draft?.revision ?? draft?.version ?? null;
       state.draft = { ...draft, id: resolvedId, draft_id: resolvedId, revision, input_text: draft?.content ?? '', resume_id: resolvedId, resume_url: resumeUrl(resolvedId), state: 'candidate' };
-      state.candidate = { ...draft, candidate: draft?.candidate ?? draft, input_text: state.draft.input_text, draft_id: resolvedId, version: revision, proposal_applied: true, state: 'candidate' };
+      state.candidate = { ...draft, candidate: draft?.candidate ?? draft, input_text: state.draft.input_text, draft_id: resolvedId, version: revision, proposal_applied: true, resumed: true, state: 'candidate' };
       if (isStoppedSave(draft) && !stoppedSaveFrom(state.candidate)) {
         state.candidate = { ...state.candidate, state: 'error_retryable', message: '保存を続けるための情報を読み取れません。もう一度読み込んでください。' };
       }
