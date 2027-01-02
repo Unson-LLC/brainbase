@@ -13,20 +13,20 @@
     },
     {
       "path": "contracts/judgment-dag/source-lock.json",
-      "sha256": "e810c141907c9c8cf6a2e9faf48b185c101b0961b6cc9ed9be257d8db3d4aad0"
+      "sha256": "04835996902c473e21602546391953c9896f725d62b62e61ce2afe848c1e5bd1"
     },
     {
       "path": "docs/architecture/judgment-dag-core.md",
-      "sha256": "c3d9c9020fc3013ea1018f89a9d4d5d04b7066e1b871a7a27b7ca624b43efc6f"
+      "sha256": "08dc90d20193f439d9541ef12e2ba4f3d163214789f2ecb58aafe1e1b912ab5d"
     },
     {
       "path": "docs/management/judgment-dag-milestones.md",
-      "sha256": "e028f084708aa4ef2dea9437b81d3c2de15cb62b2c9448f2c7fa7d9d32b1e6b2"
+      "sha256": "0b7e02fbf4b6171b4a90f292114cb7e29d6aad051603b094f78c4dd3332e20b9"
     },
     {
       "path": "README.md",
       "sha256": "9423bd36c6c856a6a23187a44a8771e5f590dc7d76219fc9d7a3eb9e8e680ae2"
     }
   ],
-  "digest": "5c042e66b5031a402c91ef466aafe29d85399de1d0e13218f8b9d5dc3bd49e35"
+  "digest": "0779cf717d2d7fa76ef2b66b80453d95275f3936535d77bed5ef98b5d476b449"
 }

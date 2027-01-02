@@ -86,13 +86,35 @@ export function containsFirstPersonReference(query: string): boolean {
   return /(?:俺|自分|わたし|僕)(?:の|自身|は|が|を|に|$|\s)/u.test(normalized)
     || /私(?:の|自身|は|が|を|に|$|\s)/u.test(normalized);
 }
-const TERM_EQUIVALENTS: Record<string, string[]> = {
-  lecaldo: ['レカルド', 'リカルド', 'riccardo'],
-  'le caldo': ['レカルド', 'リカルド', 'riccardo'],
-  riccardo: ['レカルド', 'リカルド', 'lecaldo'],
-  レカルド: ['リカルド', 'lecaldo', 'riccardo'],
-  リカルド: ['レカルド', 'lecaldo', 'riccardo'],
-};
+/**
+ * Spelling variants that the search treats as the same term. The package ships
+ * none: a host passes its own as JSON, e.g. {"sampleco":["サンプル社"]}. Terms
+ * are compared after normalization, so an empty or repeated term is an error.
+ */
+export function readTermEquivalents(raw: string | undefined): Map<string, string[]> {
+  if (!raw?.trim()) return new Map();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('BRAINBASE_TERM_EQUIVALENTS must be a JSON object');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || !Object.values(parsed).every((list) => Array.isArray(list) && list.every((item) => typeof item === 'string' && item.trim()))) {
+    throw new Error('BRAINBASE_TERM_EQUIVALENTS must map each term to an array of non-empty strings');
+  }
+  // JSON.parse keeps only the last of two identical keys, so count them in the text.
+  const terms = [...raw.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/g)]
+    .filter((match) => match[2])
+    .map((match) => normalizeResolverText(JSON.parse(match[1]!) as string));
+  if (terms.includes('')) throw new Error('BRAINBASE_TERM_EQUIVALENTS must not contain an empty term');
+  const repeated = terms.find((term, position) => terms.indexOf(term) !== position);
+  if (repeated !== undefined) {
+    throw new Error(`BRAINBASE_TERM_EQUIVALENTS lists the same term more than once: ${JSON.stringify(repeated)}`);
+  }
+  return new Map(Object.entries(parsed as Record<string, string[]>).map(([term, list]) => [normalizeResolverText(term), list]));
+}
+const TERM_EQUIVALENTS = readTermEquivalents(process.env.BRAINBASE_TERM_EQUIVALENTS);
 
 /**
  * Create an empty entity index
@@ -295,7 +317,7 @@ function pushUnique(values: string[], value: string): void {
 
 function pushTermWithEquivalents(values: string[], value: string): void {
   pushUnique(values, value);
-  for (const equivalent of TERM_EQUIVALENTS[value] || []) {
+  for (const equivalent of TERM_EQUIVALENTS.get(value) ?? []) {
     pushUnique(values, normalizeResolverText(equivalent));
   }
 }

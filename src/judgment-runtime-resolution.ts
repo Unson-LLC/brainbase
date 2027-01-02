@@ -10,7 +10,7 @@
  * tenant, Host binding, policy authorization, TaskGraph persistence, and
  * receipt I/O. Callers must validate and authorize those inputs in an adapter,
  * then pass only the normalized request and already-applicable policies here.
- * The implementation is kept behaviorally aligned with the former Unson
+ * The implementation is kept behaviorally aligned with the former host
  * service so the Host can opt into it without changing live behavior.
  */
 import { CONSTRAINT_FRAME_CAPABILITY, JUDGMENT_FRAME_KINDS, LEGACY_JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
@@ -27,7 +27,7 @@ export { JudgmentResolutionError, canonicalJson, computeRequestDigest, sha256Hex
  * Public contract for the pure runtime resolver.
  *
  * The implementation below is intentionally kept in the compatibility layer
- * while it is being moved out of the Unson service. These types describe the
+ * while it is being moved out of the host service. These types describe the
  * normalized boundary explicitly so a Host/Organization adapter cannot pass
  * raw, unauthorised state by accident. Internal legacy helpers remain covered
  * by the narrowly scoped `@ts-nocheck` migration exception above.
