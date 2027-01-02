@@ -260,7 +260,7 @@ describe('Brainbase onboarding MCP tools', () => {
 
   it('scope外projectはfetchせずerrorにする', async () => {
     const result = await handleOnboardingToolCall('brainbase_onboarding_start', {
-      project_code: 'salestailor', value_target: '問い', source_mode: 'gmail',
+      project_code: 'litware', value_target: '問い', source_mode: 'gmail',
     }, dependencies({ fetch: async () => { throw new Error('must not fetch'); } }));
     assert.equal(result?.status, 'error');
     assert.equal(result?.error?.code, 'brainbase_project_not_accessible');

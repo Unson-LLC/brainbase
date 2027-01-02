@@ -448,7 +448,7 @@ describe('共通昇格処理：個人共有（本人承認→組織レビュー�
       normalized_payload: { ...ENTITY_PAYLOAD, entity: { ...ENTITY_PAYLOAD.entity, payload: { label: 'x', transcript: '会話の全文' } } },
     }, { principal: OWNER }), 'personal_knowledge_normalized_payload_forbidden_field', 400);
     await expectCode(h.service.requestPersonalShare({
-      personal_event_id: 'pfe_1', project_code: 'salestailor', summary: '要約', normalized_payload: DECISION_PAYLOAD,
+      personal_event_id: 'pfe_1', project_code: 'litware', summary: '要約', normalized_payload: DECISION_PAYLOAD,
     }, { principal: OWNER }), 'knowledge_promotion_project_access_denied', 403);
     expect(h.requests.size).toBe(0);
   });
@@ -626,7 +626,7 @@ describe('共通昇格処理：組織候補（組織内承認）', () => {
       'knowledge_promotion_source_not_promotable', 409);
     await expectCode(h.service.requestOrganizationCandidate({ candidate_id: 'cand_other_org', project_code: 'brainbase', normalized_payload: ENTITY_PAYLOAD }, { principal: GM }),
       'knowledge_promotion_source_not_found', 404);
-    await expectCode(h.service.requestOrganizationCandidate({ candidate_id: 'cand_1', project_code: 'salestailor', normalized_payload: ENTITY_PAYLOAD }, { principal: { ...GM, projectCodes: ['brainbase', 'salestailor'] } }),
+    await expectCode(h.service.requestOrganizationCandidate({ candidate_id: 'cand_1', project_code: 'litware', normalized_payload: ENTITY_PAYLOAD }, { principal: { ...GM, projectCodes: ['brainbase', 'litware'] } }),
       'knowledge_promotion_source_scope_mismatch', 403);
     await expectCode(h.service.requestOrganizationCandidate({ candidate_id: 'cand_1', project_code: 'brainbase', normalized_payload: ENTITY_PAYLOAD }, { principal: ROUTINE }),
       'knowledge_promotion_human_principal_required', 403);
