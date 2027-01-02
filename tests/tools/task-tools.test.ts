@@ -513,6 +513,77 @@ describe('create_task', () => {
       assert.equal(result?.error?.code, 'task_input_invalid');
     }
   });
+
+  it('succeeds and reports missing_fields when requester_person_id or assignee is empty', async () => {
+    const cases: Array<{ args: Record<string, unknown>; expectedMissing: string[] | undefined }> = [
+      { args: { title: 'Both missing' }, expectedMissing: ['requester_person_id', 'assignee'] },
+      { args: { title: 'Missing assignee', requester_person_id: 'per_req' }, expectedMissing: ['assignee'] },
+      { args: { title: 'Missing requester', assignee: 'per_dev' }, expectedMissing: ['requester_person_id'] },
+      { args: { title: 'Null assignee', requester_person_id: 'per_req', assignee: null }, expectedMissing: ['assignee'] },
+      { args: { title: 'Complete', requester_person_id: 'per_req', assignee: 'per_dev' }, expectedMissing: undefined },
+    ];
+    for (const { args, expectedMissing } of cases) {
+      const captured: CapturedRequest[] = [];
+      const result = await handleTaskToolCall(
+        'create_task',
+        args,
+        dependencies({ getPersonToken: async () => 'person-jwt', fetch: capturingFetch(captured) }),
+      );
+      assert.equal(result?.status, 'ok');
+      assert.equal(captured.length, 1);
+      if (args.requester_person_id === undefined) {
+        assert.equal(Object.hasOwn(captured[0].body, 'requester_person_id'), false);
+      }
+      assert.deepEqual(result?.missing_fields, expectedMissing);
+    }
+  });
+
+  it('succeeds and reports missing_fields on the agent create path when requester_person_id or assignee is empty', async () => {
+    const agentPayload = (title: string) => Response.json({
+      task: { id: 'ct1.agent', version: 1, status: 'pending', title },
+      actor: { member_id: 'agent_worker' },
+      operation_id: 'mcp:fixed-request-id',
+    }, { status: 201 });
+    const bothMissing = await handleTaskToolCall(
+      'create_task',
+      { title: 'Agent missing both', project_codes: ['proj_a'] },
+      dependencies({ getAgentTaskToken: async () => 'agent-token', fetch: async () => agentPayload('Agent missing both') }),
+    );
+    assert.equal(bothMissing?.status, 'ok');
+    assert.deepEqual(bothMissing?.missing_fields, ['requester_person_id', 'assignee']);
+
+    const complete = await handleTaskToolCall(
+      'create_task',
+      { title: 'Agent complete', project_codes: ['proj_a'], requester_person_id: 'per_req', assignee: 'agent_worker' },
+      dependencies({ getAgentTaskToken: async () => 'agent-token', fetch: async () => agentPayload('Agent complete') }),
+    );
+    assert.equal(complete?.status, 'ok');
+    assert.equal(complete?.missing_fields, undefined);
+  });
+
+  it('returns only the field names of unused fields on create_task without dropping them silently', async () => {
+    const captured: CapturedRequest[] = [];
+    const result = await handleTaskToolCall(
+      'create_task',
+      {
+        title: 'Task with extras',
+        requester_person_id: 'per_req',
+        assignee: 'per_dev',
+        extra_secret: 'must-not-appear-in-result',
+        status: 'completed',
+        ignored_undefined: undefined,
+      },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    assert.equal(result?.status, 'ok');
+    assert.deepEqual(captured[0].body, {
+      title: 'Task with extras',
+      requester_person_id: 'per_req',
+      assignee_person_id: 'per_dev',
+    });
+    assert.deepEqual(result?.unused_fields, ['extra_secret', 'status']);
+    assert.equal(JSON.stringify(result).includes('must-not-appear-in-result'), false);
+  });
 });
 
 describe('purpose_label', () => {
@@ -723,6 +794,109 @@ describe('update_task', () => {
     );
     assert.equal(result?.error?.code, 'task_input_invalid');
     assert.match(result?.error?.message ?? '', /at least one/);
+  });
+
+  it('exposes optional waiting_on_person_id, PATCHes a person ID or null to clear it, and omits when absent', async () => {
+    const updateTool = taskTools.find((item) => item.name === 'update_task');
+    assert.ok(updateTool?.inputSchema.properties?.waiting_on_person_id);
+    assert.ok(!updateTool.inputSchema.required?.includes('waiting_on_person_id'));
+
+    const captured: CapturedRequest[] = [];
+    const setRes = await handleTaskToolCall(
+      'update_task',
+      { task_id: 'ct1.task', expected_version: 2, waiting_on_person_id: '  per_reviewer  ' },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    const clearRes = await handleTaskToolCall(
+      'update_task',
+      { task_id: 'ct1.task', expected_version: 3, waiting_on_person_id: null },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    const omittedRes = await handleTaskToolCall(
+      'update_task',
+      { task_id: 'ct1.task', expected_version: 4, title: 'No waiting person' },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    assert.equal(setRes?.status, 'ok');
+    assert.equal(clearRes?.status, 'ok');
+    assert.equal(omittedRes?.status, 'ok');
+    assert.deepEqual(captured[0].body, { expected_version: 2, waiting_on_person_id: 'per_reviewer' });
+    assert.deepEqual(captured[1].body, { expected_version: 3, waiting_on_person_id: null });
+    assert.equal(Object.hasOwn(captured[2].body, 'waiting_on_person_id'), false);
+  });
+
+  it('rejects invalid waiting_on_person_id values before calling the API', async () => {
+    let called = false;
+    for (const waiting_on_person_id of ['', '   ', 42, {}]) {
+      const result = await handleTaskToolCall(
+        'update_task',
+        { task_id: 'ct1.task', expected_version: 2, waiting_on_person_id },
+        dependencies({ fetch: async () => { called = true; return new Response('{}'); } }),
+      );
+      assert.equal(result?.status, 'error');
+      assert.equal(result?.error?.code, 'task_input_invalid');
+    }
+    assert.equal(called, false);
+  });
+
+  it('returns an older server error as-is without pretending success when waiting_on_person_id is unsupported', async () => {
+    for (const waiting_on_person_id of ['per_reviewer', null]) {
+      let calls = 0;
+      const serverError = {
+        code: 'validation_error',
+        message: 'Task update contains unsupported fields',
+        details: { fields: ['waiting_on_person_id'] },
+      };
+      const result = await handleTaskToolCall(
+        'update_task',
+        { task_id: 'ct1.task', expected_version: 2, waiting_on_person_id },
+        dependencies({
+          fetch: async () => {
+            calls += 1;
+            return new Response(JSON.stringify(serverError), {
+              status: 400,
+              headers: { 'content-type': 'application/json' },
+            });
+          },
+        }),
+      );
+      assert.equal(calls, 1);
+      assert.equal(result?.status, 'error');
+      assert.equal(result?.error?.code, 'validation_error');
+      assert.equal(result?.error?.message, 'Task update contains unsupported fields');
+      assert.equal(result?.error?.http_status, 400);
+      assert.deepEqual(result?.error?.details, serverError);
+    }
+  });
+
+  it('returns only the field names of unused fields on update_task and still rejects updates with only unknown fields', async () => {
+    const captured: CapturedRequest[] = [];
+    const result = await handleTaskToolCall(
+      'update_task',
+      {
+        task_id: 'ct1.task',
+        expected_version: 2,
+        title: 'Updated title',
+        requester_person_id: 'per_cannot_change',
+        extra_note: 'secret-unused-value',
+        ignored_undefined: undefined,
+      },
+      dependencies({ fetch: capturingFetch(captured) }),
+    );
+    assert.equal(result?.status, 'ok');
+    assert.deepEqual(captured[0].body, { expected_version: 2, title: 'Updated title' });
+    assert.deepEqual(result?.unused_fields, ['requester_person_id', 'extra_note']);
+    assert.equal(JSON.stringify(result).includes('secret-unused-value'), false);
+
+    let called = false;
+    const onlyUnknown = await handleTaskToolCall(
+      'update_task',
+      { task_id: 'ct1.task', expected_version: 2, extra_note: 'only-unknown' },
+      dependencies({ fetch: async () => { called = true; return new Response('{}'); } }),
+    );
+    assert.equal(onlyUnknown?.status, 'error');
+    assert.equal(onlyUnknown?.error?.code, 'task_input_invalid');
+    assert.equal(called, false);
   });
 });
 
