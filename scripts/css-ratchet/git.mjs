@@ -58,21 +58,11 @@ export function readDiff(repo, base, head) {
     return { source, ranges };
   }
 
-  function hasAncestor(commit) {
-    if (!oid.test(commit)) throw new Error('Invalid ancestry anchor');
-    try {
-      git('rev-parse', '--verify', '--quiet', `${commit}^{commit}`);
-    } catch (error) {
-      if (error.status === 1) return false;
-      throw error;
-    }
-    try {
-      return git('merge-base', '--all', mergeBase, commit).trim() === commit;
-    } catch (error) {
-      if (error.status === 1) return false;
-      throw error;
-    }
+  // Source before the change. Undefined when the path was not a regular file there.
+  function previous({ status, oldMode, oldBlob }) {
+    if (status !== 'M' || !/^100(?:644|755)$/.test(oldMode)) return undefined;
+    return git('cat-file', 'blob', oldBlob);
   }
 
-  return { mergeBase, changes, read, hasAncestor };
+  return { mergeBase, changes, read, previous };
 }

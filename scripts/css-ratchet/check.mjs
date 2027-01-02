@@ -5,9 +5,10 @@ import { fixes } from './css.mjs';
 import { cssSource, markupSource, scriptSource } from './source.mjs';
 
 const tokenPath = 'ui/brainbase-tokens.css';
-// First OSS commit that owns the token file. An unrelated repository cannot
-// gain the exemption merely by adding a file with the same path or basename.
-const ossTokenOrigin = 'de7d3293b9d6b672c398536575f6bb40633b214d';
+// Opening comment of the OSS token file. The merge base must already hold it, so
+// a change cannot gain the exemption merely by adding a file with the same path,
+// basename or comment.
+const ossTokenContract = /^\/\*\n \* Brainbase shared UI-token contract \(/;
 const sharedSheets = new Set([
   tokenPath, 'ui/workspace-kit.css', 'ui/graph-view-shared.css', 'ui/local-web-shell.css',
 ]);
@@ -97,7 +98,7 @@ function context(file, source, ranges, today, diagnostics) {
 }
 
 async function check({ repo, base, head, scope }) {
-  const { mergeBase, changes, read, hasAncestor } = readDiff(repo, base, head);
+  const { mergeBase, changes, read, previous } = readDiff(repo, base, head);
   const diagnostics = [];
   const today = new Date().toISOString().slice(0, 10);
   let files = 0;
@@ -108,7 +109,8 @@ async function check({ repo, base, head, scope }) {
     const changedOwnership = change.status === 'R' && (previousKind !== kind ||
       (scope === 'oss' && (sharedSheets.has(change.path) || sharedSheets.has(change.oldPath))));
     const untrackedBefore = change.status === 'A' || change.status === 'T' || changedOwnership;
-    const canonical = scope === 'oss' && change.path === tokenPath && hasAncestor(ossTokenOrigin);
+    const canonical = scope === 'oss' && change.path === tokenPath &&
+      ossTokenContract.test(previous(change) ?? '');
     const sheet = kind === 'css' && untrackedBefore && !canonical;
     try {
       const { source, ranges } = read(change, untrackedBefore);
