@@ -3,7 +3,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ensureBuiltPackage, getConsumerReleaseArtifact } from './helpers/consumer-build-guard.js';
+import { ensureBuiltPackage, getConsumerReleaseArtifact, lockedConsumerInstall } from './helpers/consumer-build-guard.js';
 
 const JUDGMENT_HARNESS_CONSUMER_TIMEOUT_MS = 120_000;
 const temporaryRoots: string[] = [];
@@ -46,7 +46,7 @@ describe('judgment harness tarball consumer smoke (AC-05)', () => {
     ], {
       cwd: root,
       encoding: 'utf8',
-      env: environment
+      env: { ...environment, ...lockedConsumerInstall(root) }
     });
     const result = JSON.parse(smokeOutput);
 
