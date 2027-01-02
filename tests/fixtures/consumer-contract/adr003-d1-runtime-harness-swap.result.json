@@ -1,17 +1,17 @@
 {
   "schema_version": "brainbase-adr003-d1-runtime-harness-swap.v2",
   "run": {
-    "id": "629f75c8-a2ce-4d05-b2ee-d8046212d659",
-    "started_at": "2027-01-02T03:34:20.137Z",
-    "finished_at": "2027-01-02T03:38:56.300Z",
+    "id": "68b138cc-c068-4328-bcf9-4941da1a379b",
+    "started_at": "2027-01-02T11:46:47.343Z",
+    "finished_at": "2027-01-02T11:48:43.860Z",
     "node": "v22.23.5"
   },
   "consumer_head": "b3540cbe0cd29832f74149b7c1827fcef7de0a18",
   "tarball": {
-    "file": "unson-brainbase-mcp-0.52.72.tgz",
-    "version": "0.52.72",
-    "file_count": 770,
-    "contents_sha256": "658cdf10c7a46ff58199a1215ea374710e886dc1d886262d7052d98acae574a8",
+    "file": "unson-brainbase-mcp-0.52.73.tgz",
+    "version": "0.52.73",
+    "file_count": 776,
+    "contents_sha256": "6eee30d2d52b72725cf9cd646f5bf93db99a7769f7b5951b474e24323c535910",
     "files": {
       "LICENSE": "8d44e6bee8e3d736975b0204a8184edcb70a5e60deff4e11993c304972a207b5",
       "README.md": "9423bd36c6c856a6a23187a44a8771e5f590dc7d76219fc9d7a3eb9e8e680ae2",
@@ -663,8 +663,8 @@
       "dist/tools/mcp-tool-profile.js": "b1565de12c298db99a0d21951fd3097f3e2fd91c6c1405af643cdc5fb0ff2783",
       "dist/tools/shareable-person-profile-tools.d.ts": "dd370e5c7ab7e2a039a37c86882cff49ac4767515f484f46dd59b9ad4fe15687",
       "dist/tools/shareable-person-profile-tools.js": "b02750a6263187ccb73f74a1f658936ab63c1f67541d20a44be94b94cc6b3f76",
-      "dist/tools/task-tools.d.ts": "cc3e0b7b584e247f9311ef4f775955cdd324038400099632e93e7b6afc4e02a5",
-      "dist/tools/task-tools.js": "cc97b970e8ac94be30242d92e731486dfec3beb2953c83b0d98f51c56c38001f",
+      "dist/tools/task-tools.d.ts": "1efac55c7b099161311a10d47db66645836c179a2c3234db4f30676e5beb9cd1",
+      "dist/tools/task-tools.js": "069a152a699d0544da3e014d53bbd1947da72a8539bd0e71b9313152b629f87b",
       "dist/tools/tool-annotations.d.ts": "738b7745051487a5055e5681d5b5cec94101f5d3077b629e71144e67cd2838bd",
       "dist/tools/tool-annotations.js": "fb4d62a48ce2e412fc69109a78b5378b4e6223918b13696d826d68db3a43d7e1",
       "dist/tools/tool-dispatcher.d.ts": "629c06f9cebf7e5ebdbef974bd34dd853a78ffa4f04d74c570bc814e6bd46943",
@@ -693,7 +693,13 @@
       "dist/world-work.js": "8738ac3f78eb50b57e393d1b28e56609ce62a250869970f2a284850960b09089",
       "docs/architecture/judgment-dag-core.md": "c3d9c9020fc3013ea1018f89a9d4d5d04b7066e1b871a7a27b7ca624b43efc6f",
       "docs/management/judgment-dag-milestones.md": "e028f084708aa4ef2dea9437b81d3c2de15cb62b2c9448f2c7fa7d9d32b1e6b2",
-      "package.json": "926c1c3e448267a221783653ce1d8df5abde89fa3808298d9dcd9d2a17330a4b",
+      "package.json": "6945302030705cb1973b30e543ee3635136b801f9d21c32b1f9af1b7455980e1",
+      "scripts/css-ratchet/check.mjs": "e9a545554099c4353fc43f56c38bf9ca16caf8a9cbc8c3af30b206b44649e12c",
+      "scripts/css-ratchet/css.mjs": "1c8d80eb7873ed794fc2387d0b463e92aeed0c7510e1747edd6b054ac2c4e417",
+      "scripts/css-ratchet/git.mjs": "0c29fe11e284ec63367a3fa8b73140297308c78fb6e979be06d330320b66b8de",
+      "scripts/css-ratchet/npm-shrinkwrap.json": "b3f2814b38f3e9d1677c3da750af682cb1c6d7b2f9237b3ef89ec77c049b4fd9",
+      "scripts/css-ratchet/package.json": "3bce221f87fe1840f5e6cb87969f81facdb29d7bbeca0f279f9b040affd24c1f",
+      "scripts/css-ratchet/source.mjs": "a1e60edb7b35dd0118fb3fc8a92fd0b9686b5eaf694072921607afea9647f14b",
       "ui/README.md": "ec6d9a848bcb0d337c85d8bfb26fe4fb9863593ce69fc9fd931c34f5bd84caa0",
       "ui/area-nav.css": "694c21536cf5c9b4eeb8636cff96bb7a7897d867c5a54d77dc63da4563c34219",
       "ui/area-nav.js": "6896b850d0a1bccdbc113d81c140cfc304442caf62100881e374695c48ec134a",
@@ -720,7 +726,7 @@
       "ui/judgment-view.css": "4889ff351f645132dac81e41df4ef3929cf61861b3f4baf447002c75322b0d0f",
       "ui/judgment-view.js": "56e4d4ebbcd3811fbbfc02c1b587ce2f959dfdce7bbda8d2e180e377d538dc45",
       "ui/knowledge-directory.js": "504475ae36bf59d284a2cd83b621df24c84069044d970de5f8b69c16967b1eea",
-      "ui/knowledge-draft-authoring.js": "d6a832ab9faa5742288bdd57cde93a4a079ec8861487fc22c9641aa382a4912d",
+      "ui/knowledge-draft-authoring.js": "eb68308189292efa945ae0c373af915103a27fc25e8c9cb9aaae3657580c88a0",
       "ui/local-web-shell.css": "5fe312f65744a482687be0b6899184f0eef7b1c6f20bf7fe45d8813bde916ec4",
       "ui/local-web-shell.js": "a947dca5a6675883d840a2c0fb2e769f652cd55674689691935574a321e5634b",
       "ui/meeting-minutes-lineage-http.js": "132e9b3ba8199b9a005b3b8c5a301fd1a8d5db0376179738af9f069e96544cfa",
@@ -743,8 +749,8 @@
       "ui/objective-editor.js": "6ea4bba0ce98ff4a3ca1331796df1b86722331a74c70e724e0b86db90bfd87f7",
       "ui/objective-readback-contract.js": "9862cad807bedd4c942304e0c417eac8fc59ddf736b23448ef846371fcb63124",
       "ui/optimistic-action.js": "a757b0aff8513622df07d32cc6e277ece46d9ed773ac832c0fb30415458d8714",
-      "ui/outcome-knowledge.css": "1cc92333f561fd4486917435fd9cd9973e47fc7b51c67832dedf7878a0502e00",
-      "ui/outcome-knowledge.js": "0618b2958efa9f90d7c4f264a7d9c8f4be11dd7e59a6249cab70d26ffb0c002d",
+      "ui/outcome-knowledge.css": "25633626b022306b2d1202f8aa0b02576216e1d67ab269d8bc0f871c3bde8025",
+      "ui/outcome-knowledge.js": "6292f925f288a070a6d55ed2003d09284b8fa21361fbc9a8882930fba5a230dd",
       "ui/people-and-companies-view.css": "132a220858e95583dae4e65223ae6a334d723825764629c2b91989f42850de47",
       "ui/people-and-companies-view.js": "a753f735418a84dfcc01825b770591c266f454c0df26bb0c5575c920b28e4f08",
       "ui/people-and-companies/detail-page.js": "c2eafebe0c190db07b2f8f671fb600c015971d7e1893c7a4a1087e78a1d970e8",
@@ -852,5 +858,5 @@
     }
   },
   "passed": true,
-  "evidence_sha256": "d921d5e090c8debbdf9aa76d7d898e320ad486d00cc8b57609193154d0d008e8"
+  "evidence_sha256": "7479dd34ad2a8c845c2e9ecae1eaf145722172ea8aed0745c365647309110987"
 }
