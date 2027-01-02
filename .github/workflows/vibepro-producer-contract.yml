@@ -15,14 +15,13 @@ permissions:
 
 jobs:
   # merge_group has no pull_request object. Before any job touches the group's
-  # code, this job runs the guard from the trusted base commit only, on the
-  # existing light runners (unson-ci-light, Default group, already open to this
-  # repository). It checks the base, the queue ref, and that every queued PR
-  # comes from this repository. It never checks out merge_group.head_sha.
+  # code, this job runs the guard from the trusted base commit only. It
+  # checks the base, the queue ref, and that every queued PR comes from this
+  # repository. It never checks out merge_group.head_sha.
   merge-group-guard:
     name: Merge group guard (producer contract)
     if: ${{ github.event_name == 'merge_group' }}
-    runs-on: [self-hosted, Linux, X64, unson-ci-light]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -52,8 +51,7 @@ jobs:
     needs: merge-group-guard
     # Same events as before (no fork filter on PRs), plus merge groups after the guard.
     if: ${{ !cancelled() }}
-    # No dependency install, services, containers, or secrets: fits the light runners.
-    runs-on: [self-hosted, Linux, X64, unson-ci-light]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       # A failed or skipped guard must fail this required context, not skip it.
@@ -83,7 +81,12 @@ jobs:
           set -euo pipefail
           git init "$RUNNER_TEMP/vibepro"
           git -C "$RUNNER_TEMP/vibepro" remote add origin https://github.com/Unson-LLC/vibepro.git
-          git -C "$RUNNER_TEMP/vibepro" fetch --depth 1 origin "$VIBEPRO_PIN"
+          # The contracts read src/, test/ and package.json only. Fetching the whole
+          # tree moved about 180 MB and made network drops turn this check red.
+          git -C "$RUNNER_TEMP/vibepro" config remote.origin.promisor true
+          git -C "$RUNNER_TEMP/vibepro" config remote.origin.partialclonefilter blob:none
+          git -C "$RUNNER_TEMP/vibepro" sparse-checkout set --no-cone '/src/' '/test/' '/package.json'
+          git -C "$RUNNER_TEMP/vibepro" fetch --depth 1 --filter=blob:none origin "$VIBEPRO_PIN"
           git -C "$RUNNER_TEMP/vibepro" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/vibepro" rev-parse HEAD)" = "$VIBEPRO_PIN"
       - name: Verify tenant authorization boundary

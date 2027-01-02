@@ -1,15 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
-// Light runners are reserved for merge group guards, the ADR index job, and the
-// VibePro producer contract job (checked in scripts/merge-group-guard.node-test.mjs).
-const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
-const mergeGroupWorkflows = new Set([
-  '.github/workflows/adr-index.yml',
-  '.github/workflows/pr-brainbase-line.yml',
-  '.github/workflows/test.yml'
-]);
+const hostedRunner = 'runs-on: ubuntu-latest';
 const workflowPaths = [
   '.github/workflows/adr-index.yml',
   '.github/workflows/pr-brainbase-line.yml',
@@ -23,37 +15,22 @@ async function readRepoFile(path: string): Promise<string> {
   return readFile(new URL(`../${path}`, import.meta.url), 'utf8');
 }
 
-describe('public CI self-hosted runner policy', () => {
-  it('AC-001 runs package CI and every non-publication job on the shared Linux labels, with npm publish as the only hosted exception', async () => {
-    const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
-    for (const [index, workflow] of workflows.entries()) {
-      const jobs = workflowPaths[index] === '.github/workflows/npm-publish.yml'
-        ? workflow.slice(0, workflow.indexOf('  publish:'))
-        : workflow;
-      const runsOn = (jobs.match(/^[ \t]*runs-on:.*$/gmu) ?? []).map((line) => line.trim());
-      expect(runsOn, workflowPaths[index]).not.toHaveLength(0);
-      const hasGuard = mergeGroupWorkflows.has(workflowPaths[index]);
-      const hasAdrIndex = workflowPaths[index] === '.github/workflows/adr-index.yml';
-      const light = Number(hasGuard) + Number(hasAdrIndex);
-      expect(runsOn.filter((line) => line === lightRunner), workflowPaths[index]).toHaveLength(light);
-      expect(runsOn.filter((line) => line === selfHostedRunner), workflowPaths[index]).toHaveLength(runsOn.length - light);
-      if (hasGuard) {
-        const guard = jobs.slice(jobs.indexOf('  merge-group-guard:'), jobs.indexOf(lightRunner) + lightRunner.length);
-        expect(guard, workflowPaths[index]).toMatch(/^  merge-group-guard:\n/u);
-        expect(guard, workflowPaths[index]).toContain("if: ${{ github.event_name == 'merge_group' }}");
-      }
-      if (hasAdrIndex) {
-        const adrIndexJob = jobs.slice(jobs.indexOf('  adr-index:\n')).split(/\n  [\w-]+:\n/u)[0];
-        expect(adrIndexJob).toMatch(/^  adr-index:\n/u);
-        expect(adrIndexJob.split('\n')).toContain(`    ${lightRunner}`);
-      }
-      expect(jobs, workflowPaths[index]).not.toMatch(/windows-latest|macos-latest/u);
+describe('public CI runner policy', () => {
+  it('AC-001 runs every job of every workflow on ubuntu-latest', async () => {
+    const directory = new URL('../.github/workflows/', import.meta.url);
+    for (const name of (await readdir(directory)).filter((file) => /\.ya?ml$/u.test(file))) {
+      const workflow = await readFile(new URL(name, directory), 'utf8');
+      const runsOn = workflow.match(/^[ \t]*runs-on:.*$/gmu) ?? [];
+      expect(runsOn, name).not.toHaveLength(0);
+      expect(runsOn.every((line) => line.trim() === hostedRunner), name).toBe(true);
+      expect(workflow, name).not.toContain('CI_RUNNER_BACKUP');
     }
+    const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
 
     const formalValidationJob = workflows[workflowPaths.indexOf('.github/workflows/test.yml')]
       .slice(workflows[workflowPaths.indexOf('.github/workflows/test.yml')].indexOf('  formal-release-validate-linux:'));
     expect(formalValidationJob).toMatch(/^  formal-release-validate-linux:\n/u);
-    expect(formalValidationJob).toContain(selfHostedRunner);
+    expect(formalValidationJob).toMatch(/^    runs-on: ubuntu-latest$/mu);
     expect(formalValidationJob).toMatch(/^    permissions:\n      contents: read$/mu);
     expect(formalValidationJob).toMatch(/github\.event\.pull_request\.head\.sha/u);
     expect(formalValidationJob).toMatch(/persist-credentials: false/u);
@@ -122,15 +99,13 @@ describe('public CI self-hosted runner policy', () => {
     expect(publishJob).toMatch(/id-token: write/u);
   });
 
-  it('AC-004 documents the runner labels and the fork pull request boundary', async () => {
+  it('AC-004 documents the hosted runner and the fork pull request boundary', async () => {
     const guide = await readRepoFile('docs/guides/github-actions-cicd-operating-guide.md');
-    expect(guide).toContain('CIの通常jobは、組織のself-hosted runnerである次のラベルだけで実行する。');
-    expect(guide).toContain('`test.yml`の`formal-release-validate-linux`は同じself-hostedラベルで実行する');
+    expect(guide).toContain('すべてのjobをGitHub-hosted runnerで実行する。');
     expect(guide).toContain('npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish job');
     expect(guide).toContain('`actions/setup-node`の`cache: npm`を使わない');
-    expect(guide).toContain(selfHostedRunner);
-    expect(guide).toContain('`unson-ci-linux`は「CIの標準環境');
-    expect(guide).toContain('workflowで新しい目印を使う前に、必ずランナー側へ先に付ける。');
+    expect(guide).toContain(hostedRunner);
+    expect(guide).not.toContain('CI_RUNNER_BACKUP');
     expect(guide).toContain('github.event.pull_request.head.repo.full_name == github.repository');
     expect(guide).toContain('author_association');
     expect(guide).toContain('pull requestのheadをcheckoutしない');
@@ -140,7 +115,7 @@ describe('public CI self-hosted runner policy', () => {
     expect(guide).toContain('40文字のcommit SHA');
   });
 
-  it('AC-010 does not round-trip the shared npm cache through the Actions cache on the self-hosted runner', async () => {
+  it('AC-010 does not use the Actions npm cache', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     for (const [index, workflow] of workflows.entries()) {
       expect(workflow, workflowPaths[index]).not.toMatch(/^[ \t]*cache: npm\b/mu);
@@ -150,7 +125,7 @@ describe('public CI self-hosted runner policy', () => {
     expect(packageJson.packageManager).toBeUndefined();
   });
 
-  it('AC-008 caps the Vitest workers so concurrent EVO-X2 jobs do not time out', async () => {
+  it('AC-008 caps the Vitest workers so test files do not time out', async () => {
     const workflow = await readRepoFile('.github/workflows/test.yml');
     const runs = workflow.match(/^[ \t]*(?:run: )?npm (?:test|run test:integration)\b.*$/gmu) ?? [];
     expect(runs).toHaveLength(2);

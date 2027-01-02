@@ -117,6 +117,52 @@ class VerifySkillStatusTests(unittest.TestCase):
         self.assertNotEqual(group_of(chat), recheck_group)
         self.assertNotEqual(group_of(chat), group_of(comment('created', 'LGTM', 5)))
 
+    def workflow_rules(self):
+        """Evaluate the concurrency group and the job condition of the workflow for an event."""
+        workflow = (PATH.parents[1] / 'workflows' / 'verify-skill.yml').read_text()
+        prefix, group = re.search(r'^  group: (.*?)\$\{\{(.*)\}\}$', workflow, re.M).groups()
+        job_if = re.search(r'^    if: (?:\$\{\{)?(.*?)(?:\}\})?$', workflow, re.M).group(1)
+
+        def evaluate(expression, event):
+            def lookup(path):
+                value = event
+                for key in path.split('.'):
+                    value = value.get(key) if isinstance(value, dict) else None
+                return value
+            source = re.sub(r'github((?:\.[a-z_]+)+)', lambda m: 'lookup(%r)' % m.group(1)[1:], expression)
+            source = re.sub(r'!(?!=)', ' not ', source).replace('&&', ' and ').replace('||', ' or ')
+            return eval(source.strip(), {'lookup': lookup, 'format': lambda f, *a: f.format(*a),
+                                         'contains': lambda text, part: part in (text or '')})
+        return lambda event: (bool(evaluate(job_if, event)), prefix + str(evaluate(group, event)))
+
+    def test_events_that_cannot_change_the_decision_stay_out_of_the_way(self):
+        """Such an event must neither run the job nor replace a pending recheck in the concurrency group."""
+        rules = self.workflow_rules()
+
+        def pull(action, run_id, text='text', **changes):
+            return {'event_name': 'pull_request', 'run_id': run_id, 'repository': REPO,
+                    'event': {'action': action, 'changes': changes,
+                              'pull_request': {'number': 7, 'body': text, 'head': {'repo': {'full_name': REPO}}}}}
+
+        def comment(action, body, run_id):
+            return {'event_name': 'issue_comment', 'run_id': run_id, 'repository': REPO,
+                    'event': {'action': action, 'comment': {'body': body},
+                              'issue': {'number': 7, 'state': 'open', 'pull_request': {'url': 'x'}}}}
+
+        recheck = rules(pull('synchronize', 1))[1]
+        for event in (pull('opened', 2), pull('ready_for_review', 3),
+                      pull('edited', 4, RECORD, body={'from': 'text'}),
+                      pull('edited', 5, 'text', body={'from': RECORD}),
+                      pull('edited', 6, base={'ref': {'from': 'other'}}),
+                      comment('created', RECORD, 7), comment('edited', 'text', 8), comment('deleted', 'text', 9)):
+            self.assertEqual(rules(event), (True, recheck), event)
+        idle = [pull('edited', 10, title={'from': 'old'}), pull('edited', 11, body={'from': 'old text'}),
+                comment('created', 'LGTM', 12)]
+        groups = {rules(event)[1] for event in idle}
+        self.assertEqual([rules(event)[0] for event in idle], [False, False, False])
+        self.assertEqual(len(groups), 3)
+        self.assertNotIn(recheck, groups)
+
     def test_untrusted_author_is_ignored(self):
         self.comments[0]['author_association'] = 'NONE'
         self.assertEqual(self.decision()[0], 'failure')

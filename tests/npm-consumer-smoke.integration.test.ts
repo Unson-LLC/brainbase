@@ -3,7 +3,7 @@ import { access, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { ensureBuiltPackage, getConsumerReleaseArtifact } from './helpers/consumer-build-guard.js';
+import { ensureBuiltPackage, getConsumerReleaseArtifact, lockedConsumerInstall } from './helpers/consumer-build-guard.js';
 
 const NPM_CONSUMER_SMOKE_TIMEOUT_MS = 180_000;
 const temporaryRoots: string[] = [];
@@ -53,6 +53,7 @@ describe('npm tarball consumer smoke', () => {
 
     const smokeEnvironment = {
       ...environment,
+      ...lockedConsumerInstall(root),
       npm_execpath: undefined,
       PATH: path.join(root, 'node_modules', '.bin'),
       NODE_PATH: path.join(root, 'node_modules'),

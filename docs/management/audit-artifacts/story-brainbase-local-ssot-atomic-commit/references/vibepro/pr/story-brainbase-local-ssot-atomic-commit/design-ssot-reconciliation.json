@@ -134,7 +134,7 @@
         "registration": null
       },
       {
-        "path": "docs/architecture/otawara-gws-local-onboarding.md",
+        "path": "docs/architecture/customer-gws-local-onboarding.md",
         "kind": "architecture",
         "title": "",
         "status": null,
@@ -278,7 +278,7 @@
         "registration": null
       },
       {
-        "path": "docs/specs/otawara-gws-local-onboarding-spec.md",
+        "path": "docs/specs/customer-gws-local-onboarding-spec.md",
         "kind": "spec",
         "title": "",
         "status": null,
@@ -395,7 +395,7 @@
         "registration": null
       },
       {
-        "path": "docs/stories/otawara-gws-local-onboarding.md",
+        "path": "docs/stories/customer-gws-local-onboarding.md",
         "kind": "story",
         "title": "",
         "status": null,

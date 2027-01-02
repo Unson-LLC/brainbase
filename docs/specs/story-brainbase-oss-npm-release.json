@@ -200,7 +200,7 @@
         ],
         "test_refs": [
           { "file": "tests/npm-release-workflow.test.ts", "case": "binds validation and publish to the merged commit" },
-          { "file": "tests/npm-release-validation.integration.test.ts", "case": "audits production dependencies and hashes a real tarball without publication credentials" }
+          { "file": "tests/npm-release-validation.integration.test.ts", "case": "packs and hashes a real tarball without publication credentials" }
         ]
       },
       "confidence": 1
