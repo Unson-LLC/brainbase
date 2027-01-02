@@ -6,7 +6,7 @@
  * only normalizes and validates the boundary so an adapter cannot turn
  * missing evidence or an unverified version into a successful result.
  *
- * Moved unchanged from brainbase-unson server/services/knowledge-capture-preview-adapter.js
+ * Moved unchanged from a host implementation
  * (story-document-and-meeting-source-exits-v1).
  */
 

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
     RunReceiptContractError,
@@ -121,7 +121,7 @@ describe('normalizeRunReceipt', () => {
         }));
     });
 
-    it.each(['mana', 'codex_automations', 'github_actions', 'salestailor', 'openryoko'])(
+    it.each(['mana', 'codex_automations', 'github_actions', 'openryoko'])(
         'source.type=%s_共通契約で正規化する',
         (sourceType) => {
             const externalRunId = `${sourceType}:run:1`;
@@ -135,6 +135,22 @@ describe('normalizeRunReceipt', () => {
             expect(normalized.identity.run_id).toMatch(/^run_receipt_/);
         }
     );
+
+    it('ホストが環境変数で足した出所だけを受理する', () => {
+        const receipt = makeReceipt({
+            source: { type: 'sample_runner', workflow_id: 'sample_runner:workflow' },
+            run: { external_run_id: 'sample_runner:run:1' }
+        });
+        expect(() => normalizeRunReceipt(receipt)).toThrowError(expect.objectContaining({ code: 'unsupported_source_type' }));
+        vi.stubEnv('BRAINBASE_RUN_RECEIPT_SOURCE_TYPES', 'other_runner, sample_runner');
+        try {
+            expect(normalizeRunReceipt(receipt).immutable.source.type).toBe('sample_runner');
+            vi.stubEnv('BRAINBASE_RUN_RECEIPT_SOURCE_TYPES', 'Bad Name');
+            expect(() => normalizeRunReceipt(receipt)).toThrowError('BRAINBASE_RUN_RECEIPT_SOURCE_TYPES');
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
 
     it('OpenClawの完全なcron task run IDとjob ID一致を受理する', () => {
         const jobId = 'd3c43b77-4c09-4b95-8f7f-fc44e83b68dd';

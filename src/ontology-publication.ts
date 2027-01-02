@@ -1,4 +1,4 @@
-// Moved from brainbase-unson server/services/ontology-publication.js without changing behavior.
+// Moved from a host implementation without changing behavior.
 // Only type annotations were added; values stay open JSON objects as in the original.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash, verify } from 'node:crypto';

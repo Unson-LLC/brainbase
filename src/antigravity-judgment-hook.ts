@@ -13,7 +13,7 @@
 //    and either `allow_non_git: true` or `cwd_prefixes` matches.
 // 3. PostToolUse stdin omits `tool_response` and Stop stdin omits `last_assistant_message`.
 //    These are synthesized safely from `error` and bounded tail reads of `transcriptPath`.
-// 4. Antigravity MCP tool names (`mcp_brainbase-unson_<tool>` / `call_mcp_tool`) are
+// 4. Antigravity MCP tool names (`mcp_brainbase-<suffix>_<tool>` / `call_mcp_tool`) are
 //    normalized to `mcp__brainbase__<tool>`.
 // 5. Base URLs with path prefixes (e.g. `https://bb.unson.jp/runtime-mcp`) preserve their
 //    path when resolving `host/judgment/hook`.

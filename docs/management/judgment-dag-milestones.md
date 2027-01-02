@@ -47,7 +47,7 @@ Exit criteria:
 - `judgment-dag-core.md` is accepted.
 - Personal and organization scopes share one node/edge model.
 - Brainbase/Mana boundary is documented as cognition vs autonomous operation.
-- FX/keiba lessons are explicitly adopted: layered ownership, typed boundaries, artifact logs, versioning, evaluation separation.
+- Lessons from earlier DAG systems are explicitly adopted: layered ownership, typed boundaries, artifact logs, versioning, evaluation separation.
 
 ## M1 — Local DAG kernel
 
