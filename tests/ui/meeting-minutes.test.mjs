@@ -745,10 +745,10 @@ describe('meeting minutes page review', () => {
         latestVersionCreatedAt: at(2026, 10, 12, 9, 30),
       }),
       entry({
-        id: 'umeda',
-        title: '梅田さん定例 議事録（下書き）',
+        id: 'kimura',
+        title: '木村さん定例 議事録（下書き）',
         scheduledAt: at(2026, 10, 14, 10, 0),
-        versions: [{ version_id: 'umeda-version-1', minutes_id: 'umeda-minutes-1', created_at: at(2026, 10, 14, 10, 5) }],
+        versions: [{ version_id: 'kimura-version-1', minutes_id: 'kimura-minutes-1', created_at: at(2026, 10, 14, 10, 5) }],
       }),
       entry({ id: 'new-import', title: '新しい取り込み', createdAt: at(2026, 10, 14, 18, 0) }),
     ];
@@ -760,7 +760,7 @@ describe('meeting minutes page review', () => {
       : child.textContent);
     expect(sequence).toEqual([
       '今日 10/14（水）',
-      '梅田さん定例 議事録（下書き）',
+      '木村さん定例 議事録（下書き）',
       '10/13（火）',
       '昨日の会議',
       '10/12（月）',
@@ -1767,9 +1767,9 @@ describe('editing and withdrawing minutes', () => {
   });
 
   it('does not repeat the meeting title when the body starts with the same heading', async () => {
-    const { root } = await open(detailWith({ title: '梅田さん定例 議事録(下書き)', body: '# 梅田さん定例 議事録（下書き）\n\n話し合った内容\n\n## 決めたこと' }));
+    const { root } = await open(detailWith({ title: '木村さん定例 議事録(下書き)', body: '# 木村さん定例 議事録（下書き）\n\n話し合った内容\n\n## 決めたこと' }));
     const content = findAll(root, (node) => node.className === 'bb-minutes-version-content')[0];
-    expect(collectText(content)).not.toContain('梅田さん定例');
+    expect(collectText(content)).not.toContain('木村さん定例');
     expect(collectText(content)).toContain('話し合った内容');
     expect(collectText(content)).toContain('決めたこと');
   });
@@ -2265,7 +2265,7 @@ describe('meeting participant names', () => {
     detail.meeting.participant_ids = ['per_available', 'per_missing'];
     const view = createMeetingMinutesUI({
       root, document: doc,
-      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      loadParticipantNames: async () => new Map([['per_available', '木村 はるか']]),
       meetingParticipants: { read: async () => ({ status: 'none' }) },
       fetcher: async path => jsonResponse(200, path.includes('?')
         ? { absence_confirmed: true, meetings: [detail] }
@@ -2278,7 +2278,7 @@ describe('meeting participant names', () => {
       const section = root.querySelector('.bb-minutes-participants');
       expect(section.hidden).toBe(true);
       expect(collectText(section)).toBe('');
-      expect(collectText(root.querySelector('.bb-minutes-detail-head'))).toContain('梅田 はるか、名前未確認（per_missing）');
+      expect(collectText(root.querySelector('.bb-minutes-detail-head'))).toContain('木村 はるか、名前未確認（per_missing）');
     } finally {
       view.destroy();
     }
@@ -2291,7 +2291,7 @@ describe('meeting participant names', () => {
     detail.meeting.participant_ids = ['per_available', 'per_missing'];
     const view = createMeetingMinutesUI({
       root, document: doc,
-      loadParticipantNames: async () => new Map([['per_available', '梅田 はるか']]),
+      loadParticipantNames: async () => new Map([['per_available', '木村 はるか']]),
       meetingParticipants: { read: async () => ({ status: 'unavailable' }) },
       fetcher: async path => jsonResponse(200, path.includes('?')
         ? { absence_confirmed: true, meetings: [detail] }
@@ -2302,7 +2302,7 @@ describe('meeting participant names', () => {
       await view.openMeeting('meeting-1');
       await flush();
       const row = root.querySelector('.bb-minutes-participants-row');
-      expect(collectText(row)).toContain('梅田 はるか、名前未確認（per_missing）');
+      expect(collectText(row)).toContain('木村 はるか、名前未確認（per_missing）');
       expect(collectText(row)).toContain('参加者を読み込めませんでした');
     } finally {
       view.destroy();
@@ -2327,12 +2327,12 @@ describe('meeting participant names', () => {
       await flush();
       await view.openMeeting('meeting-1');
       expect(collectText(root)).toContain('名前未確認（per_available）');
-      directory.resolve(new Map([['per_available', '梅田 はるか']]));
+      directory.resolve(new Map([['per_available', '木村 はるか']]));
       await flush();
       const list = findAll(root, node => node.className === 'bb-minutes-list-pane')[0];
       const panel = findAll(root, node => node.className === 'bb-minutes-detail-pane')[0];
       for (const section of [list, panel]) {
-        expect(collectText(section)).toContain('梅田 はるか、名前未確認（per_missing）、入力した名前');
+        expect(collectText(section)).toContain('木村 はるか、名前未確認（per_missing）、入力した名前');
         expect(collectText(section)).not.toContain('per_available');
       }
       expect(reads).toBe(1);

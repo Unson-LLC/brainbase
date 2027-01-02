@@ -1,5 +1,5 @@
 /**
- * Growin 3-C: the Graph MCP projects `raci_assignment` roles and a person's
+ * 3-C: the Graph MCP projects `raci_assignment` roles and a person's
  * project memberships and RACI roles, read only from rows the Graph API
  * returned for the caller. All inputs are synthetic; no network, no real data.
  * Shapes follow what brainbase-organization returns for
@@ -121,7 +121,7 @@ const EDGES = [
     lifecycle_status: 'active',
     payload: {
       role_code: 'C',
-      description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
+      description: 'FABRIKAM-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
       source_pointer: { uri: 'https://fixture.invalid/kickoff-b' },
       provenance: 42,
       source_refs: ['fixture-source-project-b'],
@@ -498,7 +498,7 @@ describe('MCP person project roles (Graph source)', () => {
       edge_id: 'edg_json_ref_beta',
       source_status: 'present',
       evidence: {
-        description: 'GROWIN-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
+        description: 'FABRIKAM-FIXTURE-PROJECT-EDGE-B: synthetic kickoff names the consultant.',
         source_pointer: { uri: 'https://fixture.invalid/kickoff-b' },
         provenance: 42,
       },

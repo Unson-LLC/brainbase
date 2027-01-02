@@ -33,8 +33,8 @@ describe('Graph maintenance MCP tools', () => {
     const ownerDeps = (fetch: typeof globalThis.fetch) => ({
       apiUrl: 'http://brainbase.test', configuredProjectCodes: ['mana'], fetch,
       tokenManager: {
-        getToken: async () => jwt({ sub: 'per_owner', projectCodes: ['mana', 'baao'], organizationId: 'org_unson' }),
-        getPrincipal: () => ({ projectCodes: ['mana', 'baao'] }),
+        getToken: async () => jwt({ sub: 'per_owner', projectCodes: ['mana', 'contoso'], organizationId: 'org_unson' }),
+        getPrincipal: () => ({ projectCodes: ['mana', 'contoso'] }),
       },
     });
     let calledProjects: string | null = null;
@@ -42,10 +42,10 @@ describe('Graph maintenance MCP tools', () => {
       calledProjects = new Headers(init?.headers).get('x-brainbase-projects');
       return new Response(JSON.stringify({ snapshot_id: 'gms_1' }), { status: 201 });
     }) as typeof globalThis.fetch;
-    const granted = await handleGraphMaintenanceToolCall('graph_export_snapshot', { project_code: 'baao' }, ownerDeps(fetch), { principalOverridesHost: true });
+    const granted = await handleGraphMaintenanceToolCall('graph_export_snapshot', { project_code: 'contoso' }, ownerDeps(fetch), { principalOverridesHost: true });
     assert.equal(granted?.status, 'ok');
-    assert.equal(calledProjects, 'mana,baao');
-    const hostOnly = await handleGraphMaintenanceToolCall('graph_export_snapshot', { project_code: 'baao' }, ownerDeps(fetch));
+    assert.equal(calledProjects, 'mana,contoso');
+    const hostOnly = await handleGraphMaintenanceToolCall('graph_export_snapshot', { project_code: 'contoso' }, ownerDeps(fetch));
     assert.equal(hostOnly?.status, 'error');
     assert.equal(hostOnly?.error?.code, 'brainbase_project_not_accessible');
   });
@@ -84,10 +84,10 @@ describe('Graph maintenance MCP tools', () => {
       },
       {
         name: 'graph_record_human_gate_receipt',
-        args: { project_code: 'brainbase', decision_id: 'dec_1', receipt_id: 'gate_1', evidence: { operation_scope: { operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 1, subject_entity_id: 'product_1', subject_expected_version: 1, target_project_code: 'aitle', expected_version: 0 }, source: 'human-review' } },
+        args: { project_code: 'brainbase', decision_id: 'dec_1', receipt_id: 'gate_1', evidence: { operation_scope: { operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 1, subject_entity_id: 'product_1', subject_expected_version: 1, target_project_code: 'sampleapp', expected_version: 0 }, source: 'human-review' } },
         method: 'POST',
         path: '/api/info/graph/maintenance/human-gate-receipts',
-        body: { project_code: 'brainbase', decision_id: 'dec_1', receipt_id: 'gate_1', evidence: { operation_scope: { operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 1, subject_entity_id: 'product_1', subject_expected_version: 1, target_project_code: 'aitle', expected_version: 0 }, source: 'human-review' } },
+        body: { project_code: 'brainbase', decision_id: 'dec_1', receipt_id: 'gate_1', evidence: { operation_scope: { operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 1, subject_entity_id: 'product_1', subject_expected_version: 1, target_project_code: 'sampleapp', expected_version: 0 }, source: 'human-review' } },
         status: 201,
         payload: { receipt_id: 'gate_1', decision_id: 'dec_1', status: 'approved' },
       },
@@ -143,7 +143,7 @@ describe('Graph maintenance MCP tools', () => {
       },
     ];
     for (const testCase of cases) {
-      const projectCodes = testCase.name === 'graph_record_human_gate_receipt' ? ['brainbase', 'aitle'] : ['brainbase'];
+      const projectCodes = testCase.name === 'graph_record_human_gate_receipt' ? ['brainbase', 'sampleapp'] : ['brainbase'];
       const expectedToken = await deps(async () => new Response('{}'), projectCodes).tokenManager.getToken();
       let request: { url: string; init?: RequestInit } | undefined;
       const result = await handleGraphMaintenanceToolCall(testCase.name, testCase.args, deps(async (url, init) => {
@@ -193,7 +193,7 @@ describe('Graph maintenance MCP tools', () => {
 
     let called = false;
     const denied = await handleGraphMaintenanceToolCall('graph_read_page', {
-      project_code: 'brainbase', include_project_codes: ['aitle'],
+      project_code: 'brainbase', include_project_codes: ['sampleapp'],
     }, deps(async () => { called = true; return new Response('{}'); }));
     assert.equal(denied?.status, 'error');
     assert.equal(denied?.error?.code, 'brainbase_project_not_accessible');
@@ -341,8 +341,8 @@ describe('Graph maintenance MCP tools', () => {
       project_code: 'brainbase', decision_id: 'dec_1', receipt_id: 'gate_1',
       evidence: { operation_scope: {
         operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 1,
-        subject_entity_id: 'product_aitle', subject_expected_version: 1,
-        target_project_code: 'aitle', expected_version: 0,
+        subject_entity_id: 'product_sampleapp', subject_expected_version: 1,
+        target_project_code: 'sampleapp', expected_version: 0,
       } },
     }, deps(async () => {
       fetched = true;
@@ -355,7 +355,7 @@ describe('Graph maintenance MCP tools', () => {
       scope: { project_codes: ['brainbase'] },
       error: {
         code: 'brainbase_project_not_accessible',
-        message: 'Project is not accessible: aitle',
+        message: 'Project is not accessible: sampleapp',
       },
     });
   });
@@ -395,7 +395,7 @@ describe('Graph maintenance MCP tools', () => {
     const denied = await handleGraphMaintenanceToolCall('graph_plan_mutations', {
       project_code: 'brainbase', snapshot_id: 'gms_cross', idempotency_key: 'rehome-1', reason: 'rehome',
       operations: [{ operation: 'rehome_entity', entity_id: 'dec_1', expected_version: 1,
-        target_project_code: 'aitle', target_project_entity_id: 'prj_aitle', target_project_expected_version: 1,
+        target_project_code: 'sampleapp', target_project_entity_id: 'prj_sampleapp', target_project_expected_version: 1,
         membership_edge_id: 'edg_old', membership_expected_version: 1, new_membership_expected_version: 0 }],
     }, deps(async () => { fetched = true; return new Response('{}'); }));
     assert.equal(fetched, false);
@@ -475,7 +475,7 @@ describe('Graph maintenance MCP tools', () => {
     const denied = await handleGraphMaintenanceToolCall('graph_plan_mutations', {
       project_code: 'brainbase', snapshot_id: 'gms_cross', idempotency_key: 'subject-1', reason: 'subject link',
       operations: [{ operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 1,
-        subject_entity_id: 'product_aitle', subject_expected_version: 1, target_project_code: 'aitle', expected_version: 0 }],
+        subject_entity_id: 'product_sampleapp', subject_expected_version: 1, target_project_code: 'sampleapp', expected_version: 0 }],
     }, deps(async () => { fetched = true; return new Response('{}'); }));
     assert.equal(fetched, false);
     assert.equal(denied?.status, 'error');
@@ -484,8 +484,8 @@ describe('Graph maintenance MCP tools', () => {
     let body: Record<string, unknown> | undefined;
     const operation = {
       operation: 'link_decision_subject', decision_id: 'dec_1', decision_expected_version: 2,
-      subject_entity_id: 'product_aitle', subject_expected_version: 4,
-      target_project_code: 'aitle', expected_version: 0,
+      subject_entity_id: 'product_sampleapp', subject_expected_version: 4,
+      target_project_code: 'sampleapp', expected_version: 0,
     };
     const allowed = await handleGraphMaintenanceToolCall('graph_plan_mutations', {
       project_code: 'brainbase', snapshot_id: 'gms_cross', idempotency_key: 'subject-2',
@@ -493,7 +493,7 @@ describe('Graph maintenance MCP tools', () => {
     }, deps(async (_url, init) => {
       body = JSON.parse(String(init?.body));
       return new Response(JSON.stringify({ plan_id: 'gmp_subject', status: 'planned', dry_run: true }), { status: 201 });
-    }, ['brainbase', 'aitle']));
+    }, ['brainbase', 'sampleapp']));
     assert.equal(allowed?.status, 'ok');
     assert.deepEqual(body, {
       project_code: 'brainbase', snapshot_id: 'gms_cross', idempotency_key: 'subject-2',
@@ -564,8 +564,8 @@ describe('Graph maintenance MCP tools', () => {
     const validateScope = new Ajv({ strict: false }).compile(receiptTool?.inputSchema.properties?.evidence?.properties?.operation_scope as object);
     const scope = {
       operation: 'add_shared_membership', decision_id: 'dec_tk', decision_expected_version: 1,
-      subject_entity_id: 'per_shared', subject_expected_version: 3, target_project_code: 'techknight',
-      target_project_entity_id: 'prj_techknight', target_project_expected_version: 1, expected_version: 0,
+      subject_entity_id: 'per_shared', subject_expected_version: 3, target_project_code: 'northwind',
+      target_project_entity_id: 'prj_northwind', target_project_expected_version: 1, expected_version: 0,
     };
     assert.equal(validateScope(scope), true);
     assert.equal(validateScope({ ...scope, expected_version: 1 }), false);
@@ -578,7 +578,7 @@ describe('Graph maintenance MCP tools', () => {
       ...scope, basis: '2026-10-02 佐藤承認', confirmed_at: '2026-10-02', human_gate_receipt: 'gate_tk_plan',
     };
     const args = {
-      project_code: 'techknight', snapshot_id: 'gms_tk', idempotency_key: 'tk-shared-1',
+      project_code: 'northwind', snapshot_id: 'gms_northwind', idempotency_key: 'northwind-shared-1',
       reason: 'shared person membership', operations: [operation],
     };
     assert.equal(validatePlan(args), true);
@@ -588,7 +588,7 @@ describe('Graph maintenance MCP tools', () => {
     const result = await handleGraphMaintenanceToolCall('graph_plan_mutations', args, deps(async (_url, init) => {
       body = JSON.parse(String(init?.body));
       return new Response(JSON.stringify({ plan_id: 'gmp_tk', status: 'planned', dry_run: true }), { status: 201 });
-    }, ['techknight', 'aitle-site']));
+    }, ['northwind', 'sample-site']));
     assert.equal(result?.status, 'ok');
     assert.deepEqual(body, args);
   });

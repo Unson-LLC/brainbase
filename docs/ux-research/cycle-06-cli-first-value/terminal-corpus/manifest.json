@@ -84,7 +84,7 @@
     },
     {
       "id": "help-01-demo-help",
-      "sha256": "3632a4f6731802d363a220e2244b30b314b59c8a74adfa2103165a778f841148",
+      "sha256": "267fe66e7ed27432ba2a45d7f384460ec090ac642f8e1c9c64758bec9396ac5b",
       "exit_code": 0,
       "duration_ms": 673,
       "timed_out": false

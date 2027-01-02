@@ -59,7 +59,7 @@ function jsonResponse(status, body) {
   return { ok: status >= 200 && status < 300, status, json: async () => body };
 }
 
-const meeting = { meeting_id: 'meeting-1', title: 'Tech Knight 経営会議', scheduled_start_at: '2026-10-15T01:00:00.000Z', project_codes: ['techknight'] };
+const meeting = { meeting_id: 'meeting-1', title: 'Northwind 経営会議', scheduled_start_at: '2026-10-15T01:00:00.000Z', project_codes: ['northwind'] };
 
 function detail() {
   return {
@@ -101,9 +101,9 @@ async function mount(meetingParticipants) {
 const recorded = {
   status: 'recorded',
   participants: [
-    { display_name: 'taku', state: 'linked', entity_id: 'per_yui', entity_type: 'person', name: '由井 拓翔', href: '/?screen=people&entity_id=per_yui', removable: false },
-    { display_name: '白幡', state: 'unconfirmed', other_meetings: 2 },
-    { display_name: 'TechKnight', state: 'not_person', removable: true },
+    { display_name: 'ken', state: 'linked', entity_id: 'per_ito', entity_type: 'person', name: '伊藤 健', href: '/?screen=people&entity_id=per_ito', removable: false },
+    { display_name: '中村', state: 'unconfirmed', other_meetings: 2 },
+    { display_name: 'Northwind', state: 'not_person', removable: true },
   ],
   redrafting: false,
 };
@@ -118,14 +118,14 @@ describe('meeting participants row', () => {
     const section = participantsSection(root);
     expect(section.hidden).toBe(false);
     const link = findAll(section, (node) => node.tagName === 'A')[0];
-    expect(link.textContent).toBe('由井 拓翔');
-    expect(link.attributes.href).toBe('/?screen=people&entity_id=per_yui');
-    expect(collectText(section)).toContain('（taku）');
-    const badge = buttonNamed(section, '白幡（未確認）');
+    expect(link.textContent).toBe('伊藤 健');
+    expect(link.attributes.href).toBe('/?screen=people&entity_id=per_ito');
+    expect(collectText(section)).toContain('（ken）');
+    const badge = buttonNamed(section, '中村（未確認）');
     expect(badge).not.toBeNull();
     expect(badge.attributes['aria-expanded']).toBe('false');
-    expect(collectText(section)).toContain('TechKnight（人ではない）');
-    expect(buttonNamed(section, 'TechKnight（未確認）')).toBeNull();
+    expect(collectText(section)).toContain('Northwind（人ではない）');
+    expect(buttonNamed(section, 'Northwind（未確認）')).toBeNull();
   });
 
   it('shows nothing for none and without a host loader, and says it could not read on failure (AC-01, AC-02)', async () => {
@@ -163,40 +163,40 @@ describe('meeting participants row', () => {
         return {
           display_name: displayName,
           other_meetings: 2,
-          people: [{ entity_id: 'per_shirahata', name: '白幡 一郎', evidence: ['名前に「白幡」を含む'] }],
-          contacts: [{ contact_id: 'ctc_1', name: '白幡 一郎', company: 'タカショー', evidence: ['名刺：タカショー'] }],
-          companies: [{ entity_id: 'org_takasho', name: 'タカショー', evidence: [] }],
+          people: [{ entity_id: 'per_nakamura', name: '中村 一郎', evidence: ['名前に「中村」を含む'] }],
+          contacts: [{ contact_id: 'ctc_1', name: '中村 一郎', company: '青空商会', evidence: ['名刺：青空商会'] }],
+          companies: [{ entity_id: 'org_aozora', name: '青空商会', evidence: [] }],
         };
       },
       link: async (input, body) => {
         calls.push(['link', input.meeting.meeting_id, body]);
-        state = { ...recorded, participants: recorded.participants.map((participant) => (participant.display_name === '白幡'
-          ? { display_name: '白幡', state: 'linked', entity_id: 'per_shirahata', name: '白幡 一郎', href: '/?screen=people&entity_id=per_shirahata', removable: true }
+        state = { ...recorded, participants: recorded.participants.map((participant) => (participant.display_name === '中村'
+          ? { display_name: '中村', state: 'linked', entity_id: 'per_nakamura', name: '中村 一郎', href: '/?screen=people&entity_id=per_nakamura', removable: true }
           : participant)), redrafting: true };
-        return { linked: { display_name: '白幡', state: 'linked', entity_id: 'per_shirahata', name: '白幡 一郎' }, redraft: { meetings: 3 } };
+        return { linked: { display_name: '中村', state: 'linked', entity_id: 'per_nakamura', name: '中村 一郎' }, redraft: { meetings: 3 } };
       },
     });
 
-    buttonNamed(root, '白幡（未確認）').listeners.get('click')();
+    buttonNamed(root, '中村（未確認）').listeners.get('click')();
     await flush();
     const section = participantsSection(root);
-    expect(calls[0]).toEqual(['candidates', 'meeting-1', '白幡']);
+    expect(calls[0]).toEqual(['candidates', 'meeting-1', '中村']);
     expect(collectText(section)).toContain('同じ表示名の議事録があと2件あります。結ぶとそれらも作り直します。');
-    expect(collectText(section)).toContain('名前に「白幡」を含む');
-    expect(collectText(section)).toContain('名刺：タカショー');
-    expect(buttonNamed(section, 'タカショー（会社）に結ぶ')).not.toBeNull();
+    expect(collectText(section)).toContain('名前に「中村」を含む');
+    expect(collectText(section)).toContain('名刺：青空商会');
+    expect(buttonNamed(section, '青空商会（会社）に結ぶ')).not.toBeNull();
     expect(buttonNamed(section, '結ばない')).not.toBeNull();
     expect(buttonNamed(section, '新しい人として登録')).not.toBeNull();
-    expect(buttonNamed(section, '白幡（未確認）').attributes['aria-expanded']).toBe('true');
+    expect(buttonNamed(section, '中村（未確認）').attributes['aria-expanded']).toBe('true');
     expect(findAll(section, (node) => /すべて|一括/u.test(node.textContent ?? '')).length).toBe(0);
 
     buttonNamed(section, 'この人').listeners.get('click')();
     await flush();
-    expect(calls[1]).toEqual(['link', 'meeting-1', { display_name: '白幡', action: 'person', entity_id: 'per_shirahata' }]);
+    expect(calls[1]).toEqual(['link', 'meeting-1', { display_name: '中村', action: 'person', entity_id: 'per_nakamura' }]);
     const after = participantsSection(root);
-    expect(collectText(after)).toContain('「白幡」を白幡 一郎に結びました。議事録3件を作り直します（数分かかります）。');
+    expect(collectText(after)).toContain('「中村」を中村 一郎に結びました。議事録3件を作り直します（数分かかります）。');
     expect(collectText(after)).toContain('名前を結んだので、この議事録を作り直しています。');
-    expect(findAll(after, (node) => node.tagName === 'A').map((node) => node.textContent)).toContain('白幡 一郎');
+    expect(findAll(after, (node) => node.tagName === 'A').map((node) => node.textContent)).toContain('中村 一郎');
     expect(findAll(after, (node) => node.className === 'bb-minutes-participant-panel')).toHaveLength(0);
   });
 
@@ -208,24 +208,24 @@ describe('meeting participants row', () => {
       link: async (_input, body) => {
         bodies.push(body);
         const error = new Error('同じ名前の人がいます。');
-        error.candidate = { entity_id: 'per_same', name: '白幡 太郎' };
+        error.candidate = { entity_id: 'per_same', name: '中村 太郎' };
         throw error;
       },
     });
-    buttonNamed(root, '白幡（未確認）').listeners.get('click')();
+    buttonNamed(root, '中村（未確認）').listeners.get('click')();
     await flush();
     const section = participantsSection(root);
     expect(collectText(section)).toContain('人物と名刺に、それらしい候補はありませんでした。');
     const input = findAll(section, (node) => node.tagName === 'INPUT')[0];
-    expect(input.value).toBe('白幡');
-    input.value = '白幡 太郎';
+    expect(input.value).toBe('中村');
+    input.value = '中村 太郎';
     input.listeners.get('input')();
     buttonNamed(section, '新しい人として登録').listeners.get('click')();
     await flush();
-    expect(bodies[0]).toEqual({ display_name: '白幡', action: 'new_person', name: '白幡 太郎' });
+    expect(bodies[0]).toEqual({ display_name: '中村', action: 'new_person', name: '中村 太郎' });
     const after = participantsSection(root);
     expect(collectText(after)).toContain('同じ名前の人がいます。この人で良ければ選んでください。');
-    expect(collectText(after)).toContain('白幡 太郎');
+    expect(collectText(after)).toContain('中村 太郎');
     expect(buttonNamed(after, 'この人')).not.toBeNull();
   });
 
@@ -237,23 +237,23 @@ describe('meeting participants row', () => {
       link: async (_input, body) => { calls.push(['link', body]); return { linked: { display_name: body.display_name, state: 'not_person' }, redraft: { meetings: 0 } }; },
       unlink: async (_input, body) => { calls.push(['unlink', body]); return { unlinked: body, redraft: { meetings: 1 } }; },
     });
-    buttonNamed(root, '白幡（未確認）').listeners.get('click')();
+    buttonNamed(root, '中村（未確認）').listeners.get('click')();
     await flush();
     buttonNamed(participantsSection(root), 'あとで').listeners.get('click')();
     await flush();
     expect(findAll(participantsSection(root), (node) => node.className === 'bb-minutes-participant-panel')).toHaveLength(0);
     expect(calls).toHaveLength(0);
 
-    buttonNamed(root, '白幡（未確認）').listeners.get('click')();
+    buttonNamed(root, '中村（未確認）').listeners.get('click')();
     await flush();
     buttonNamed(participantsSection(root), '結ばない').listeners.get('click')();
     await flush();
-    expect(calls[0]).toEqual(['link', { display_name: '白幡', action: 'not_person' }]);
-    expect(collectText(participantsSection(root))).toContain('「白幡」を記録しました。');
+    expect(calls[0]).toEqual(['link', { display_name: '中村', action: 'not_person' }]);
+    expect(collectText(participantsSection(root))).toContain('「中村」を記録しました。');
 
     buttonNamed(participantsSection(root), '取り消す').listeners.get('click')();
     await flush();
-    expect(calls[1]).toEqual(['unlink', { display_name: 'TechKnight' }]);
-    expect(collectText(participantsSection(root))).toContain('「TechKnight」の結び付きを取り消しました。議事録1件を作り直します（数分かかります）。');
+    expect(calls[1]).toEqual(['unlink', { display_name: 'Northwind' }]);
+    expect(collectText(participantsSection(root))).toContain('「Northwind」の結び付きを取り消しました。議事録1件を作り直します（数分かかります）。');
   });
 });

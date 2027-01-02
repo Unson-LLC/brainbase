@@ -336,7 +336,7 @@ describe('world: where a judgment stands', () => {
 });
 
 describe('world: the tools a business uses (story-world-business-exits-v1)', () => {
-  const exit = (fields: Record<string, unknown> = {}) => ({ id: 'hq', label: 'Tech Knight HQ · 候補の審査', href: 'https://hq.example.test/review', state: 'available', ...fields });
+  const exit = (fields: Record<string, unknown> = {}) => ({ id: 'hq', label: 'Northwind HQ · 候補の審査', href: 'https://hq.example.test/review', state: 'available', ...fields });
 
   it('keeps each of the four read states and never reads a failed or unconnected answer as zero tools', () => {
     expect(normalizeBusinessExits({ status: 'complete', read_at: '2026-10-09T06:00:00Z', exits: [exit()] })).toMatchObject({ status: 'complete', read_at: '2026-10-09T06:00:00Z', exits: [{ id: 'hq', state: 'available', target: 'external' }] });

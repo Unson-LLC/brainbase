@@ -75,7 +75,7 @@ describe('routine prompts (INV-5, INV-6, S-6)', () => {
 
   it('are personal-scoped with no Unson internal references', () => {
     const joined = routines.map((routine) => routine.prompt).join('\n').toLowerCase();
-    for (const banned of ['slack', 'sns', 'nocodb', 'unson', 'salestailor', 'techknight', 'ledger']) {
+    for (const banned of ['slack', 'sns', 'nocodb', 'unson', 'salestailor', 'ledger']) {
       expect(joined, `prompt must not reference ${banned}`).not.toContain(banned);
     }
     expect(joined).toContain('brainbase mcp');

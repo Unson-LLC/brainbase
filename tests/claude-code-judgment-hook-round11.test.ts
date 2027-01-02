@@ -92,7 +92,7 @@ describe('an origin the client cannot turn into host/owner/name', () => {
   }
 
   it('is sent to the named project with --project', async () => {
-    const { repo, config, credentials, env } = await setup('file:///srv/git/app.git', { project_code: 'growin' });
+    const { repo, config, credentials, env } = await setup('file:///srv/git/app.git', { project_code: 'fabrikam' });
     const { fetchImpl, sent } = host();
     const options = { env, fetch: fetchImpl, configPath: config, registrationId: REG, credentials: { credentialsPath: credentials } };
     await saveLogin(credentials, 'a'.repeat(32), 'token-of-alice');
@@ -100,7 +100,7 @@ describe('an origin the client cannot turn into host/owner/name', () => {
     expect(output.systemMessage).toBeUndefined();
     await handleClaudeCodeJudgmentHook(stop(repo), options);
     expect(sent).toHaveLength(2);
-    expect(sent[0].headers['x-brainbase-project-code']).toBe('growin');
+    expect(sent[0].headers['x-brainbase-project-code']).toBe('fabrikam');
     expect(sent[0].headers['x-brainbase-repository']).toBeUndefined();
   });
 

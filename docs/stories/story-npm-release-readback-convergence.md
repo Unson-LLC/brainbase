@@ -2,7 +2,7 @@
 
 ## Problem Frame
 
-run 38726775296（2026-10-15 20:21 JST、runner nucbox-evo-x2-wsl-linux-2）は `npm publish` を 20:24:00 頃に実行したあと、`scripts/npm-release.mjs` の readback が 20:25:34 に `npm registry did not converge after 8 attempts` で失敗した。registry の `time` では 0.41.6 は 20:25:36 に現れており、公開自体は成功していた（直後の run 38727647494 が既存版として検証し success）。
+run 38726775296（2026-10-15 20:21 JST、runner shared-runner-wsl-linux-2）は `npm publish` を 20:24:00 頃に実行したあと、`scripts/npm-release.mjs` の readback が 20:25:34 に `npm registry did not converge after 8 attempts` で失敗した。registry の `time` では 0.41.6 は 20:25:36 に現れており、公開自体は成功していた（直後の run 38727647494 が既存版として検証し success）。
 
 原因は2つ:
 1. 待ち時間が短い。8 回・backoff 1/2/4/8/16/30/30 s で合計 91 s しか待たない。今回は publish から可視化まで約 96 s かかった。

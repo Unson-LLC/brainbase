@@ -393,7 +393,7 @@ function createFixtureExecutionGate(options: {
 }
 
 describe('company OS hotel pilot', () => {
-  // Measured 30197ms on run 38662528051, runner nucbox-evo-x2-wsl-linux-6
+  // Measured 30197ms on run 38662528051, runner shared-runner-wsl-linux-6
   // (Node 22 complete). Run 38661339112 hit the 30s bound before this finished.
   // 90s stays above that shared-runner measurement.
   it('starts from an isolated local fixture', async () => {

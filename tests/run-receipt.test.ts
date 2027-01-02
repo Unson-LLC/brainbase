@@ -394,7 +394,7 @@ function makeOrcaCollectorReceipt() {
             type: 'orca',
             workflow_id: 'agent_test_01',
             name: 'ノヴ｜インフラ',
-            runtime_target: 'unson-lightsail-orca-01:ci'
+            runtime_target: 'example-orca-01:ci'
         },
         run: {
             project_id: 'unson',
@@ -418,8 +418,8 @@ function makeOrcaCollectorReceipt() {
                 tokens_output_24h: null
             },
             evidence_refs: [
-                { kind: 'artifact_ref', ref: 'orca-snapshot:unson-lightsail-orca-01/ci/20261128T0340Z', label: 'Orca 5m bot snapshot' },
-                { kind: 'log_ref', ref: 'orca-collector:unson-lightsail-orca-01/ci/20261128T0340Z', label: 'Orca 5m collector run' }
+                { kind: 'artifact_ref', ref: 'orca-snapshot:example-orca-01/ci/20261128T0340Z', label: 'Orca 5m bot snapshot' },
+                { kind: 'log_ref', ref: 'orca-collector:example-orca-01/ci/20261128T0340Z', label: 'Orca 5m collector run' }
             ]
         },
         delivery: {

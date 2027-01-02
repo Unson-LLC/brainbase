@@ -71,7 +71,7 @@ async function canonicalTranscriptPath(home: string, conversationId: string): Pr
   return filePath;
 }
 
-async function gitCheckout(root: string, name: string, origin = 'git@github.com:acme/growin-app.git'): Promise<string> {
+async function gitCheckout(root: string, name: string, origin = 'git@github.com:acme/fabrikam-app.git'): Promise<string> {
   const dir = join(root, name);
   await mkdir(join(dir, '.git', 'objects'), { recursive: true });
   await mkdir(join(dir, '.git', 'refs'), { recursive: true });
@@ -230,7 +230,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe('https://bb.unson.jp/runtime-mcp/host/judgment/hook');
     expect(sent[0].headers['x-brainbase-judgment-host']).toBe('antigravity');
-    expect(sent[0].headers['x-brainbase-repository']).toBe('github.com/acme/growin-app');
+    expect(sent[0].headers['x-brainbase-repository']).toBe('github.com/acme/fabrikam-app');
     expect(sent[0].body).toMatchObject({
       hook_event_name: 'UserPromptSubmit',
       session_id: antigravityNamespacedId('conv-1', { registration: REGISTRATION }),
