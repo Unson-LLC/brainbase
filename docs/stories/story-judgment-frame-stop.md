@@ -20,7 +20,7 @@ depends_on:
 ## 最小仕様
 
 - `judgment-host` のoptionに `judgmentFrame` を足す。無いときは、PostToolUseもStopも今までと同じ。
-- `judgmentFrame` があるとき、Hostは `brainbase_judgment_frame_catalog`・`brainbase_judgment_frame_read`・`brainbase_judgment_frame_record` の呼出しを、turnの `<turn>.frame.events` に残す。残すのは参照とdigestだけで、本文・案の名前・理由は残さない。完了の受領記録が束ねる出来事の集合には入れない。
+- `judgmentFrame` があるとき、Hostは `brainbase_judgment_frame_catalog`・`brainbase_judgment_frame_read`・`brainbase_judgment_frame_record` の呼出しを、turnの `<turn>.frame-evidence` に残す。残すのは参照とdigestだけで、本文・案の名前・理由は残さない。完了の受領記録が束ねる出来事の集合には入れない。
 - 同じ `tool_use_id` の同じ呼出しは1件として扱う。中身が違えば `judgment_frame_event_conflict` で止める。
 - Stopで `required(context)` が true を返したturnは、`hasCompleteJudgmentFrame` で完結を確かめる。足りなければ1回だけ差し戻す（`block_kind: 'judgment_frame'`）。差し戻したあとも足りなければ `judgment_frame_incomplete` で止め、完了の受領記録を書かない。
 - `sessionCatalogDigests(context)` があれば、その値を同じ会話で読んだ一覧のdigestとして使う。無ければ、Hostの記録にある同じ会話のほかのturnから集める。digestの形でない値は `judgment_frame_session_catalog_digests_invalid` で止める。

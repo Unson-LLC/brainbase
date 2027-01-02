@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { processJudgmentHook, type JudgmentFramePort, type JudgmentFrameStopContext } from '../src/judgment-host.js';
 import { judgmentFrameToolEvidence } from '../src/judgment-frame-evidence.js';
+import { createLocalJudgmentHistorySource } from '../src/judgment-history.js';
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -82,7 +83,7 @@ async function turn(
     last_assistant_message: [...audit, '回答'].join('\n')
   }, options);
   const directory = join(env.BRAINBASE_JUDGMENT_JOURNAL_DIR, sha(sessionId));
-  const frameEvents = join(directory, `${sha(turnId)}.frame.events`);
+  const frameEvents = join(directory, `${sha(turnId)}.frame-evidence`);
   const final = join(directory, `${sha(turnId)}.final.json`);
   return { call, catalog, read, record, stop, frameEvents, final };
 }
@@ -193,6 +194,29 @@ describe('Stop checks the judgment frame through the judgmentFrame port', () => 
     expect(readdirSync(t.frameEvents)).toHaveLength(1);
     await expect(t.call('brainbase_judgment_frame_catalog', {}, catalogResponse(catalogB), 'PostToolUse', 'same'))
       .rejects.toThrow('judgment_frame_event_conflict');
+  });
+
+  it('keeps judgment history readable: the frame evidence is not an unreadable journal entry', async () => {
+    const j = await journal();
+    const t = await turn(j, 's1', 't1', always());
+    await t.catalog();
+    await t.read();
+    await t.record();
+    await t.stop();
+    const history = await createLocalJudgmentHistorySource({ root: j.env.BRAINBASE_JUDGMENT_JOURNAL_DIR }).read();
+    expect(history.status).toBe('available');
+  });
+
+  it('keeps no record call whose selections are not short references of known kinds', async () => {
+    const t = await turn(await journal(), 's1', 't1', always());
+    await t.catalog();
+    await t.read();
+    const input = { ...recordInput(catalogA), selections: [{ kind: 'philosophy', ref: body.repeat(40), why: 'x' }] };
+    await t.call('brainbase_judgment_frame_record', input, recordResponse(catalogA));
+    const kept = readdirSync(t.frameEvents).map((name) => JSON.parse(readFileSync(join(t.frameEvents, name), 'utf8')));
+    expect(kept.at(-1)).toMatchObject({ event_kind: 'frame', success: false, safe_metadata: {} });
+    expect(JSON.stringify(kept)).not.toContain(body);
+    expect(await t.stop()).toMatchObject({ block_kind: 'judgment_frame' });
   });
 
   it('fails the Stop hook when the port returns something other than digests', async () => {

@@ -279,6 +279,12 @@ export function judgmentFrameToolEvidence(
     return read ? { event_kind: kind, success: true, safe_metadata: { judgment_frame_read: read } } : rejected;
   }
   const request = input as Loose;
+  // Selections come from the model and are kept as references, so only a
+  // bounded list of known kinds with short references is accepted.
+  const selectionsValid = Array.isArray(request?.selections) && request.selections.length <= 24
+    && request.selections.every((item: Loose) => Object.hasOwn(roles, item?.kind)
+      && text(item.ref) && item.ref.length <= 200);
+  if (!selectionsValid) return rejected;
   const recorded = candidates.find((item) => item.schema_version === 'brainbase-judgment-frame-v1'
     && validDigest(item.catalog_digest) && item.catalog_digest === request?.catalog_digest
     && Array.isArray(item.selections));

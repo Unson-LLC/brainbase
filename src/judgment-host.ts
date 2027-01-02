@@ -2140,7 +2140,7 @@ function frameTurnJournal(payload: JudgmentHookPayload, env: Environment, bindin
   const turnRef = sha256(turnId);
   return {
     session_ref: sessionRef, turn_id: turnId, directory: paths.directory,
-    events: join(paths.directory, `${turnRef}.frame.events`), repair: join(paths.directory, `${turnRef}.frame-repair.json`),
+    events: join(paths.directory, `${turnRef}.frame-evidence`), repair: join(paths.directory, `${turnRef}.frame-repair.json`),
     lock: (run) => withTurnLock(paths.lock, run),
     finalized: () => existsSync(journalPath(paths.final)),
     episode: (orphanCode) => readOpenEpisode(paths, sessionRef, turnId, binding, orphanCode).adoption,

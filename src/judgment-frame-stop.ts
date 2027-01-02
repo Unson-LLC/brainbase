@@ -15,14 +15,13 @@
  */
 import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import {
   hasCompleteJudgmentFrame,
   isJudgmentFrameCatalogDigestList,
   judgmentFrameToolEvidence,
   judgmentFrameToolKind,
-  sessionFrameCatalogDigests,
   type JudgmentFrameToolEventKind,
 } from './judgment-frame-evidence.js';
 import type { JudgmentReceipt } from './judgment-host.js';
@@ -76,7 +75,7 @@ export interface JudgmentFramePort {
 export interface JudgmentFrameTurnJournal {
   readonly session_ref: string;
   readonly turn_id: string;
-  /** The session directory, one `<turn>.events` directory per turn. */
+  /** The session directory; each turn keeps its frame calls in `<turn>.frame-evidence`. */
   readonly directory: string;
   readonly events: string;
   readonly repair: string;
@@ -118,6 +117,32 @@ function readFrameEvents(journal: JudgmentFrameTurnJournal): JudgmentFrameEviden
     }
     return value as unknown as JudgmentFrameEvidenceEvent;
   });
+}
+
+/**
+ * Catalog digests the other turns of this session read successfully. Every
+ * path goes through the journal scope checks; a malformed record fails loudly.
+ */
+function journalSessionCatalogDigests(journal: JudgmentFrameTurnJournal): string[] {
+  const digests = new Set<string>();
+  const current = basename(journal.events);
+  const turns = readdirSync(journalPath(journal.directory))
+    .filter((name) => name.endsWith('.frame-evidence') && name !== current).sort();
+  for (const turn of turns) {
+    const directory = join(journal.directory, turn);
+    for (const name of readdirSync(journalPath(directory)).filter((entry) => entry.endsWith('.json')).sort()) {
+      const event = journal.readJson(join(directory, name));
+      if (event.schema_version !== 'brainbase-judgment-frame-evidence-event-v1' || event.session_ref !== journal.session_ref) {
+        throw new Error(`judgment_frame_event_invalid:${name}`);
+      }
+      const digest = (event.safe_metadata as { judgment_frame_catalog?: { catalog_digest?: unknown } } | undefined)
+        ?.judgment_frame_catalog?.catalog_digest;
+      if (event.success === true && event.event_kind === 'frame_catalog' && isJudgmentFrameCatalogDigestList([digest])) {
+        digests.add(digest as string);
+      }
+    }
+  }
+  return [...digests].sort();
 }
 
 /**
@@ -191,7 +216,7 @@ export async function evaluateJudgmentFrameStop(
   if (!required) return null;
   const sessionCatalogDigests = port.sessionCatalogDigests
     ? await port.sessionCatalogDigests(context)
-    : sessionFrameCatalogDigests(journalPath(journal.directory), journalPath(journal.events));
+    : journalSessionCatalogDigests(journal);
   if (!isJudgmentFrameCatalogDigestList(sessionCatalogDigests)) {
     throw new Error('judgment_frame_session_catalog_digests_invalid');
   }
