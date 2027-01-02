@@ -26,11 +26,11 @@
     "package": {
       "name": "vibepro",
       "version": "0.2.0-beta.2",
-      "root": "/Users/ksato/.local/share/vibepro-cli"
+      "root": "/Users/owner/.local/share/vibepro-cli"
     },
     "cli": {
-      "entrypoint": "/Users/ksato/.local/share/vibepro-cli/bin/vibepro.js",
-      "runtime_module": "/Users/ksato/.local/share/vibepro-cli/src/runtime-info.js"
+      "entrypoint": "/Users/owner/.local/share/vibepro-cli/bin/vibepro.js",
+      "runtime_module": "/Users/owner/.local/share/vibepro-cli/src/runtime-info.js"
     },
     "source_git": {
       "is_git_repo": true,
