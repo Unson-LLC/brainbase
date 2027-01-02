@@ -4,7 +4,7 @@
  * idempotency key, and reports success only after the provider's readback
  * matches the requested content and write revision.
  *
- * Moved unchanged from brainbase-unson server/services/canonical-document-writer-adapter.js
+ * Moved unchanged from a host implementation
  * (story-document-and-meeting-source-exits-v1).
  */
 import { createHash } from 'node:crypto';

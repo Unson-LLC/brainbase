@@ -4,7 +4,7 @@
  * its content type and audience, and returns a routing receipt. A receipt only
  * says where to search; it never records a search or proves absence.
  *
- * Moved unchanged from brainbase-unson server/services/knowledge-resolution-service.js
+ * Moved unchanged from a host implementation
  * (story-knowledge-resolution-service-exit-v1).
  */
 import { randomUUID } from 'node:crypto';
