@@ -12,7 +12,6 @@ type TermDigest = { length: number; fingerprint: number; sha256: string };
 type CustomerDocLedger = {
   documents: Array<{ relocated_to_generic_paths: string[] }>;
   forbidden_term_digests: TermDigest[];
-  scan_exclude_path_prefixes: Array<{ prefix: string; reason: string }>;
 };
 
 async function loadLedger(): Promise<CustomerDocLedger> {
@@ -57,8 +56,7 @@ describe('customer document boundary', () => {
     }
 
     const { stdout } = await execFileAsync('git', ['ls-files', '-z'], { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 });
-    const paths = stdout.split('\0').filter((path) => path
-      && !ledger.scan_exclude_path_prefixes.some(({ prefix }) => path.startsWith(prefix)));
+    const paths = stdout.split('\0').filter(Boolean);
     expect(paths.length).toBeGreaterThan(0);
 
     const files = await Promise.all(paths.map(async (path) => {

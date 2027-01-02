@@ -34,14 +34,5 @@
       "sha256": "54cb1614b8c7077423a1fc13dfc695da5fe8b25f3f2e016ddc336f805cdae403"
     }
   ],
-  "scan_exclude_path_prefixes": [
-    {
-      "prefix": "docs/management/audit-artifacts/",
-      "reason": "Immutable historical diagnostics and graph snapshots; rewriting would falsify audit records."
-    },
-    {
-      "prefix": "docs/management/roi-ledger/",
-      "reason": "Append-only ROI ledger entries reference historical file paths from past runs."
-    }
-  ]
+  "record_note": "Audit records under docs/management/audit-artifacts/ and docs/management/roi-ledger/ stay unchanged, with one exception approved by the owner on 2027-01-02: names and home paths were replaced with generic words."
 }
