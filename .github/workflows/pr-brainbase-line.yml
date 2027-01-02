@@ -14,14 +14,13 @@ permissions:
 
 jobs:
   # merge_group has no pull_request object. Before any job touches the group's
-  # code, this job runs the guard from the trusted base commit only, on the
-  # existing light runners (unson-ci-light, Default group, already open to this
-  # repository). It checks the base, the queue ref, and that every queued PR
-  # comes from this repository. It never checks out merge_group.head_sha.
+  # code, this job runs the guard from the trusted base commit only. It
+  # checks the base, the queue ref, and that every queued PR comes from this
+  # repository. It never checks out merge_group.head_sha.
   merge-group-guard:
     name: Merge group guard (Brainbase line)
     if: ${{ github.event_name == 'merge_group' }}
-    runs-on: [self-hosted, Linux, X64, unson-ci-light]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -49,7 +48,7 @@ jobs:
   check-pr-brainbase-line:
     needs: merge-group-guard
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') }}
-    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
