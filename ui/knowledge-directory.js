@@ -235,12 +235,28 @@ export function draftSourcePointer(sources) {
 
 const shownPointer = (row, input = row) => input.pointer || (row.unreadable ? '読み取れない出典' : '');
 
-/** What the review panel shows for the stored sources: the first one, and the others as references. */
+/**
+ * What the review panel shows for the stored sources: the first one, and the others as references.
+ * The stored sources are what the user entered, so they replace any `source.origin`.
+ */
 export function storedSourceSummary(draft, kindLabel) {
   const sources = readDraftSources(draft);
   if (!sources.stored) return {};
   const [first, ...others] = sources.inputs.map((input, index) => ({ kind: input.kind, pointer: shownPointer(sources.rows[index], input) }));
-  return { ...first, refs: others.map((row) => [row.pointer, row.kind && kindLabel(row.kind)].filter(Boolean).join(' / ')) };
+  return { ...first, origin: null, refs: others.map((row) => [row.pointer, row.kind && kindLabel(row.kind)].filter(Boolean).join(' / ')) };
+}
+
+/**
+ * The organization API keeps where the body lives in `source` (for example a graph entity) and the
+ * source the user entered in `source.origin = { pointer, kind }`. The origin counts only when it has
+ * a pointer; a missing kind stays `null` rather than borrowing the kind of `source`.
+ */
+export function sourceOrigin(source, pointerOf) {
+  const origin = fieldValue(source, 'origin');
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return null;
+  const pointer = pointerOf(origin);
+  if (!optionalText(pointer).trim()) return null;
+  return { pointer, kind: optionalText(fieldValue(origin, 'kind', 'label', 'type', 'name')).trim() || null };
 }
 
 // Storage may return the same fields in another order.

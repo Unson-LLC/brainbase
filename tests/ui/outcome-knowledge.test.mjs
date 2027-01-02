@@ -223,6 +223,76 @@ describe('outcome knowledge UI contract', () => {
     expect(collectText(detail)).not.toContain('team_document');
   });
 
+  describe('source origin in the detail', () => {
+    const findSourceSection = (root) => findAll(root, 'section').find((node) => node.children.some((child) => child.tagName === 'H4' && child.textContent === '出典'));
+    const sourceLink = (root) => findAll(findSourceSection(root), 'a').find((node) => node.className === 'knowledge-source-link');
+    const graphSource = (origin) => ({ kind: 'graph_entity', pointer: 'brainbase://graph/ent_synthetic_01', content_state: 'fetched', excerpt: '架空の判断本文', ...(origin === undefined ? {} : { origin }) });
+
+    it('shows source.origin pointer and kind in place of the graph location', () => {
+      globalThis.document = new FakeDocument();
+      const detail = new FakeElement('div');
+      const item = normalizeKnowledgeItem({ id: 'k-origin', title: '出典あり', version: 1, source: graphSource({ pointer: 'https://example.test/meeting/notes', kind: 'meeting' }) });
+      renderKnowledgeDetail(detail, item);
+      const section = collectText(findSourceSection(detail));
+      expect(section).toContain('会議');
+      expect(section).toContain('https://example.test/meeting/notes');
+      expect(section).not.toContain('brainbase://graph/ent_synthetic_01');
+      expect(section).not.toContain('graph_entity');
+      expect(sourceLink(detail).attributes.href).toBe('https://example.test/meeting/notes');
+      expect(section).toContain('取得済み');
+      expect(item.source.state).toBe('fetched');
+      expect(item.source.pointer).toBe('brainbase://graph/ent_synthetic_01');
+    });
+
+    it('keeps the current source display when source.origin is absent', () => {
+      globalThis.document = new FakeDocument();
+      const detail = new FakeElement('div');
+      const item = normalizeKnowledgeItem({ id: 'k-no-origin', title: '出典なし', version: 1, source: { pointer: 'https://example.test/doc', kind: 'team_document', content_state: 'pointer_only' } });
+      expect(item.source.origin).toBeNull();
+      renderKnowledgeDetail(detail, item);
+      const section = collectText(findSourceSection(detail));
+      expect(section).toContain('チーム文書');
+      expect(section).toContain('https://example.test/doc');
+      expect(section).toContain('参照先のみ（本文未取得）');
+      expect(sourceLink(detail).attributes.href).toBe('https://example.test/doc');
+
+      for (const origin of [null, {}, { kind: 'meeting' }, { pointer: '   ' }]) {
+        const fallback = new FakeElement('div');
+        renderKnowledgeDetail(fallback, normalizeKnowledgeItem({ id: 'k-empty-origin', title: '空の出典', version: 1, source: graphSource(origin) }));
+        expect(collectText(findSourceSection(fallback))).toContain('brainbase://graph/ent_synthetic_01');
+      }
+    });
+
+    it('shows source.origin without a kind as unconfirmed rather than the graph kind', () => {
+      globalThis.document = new FakeDocument();
+      const detail = new FakeElement('div');
+      const item = normalizeKnowledgeItem({ id: 'k-origin-no-kind', title: '種別なし', version: 1, source: graphSource({ pointer: { uri: 'https://example.test/memo' } }) });
+      expect(item.source.origin).toEqual({ pointer: 'https://example.test/memo', kind: null });
+      renderKnowledgeDetail(detail, item);
+      const section = collectText(findSourceSection(detail));
+      expect(section).toContain('種別未確認');
+      expect(section).toContain('https://example.test/memo');
+      expect(section).not.toContain('graph_entity');
+      expect(section).not.toContain('brainbase://graph/ent_synthetic_01');
+      expect(section).toContain('取得済み');
+
+      const plain = new FakeElement('div');
+      renderKnowledgeDetail(plain, normalizeKnowledgeItem({ id: 'k-origin-text', title: '文字の出典', version: 1, source: graphSource({ pointer: '社内の架空メモ' }) }));
+      expect(collectText(findSourceSection(plain))).toContain('社内の架空メモ');
+      expect(sourceLink(plain)).toBeUndefined();
+    });
+
+    it('keeps the sources stored in a draft ahead of source.origin in the candidate review', () => {
+      globalThis.document = new FakeDocument();
+      const root = new FakeElement('div');
+      renderCandidateReview(root, { state: 'candidate', input_text: '原文', source_pointer: { uri: 'https://example.test/kept', kind: 'fixture' }, source: graphSource({ pointer: 'https://example.test/origin', kind: 'meeting' }), candidate: { type: 'decision', title: '候補', summary: '提案', scope: 'project' } });
+      const section = collectText(findSourceSection(root));
+      expect(section).toContain('https://example.test/kept');
+      expect(section).toContain('検証用データ');
+      expect(section).not.toContain('https://example.test/origin');
+    });
+  });
+
   it('localizes searched scope values without changing their API values', () => {
     globalThis.document = new FakeDocument();
     const root = new FakeElement('div');
