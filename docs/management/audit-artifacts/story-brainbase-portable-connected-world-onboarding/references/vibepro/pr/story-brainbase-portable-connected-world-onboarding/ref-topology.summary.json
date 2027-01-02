@@ -2,8 +2,8 @@
   "schema_version": "0.1.0",
   "kind": "artifact_summary",
   "source_artifact": "ref-topology.json",
-  "source_bytes": 187138,
-  "source_content_hash": "sha256:d95d9a24d8304e0b50befe11e1d9990aeae8b0b70d0ffb85fec2ab97f458fe9d",
+  "source_bytes": 187130,
+  "source_content_hash": "sha256:9149484dfe6d82fe9e43b2b60595aa0099d761ac76d9d7711d59e74951b8f634",
   "conclusion": {
     "status_fields": {},
     "top_level_counts": {
