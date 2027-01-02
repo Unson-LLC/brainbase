@@ -3,7 +3,7 @@
  * online meetings, Plaud.ai for offline recordings and calls), with an
  * optional live check of their public integration surfaces on integrations.sh.
  *
- * Moved unchanged from brainbase-unson server/services/meeting-source/meeting-source-integration-catalog.js
+ * Moved unchanged from a host implementation
  * (story-document-and-meeting-source-exits-v1).
  */
 
