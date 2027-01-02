@@ -14,6 +14,7 @@
 | `judgment-project-binding` | 判断の依頼のプロジェクトを、Hostが持つ候補（Claude Codeのターンで明示した値、公開relayのrepoの紐づけ、環境の値、本人のrepoの紐づけ、repo名）から決める順序（[Story](../stories/story-judgment-project-binding-common.md)） | 候補の読み取り（環境・relay設定・git）、relayの配送時の照合 |
 | `judgment-event-adapter` | 完了回答の監査行除去、秘密隔離、非権威knowledge event投影 | 組織ID、Task保存、outbox配送、グラフ昇格 |
 | `judgment-event-outbox` | `varDir`/`root`注入、原子enqueue、event-id冪等性、sender lock、post/readback再送、receipt/dead-letter | Task・continuation、tenant/組織ID、認証、HTTP relay、canonical readback URL |
+| `judgment-host` の `judgmentFrame` | 枠組みの3つのtool呼出しをdigestだけでturnの横に残す、Stopで完結を判定して1回だけ差し戻す（[Story](../stories/story-judgment-frame-stop.md)） | 枠組みが要るturnかの判断、サーバーが持つ一覧digestの読取り |
 | `judgment-host` | 既存Hostの公開入口 | 新しい別Hostの複製 |
 
 ## 不変条件
