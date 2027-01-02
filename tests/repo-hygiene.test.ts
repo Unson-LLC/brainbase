@@ -113,6 +113,7 @@ describe('MCP-only repository hygiene', () => {
       'dist',
       'contracts',
       'ui',
+      'scripts/css-ratchet',
       'docs/architecture/judgment-dag-core.md',
       'docs/management/judgment-dag-milestones.md',
       'README.md',
@@ -132,7 +133,17 @@ describe('MCP-only repository hygiene', () => {
       || file.startsWith('contracts/')
       || file.startsWith('dist/')
       || file.startsWith('ui/')
+      || file.startsWith('scripts/css-ratchet/')
     ))).toBe(true);
+    // CI-only checker. Its dependencies stay in its own shrinkwrap so installing
+    // the package never adds them to a consumer's production dependencies.
+    expect(publishedFiles.filter((file) => file.startsWith('scripts/')).sort()).toEqual(
+      ['check.mjs', 'css.mjs', 'git.mjs', 'npm-shrinkwrap.json', 'package.json', 'source.mjs']
+        .map((name) => `scripts/css-ratchet/${name}`)
+    );
+    for (const name of ['color-name', 'parse5', 'postcss', 'postcss-value-parser', 'typescript']) {
+      expect(packageJson.dependencies).not.toHaveProperty(name);
+    }
   }, 30_000);
 
   it('onboarding-first-value-experience S-4 C-4 agent instructions require useful output, not only readiness', async () => {
