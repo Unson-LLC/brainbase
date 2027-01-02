@@ -1112,8 +1112,8 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   const title = makeElement('input', { className: 'knowledge-control', value: candidate.title ?? '', attrs: { name: 'title', maxlength: '240', required: 'required' } });
   const summary = makeElement('textarea', { className: 'knowledge-control knowledge-textarea', value: candidate.summary ?? candidate.statement ?? '', attrs: { name: 'summary', rows: '5', maxlength: '10000', required: 'required' } });
   const scope = makeElement('select', { className: 'knowledge-control', attrs: { name: 'scope' } });
-  for (const [value, label] of [['', '適用範囲を選択'], ['project', 'このプロジェクト'], ['organization', '組織共通']]) append(scope, makeElement('option', { text: label, attrs: { value, ...(candidate.scope === value ? { selected: 'selected' } : {}) } }));
-  scope.value = candidate.scope ?? '';
+  const storedScope = candidate.scope ?? candidate.applicability?.scope ?? ''; // A saved draft keeps its scope in applicability.
+  append(scope, ...[['', '適用範囲を選択'], ['project', 'このプロジェクト'], ['organization', '組織共通']].map(([value, label]) => makeElement('option', { text: label, attrs: { value, ...(storedScope === value ? { selected: 'selected' } : {}) } }))); scope.value = storedScope;
   const decisionDomain = makeElement('select', { className: 'knowledge-control', attrs: { name: 'decision_domain' } });
   decisionDomain.append(makeElement('option', { text: '判断権限を選択', attrs: { value: '' } }));
   for (const domain of model.decision_domains ?? []) {
@@ -1171,7 +1171,7 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
       resumeSave.addEventListener('click', () => callbacks.onContinueSave());
       actions.append(resumeSave); form.append(actions);
     }
-  } else { if (!manual) actions.append(apply); actions.append(save, commit); form.append(actions); }
+  } else { if (!manual && model.resumed !== true) actions.append(apply); actions.append(save, commit); form.append(actions); }
   // The retry action is a recovery control, not an editor.  Keep it available
   // while the fields and mutation buttons are locked so the user can finish a
   // same-draft readback without losing the local candidate edits.

@@ -2176,7 +2176,7 @@ describe('saving a knowledge draft without scope or decision domain', () => {
   const AI_WORDS = ['確認が必要です', '未確定候補を確認', '候補はAIの提案です', '提案（未確定）'];
   const savedDraft = { draft_id: 'draft-n1', revision: 1, kind: 'fact', type: 'fact', title: '架空の受付時間', summary: '架空の窓口は九時に開く', content: '架空の窓口は九時に開きます。' };
 
-  function setup({ domains = [], draftKinds, proposal, resolveDecisionDomain } = {}) {
+  function setup({ domains = [], draftKinds, proposal, resolveDecisionDomain, draft = savedDraft } = {}) {
     globalThis.document = new FakeDocument();
     const root = new FakeElement('div');
     const mutations = [];
@@ -2187,7 +2187,7 @@ describe('saving a knowledge draft without scope or decision domain', () => {
       if (path.endsWith('/save')) return { canonical: { id: 'k-1', version: '1' } };
       return { draft_id: 'draft-n1', revision: 2 };
     };
-    const api = async (path) => path.endsWith('/authority-domains') ? { domains } : savedDraft;
+    const api = async (path) => path.endsWith('/authority-domains') ? { domains } : draft;
     const controller = createKnowledgeOutcomeController({ root, project: { code: 'proj-1' }, autoLoad: false, api, apiMutation, draftKinds, resolveDecisionDomain });
     controller.state.authority = { state: 'ready', domains };
     return { root, controller, mutations };
@@ -2216,6 +2216,68 @@ describe('saving a knowledge draft without scope or decision domain', () => {
     await settle();
     expect(mutations.at(-1)).toMatchObject({ path: '/api/projects/proj-1/knowledge/drafts/draft-n1', init: { method: 'PATCH', body: { revision: 1, title: '架空の受付開始時間' } } });
     expect(JSON.stringify(mutations.at(-1).init.body)).not.toContain('decision_domain');
+  });
+
+  const storedDraft = (scope) => ({
+    ...savedDraft,
+    applicability: { scope, conditions: '架空の窓口が開いている日' },
+    owner_id: 'person-fictional-1',
+    relations: [{ relation: 'references', to_id: 'k-fictional-2' }, { relation: 'references', to_id: 'k-fictional-3' }],
+    selection: 'create',
+  });
+
+  it.each([['project'], ['organization'], ['']])('sends the stored values again when a reopened draft with scope "%s" is saved untouched', async (scope) => {
+    const { root, controller, mutations } = setup({ draft: storedDraft(scope) });
+    await controller.resumeDraft('draft-n1');
+    expect(field(root, 'scope').value).toBe(scope);
+    expect(field(root, 'scope').children.filter((option) => option.attributes.selected).map((option) => option.attributes.value)).toEqual([scope]);
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0].path).toBe('/api/projects/proj-1/knowledge/drafts/draft-n1');
+    expect(mutations[0].init).toMatchObject({
+      method: 'PATCH',
+      body: {
+        revision: 1,
+        kind: 'fact',
+        type: 'fact',
+        title: '架空の受付時間',
+        summary: '架空の窓口は九時に開く',
+        content: '架空の窓口は九時に開きます。',
+        applicability: { scope, conditions: '架空の窓口が開いている日' },
+        owner_id: 'person-fictional-1',
+        relations: [{ relation: 'references', to_id: 'k-fictional-2' }, { relation: 'references', to_id: 'k-fictional-3' }],
+      },
+    });
+  });
+
+  it('saves an empty scope when the person clears the scope of a reopened draft', async () => {
+    const { root, controller, mutations } = setup({ draft: storedDraft('organization') });
+    await controller.resumeDraft('draft-n1');
+    field(root, 'scope').value = '';
+    reviewForm(root).dispatch('submit');
+    await settle();
+    expect(mutations.at(-1).init.body.applicability).toEqual({ scope: '', conditions: '架空の窓口が開いている日' });
+  });
+
+  it('does not call the API for a canonical save of a reopened draft whose scope is kept but decision domain is empty', async () => {
+    const { root, controller, mutations } = setup({ domains: ['knowledge-canonical'], draft: storedDraft('organization') });
+    await controller.resumeDraft('draft-n1');
+    expect(field(root, 'scope').value).toBe('organization');
+    expect(field(root, 'decision_domain').value).toBe('');
+    buttonByText(root, '確認して正本へ保存').dispatch('click');
+    await settle();
+    expect(mutations).toHaveLength(0);
+    expect(notice(root).textContent).toBe('正本へ保存するには判断権限が必要です。');
+  });
+
+  it('does not show the AI apply step on a reopened draft', async () => {
+    const { root, controller } = setup({ draft: storedDraft('project') });
+    await controller.resumeDraft('draft-n1');
+    const buttons = findAll(reviewForm(root), 'button').map((node) => node.textContent);
+    expect(buttons).not.toContain('入力欄へ反映済み');
+    expect(buttons).not.toContain('入力欄に反映');
+    expect(buttons).toEqual(expect.arrayContaining(['下書き保存', '確認して正本へ保存']));
   });
 
   it('still needs kind, title and summary for a draft save', async () => {
