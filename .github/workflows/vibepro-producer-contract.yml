@@ -83,7 +83,12 @@ jobs:
           set -euo pipefail
           git init "$RUNNER_TEMP/vibepro"
           git -C "$RUNNER_TEMP/vibepro" remote add origin https://github.com/Unson-LLC/vibepro.git
-          git -C "$RUNNER_TEMP/vibepro" fetch --depth 1 origin "$VIBEPRO_PIN"
+          # The contracts read src/, test/ and package.json only. Fetching the whole
+          # tree moved about 180 MB and made network drops turn this check red.
+          git -C "$RUNNER_TEMP/vibepro" config remote.origin.promisor true
+          git -C "$RUNNER_TEMP/vibepro" config remote.origin.partialclonefilter blob:none
+          git -C "$RUNNER_TEMP/vibepro" sparse-checkout set --no-cone '/src/' '/test/' '/package.json'
+          git -C "$RUNNER_TEMP/vibepro" fetch --depth 1 --filter=blob:none origin "$VIBEPRO_PIN"
           git -C "$RUNNER_TEMP/vibepro" checkout --detach FETCH_HEAD
           test "$(git -C "$RUNNER_TEMP/vibepro" rev-parse HEAD)" = "$VIBEPRO_PIN"
       - name: Verify tenant authorization boundary
