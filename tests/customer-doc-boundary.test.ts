@@ -7,6 +7,15 @@ import { describe, expect, it } from 'vitest';
 const repoRoot = process.cwd();
 const execFileAsync = promisify(execFile);
 
+// This repository is public, so it holds neither the confidential terms nor hashes that could be
+// reversed into them. A private-side run injects the terms through BRAINBASE_FORBIDDEN_TERMS_JSON.
+// Public CI has no terms: there the scan below always runs over every tracked file and proves that
+// the pipeline works, but it cannot tell whether a real confidential term is present.
+//
+// Made-up terms are assembled at run time so that this file never matches its own scan.
+const EXAMPLE_TERM = ['Example', 'Customer'].join(' ');
+const ABSENT_TERM = ['zz', 'made', 'up', 'sentinel', 'zz'].join('-');
+
 type CustomerDocLedger = {
   documents: Array<{ relocated_to_generic_paths: string[] }>;
 };
@@ -43,6 +52,14 @@ function findViolations(files: TextFile[], terms: string[]): string[] {
   });
 }
 
+async function readTrackedFiles(): Promise<TextFile[]> {
+  const { stdout } = await execFileAsync('git', ['ls-files', '-z'], { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 });
+  return Promise.all(stdout.split('\0').filter(Boolean).map(async (path) => {
+    const text = await readFile(join(repoRoot, path), 'utf8');
+    return { path, text: text.includes('\0') ? '' : text };
+  }));
+}
+
 const configuredTerms = parseTerms(process.env.BRAINBASE_FORBIDDEN_TERMS_JSON);
 
 describe('customer document boundary', () => {
@@ -62,31 +79,34 @@ describe('customer document boundary', () => {
     expect(parseTerms(undefined)).toEqual([]);
     expect(parseTerms(' ')).toEqual([]);
     expect(parseTerms('[]')).toEqual([]);
-    expect(parseTerms('[" Example Customer ", "架空"]')).toEqual(['example customer', '架空']);
-    for (const invalid of ['Example Customer', '"Example Customer"', '{"a":"Example Customer"}', '[1]', '[" "]']) {
+    expect(parseTerms(JSON.stringify([` ${EXAMPLE_TERM} `, '架空']))).toEqual([EXAMPLE_TERM.toLowerCase(), '架空']);
+    for (const invalid of [EXAMPLE_TERM, `"${EXAMPLE_TERM}"`, `{"a":"${EXAMPLE_TERM}"}`, '[1]', '[" "]']) {
       expect(() => parseTerms(invalid)).toThrow(/^BRAINBASE_FORBIDDEN_TERMS_JSON (is not valid JSON|must be an array of non-empty strings)$/);
     }
   });
 
   it('matches a term in any case, in a path or a body, without printing it', () => {
-    const terms = parseTerms('["Example Customer", "架空"]');
+    const terms = parseTerms(JSON.stringify([EXAMPLE_TERM, '架空']));
     const check = (path: string, text: string) => findViolations([{ path, text }], terms);
-    expect(check('a.md', 'see <EXAMPLE customer>.')).toEqual(['a.md: matches term #1']);
+    expect(check('a.md', `see <${EXAMPLE_TERM.toUpperCase()}>.`)).toEqual(['a.md: matches term #1']);
     expect(check('a.md', '担当は架空さん')).toEqual(['a.md: matches term #2']);
-    expect(check('docs/Example Customer/a.md', '')).toEqual(['tracked file #1: matches term #1']);
-    expect(check('a.md', 'example custome')).toEqual([]);
-    expect(findViolations([{ path: 'a.md', text: 'Example Customer' }], [])).toEqual([]);
+    expect(check(`docs/${EXAMPLE_TERM}/a.md`, '')).toEqual(['tracked file #1: matches term #1']);
+    expect(check('a.md', EXAMPLE_TERM.slice(0, -1))).toEqual([]);
+    expect(findViolations([{ path: 'a.md', text: EXAMPLE_TERM }], [])).toEqual([]);
   });
 
-  it.skipIf(configuredTerms.length === 0)('finds no configured term in any tracked path or text file', async () => {
-    const { stdout } = await execFileAsync('git', ['ls-files', '-z'], { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 });
-    const paths = stdout.split('\0').filter(Boolean);
-    expect(paths.length).toBeGreaterThan(0);
+  it('scans every tracked path and text file for the configured terms', async () => {
+    const files = await readTrackedFiles();
+    const self = files.find(({ path }) => path === 'tests/customer-doc-boundary.test.ts');
+    expect(self?.text).toContain("describe('customer document boundary'");
 
-    const files = await Promise.all(paths.map(async (path) => {
-      const text = await readFile(join(repoRoot, path), 'utf8');
-      return { path, text: text.includes('\0') ? '' : text };
-    }));
+    // Clean as checked out, and a term added to any one of the files is reported for that file.
+    const terms = parseTerms(JSON.stringify([ABSENT_TERM]));
+    expect(findViolations(files, terms)).toEqual([]);
+    const planted = files.map(({ path, text }) => ({ path, text: `${text}\n${ABSENT_TERM.toUpperCase()}\n` }));
+    expect(findViolations(planted, terms)).toEqual(files.map(({ path }) => `${path}: matches term #1`));
+
+    // Checks the injected terms on a private-side run. The list is empty in public CI.
     expect(findViolations(files, configuredTerms)).toEqual([]);
   });
 });
