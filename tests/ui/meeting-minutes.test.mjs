@@ -1368,6 +1368,54 @@ describe('editing and withdrawing minutes', () => {
     expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(3);
   });
 
+  it.each([false, true])('shows editable source notices after a denied document: %s', async (reverse) => {
+    const detail = detailWith();
+    const deniedSource = { provider: 'github', locator: 'https://github.com/example/minutes/denied' };
+    const editableSource = { provider: 'github', locator: 'https://github.com/example/minutes/editable' };
+    const externalSource = { provider: 'slack', locator: 'docs/minutes/imported.md' };
+    const sources = { 2: deniedSource, 3: editableSource, 4: externalSource };
+    const decisions = {
+      'minutes-1': { allowed: false, reason: 'permission_denied' },
+      'minutes-2': { allowed: false, reason: 'permission_denied' },
+      'minutes-3': { allowed: true },
+      'minutes-4': { allowed: true },
+    };
+    for (const number of [2, 3, 4]) {
+      detail.minutes.push({
+        ...detail.minutes[0], minutes_id: `minutes-${number}`, current_version_id: `version-${number}`,
+      });
+      detail.versions.push({
+        ...detail.versions[0], minutes_id: `minutes-${number}`, version_id: `version-${number}`,
+        source_ref: sources[number],
+      });
+    }
+    if (reverse) detail.minutes.reverse();
+
+    const { root } = await open(detail, { canEditMinutes: ({ document }) => decisions[document.minutes_id] });
+    const notices = findAll(root, (node) => node.className === 'bb-minutes-edit-guard is-info');
+    expect(notices).toHaveLength(4);
+    const paragraphs = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'P'));
+    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('確認はプロジェクトの編集権限'))).toHaveLength(1);
+    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('本文を直すのも'))).toHaveLength(1);
+    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('元の記録で編集'))).toHaveLength(2);
+    expect(paragraphs.filter((paragraph) => collectText(paragraph).includes('議事録を取り込んだ元で編集'))).toHaveLength(1);
+    const links = notices.flatMap((notice) => findAll(notice, (node) => node.tagName === 'A'));
+    expect(links.map((link) => link.attributes.href).sort()).toEqual([deniedSource.locator, editableSource.locator]);
+    expect(buttonNamed(root, 'この版を確認済みにする')).toHaveLength(2);
+  });
+
+  it('keeps the permission message for an unknown denial reason', async () => {
+    const { root } = await open(detailWith(), {
+      canEditMinutes: () => ({ allowed: false, reason: 'unrecognized_reason' }),
+    });
+    const notices = findAll(root, (node) => node.className === 'bb-minutes-edit-guard is-info');
+    expect(notices).toHaveLength(1);
+    const noticeText = collectText(notices[0]);
+    expect(noticeText).toContain('確認はプロジェクトの編集権限がある人が行います');
+    expect(noticeText).toContain('本文を直すのも、プロジェクトの編集権限がある人です');
+    expect(noticeText).not.toContain('プロジェクトを1つ選んでください');
+  });
+
   it('turns the body into an editor and saves the edit as a new version', async () => {
     const { root, calls } = await open(detailWith(), {
       afterPost: (current) => ({

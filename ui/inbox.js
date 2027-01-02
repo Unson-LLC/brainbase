@@ -46,6 +46,15 @@ export const INBOX_TODAY_SECTIONS = Object.freeze([
 
 const el = makeWorkspaceElement;
 
+const MEETING_TRIAGE_CATEGORY = '会議の振り分け';
+const CARD_FILTERS = Object.freeze([
+  Object.freeze(['all', 'すべて']),
+  Object.freeze(['approve', '承認']),
+  Object.freeze(['answer', MEETING_TRIAGE_CATEGORY]),
+  Object.freeze(['triage', '記憶・取り込み']),
+  Object.freeze(['task', 'タスク']),
+]);
+
 // Why a read failed, in the viewer's words; the code stays beside it for support.
 const REASON_LABELS = Object.freeze({
   upstream_unavailable: '元の記録を読めません',
@@ -712,7 +721,7 @@ export function createInboxUI({
     bar.append(tablist);
     if (state.route.tab !== 'notices') {
       const filters = el(doc, 'div', { className: 'bb-inbox-card-filters', attrs: { role: 'group', 'aria-label': '種類で絞り込む' } });
-      for (const [id, label] of [['all', 'すべて'], ['approve', '承認'], ['answer', '会議振り分け'], ['triage', '記憶・取り込み'], ['task', 'タスク']]) {
+      for (const [id, label] of CARD_FILTERS) {
         const button = workspaceButton(doc, { text: label, variant: 'quiet', attrs: { 'aria-pressed': String(state.filter === id), 'aria-label': label },
           onClick: () => { state.filter = id; state.expanded = null; state.focus = { target: 'filter', filter: id }; render(); } });
         if (state.focus?.target === 'filter' && state.focus.filter === id) focusTarget = button;
@@ -738,13 +747,17 @@ export function createInboxUI({
     const summary = el(doc, 'div', { className: 'bb-inbox-card-summary' });
     const main = el(doc, 'div', { className: 'bb-inbox-row-main' });
     const due = inboxDueLabel(item.dueAt, readNow());
-    const category = item.kind === 'meeting_triage' ? item.group === 'answer' ? 'プロジェクト振り分け' : actions.some(action => action.id === 'publish-suggested') ? '会議の一括公開' : '会議の振り分け'
+    const category = item.kind === 'meeting_triage' ? item.group === 'answer' ? 'プロジェクト振り分け' : actions.some(action => action.id === 'publish-suggested') ? '会議の一括公開' : MEETING_TRIAGE_CATEGORY
       : ({ agent_connection_requests: '利用申請', memory_candidates: 'ナレッジ蓄積', assigned_task: '個別タスク', waiting_task: '判断待ち' })[item.kind]
         ?? INBOX_GROUP_LABELS[item.group] ?? 'その他';
     const urgent = due && ['expired', 'soon'].includes(due.state);
-    main.append(el(doc, 'span', { className: `bb-inbox-card-badge${urgent ? ' is-urgent' : ''}`, text: urgent ? `${category}・${due.state === 'expired' ? '期限切れ' : '期限迫る'}` : category }));
+    const badge = el(doc, 'span', { className: `bb-inbox-card-badge${urgent ? ' is-urgent' : ''}`, text: category });
+    if (urgent) badge.append(el(doc, 'span', { text: `・${due.state === 'expired' ? '期限切れ' : '期限迫る'}`, attrs: { 'aria-hidden': 'true' } }));
+    main.append(badge);
     if (item.blocking) main.append(el(doc, 'span', { className: 'bb-inbox-blocking', text: '対応が必要' }));
-    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item) });
+    // aria-controls is a space-separated ID list. Escape literal % to avoid collisions.
+    const detailId = `${instanceId}-detail-${item.id.replace(/[%\s]/gu, encodeURIComponent)}`;
+    const opener = workspaceButton(doc, { text: item.title, variant: 'quiet', attrs: { class: 'bb-inbox-card-title', 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item) });
     if (state.focus?.itemId === item.id && state.focus.target === 'opener') focusTarget = opener;
     const cardHeading = el(doc, 'h3', { className: 'bb-inbox-card-heading' });
     cardHeading.append(opener); main.append(cardHeading);
@@ -764,7 +777,7 @@ export function createInboxUI({
     if (done) controls.append(el(doc, 'span', { className: 'bb-inbox-done', text: done }));
     else {
       const primaryButton = workspaceButton(doc, { text: '確認', variant: 'primary', disabled: running,
-        attrs: { 'aria-expanded': String(expanded), 'aria-controls': `${instanceId}-detail-${item.id}` }, onClick: () => selectCard(item, null, 'row-primary') });
+        attrs: { 'aria-expanded': String(expanded), 'aria-controls': detailId }, onClick: () => selectCard(item, null, 'row-primary') });
       if (state.focus?.itemId === item.id && state.focus.target === 'row-primary') focusTarget = primaryButton;
       controls.append(primaryButton);
       if (view === 'waiting') {
@@ -782,7 +795,7 @@ export function createInboxUI({
     }
     summary.append(controls); card.append(summary);
     if (state.laterOpen === item.id && !running) card.append(renderLaterMenu(item));
-    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: `${instanceId}-detail-${item.id}`, 'aria-label': '内容の確認', hidden: !expanded } });
+    const detail = el(doc, 'section', { className: 'bb-inbox-card-detail', attrs: { id: detailId, 'aria-label': '内容の確認', hidden: !expanded } });
     if (expanded) {
       const closeDetail = () => { state.expanded = null; state.confirming = null; state.focus = { itemId: item.id, target: state.detailOpener }; render(); };
       detail.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); closeDetail(); } });
@@ -817,6 +830,7 @@ export function createInboxUI({
 
   function matchesCardFilter(item, filter = state.filter) {
     if (filter === 'all') return true;
+    if (!GROUPS.includes(item.group)) return false;
     if (filter === 'approve') return item.group === 'approve';
     if (filter === 'answer') return item.kind === 'meeting_triage';
     if (filter === 'triage') return item.kind === 'memory_candidates';
@@ -1187,7 +1201,8 @@ export function createInboxUI({
     }
     if (state.focus) {
       focusTarget?.focus?.({ preventScroll: true });
-      if (cards) focusTarget?.scrollIntoView?.({ block: 'nearest' });
+      // The tabs and filters sit in the sticky toolbar, so scrolling to them only moves the page.
+      if (cards && !['tab', 'filter'].includes(state.focus.target)) focusTarget?.scrollIntoView?.({ block: 'nearest' });
       state.focus = null;
     }
   }

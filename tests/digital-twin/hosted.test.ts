@@ -220,7 +220,10 @@ describe('startHostedTwin', () => {
           grant_type: 'authorization_code', client_id, code, code_verifier: verifier, redirect_uri: redirect,
         }),
       });
-      return { twin, register, authorize, exchange, advance: (ms: number) => { now += ms; } };
+      const refresh = (client_id: string, refresh_token: string) => fetch(`${twin.origin}/tactiq/token`, {
+        method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', client_id, refresh_token }),
+      });
+      return { twin, register, authorize, exchange, refresh, advance: (ms: number) => { now += ms; } };
     }
     const codeOf = (response: Response) => new URL(response.headers.get('location')!).searchParams.get('code')!;
 
@@ -243,18 +246,75 @@ describe('startHostedTwin', () => {
       }
     });
 
-    it('expires a client after its TTL, while a grant it already holds keeps refreshing', async () => {
+    it.each(['expiry', 'eviction'])('drops unused codes when their client is removed by %s', async reason => {
       const { twin, register, authorize, exchange, advance } = await setup();
+      try {
+        const client = await register();
+        if (reason === 'expiry') advance(HOSTED_LIMITS.CLIENT_TTL_MS - 1);
+        const code = codeOf(await authorize(client));
+        if (reason === 'expiry') {
+          advance(1);
+          await fetch(`${twin.origin}/healthz`);
+        } else {
+          for (let index = 0; index < HOSTED_LIMITS.MAX_CLIENTS; index += 1) await register();
+        }
+        expect(twin.snapshot().meetingCodes).toEqual([]);
+        const response = await exchange(client, code);
+        expect(response.status).toBe(400);
+        expect(await response.json()).toEqual({ error: 'invalid_grant' });
+      } finally {
+        await twin.close();
+      }
+    });
+
+    it('expires a refresh grant at its issuance deadline even after a successful refresh', async () => {
+      const { twin, register, authorize, exchange, refresh, advance } = await setup();
+      try {
+        const client = await register();
+        const tokens = await (await exchange(client, codeOf(await authorize(client)))).json();
+        advance(HOSTED_LIMITS.GRANT_TTL_MS - 1);
+        const refreshed = await refresh(client, tokens.refresh_token);
+        expect(refreshed.status).toBe(200);
+        advance(1);
+        const expired = await refresh(client, tokens.refresh_token);
+        expect(expired.status).toBe(400);
+        expect(await expired.json()).toEqual({ error: 'invalid_grant' });
+        expect(twin.snapshot().meetingGrants).toEqual([]);
+        expect(twin.snapshot().meetingAccess).toEqual([]);
+      } finally {
+        await twin.close();
+      }
+    });
+
+    it('evicts the oldest refresh grant when the grant limit is exceeded', async () => {
+      const { twin, register, authorize, exchange, refresh } = await setup();
+      try {
+        const client = await register();
+        const grants: string[] = [];
+        for (let index = 0; index <= HOSTED_LIMITS.MAX_GRANTS; index += 1) {
+          const tokens = await (await exchange(client, codeOf(await authorize(client)))).json();
+          grants.push(tokens.refresh_token);
+        }
+        expect(twin.snapshot().meetingGrants.map(([id]) => id)).toEqual(grants.slice(1));
+        expect(twin.snapshot().meetingAccess).toHaveLength(HOSTED_LIMITS.MAX_GRANTS);
+        const evicted = await refresh(client, grants[0]);
+        expect(evicted.status).toBe(400);
+        expect(await evicted.json()).toEqual({ error: 'invalid_grant' });
+        expect((await refresh(client, grants[1])).status).toBe(200);
+      } finally {
+        await twin.close();
+      }
+    });
+
+    it('expires a client after its TTL, while a grant it already holds keeps refreshing', async () => {
+      const { twin, register, authorize, exchange, refresh, advance } = await setup();
       try {
         const client = await register();
         const tokens = await (await exchange(client, codeOf(await authorize(client)))).json();
         advance(HOSTED_LIMITS.CLIENT_TTL_MS);
         expect((await authorize(client)).status).toBe(400);
         expect(twin.snapshot().meetingClients).toEqual([]);
-        const refreshed = await fetch(`${twin.origin}/tactiq/token`, {
-          method: 'POST',
-          body: new URLSearchParams({ grant_type: 'refresh_token', client_id: client, refresh_token: tokens.refresh_token }),
-        });
+        const refreshed = await refresh(client, tokens.refresh_token);
         expect(refreshed.status).toBe(200);
         // The access token from the first exchange has expired and is gone.
         expect(twin.snapshot().meetingAccess.map(([token]) => token)).not.toContain(tokens.access_token);

@@ -307,6 +307,35 @@ describe('anchored task bubble: full details, visibility and geometry', () => {
   });
 });
 
+describe('help hides the world pulse sharing the lower-left corner', () => {
+  it('marks the stage while 世界の見方 is open and clears it on close, Escape, reset and dispose', () => {
+    const { ui, stage, find } = mount();
+    const marked = () => stage.classList.contains('is-world-help-open');
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    expect(marked()).toBe(true);
+    find('help-button').click();
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    expect(ui.dismissOverlay()).toBe(true);
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    find('reset').click();
+    expect(marked()).toBe(false);
+    find('help-button').click();
+    ui.dispose();
+    expect(marked()).toBe(false);
+  });
+
+  it('hides the pulse by visibility only, so its folded or open state is untouched, and does not rely on z-index', () => {
+    const css = readFileSync(new URL('../../ui/world/world-view.css', import.meta.url), 'utf8');
+    const rule = css.match(/\.bb-world-stage\.is-world-help-open \.bb-world-pulse \{([^}]*)\}/u)?.[1] ?? '';
+    expect(rule).toContain('visibility: hidden');
+    expect(rule).toContain('pointer-events: none');
+    expect(rule).not.toMatch(/display|z-index/u);
+  });
+});
+
 describe('warnings, help and one-overlay Escape ownership', () => {
   it('shows only explicit warning summaries as quests, keeping all long notes in help', () => {
     const { ui, find, node } = mount();

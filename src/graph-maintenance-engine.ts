@@ -416,7 +416,18 @@ export function applyGraphOperations(
                 && toEntity.entity_type === 'org'
                 && toEntity.lifecycle_status === 'active'
                 && (!externalIds.has(toEntity.id) || toEntity.reference_scope === 'same_organization');
-            if (!localFrom && !sameOrganizationToolAccountable && !sameOrganizationPersonMembership) {
+            // A same-organization company outside this project related to a project of this plan.
+            const sameOrganizationOrgRelatedProject = operation.rel_type === 'related_to'
+                && externalFrom?.entity_type === 'org'
+                && externalFrom.lifecycle_status === 'active'
+                && externalFrom.reference_scope === 'same_organization'
+                && externalIds.has(externalFrom.id)
+                && !externalIds.has(toEntity.id)
+                && toEntity.entity_type === 'project'
+                && toEntity.lifecycle_status === 'active'
+                && toEntity.project_code === state.project_code;
+            if (!localFrom && !sameOrganizationToolAccountable && !sameOrganizationPersonMembership
+                && !sameOrganizationOrgRelatedProject) {
                 throw new Error(`Unknown entity: ${operation.from_id}`);
             }
             const fromEntity = (localFrom || externalFrom) as GraphEntity;
@@ -425,6 +436,16 @@ export function applyGraphOperations(
                 && Boolean(localFrom)
                 && fromEntity.entity_type === 'project'
                 && fromEntity.lifecycle_status === 'active'
+                && toEntity.entity_type === 'app'
+                && toEntity.lifecycle_status === 'active'
+                && toEntity.reference_scope === 'same_organization'
+                && externalIds.has(toEntity.id);
+            // A project of this plan depending on a same-organization app of another project.
+            const sameOrganizationProjectDependsOnApp = operation.rel_type === 'depends_on'
+                && Boolean(localFrom)
+                && fromEntity.entity_type === 'project'
+                && fromEntity.lifecycle_status === 'active'
+                && fromEntity.project_code === state.project_code
                 && toEntity.entity_type === 'app'
                 && toEntity.lifecycle_status === 'active'
                 && toEntity.reference_scope === 'same_organization'
@@ -447,7 +468,8 @@ export function applyGraphOperations(
                 throw new Error('decision_id must match the Decision owner source');
             }
             if (fromEntity.project_code !== toEntity.project_code && !sameOrganizationAppOwner && !sameOrganizationDecisionOwner
-                && !sameOrganizationToolAccountable && !sameOrganizationProjectUsesApp && !sameOrganizationPersonMembership) {
+                && !sameOrganizationToolAccountable && !sameOrganizationProjectUsesApp && !sameOrganizationPersonMembership
+                && !sameOrganizationOrgRelatedProject && !sameOrganizationProjectDependsOnApp) {
                 throw new Error('edge endpoint project scope mismatch');
             }
             if (!String(operation.rel_type || '').trim()) throw new Error('rel_type is required');
@@ -477,7 +499,7 @@ export function applyGraphOperations(
                     // The accountable person lives in another project; the edge belongs to the tool's project.
                     // A membership belongs to the company's project when the company is
                     // in this snapshot, else to the person's, else to the plan's.
-                    project_code: sameOrganizationToolAccountable ? toEntity.project_code
+                    project_code: sameOrganizationToolAccountable || sameOrganizationOrgRelatedProject ? toEntity.project_code
                         : sameOrganizationPersonMembership
                             ? (!externalIds.has(toEntity.id) ? toEntity.project_code : localFrom ? fromEntity.project_code : state.project_code)
                             : fromEntity.project_code,

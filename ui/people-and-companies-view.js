@@ -17,7 +17,7 @@
  * deleted, and the page says so next to the actions.  A viewer who cannot
  * write sees the actions disabled with the reason.  After a save the ledgers
  * and the record are read again from the host.  Other corrections stay in
- * 「情報と関係」, which the page links to.
+ * 「会社の正本」, which the page links to.
  *
  * The company text recorded on a person (`orgNote`) is shown only for
  * people whose company is not yet known, and only as a note: it never
@@ -39,8 +39,9 @@
  * company goes under 所属（会社） and is the only membership ended from the
  * page; a project goes under the projects; an unresolved counterpart stays
  * under the companies, marked, and is never ended here.  An organization host
- * may add `projectRoles` / `projectRolesStatus`, `viewerRelation`, an edge's
- * `reason` and a source's `sourceStatus` (BB-225).  They are optional: an
+ * may add `title`, a person's `reason` and `provenance`, `projectRoles` /
+ * `projectRolesStatus`, `viewerRelation`, an edge's `reason` and a source's
+ * `sourceStatus` (BB-225).  They are optional: an
  * older host keeps the page as it was.  The part shows only what the host
  * already authorized for the viewer, says 未登録 for what is not recorded, and
  * never shows a partial read as none.  See
@@ -136,7 +137,7 @@ export const VIEWER_RELATION_MESSAGES = Object.freeze({
   invalid: 'あなたとの関係の応答の形式が不正なため、確認できません。',
 });
 export const PROJECT_ROLES_MESSAGES = Object.freeze({
-  empty: '関わるプロジェクト・役割の記録はありません。',
+  empty: 'あなたが見られる範囲に、関わるプロジェクトの記録はありません。',
   partial: '一部を読み取れませんでした。ここに出ているのは読み取れた分だけです。',
   unknown: '一部を読み取れませんでした。関わるプロジェクト・役割が無いとは言えません。',
   invalid: '関わるプロジェクト・役割の応答の形式が不正なため、表示できません。',
@@ -304,7 +305,8 @@ export function normalizePeopleAndCompanies(result) {
   if (!isRecord(own) || !(own.id === null || typeof own.id === 'string') || typeof own.reason !== 'string' || !isIdList(own.candidateIds)) return INVALID;
   if (!Array.isArray(payload.people) || !payload.people.every((person) => isEntityView(person)
     && isIdList(person.companyIds) && Number.isInteger(person.projectCount) && Number.isInteger(person.accountableProjectCount)
-    && (person.orgNote === undefined || isTextOrNull(person.orgNote)))) return INVALID;
+    && (person.orgNote === undefined || isTextOrNull(person.orgNote))
+    && (person.title === undefined || isTextOrNull(person.title)))) return INVALID;
   if (!Array.isArray(payload.companies) || !payload.companies.every(isCompanySummary)) return INVALID;
   if (payload.personProjects !== undefined && !(Array.isArray(payload.personProjects) && payload.personProjects.every((project) => isRecord(project)
     && typeof project.code === 'string' && project.code.trim() && isTextOrNull(project.name)))) return INVALID;
@@ -378,7 +380,11 @@ export function personOrgNote(person, ownCompanyId) {
  *   general sentence is shown; the part names no role itself.
  * @param {string} [options.recordFixNote] When the host cannot correct a person's or company's own
  *   record (name, aliases, summary), why; the page then shows this instead of the link to
- *   「情報と関係」.
+ *   「会社の正本」.
+ * @param {string} [options.personProjectLabel] Optional wording for a person's projects in the people list
+ *   (the third column heading and the directory row), for a host whose count is the person's own
+ *   projects (for example `所属プロジェクト`).  Blank or absent: the default wording, unchanged.  It never
+ *   touches a company's row or the heading of a person's page.
  * @param {string} [options.token] Launch token sent with a correction.
  * @param {string} [options.tokenHeader] Header name for the token.
  */
@@ -403,11 +409,14 @@ export function createPeopleAndCompaniesView({
   emptyNotice,
   readOnlyNote,
   recordFixNote,
+  personProjectLabel,
   correctionHref = (id) => `#graph?entity_id=${encodeURIComponent(id)}`,
 } = {}) {
   if (!root) throw new TypeError('root is required');
   const doc = getDocument(explicitDocument);
   const graphClient = createGraphClient({ fetcher, basePath, token, ...(tokenHeader ? { tokenHeader } : {}) });
+  const projectLabel = typeof personProjectLabel === 'string' && personProjectLabel.trim() ? personProjectLabel.trim() : null;
+  const peopleColumns = projectLabel ? PEOPLE_LEDGER_COLUMNS.map((column, index) => (index === 2 ? projectLabel : column)) : PEOPLE_LEDGER_COLUMNS;
   const writable = canCorrect === true;
   const client = writable ? graphClient : readOnlyGraphClient(graphClient);
   const scope = graphCorrectionScope(correctionScope);
@@ -437,6 +446,8 @@ export function createPeopleAndCompaniesView({
   let disposed = false;
   const search = directory ? makeElement(doc, 'input', { attrs: { type: 'search', 'aria-label': '名前や会社名で探す', placeholder: '名前や会社名で探す' } }) : null;
   let searchComposing = false;
+  // A fallback render during IME composition would detach the input and drop the composition.
+  let renderDeferred = false;
   const updateSearch = event => {
     if (searchComposing || event?.isComposing || disposed) return;
     const next = search.value.trim().toLocaleLowerCase();
@@ -444,7 +455,10 @@ export function createPeopleAndCompaniesView({
     query = next; controller.render();
   };
   search?.addEventListener('compositionstart', () => { searchComposing = true; });
-  search?.addEventListener('compositionend', () => { searchComposing = false; updateSearch(); });
+  search?.addEventListener('compositionend', () => {
+    searchComposing = false; updateSearch();
+    if (renderDeferred) controller.render();
+  });
   search?.addEventListener('input', updateSearch);
   const cleanupControls = () => { for (const control of directoryControls) control.destroy(); directoryControls = []; };
 
@@ -478,6 +492,20 @@ export function createPeopleAndCompaniesView({
   // -------------------------------------------------------------------------
   // Workspace
 
+  function personCell(person) {
+    const name = person.isOwner ? `${person.name}（あなた）` : person.name;
+    const title = textOrNull(person.title);
+    if (!title) return { primary: name, leading: personMark(person) };
+    const cell = makeElement(doc, 'span', { className: 'bb-pc-person-cell' });
+    const copy = makeElement(doc, 'span', { className: 'bb-pc-person-copy' });
+    copy.append(
+      makeElement(doc, 'strong', { text: name }),
+      makeElement(doc, 'span', { className: 'bb-pc-person-title', text: title }),
+    );
+    cell.append(personMark(person), copy);
+    return cell;
+  }
+
   function personRows(people) {
     const ownId = state.list.payload.ownCompany.id;
     return people.map((person) => ({
@@ -485,7 +513,7 @@ export function createPeopleAndCompaniesView({
       selected: person.id === state.detail?.id,
       onSelect: (id) => void controller.openEntity(id),
       cells: [
-        { primary: person.isOwner ? `${person.name}（あなた）` : person.name, leading: personMark(person) },
+        personCell(person),
         person.companyIds.length > 0 ? companyChips(person.companyIds) : companyCell(person, ownId),
         person.accountableProjectCount > 0
           ? `${person.projectCount}件（うち責任 ${person.accountableProjectCount}件）`
@@ -620,7 +648,7 @@ export function createPeopleAndCompaniesView({
     return workspaceLedger(doc, {
       className: 'bb-pc-people-ledger',
       ariaLabel: label,
-      columns: PEOPLE_LEDGER_COLUMNS,
+      columns: peopleColumns,
       empty,
       rows: personRows(people),
     });
@@ -689,7 +717,7 @@ export function createPeopleAndCompaniesView({
     if (people === 0 && companies === 0) return null;
     return makeElement(doc, 'p', {
       className: 'bb-pc-ended',
-      text: `終わった記録（人 ${people}件、会社 ${companies}件）は一覧に出していません。「情報と関係」で見られます。`,
+      text: `終わった記録（人 ${people}件、会社 ${companies}件）は一覧に出していません。「会社の正本」で見られます。`,
     });
   }
 
@@ -699,14 +727,19 @@ export function createPeopleAndCompaniesView({
     const who = makeElement(doc, 'span', { className: 'bb-pc-directory-who' });
     const copy = makeElement(doc, 'span', { className: 'bb-pc-directory-copy' });
     copy.append(makeElement(doc, 'strong', { text: item.isOwner ? `${item.name}（あなた）` : item.id === payload.ownCompany.id ? `${item.name}（自社）` : item.name }));
+    const title = person ? textOrNull(item.title) : null;
+    if (title) copy.append(makeElement(doc, 'span', { className: 'bb-pc-directory-title', text: title }));
     const note = person ? personOrgNote(item, payload.ownCompany.id) : null;
     if (note) copy.append(makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: orgNoteText(note) }));
     who.append(person ? personMark(item) : companyMark(item.id, item.name), copy);
+    const personProjectText = (count, responsible = 0) => projectLabel
+      ? (count > 0 ? `${projectLabel} ${count}件${responsible ? `（うち責任者として${responsible}件）` : ''}` : `${projectLabel}はありません`)
+      : projectText(count, responsible);
     const projectText = (count, responsible = 0) => count > 0 ? `プロジェクト${count}件${responsible ? `（うち責任者として${responsible}件）` : ''}` : '関わるプロジェクトはありません';
     row.append(who);
     if (person) {
       row.append(item.companyIds.length ? companyChips(item.companyIds) : makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: '所属が未確認' }),
-        makeElement(doc, 'span', { className: 'bb-pc-directory-cell', text: projectText(item.projectCount, item.accountableProjectCount) }),
+        makeElement(doc, 'span', { className: 'bb-pc-directory-cell', text: personProjectText(item.projectCount, item.accountableProjectCount) }),
         makeElement(doc, 'span', { className: 'bb-pc-directory-term', text: validityLabel(item, payload.asOf) }));
     } else {
       row.append(kindBadges(item) || makeElement(doc, 'span', { className: 'bb-pc-directory-note', text: '種類の記録なし' }),
@@ -764,7 +797,7 @@ export function createPeopleAndCompaniesView({
     if (!writable && add) children.push(makeElement(doc, 'p', { className: 'bb-pc-action-reason', text: readOnlyText(), attrs: { id: 'bb-pc-add-reason' } }));
     if (payload.absenceConfirmed) children.push(graphHostEmptyNotice(doc, emptyNotice) ?? workspaceNotice(doc, { label: '未登録', text: 'Graphに人と会社の記録はまだありません。' }));
     if (view === 'people' && !ownId) children.push(workspaceNotice(doc, { label: '自社が未設定', tone: 'warning', text: `${OWN_COMPANY_REASONS[payload.ownCompany.reason] ?? '自社を決められません。'}推測で社内・社外を分けず、全員を所属未確認に置いています。` }));
-    const searched = item => !query || [item.name, item.orgNote, ...(item.aliases ?? []), ...(item.companyIds ?? []).map(nameOf)].some(value => String(value ?? '').toLocaleLowerCase().includes(query));
+    const searched = item => !query || [item.name, item.title, item.orgNote, ...(item.aliases ?? []), ...(item.companyIds ?? []).map(nameOf)].some(value => String(value ?? '').toLocaleLowerCase().includes(query));
     const shown = all.filter(item => matches(item, condition) && searched(item));
     const listOf = records => { const list = makeElement(doc, 'div', { className: `bb-pc-directory-list is-${view}` }); list.append(...records.map(item => directoryRow(item, payload))); return list; };
     if (!shown.length && !payload.absenceConfirmed) children.push(makeElement(doc, 'p', { className: 'bb-pc-empty', text: view === 'people' ? '条件に合う人はいません。' : '条件に合う会社はありません。' }));
@@ -794,7 +827,9 @@ export function createPeopleAndCompaniesView({
       drawerClosing = true;
       const id = state.detail?.id;
       state.detail = null; creating = false; pendingScroll = id ? { row: id } : null;
-      correction.close();
+      // Closing an open form redraws; without one, redraw here so the row collapses now.
+      if (correction.form) correction.close();
+      else controller.render();
       drawerClosing = false;
     } });
     const content = makeElement(doc, 'div', { className: 'bb-graph bb-pc bb-pc-directory-detail' });
@@ -907,8 +942,12 @@ export function createPeopleAndCompaniesView({
     // The heading takes the focus when the page opens, so a keyboard or screen reader lands here.
     const title = makeElement(doc, 'h2', { text: listed?.isOwner ? `${entity.name}（あなた）` : entity.name, attrs: { tabindex: '-1' } });
     detailHead = title;
-    const sub = [entity.type === 'org' ? '会社' : '人', standing, entity.type === 'org' && company ? `所属する人 ${company.memberIds.length}人` : null]
-      .filter(Boolean).join(' · ');
+    const sub = [
+      entity.type === 'org' ? '会社' : '人',
+      entity.type === 'person' ? textOrNull(entity.title) : null,
+      standing,
+      entity.type === 'org' && company ? `所属する人 ${company.memberIds.length}人` : null,
+    ].filter(Boolean).join(' · ');
     copy.append(title, makeElement(doc, 'p', { className: 'bb-pc-detail-sub', text: sub }));
     const summary = textOrNull(entity.summary);
     if (summary) copy.append(makeElement(doc, 'p', { className: 'bb-pc-detail-lead', text: summary }));
@@ -938,7 +977,7 @@ export function createPeopleAndCompaniesView({
         const line = makeElement(doc, 'p', { className: 'bb-pc-action-note' });
         line.append(
           makeElement(doc, 'span', { text: '名前・別名・要約の間違いは、' }),
-          makeElement(doc, 'a', { text: '情報と関係でこの記録を開いて直します', attrs: { href: correctionHref(entity.id) } }),
+          makeElement(doc, 'a', { text: '会社の正本でこの記録を開いて直します', attrs: { href: correctionHref(entity.id) } }),
           makeElement(doc, 'span', { text: '。' }),
         );
         return line;
@@ -952,9 +991,12 @@ export function createPeopleAndCompaniesView({
   function detailFacts(entity, listed, company, ownId) {
     return workspaceDefinition(doc, [
       ...(entity.type === 'person' && listed ? [['区分', personStanding(listed, ownId)]] : []),
+      ...(entity.type === 'person' && Object.hasOwn(entity, 'title') ? [['肩書', textOrNull(entity.title) ?? '未登録']] : []),
       ...(entity.type === 'person' && listed && personOrgNote(listed, ownId)
         ? [['記録上のメモ', `${personOrgNote(listed, ownId)}（人物の記録に文字で残っている会社名です。所属の記録ではありません）`]]
         : []),
+      ...(entity.type === 'person' && Object.hasOwn(entity, 'reason') ? [['理由', textOrNull(entity.reason) ?? '未登録']] : []),
+      ...(entity.type === 'person' && hasEntityProvenance(entity) ? [['出典', entityProvenanceText(entity.provenance)]] : []),
       ...(entity.type === 'org' && entity.id === ownId ? [['区分', '自社']] : []),
       ...(company && company.kinds.length > 0 ? [['種類', company.kinds.map((item) => {
         const sources = item.sources.map((source) => ownKey(COMPANY_KIND_SOURCE_LABELS, source) ?? source).join('・');
@@ -1077,8 +1119,25 @@ export function createPeopleAndCompaniesView({
     return `理由: ${reason ?? '未登録'}`;
   }
 
+  function sourceValue(source) {
+    return `${source.kind}${source.reference ? `（${source.reference}）` : ''}`;
+  }
+
   function sourceLine(source) {
-    return `出典: ${source.kind}${source.reference ? `（${source.reference}）` : ''}`;
+    return `出典: ${sourceValue(source)}`;
+  }
+
+  function hasEntityProvenance(entity) {
+    const provenance = entity?.provenance;
+    return isRecord(provenance) && (provenance.sourceStatus !== undefined || Array.isArray(provenance.reference?.sources));
+  }
+
+  function entityProvenanceText(provenance) {
+    const normalized = provenance?.sourceStatus !== 'missing' && Array.isArray(provenance?.reference?.sources)
+      && (provenance.reference.status === undefined || provenance.reference.kind === undefined)
+      ? { ...provenance, reference: { status: 'resolved', kind: 'organization_graph_record', ...provenance.reference } }
+      : provenance;
+    return sourceValue(provenanceSummary(normalized));
   }
 
   /**
@@ -1260,6 +1319,8 @@ export function createPeopleAndCompaniesView({
     },
     render() {
       if (disposed) return;
+      if (directory && !onSearchControl && searchComposing) { renderDeferred = true; return; }
+      renderDeferred = false;
       // Reparenting a focused fallback input removes native focus. The header
       // slot keeps its input in place; standalone hosts restore only that input.
       const restoreSearch = directory && !onSearchControl && doc.activeElement === search;
@@ -1313,10 +1374,24 @@ export function createPeopleAndCompaniesView({
   return controller;
 }
 
-function normalizeEntityDetail(result) {
+function isEntityProvenance(provenance) {
+  if (provenance === undefined || provenance === null) return true;
+  if (!isRecord(provenance)) return false;
+  if (!isOptionalText(provenance.sourceKind) || !isOptionalText(provenance.sourceId)) return false;
+  if (!(provenance.sourceStatus === undefined || SOURCE_STATUSES.includes(provenance.sourceStatus))) return false;
+  if (!(provenance.reference === undefined || provenance.reference === null || isRecord(provenance.reference))) return false;
+  if (isRecord(provenance.reference)) {
+    if (!isOptionalText(provenance.reference.status) || !isOptionalText(provenance.reference.kind)) return false;
+    if (provenance.reference.sources !== undefined && !Array.isArray(provenance.reference.sources)) return false;
+  }
+  return true;
+}
+
+export function normalizeEntityDetail(result) {
   if (result?.state !== 'ok') return result ?? INVALID;
   const payload = result.payload;
-  if (!isEntityView(payload.entity)) return INVALID;
+  if (!isRecord(payload) || !isEntityView(payload.entity)) return INVALID;
+  if (!isOptionalText(payload.entity.title) || !isOptionalText(payload.entity.reason) || !isEntityProvenance(payload.entity.provenance)) return INVALID;
   for (const key of ['outgoing', 'incoming']) {
     if (!Array.isArray(payload[key]) || !payload[key].every(isEdgeView)) return INVALID;
   }

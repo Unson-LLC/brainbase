@@ -1,3 +1,4 @@
+import { JUDGMENT_CLIENT_CAPABILITIES } from '../src/judgment-resolution-tools.js';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -209,6 +210,26 @@ const approvalPolicy = {
 };
 
 describe('judgment runtime resolution core', () => {
+  it('negotiates the exact ordered kinds supported by each frame client', () => {
+    const options = { input: resolvedInput, manifest: fixtureManifest };
+    expect(resolveJudgmentRuntimeCore(options).required_capabilities).not.toContainEqual(
+      expect.objectContaining({ capability: 'judgment.frame' }),
+    );
+    expect(resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame.constraint'] })
+      .required_capabilities).not.toContainEqual(expect.objectContaining({ capability: 'judgment.frame' }));
+    const legacy = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: ['judgment.frame'] });
+    expect(legacy.required_capabilities).toContainEqual({
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model'] },
+    });
+    expect(JUDGMENT_CLIENT_CAPABILITIES).toEqual(['judgment.frame', 'judgment.frame.constraint']);
+    const plan = resolveJudgmentRuntimeCore({ ...options, clientCapabilities: [...JUDGMENT_CLIENT_CAPABILITIES] });
+    expect(plan.required_capabilities).toContainEqual({
+      capability: 'judgment.frame', status: 'required', receipt_required: true,
+      input: { project_code: resolvedInput.project_code, kinds: ['philosophy', 'objective', 'model', 'constraint'] },
+    });
+  });
+
   it('keeps canonical digest bytes stable for the golden request vector', () => {
     const request = { b: ['x', 1], a: '日本語' };
     expect(canonicalJson(request)).toBe('{"a":"日本語","b":["x",1]}');
@@ -330,6 +351,50 @@ describe('judgment runtime resolution core', () => {
     const plan = resolveJudgmentRuntimeCore({ input, manifest: readManifest });
     expect(plan.reconciliation.classification?.domains).toContain('personal_judgment');
     expect(plan.selected_dag_ids).toContain('personal-judgment.v1');
+  });
+
+  describe('BB-130: owner-criteria request from a read-domain client', () => {
+    const historyManifest = {
+      ...readManifest,
+      runtime_version: 'judgment-runtime-test-3',
+      selectors: {
+        ...readManifest.selectors,
+        domain_dags: { ...readManifest.selectors.domain_dags, judgment_history: 'judgment-history.v1' },
+      },
+      semantic_matchers: {
+        ...readManifest.semantic_matchers,
+        domains: { ...readManifest.semantic_matchers.domains, judgment_history: ['my-criteria'] },
+      },
+      nodes: [...readManifest.nodes, node('judgment-history-read')],
+      dags: [...readManifest.dags, { id: 'judgment-history.v1', kind: 'domain', path: ['judgment-history-read'], policy_ids: [] }],
+    };
+    const plan = (request: string, domains: string[]) => resolveJudgmentRuntimeCore({
+      input: validateRuntimeInput(readInput(request, domains), historyManifest),
+      manifest: historyManifest,
+    });
+
+    it('adds judgment_history when the interpretation carried personal_knowledge but not judgment_history', () => {
+      const result = plan('Pick A or B by my-criteria', ['personal_judgment', 'personal_knowledge', 'engineering']);
+      expect(result.status).toBe('resolved');
+      expect(result.reconciliation.classification?.domains).toEqual(
+        ['personal_judgment', 'engineering', 'judgment_history', 'personal_knowledge'],
+      );
+      expect(result.reconciliation.evidence.matcher_ids).toContain('domain:judgment_history');
+      expect(result.selected_dag_ids).toContain('judgment-history.v1');
+      expect(result.selected_dag_ids).toContain('personal-judgment.v1');
+    });
+
+    it('does not add judgment_history for an unrelated request from the same client', () => {
+      const result = plan('Pick A or B by readability', ['personal_judgment', 'personal_knowledge']);
+      expect(result.reconciliation.classification?.domains).not.toContain('judgment_history');
+      expect(result.selected_dag_ids).not.toContain('judgment-history.v1');
+    });
+
+    it('keeps a legacy client without read domains on the original vocabulary', () => {
+      const result = plan('Pick A or B by my-criteria', ['personal_judgment']);
+      expect(result.reconciliation.classification?.domains).toEqual(['personal_judgment']);
+      expect(result.selected_dag_ids).not.toContain('judgment-history.v1');
+    });
   });
 
   it('does not introduce a personal lookup from a prohibited mention', () => {

@@ -1,0 +1,106 @@
+[
+ {
+  "viewport": 1440,
+  "ledger": "one-line",
+  "headHeight": 41,
+  "rowHeights": [
+   44,
+   44,
+   44
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": false,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 1440,
+  "ledger": "two-line",
+  "headHeight": 41,
+  "rowHeights": [
+   52,
+   52,
+   52
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": false,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 1440,
+  "ledger": "ontology",
+  "headHeight": 48,
+  "rowHeights": [
+   48,
+   48,
+   48
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": false,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 1440,
+  "ledger": "world-model",
+  "headHeight": 53.5,
+  "rowHeights": [
+   44,
+   44,
+   44
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": false,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 390,
+  "ledger": "one-line",
+  "headHeight": 41,
+  "rowHeights": [
+   44,
+   44,
+   44
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": true,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 390,
+  "ledger": "two-line",
+  "headHeight": 41,
+  "rowHeights": [
+   52,
+   52,
+   52
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": true,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 390,
+  "ledger": "ontology",
+  "headHeight": 48,
+  "rowHeights": [
+   55,
+   55,
+   55
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": false,
+  "pageHorizontalOverflow": false
+ },
+ {
+  "viewport": 390,
+  "ledger": "world-model",
+  "headHeight": 53.5,
+  "rowHeights": [
+   44,
+   44,
+   44
+  ],
+  "minFontPx": 11.5,
+  "ledgerScrollsInside": false,
+  "pageHorizontalOverflow": false
+ }
+]

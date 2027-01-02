@@ -4,8 +4,15 @@ import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
-export type JudgmentFrameEvidenceKind = 'philosophy' | 'objective' | 'model';
-export type JudgmentFrameEvidenceRole = 'constraint' | 'criterion' | 'prediction';
+import {
+  JUDGMENT_FRAME_KINDS as kinds,
+  JUDGMENT_FRAME_ROLE_BY_KIND as roles,
+  type JudgmentFrameKind,
+  type JudgmentFrameRole,
+} from './judgment-frame-kinds.js';
+
+export type JudgmentFrameEvidenceKind = JudgmentFrameKind;
+export type JudgmentFrameEvidenceRole = JudgmentFrameRole;
 
 export interface JudgmentFrameReadEvidence {
   catalog_digest: string;
@@ -44,10 +51,6 @@ export interface JudgmentFrameEvidenceEvent {
 // field is checked before it is trusted.
 type Loose = any;
 
-const roles: Record<JudgmentFrameEvidenceKind, JudgmentFrameEvidenceRole> = {
-  philosophy: 'constraint', objective: 'criterion', model: 'prediction',
-};
-const kinds = Object.keys(roles) as JudgmentFrameEvidenceKind[];
 const verdicts = ['satisfied', 'violated', 'tension'];
 const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
 const digest = (value: string) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
@@ -101,11 +104,15 @@ export function frameApplicationMetadata(frame: unknown, input: unknown): Judgme
     && selected.size === selections.length && returned.size === selections.length
     && selections.every((item) => Object.hasOwn(roles, item?.kind) && text(item.ref)
       && text(item.why) && returned.has(key(item)));
-  const kindsAddressed = kinds.every((kind) => selections.some((item) => item?.kind === kind)
-    ? !text(request?.none?.[kind]) : text(request?.none?.[kind]));
+  const kindsAddressed = kinds.every((kind) => {
+    if (selections.some((item) => item?.kind === kind)) return !text(request?.none?.[kind]);
+    // Only the record validator sees whether the catalog contained any rules.
+    if (kind === 'constraint' && request?.none?.constraint === undefined) return true;
+    return text(request?.none?.[kind]);
+  });
   const usedBy = (item: Loose) => (use: Loose) => use?.ref === item?.ref
     && use?.role === roles[item?.kind as JudgmentFrameEvidenceKind] && text(use?.note)
-    && (item.kind !== 'philosophy' || verdicts.includes(use.verdict));
+    && (use.role !== 'constraint' || verdicts.includes(use.verdict));
   const applied = validSelections && Array.isArray(chosen?.uses)
     && selections.every((item) => chosen.uses.some(usedBy(item)));
   return {
@@ -115,7 +122,7 @@ export function frameApplicationMetadata(frame: unknown, input: unknown): Judgme
       const use = chosen.uses.find(usedBy(item));
       return {
         kind: item.kind, ref: item.ref, role: use.role, note_digest: digest(use.note),
-        ...(item.kind === 'philosophy' ? { verdict: use.verdict } : {}),
+        ...(use.role === 'constraint' ? { verdict: use.verdict } : {}),
       };
     }) : [],
     non_applicability: kinds.filter((kind) => !selections.some((item) => item?.kind === kind)

@@ -8,13 +8,14 @@
  * mutation (blind HEALTHY, shadow leaking into a live action, permanent
  * pending, ignored critical sensor error) is reintroduced.
  */
-import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import suite from '../contracts/judgment-dag/criteria/factory-stall-v2.json';
 import bundle from './fixtures/factory-stall-real-failure-fixtures-20261213.json';
 import {
-  executeFactoryStallJudgmentDAG, factoryStallCliResult, loadJudgmentDAGRunArtifact, runFactoryTick,
+  executeFactoryStallJudgmentDAG, factoryStallCliResult, loadJudgmentDAGRunArtifact, runFactoryTick, reportFactoryStallOutcomes,
   saveJudgmentDAGRunArtifact, type FactoryObservation, type FactoryStallSnapshot,
 } from '../src/judgment-dag.js';
 
@@ -176,22 +177,20 @@ describe('Judgment DAG v2: no blind HEALTHY on real factory failures', () => {
 });
 
 describe('Judgment DAG v2: an open outcome source is never held forever', () => {
-  it('T04/M3 FX-02 slot change 55->53 with recovery closes the source as closed_topology_changed', async () => {
+  it('T04/M3 FX-02 slot change 55->53 with recovery attaches a measured outcome', async () => {
     const statuses = [];
     for (const tick of FX02.sequence as Tick[]) statuses.push(await runFactoryTick(root, observation(tick)));
     const [first, second, third] = statuses;
     expect(first.status).toBe('source_recorded');
     expect(second).toMatchObject({
       status: FX02.v2_expected.outcome_status, source_artifact_id_before: first.artifact_id, source_artifact_id: null,
-      comparability: { comparable: false, reasons: ['flow_map_slots_changed'] },
+      comparability: { comparable: true, recovery_observed: FX02.v2_expected.recovery_observed, slot_delta: -2 },
       outcome: {
-        status: 'closed_topology_changed', comparable: false, recovery_observed: FX02.v2_expected.recovery_observed,
-        slot_delta: -2, warn_for_reflect: false, run_artifact_id: first.artifact_id, source_run_artifact_id: second.artifact_id,
+        status: 'created', failed_for_llmops: false, run_artifact_id: first.artifact_id, source_run_artifact_id: second.artifact_id,
       },
     });
     expect(third).toMatchObject({ status: 'no_source', source_artifact_id_before: null });
-    // The closure never becomes an outcome binding, so it never enters an effect comparison.
-    expect(await bindings()).toEqual([]);
+    expect(await bindings()).toEqual([`${first.artifact_id!.slice(7)}.json`]);
   });
 
   it('a topology change that persists for two stalled ticks closes the source and restarts from the new stop', async () => {
@@ -243,5 +242,104 @@ describe('Judgment DAG v2: an open outcome source is never held forever', () => 
       comparability: { comparable: true }, outcome: { run_artifact_id: source.artifact_id },
     });
     expect(await bindings()).toEqual([`${source.artifact_id!.slice(7)}.json`]);
+  });
+});
+
+describe('Dec 15–16 observation cuts', () => {
+  const dispatch = ['consecutive_low_running_ticks', 'consecutive_zero_delegated_ticks', 'free_slots', 'running_now']
+    .map(field => `factory_idle.${field}_unavailable`);
+  const newlyIrrelevant = [
+    'shared_box_emergency.root_drop_gb_per_hour_unavailable', 'fuel_shortage.all_skipped_consecutive_ticks_unavailable',
+    'fuel_shortage.todo_total_count_unavailable', 'github_list_truncated',
+  ];
+
+  it.each([2, 5])('uses Flow-map running=%i despite four dispatch gaps', async running_now => {
+    const tick = await runFactoryTick(root, fromInput(FX04.input, { running_now, source_errors: dispatch }));
+    expect(tick.run).toMatchObject({
+      circuit_state: 'HEALTHY', source_error_classes: { critical: 0, irrelevant: 4, unknown: 0 },
+    });
+  });
+
+  it('counts irrelevant errors apart from outcomes even with no outcome index', async () => {
+    const tick = await runFactoryTick(root, fromInput(FX04.input, { source_errors: newlyIrrelevant }));
+    expect(tick.run).toMatchObject({ circuit_state: 'HEALTHY', observation_health: 'DEGRADED_AUXILIARY' });
+    expect(await reportFactoryStallOutcomes(root, root, suite)).toMatchObject({
+      summary_metrics: { evaluated_count: 0, stall_resolved_within_2h: 0 },
+      observation_counts: {
+        irrelevant_error_count: 4, irrelevant_only_count: 1, unevaluated_count: 1, closed_unevaluated: null,
+      },
+    });
+  });
+
+  it.each([null, false])('fails closed for a maintenance error even with planned=%s', async planned => {
+    const tick = await runFactoryTick(root, fromInput({
+      ...FX04.input, factory_metrics: { ...FX04.input.factory_metrics, planned_maintenance: planned },
+      source_errors: ['factory_idle.planned_maintenance_unavailable', 'github_list_truncated'],
+    }));
+    expect(tick.run).toMatchObject({
+      circuit_state: 'OBSERVATION_BLIND', source_error_classes: { critical: 1, irrelevant: 1, unknown: 0 },
+    });
+  });
+
+  it('does not infer a STOP_FILL stall from null maintenance without an error code', async () => {
+    const tick = await runFactoryTick(root, observation(FX02.sequence[0], null));
+    expect(tick.run?.circuit_state).toBe('OBSERVATION_BLIND');
+  });
+
+  it('rejects unregistered errors on a running factory', async () => {
+    const tick = await runFactoryTick(root, fromInput(FX04.input, { source_errors: ['github_list_truncated_v2'] }));
+    expect(tick.run).toMatchObject({
+      circuit_state: 'OBSERVATION_BLIND', observation_health: 'BLIND_UNKNOWN_SOURCE_ERROR',
+      source_error_classes: { critical: 0, irrelevant: 0, unknown: 1 },
+    });
+  });
+
+  it('keeps WATCH and TRIPPED for measured stalls despite an unknown error', async () => {
+    for (const [index, state] of ['WATCH', 'TRIPPED'].entries()) {
+      const tick = await runFactoryTick(root, fromInput(FX01.input, {
+        observed_at_epoch: FX01.input.observed_at_epoch + index * 1800, source_errors: ['new_error'],
+      }));
+      expect(tick.run?.circuit_state).toBe(state);
+    }
+  });
+
+  it('preserves the clean control and all ten blind sensor patterns in the 44 rows', async () => {
+    const inconsistent = 'observation_sources.flow_map.runner_configuration_inconsistent';
+    const collection = 'observation_sources.flow_map.collection_error';
+    const remote = ['remote_unavailable', 'shared_box_emergency.stop_fill_active_unavailable'];
+    const patterns: [number | null, string[]][] = [
+      [8, []], [null, [inconsistent]], [null, [inconsistent]], [null, [inconsistent]],
+      [null, [collection]], [null, [inconsistent]], [null, [collection, ...remote]],
+      [null, [collection, ...remote]], [11, remote], [9, remote], [4, remote],
+    ];
+    for (const [index, [running_now, errors]] of patterns.entries()) {
+      const tick = await runFactoryTick(root, fromInput(FX04.input, {
+        observed_at_epoch: FX04.input.observed_at_epoch + index * 1800, running_now,
+        flow_map_present: running_now !== null, stop_fill_active: errors.includes('remote_unavailable') ? null : false,
+        source_errors: index ? [...dispatch, ...errors] : [],
+      }));
+      expect(tick.run?.circuit_state).toBe(index ? 'OBSERVATION_BLIND' : 'HEALTHY');
+    }
+  });
+
+  it.each(['closed_topology_changed', 'expired_uncomparable'])('counts a repeated %s once without scoring it', async status => {
+    const start = FX02.sequence[0];
+    const first = await runFactoryTick(root, observation(start));
+    const end = status === 'closed_topology_changed' ? FX02.sequence[1] : {
+      ...start, observed_at_epoch: start.observed_at_epoch + 7201, running_now: null, flow_map_present: false,
+    };
+    const next = observation(end);
+    // FX-02 recovery on the same runners is comparable even when slots change.
+    if (status === 'closed_topology_changed') {
+      next.observation_sources!.flow_map!.enabled_runners = [...RUNNERS, 'new-runner'];
+    }
+    const tick = await runFactoryTick(root, next);
+    expect(tick.status).toBe(status);
+    const log = join(root, 'ticks.jsonl');
+    await writeFile(log, [tick, { out: tick }].map(row => JSON.stringify(row)).join('\n'));
+    expect(await reportFactoryStallOutcomes(root, first.artifact_id!, suite, undefined, undefined, log)).toMatchObject({
+      summary_metrics: { evaluated_count: 0, stall_resolved_within_2h: 0 },
+      observation_counts: { unevaluated_count: 1, closed_unevaluated: { count: 1, by_status: { [status]: 1 } } },
+    });
   });
 });

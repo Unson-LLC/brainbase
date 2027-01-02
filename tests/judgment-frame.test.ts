@@ -225,3 +225,45 @@ it('keeps active model quality labels and always excludes retired objectives and
   for (const exclusion of inclusive.excluded) expect(exclusion.reason).toBe('retired');
   expect(filtered.excluded.filter(({ reason }) => reason === 'draft')).toHaveLength(2);
 });
+
+describe.each(['foundation', 'flat'])('constraint catalog (%s)', (shape) => {
+  const wrap = (definition: object) => shape === 'foundation' ? { foundation: definition } : definition;
+  const rule = (adoptionState?: string, fields = {}) => ({
+    id: adoptionState ?? 'unknown', entity_type: 'constraint', lifecycle_status: 'active',
+    payload: { ...wrap({ type: 'constraint', revision: '7', meaning: 'Summary', condition: 'Check the source', adoptionState }), ...fields },
+  });
+
+  it.each([undefined, false, true])('requires explicit adoption with excludeDrafts=%s', (excludeDrafts) => {
+    const { catalog, excluded } = buildJudgmentFrameCatalog([
+      rule('approved'), rule('active'), rule('draft', { status: 'active' }), rule(undefined, { status: 'active' }),
+      rule('retired'), rule('superseded'), rule('rejected'), rule('inactive'),
+      { ...rule('approved', { status: 'draft' }), id: 'still-draft' },
+      { ...rule('approved'), id: 'disabled', lifecycle_status: 'inactive' },
+    ], { excludeDrafts });
+    expect(catalog.items).toEqual(['active', 'approved'].map((id) => ({
+      id, kind: 'constraint', role: 'constraint', revision: '7', status: 'active', text: 'Check the source',
+    })));
+    expect(excluded).toEqual([
+      { id: 'draft', reason: 'draft' }, { id: 'unknown', reason: 'draft' },
+      { id: 'retired', reason: 'retired' }, { id: 'superseded', reason: 'retired' },
+      { id: 'rejected', reason: 'retired' }, { id: 'inactive', reason: 'inactive' },
+      { id: 'still-draft', reason: 'draft' }, { id: 'disabled', reason: 'inactive' },
+    ]);
+  });
+
+});
+
+describe('constraint text', () => {
+  it.each([
+    [{ display_name: 'Rule', condition: 'Check', statement: 'Other' }, 'Rule：Check'],
+    [{ title: 'Rule', condition: ' ', foundation: { adoptionState: 'approved', meaning: 'Check' }, statement: 'Other' }, 'Rule：Check'],
+    [{ statement: 'Check' }, 'Check'],
+    [{ title: 'Check' }, 'Check'],
+    [{ condition: '長'.repeat(401) }, '長'.repeat(399) + '…'],
+    [{ display_name: 'Label only' }, undefined],
+  ] as const)('extracts compact text from %j', (payload, expected) => {
+    const { catalog, excluded } = buildJudgmentFrameCatalog([{ id: 'rule', entity_type: 'constraint', payload: { adoptionState: 'approved', ...payload } }]);
+    expect(catalog.items[0]?.text).toBe(expected);
+    if (!expected) expect(excluded[0]?.reason).toBe('missing_text');
+  });
+});

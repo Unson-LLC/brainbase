@@ -5,10 +5,11 @@ import {
   type JudgmentFrameKind,
   type JudgmentFrameRecordsPage,
   type JudgmentFrameSourceRecord,
-  objectiveBodyText,
+  frameDefinition,
+  itemText,
 } from './judgment-frame.js';
 
-const KINDS = ['philosophy', 'objective', 'model'] as const;
+import { JUDGMENT_FRAME_KINDS as KINDS } from './judgment-frame-kinds.js';
 const FRAME_PAGE_LIMIT = 500;
 const MAX_SELECTIONS = 24;
 const DIGEST_PATTERN = /^sha256:[a-f0-9]{64}$/u;
@@ -83,14 +84,8 @@ function scopeText(value: unknown): string | undefined {
 }
 
 function itemBody(kind: JudgmentFrameKind, payload: Record<string, unknown>): string | undefined {
+  if (kind !== 'model') return itemText(kind, payload);
   const foundation = isRecord(payload.foundation) ? payload.foundation : {};
-  if (kind === 'philosophy') {
-    const statement = text(payload.statement) ?? text(foundation.meaning);
-    const name = text(payload.display_name) ?? text(payload.title);
-    if (!statement) return undefined;
-    return name && name !== statement ? `${name}：${statement}` : statement;
-  }
-  if (kind === 'objective') return objectiveBodyText(payload);
   // A model title is a label, not a readable world-model body. Require a
   // meaning/statement so a name-only catalog item cannot become evidence.
   return text(foundation.meaning) ?? text(payload.statement);
@@ -106,7 +101,7 @@ function recordScope(
   record: JudgmentFrameSourceRecord,
 ): JudgmentFrameApplicabilityScope {
   const payload = isRecord(record.payload) ? record.payload : {};
-  const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+  const foundation = frameDefinition(kind, payload);
   const recordMetadata = record as unknown as Record<string, unknown>;
   const candidates: unknown[] = kind === 'model'
     ? [
@@ -125,6 +120,10 @@ function recordScope(
       payload.applicability,
       foundation.applicability,
     ];
+  if (kind === 'constraint') {
+    candidates.unshift(foundation.appliesTo);
+    if (foundation.type === 'constraint') candidates.push(foundation.scope);
+  }
   candidates.push(
     recordMetadata.applicability_scope,
     recordMetadata.applicability_text,
@@ -141,7 +140,7 @@ function invalidInput(): JudgmentFrameReadResult {
     status: 'error',
     error: {
       code: 'judgment_frame_read_input_invalid',
-      message: 'Provide one current catalog digest and one or more unique philosophy, objective, or model references.',
+      message: 'Provide one current catalog digest and one or more unique philosophy, objective, model, or constraint references.',
     },
   };
 }
@@ -217,7 +216,7 @@ async function loadFrameCatalog(
 
 export const judgmentFrameReadTools: Tool[] = [{
   name: 'brainbase_judgment_frame_read',
-  description: 'On every confirmed turn, after reading the judgment frame catalog, retrieve the full canonical Graph body, version, and applicability scope for every selected philosophy, objective, and world model reference. Pass the exact catalog_digest and selected kind/ref pairs. The read is authorized against the caller-visible Graph and fails on a stale catalog, unknown reference, or empty body. If Graph metadata has no applicability scope, the result says so explicitly; authorization scope is never presented as applicability scope.',
+  description: 'On every confirmed turn, after reading the judgment frame catalog, retrieve the full canonical Graph body, version, and applicability scope for every selected philosophy, objective, world model, and constraint reference. Pass the exact catalog_digest and selected kind/ref pairs. The read is authorized against the caller-visible Graph and fails on a stale catalog, unknown reference, or empty body. If Graph metadata has no applicability scope, the result says so explicitly; authorization scope is never presented as applicability scope.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,
@@ -288,7 +287,7 @@ export async function handleJudgmentFrameReadToolCall(
     // are not silently discarded by the read step.
     const body = canonicalJson(payload);
     const bodyDigest = `sha256:${createHash('sha256').update(body, 'utf8').digest('hex')}` as `sha256:${string}`;
-    const foundation = isRecord(payload.foundation) ? payload.foundation : {};
+    const foundation = frameDefinition(selection.kind, payload);
     const graphVersion = versionText(foundation.revision) ?? versionText(source.version);
     const version = graphVersion ?? bodyDigest;
     const versionSource = graphVersion ? 'graph' : 'body_digest';

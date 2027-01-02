@@ -1,3 +1,7 @@
+import {
+  judgmentTurnRef, JudgmentTurnStateError,
+  type JudgmentTurnStateStore, type JudgmentTurnStart, type JudgmentTurnFinal,
+} from './judgment-turn-state-store.js';
 import type { HostedJudgmentStopHost, JudgmentJournalTurnInput } from './judgment-journal-turn-publisher.js';
 import {
   isReasoningGateMode,
@@ -20,6 +24,14 @@ export const REMOTE_JUDGMENT_HOOK_MAX_BODY_BYTES = 1024 * 1024;
 
 export interface RemoteJudgmentHookDispatchResult {
   output: Record<string, unknown>;
+  /**
+   * Canonical artifacts from the host, never taken from the incoming hook payload.
+   * `turnStart` is required on UserPromptSubmit. A dispatcher may return it on
+   * Stop as well; the handler then makes sure the turn state is started before
+   * it is finalized, which repairs a start the store missed.
+   */
+  turnStart?: JudgmentTurnStart;
+  turnFinal?: JudgmentTurnFinal;
   receiptId?: string;
   routeResolutionSha256?: string;
   /** Optional non-digest reasoning gate telemetry surfaced by the Host dispatcher. */
@@ -62,6 +74,7 @@ export function remoteJudgmentHookHostFlags(
 }
 
 export interface RemoteJudgmentHookDispatchOptions {
+  turnStateStore?: JudgmentTurnStateStore;
   host: RemoteJudgmentHookHost;
   /** Principal verified by the Host authentication boundary, when available. */
   trustedPrincipal?: RemoteJudgmentHookPrincipal;
@@ -105,6 +118,7 @@ export interface SupportedRemoteJudgmentHookReasoningGateTelemetry
 }
 
 export interface RemoteJudgmentHookRequest {
+  turnStateStore?: JudgmentTurnStateStore;
   method?: string;
   url?: string;
   authorization?: string;
@@ -197,6 +211,36 @@ const FORBIDDEN_SCOPE_REASON_CODES = new Set([
   // the binder has not yet adopted the shorter reason code above.
   'judgment_history_scope_shared_bearer_rejected',
 ]);
+
+/** Delays before the second and third attempt of a turn state write. */
+const TURN_STATE_RETRY_DELAYS_MS = [100, 300] as const;
+
+/** A store failure that another attempt may clear: a timeout, an unreachable or overloaded API, or a busy local lock. */
+function transientTurnStateFailure(error: unknown): boolean {
+  if (error instanceof JudgmentTurnStateError) {
+    return error.status === 429 || error.status === 502 || error.status === 504
+      || (error.status >= 500 && (error.code === 'judgment_turn_state_timeout' || error.code === 'judgment_turn_state_unavailable'));
+  }
+  return error instanceof Error && error.message === 'judgment_episode_lock_timeout';
+}
+
+/**
+ * Writes turn state after the Host has written its own journal. Every write is
+ * idempotent (`already_saved` for the same content), so a transient failure is
+ * retried; a write that still fails answers the hook with an error, which a
+ * runtime that resends the event repairs the same way.
+ */
+async function writeTurnState<T>(write: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await write();
+    } catch (error) {
+      const delay = TURN_STATE_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined || !transientTurnStateFailure(error)) throw error;
+      await new Promise((resolveWait) => setTimeout(resolveWait, delay));
+    }
+  }
+}
 
 function isInternalJudgmentControlTool(payload: Record<string, unknown>): boolean {
   const toolName = payload.tool_name ?? payload.toolName;
@@ -292,6 +336,13 @@ export async function handleRemoteJudgmentHookRequest(
     return { status: 400, body: { error: 'unsupported_hook_event' } };
   }
 
+  const store = request.turnStateStore;
+  if (store?.mode === 'api') {
+    try { store.assertCaller(request); } catch (error) {
+      if (error instanceof JudgmentTurnStateError) return { status: error.status, body: { error: error.code } };
+      return { status: 503, body: { error: 'judgment_turn_state_person_auth_required' } };
+    }
+  }
   const personHostedClaudeCode = request.personHostedClaudeCodeAllowed === true
     && request.trustedAuthKind === 'brainbase-jwt';
   let host: RemoteJudgmentHookHost;
@@ -367,6 +418,14 @@ export async function handleRemoteJudgmentHookRequest(
           ? { sessionWorldModelUpdater: request.sessionWorldModelUpdater }
           : {}),
       };
+    const ref = judgmentTurnRef(sessionId, turnId);
+    if (store) {
+      if (projectCode && store.projectCode !== projectCode) {
+        return { status: 403, body: { error: 'project_not_authorized' } };
+      }
+      dispatchOptions.turnStateStore = store;
+      if (eventName === 'UserPromptSubmit') await writeTurnState(() => store.bindScope(ref, turnId));
+    }
     const dispatchResult = await request.dispatch(hookPayload, projectCode, dispatchOptions);
     const { output } = dispatchResult;
     if (!output || typeof output !== 'object' || Array.isArray(output)) {
@@ -404,7 +463,23 @@ export async function handleRemoteJudgmentHookRequest(
         || !/^[a-f0-9]{64}$/.test(dispatchResult.routeResolutionSha256))) {
       return { status: 503, body: { error: 'judgment_hook_route_receipt_missing' } };
     }
-    if (eventName === 'Stop' && host !== 'remote' && personHostedClaudeCode
+    if (store && eventName === 'UserPromptSubmit') {
+      if (!dispatchResult.turnStart || dispatchResult.turnStart.resolution_id !== dispatchResult.receiptId) {
+        return { status: 503, body: { error: 'judgment_turn_state_start_missing' } };
+      }
+      const turnStart = dispatchResult.turnStart;
+      await writeTurnState(() => store.start(ref, turnStart));
+    }
+    if (store && eventName === 'Stop' && output.decision !== 'block') {
+      if (!dispatchResult.turnFinal) return { status: 503, body: { error: 'judgment_turn_state_final_missing' } };
+      const { turnStart, turnFinal } = dispatchResult;
+      if (turnStart) {
+        const current = await writeTurnState(() => store.read(ref));
+        if (current.state === 'open' && current.episode === null) await writeTurnState(() => store.start(ref, turnStart));
+      }
+      await writeTurnState(() => store.finalize(ref, turnFinal));
+    }
+    if (store?.mode !== 'api' && eventName === 'Stop' && host !== 'remote' && personHostedClaudeCode
       && request.localClaudeCodeAllowed !== true) {
       const hostedStopHost = host;
       const report = (reason: string) => {
@@ -462,7 +537,8 @@ export async function handleRemoteJudgmentHookRequest(
       ...(errorCode ? { errorCode } : {}),
       ...(causeReasonCode && causeReasonCode !== reason ? { causeReasonCode } : {}),
     });
-    const status = FORBIDDEN_SCOPE_REASON_CODES.has(reason) ? 403 : 503;
+    const status = error instanceof JudgmentTurnStateError ? error.status
+      : FORBIDDEN_SCOPE_REASON_CODES.has(reason) ? 403 : 503;
     return { status, body: { error: reason } };
   }
 }

@@ -1,7 +1,7 @@
 /*
  * 「情報の種類とつながり方」: the rules of the Graph (its ontology) — which
  * kinds of record it can hold and how records may be connected.  These are
- * definitions, not records; the records are in 「情報と関係」.
+ * definitions, not records; the records are in 「会社の正本」.
  *
  * Seeing and proposing changes to the definitions is infrequent management
  * work, so a host places this part under its settings (ledger D14, v5).  The
@@ -106,7 +106,7 @@ function typeMeaning(item) {
  *
  * @param {Document} doc
  * @param {{ payload: object }} ontologyState
- * @param {{ canCorrect?: boolean }} [options] With `canCorrect`, lists what the host lets 情報と関係 correct.
+ * @param {{ canCorrect?: boolean }} [options] With `canCorrect`, lists what the host lets 会社の正本 correct.
  * @returns {Element[]}
  */
 export function renderOntologyDefinitions(doc, { payload }, { canCorrect = false } = {}) {
@@ -167,7 +167,7 @@ export function renderOntologyDefinitions(doc, { payload }, { canCorrect = false
 
   const corrections = canCorrect && isRecord(payload.corrections) ? payload.corrections : null;
   if (corrections) {
-    children.push(workspaceSectionTitle(doc, { title: '「情報と関係」で直せること' }));
+    children.push(workspaceSectionTitle(doc, { title: '「会社の正本」で直せること' }));
     const list = makeElement(doc, 'ul', { className: 'bb-graph-plain-list' });
     list.append(
       makeElement(doc, 'li', { text: `記録: ${fieldNames(corrections.entityFields)}（プロジェクトは${fieldNames(corrections.projectFields)}も）` }),
@@ -194,7 +194,7 @@ export function renderOntologyDefinitions(doc, { payload }, { canCorrect = false
  * @param {Document} [options.document]
  * @param {Function} [options.fetcher] `fetch`-compatible function for the Graph routes.
  * @param {string} [options.basePath='/api/graph'] Where the Graph routes are served.
- * @param {boolean} [options.canCorrect=false] Lists what 情報と関係 can correct (the host's answer says what).
+ * @param {boolean} [options.canCorrect=false] Lists what 会社の正本 can correct (the host's answer says what).
  * @param {boolean} [options.autoLoad=true]
  * @returns The controller: `state`, `render()`, `load()`.
  */
@@ -223,7 +223,7 @@ export function createGraphOntologyView({
       surface.append(workspacePageHeader(doc, {
         crumbs: context.crumbs,
         title: GRAPH_ONTOLOGY_TITLE,
-        lead: 'Graphに登録できる記録の種類と、記録どうしのつながり方の決まり（オントロジー）です。記録そのものは「情報と関係」で見ます。',
+        lead: 'Graphに登録できる記録の種類と、記録どうしのつながり方の決まり（オントロジー）です。記録そのものは「会社の正本」で見ます。',
         source: context.source,
       }));
       const notice = graphStateNotice(doc, state.ontology, { onRetry: () => controller.load(), loadingText: '情報の種類を読み込んでいます。' });

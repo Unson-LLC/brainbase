@@ -1,5 +1,5 @@
 /*
- * Shared parts of the local Graph screens (「プロジェクトと関係者」「情報と関係」).
+ * Shared parts of the local Graph screens (「プロジェクトと関係者」「会社の正本」).
  *
  * - A client for the Graph routes (`GET {base}/...`, `POST {base}/corrections`).
  * - Read-state rendering that never turns Graph v1, a data directory without

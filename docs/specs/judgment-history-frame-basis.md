@@ -8,10 +8,10 @@ Story: `story-judgment-history-frame-basis-v1`
 
 | 欄 | 値 | 意味 |
 |---|---|---|
-| `kind` | `philosophy` / `objective` / `model` | 判断の枠組みで選んだ参照 |
+| `kind` | `philosophy` / `objective` / `model` / `constraint` | 判断の枠組みで選んだ参照 |
 | `kind` | `personal_knowledge` | この判断で使った個人KGの記録（`personal_answer` が resolved の `reference_ids`） |
 | `kind` | `judgment_history` | 管理ターンの中で読んだ過去判断（`judgment_history_read` の事象で `status=found` の `record_id`） |
-| `usage` | `constraint:satisfied` / `constraint:violated` / `constraint:tension` | 哲学を制約として使い、その判定 |
+| `usage` | `constraint:satisfied` / `constraint:violated` / `constraint:tension` | 哲学や判断ルールを制約として使い、その判定 |
 | `usage` | `criterion` / `criterion:<verdict>` | 目的を基準として使った（判定は任意） |
 | `usage` | `prediction:held` / `prediction:failed` / `prediction:unchecked` | 世界モデルで予測し、データで確かめた結果 |
 | `usage` | `applied` | 個人KGの記録を判断に使った |

@@ -98,7 +98,7 @@
         "attached_outcomes": 0
       },
       "v2_expected": {
-        "outcome_status": "closed_topology_changed",
+        "outcome_status": "attached",
         "recovery_observed": true,
         "source_cleared": true,
         "deadlock_prevented": true

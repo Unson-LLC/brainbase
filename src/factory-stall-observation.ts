@@ -29,7 +29,7 @@ import {
   buildFactoryStallJudgmentDAG, executeFactoryStallJudgmentDAG, factoryStallCliResult, FACTORY_STALL_RECOVERY_DAG,
 } from './factory-stall-judgment-dag.js';
 import {
-  attachFactoryStallOutcome, FactoryStallOutcomeConflictError, requireFactoryStallArtifactRoot,
+  attachFactoryStallOutcome, factorySlotRecovery, FactoryStallOutcomeConflictError, requireFactoryStallArtifactRoot,
 } from './factory-stall-judgment-dag-eval.js';
 
 const FACTORY = 'FACTORY_RUNNING_ZERO_STOP_FILL';
@@ -275,7 +275,14 @@ function comparisonReasons(source: RunInput, current: RunInput, measurable: stri
   return [...new Set(reasons)];
 }
 
+const versionClosure = z.strictObject({
+  schema_version: z.literal(CLOSURE), status: z.literal('expired_uncomparable'),
+  reason: z.literal('dag_version_changed'), comparable: z.literal(false), warn_for_reflect: z.literal(true),
+  run_artifact_id: sha256, source_run_artifact_id: sha256, previous_version: text, current_version: text,
+});
+
 const referenceSchema = z.strictObject({
+  version_closure: versionClosure.optional(),
   schema_version: z.literal(REFERENCE),
   reference_key: sha256,
   dag_id: z.literal(DAG_ID),
@@ -540,6 +547,76 @@ async function recoverBinding(root: string, reference: Reference): Promise<{ ref
   };
 }
 
+function referenceKey(version: string, scope_id: string, factory_id: string) {
+  return digest({ dag_id: DAG_ID, version, scope_id, factory_id });
+}
+
+// An older CLI may still hold its version-specific lock. Re-read under that
+// lock and recover any committed binding before expiring the remaining source.
+// Clearing the pointer and recording why it closed are one atomic rename.
+async function expirePreviousVersions(
+  root: string, directory: string, active: Reference, current: JudgmentDAGRunArtifactReference, when: number,
+) {
+  const closures: z.infer<typeof versionClosure>[] = [];
+  const { scope_id, factory_id } = active;
+  for (const name of (await readdir(directory)).sort()) {
+    if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+    const key = name.slice(0, -5);
+    if (key === active.reference_key.slice(7)) continue;
+    const file = join(directory, name);
+    const read = async () => {
+      const raw = await readPrivateJSON(file);
+      const identity = z.object({ dag_id: text, scope_id: z.string(), factory_id: text }).safeParse(raw);
+      if (identity.success && (identity.data.dag_id !== DAG_ID || identity.data.scope_id !== scope_id ||
+          identity.data.factory_id !== factory_id)) return null;
+      const parsed = referenceSchema.safeParse(raw);
+      if (!parsed.success || parsed.data.reference_key !== `sha256:${key}`) invalid('invalid outcome source reference');
+      const ref = parsed.data;
+      return ref.source_artifact_id && ref.high_water_epoch < when ? ref : null;
+    };
+    if (!await read()) continue;
+    await withLock(directory, key, async () => {
+      const old = await read();
+      if (!old) return;
+      const verify = async (ref: Reference) => {
+        const source = await loadRun(root, ref.source_artifact_id!);
+        const dag = source.record.dag;
+        const input = factoryInput(source, factory_id);
+        if (dag.id !== DAG_ID || !dag.nodes.every(node =>
+            node.scope.id === scope_id && node.scope.type === current.record.dag.nodes[0].scope.type) ||
+            referenceKey(dag.version, scope_id, factory_id) !== old.reference_key ||
+            !isSource(input) || input.observed_at_epoch > ref.high_water_epoch) {
+          invalid('previous version reference does not match its factory stall source');
+        }
+        return dag.version;
+      };
+      const previous_version = await verify(old);
+      // A delayed CLI after a rollout must not retire a newer release.
+      const release = /^\d{4}-\d{2}-\d{2}\.\d+$/;
+      const current_version = current.record.dag.version;
+      if (release.test(previous_version) && release.test(current_version) &&
+          previous_version.localeCompare(current_version, 'en', { numeric: true }) >= 0) return;
+      const { reference, recovered } = await recoverBinding(root, old);
+      const { topology_mismatch_ticks, last_comparable_epoch, ...cleared } = reference;
+      if (!reference.source_artifact_id || reference.high_water_epoch >= when) {
+        await writePrivateJSON(directory, file, cleared);
+        return;
+      }
+      if (recovered) await verify(reference);
+      const closure = versionClosure.parse({
+        schema_version: CLOSURE, status: 'expired_uncomparable', reason: 'dag_version_changed',
+        comparable: false, warn_for_reflect: true, run_artifact_id: reference.source_artifact_id,
+        source_run_artifact_id: current.artifact_id, previous_version, current_version,
+      });
+      await writePrivateJSON(directory, file, {
+        ...cleared, source_artifact_id: null, high_water_epoch: when, version_closure: closure,
+      });
+      closures.push(closure);
+    });
+  }
+  return closures;
+}
+
 export type FactoryTickStatus = 'source_recorded' | 'no_source' | 'pending' | 'attached' | 'stale_observation' |
   'closed_topology_changed' | 'expired_uncomparable';
 
@@ -552,7 +629,7 @@ export async function runFactoryTick(root: string, input: unknown, options: { sc
   const prepared = factoryObservationSnapshot(input, null);
   const scopeId = options.scopeId ?? FACTORY_STALL_RECOVERY_DAG.nodes[0].scope.id;
   const dag = buildFactoryStallJudgmentDAG(scopeId);
-  const reference_key = digest({ dag_id: dag.id, version: dag.version, scope_id: scopeId, factory_id: prepared.factoryId });
+  const reference_key = referenceKey(dag.version, scopeId, prepared.factoryId);
   const directory = await referenceDirectory(root);
   const key = reference_key.slice(7);
   const file = join(directory, `${key}.json`);
@@ -599,6 +676,7 @@ export async function runFactoryTick(root: string, input: unknown, options: { sc
     const current = { artifact_id: receipt.artifact_id, record };
     const currentInput = factoryInput(current, prepared.factoryId);
     const run = factoryStallCliResult(current);
+    const versionClosures = await expirePreviousVersions(root, directory, reference, current, currentInput.observed_at_epoch);
     const finish = async (
       status: FactoryTickStatus, next: JudgmentDAGRunArtifactId | null, extra: object,
       pending: Pick<Reference, 'topology_mismatch_ticks' | 'last_comparable_epoch'> = {},
@@ -607,7 +685,10 @@ export async function runFactoryTick(root: string, input: unknown, options: { sc
       const { topology_mismatch_ticks: _ticks, last_comparable_epoch: _comparable, ...kept } = reference;
       const carried = next !== null && next === sourceId ? pending : {};
       await save({ ...kept, source_artifact_id: next, high_water_epoch: currentInput.observed_at_epoch, ...carried });
-      return { ...base, status, artifact_id: current.artifact_id, source_artifact_id: next, ...extra, run };
+      return {
+        ...base, status, artifact_id: current.artifact_id, source_artifact_id: next, ...extra, run,
+        ...(versionClosures.length ? { version_closures: versionClosures } : {}),
+      };
     };
     if (!sourceInput) {
       const eligible = isSource(currentInput);
@@ -620,7 +701,8 @@ export async function runFactoryTick(root: string, input: unknown, options: { sc
       });
     }
     const delta = factoryDelta(current, prepared.factoryId);
-    if (delta === null) {
+    const slotDelta = delta === null ? factorySlotRecovery(source!, current) : null;
+    if (delta === null && slotDelta === null) {
       const reasons = comparisonReasons(sourceInput, currentInput, measurable.reasons);
       const comparability = { comparable: false, missing_provenance: measurable.missing, reasons };
       const closing = closeUncomparable(reference, sourceInput, currentInput, reasons);
@@ -636,7 +718,10 @@ export async function runFactoryTick(root: string, input: unknown, options: { sc
         outcome: closedOutcome(source!, current.artifact_id, closing.status, sourceInput, currentInput),
       });
     }
-    const comparability = { comparable: true, missing_provenance: [], reasons: [] };
+    const comparability = {
+      comparable: true, missing_provenance: [], reasons: [],
+      ...(slotDelta === null ? {} : { recovery_observed: true, slot_delta: slotDelta }),
+    };
     const outcome = await attachFactoryStallOutcome(root, sourceId!, { fromRun: current.artifact_id });
     if (outcome.status === 'pending') {
       return finish('pending', sourceId, { comparability, outcome }, { last_comparable_epoch: currentInput.observed_at_epoch });

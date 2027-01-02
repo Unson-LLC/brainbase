@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
 const selfHostedRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-linux]';
+const backupRunner = "runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '\"ubuntu-latest\"' || '[\"self-hosted\",\"Linux\",\"X64\",\"unson-ci-linux\"]') }}";
 // Light runners are reserved for merge group guards, the ADR index job, and the
 // VibePro producer contract job (checked in scripts/merge-group-guard.node-test.mjs).
 const lightRunner = 'runs-on: [self-hosted, Linux, X64, unson-ci-light]';
@@ -24,7 +25,7 @@ async function readRepoFile(path: string): Promise<string> {
 }
 
 describe('public CI self-hosted runner policy', () => {
-  it('AC-001 runs package CI and every non-publication job on the shared Linux labels, with npm publish as the only hosted exception', async () => {
+  it('AC-001 checks hosted package CI, backup selection and light merge guards', async () => {
     const workflows = await Promise.all(workflowPaths.map((path) => readRepoFile(path)));
     for (const [index, workflow] of workflows.entries()) {
       const jobs = workflowPaths[index] === '.github/workflows/npm-publish.yml'
@@ -36,7 +37,12 @@ describe('public CI self-hosted runner policy', () => {
       const hasAdrIndex = workflowPaths[index] === '.github/workflows/adr-index.yml';
       const light = Number(hasGuard) + Number(hasAdrIndex);
       expect(runsOn.filter((line) => line === lightRunner), workflowPaths[index]).toHaveLength(light);
-      expect(runsOn.filter((line) => line === selfHostedRunner), workflowPaths[index]).toHaveLength(runsOn.length - light);
+      const expected = workflowPaths[index] === '.github/workflows/test.yml'
+        ? 'runs-on: ubuntu-latest'
+        : ['.github/workflows/pr-brainbase-line.yml', '.github/workflows/docs-cloudflare-pages.yml'].includes(workflowPaths[index])
+          ? backupRunner
+          : selfHostedRunner;
+      expect(runsOn.filter((line) => line === expected), workflowPaths[index]).toHaveLength(runsOn.length - light);
       if (hasGuard) {
         const guard = jobs.slice(jobs.indexOf('  merge-group-guard:'), jobs.indexOf(lightRunner) + lightRunner.length);
         expect(guard, workflowPaths[index]).toMatch(/^  merge-group-guard:\n/u);
@@ -53,7 +59,7 @@ describe('public CI self-hosted runner policy', () => {
     const formalValidationJob = workflows[workflowPaths.indexOf('.github/workflows/test.yml')]
       .slice(workflows[workflowPaths.indexOf('.github/workflows/test.yml')].indexOf('  formal-release-validate-linux:'));
     expect(formalValidationJob).toMatch(/^  formal-release-validate-linux:\n/u);
-    expect(formalValidationJob).toContain(selfHostedRunner);
+    expect(formalValidationJob).toMatch(/^    runs-on: ubuntu-latest$/mu);
     expect(formalValidationJob).toMatch(/^    permissions:\n      contents: read$/mu);
     expect(formalValidationJob).toMatch(/github\.event\.pull_request\.head\.sha/u);
     expect(formalValidationJob).toMatch(/persist-credentials: false/u);
@@ -125,7 +131,7 @@ describe('public CI self-hosted runner policy', () => {
   it('AC-004 documents the runner labels and the fork pull request boundary', async () => {
     const guide = await readRepoFile('docs/guides/github-actions-cicd-operating-guide.md');
     expect(guide).toContain('CIの通常jobは、組織のself-hosted runnerである次のラベルだけで実行する。');
-    expect(guide).toContain('`test.yml`の`formal-release-validate-linux`は同じself-hostedラベルで実行する');
+    expect(guide).toContain('`test.yml`（`build-and-test`と`formal-release-validate-linux`）は、公開リポジトリで自前ランナー依存を持たないため`runs-on: ubuntu-latest`で実行する');
     expect(guide).toContain('npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish job');
     expect(guide).toContain('`actions/setup-node`の`cache: npm`を使わない');
     expect(guide).toContain(selfHostedRunner);

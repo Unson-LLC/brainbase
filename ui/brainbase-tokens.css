@@ -189,5 +189,11 @@
   --bb-create-background: #24324b;
   --bb-create-hover: var(--bb-color-action-hover);
   --bb-radius-pill: 999px;
+  /* UI refresh layout dimensions and the shared company axis line. */
+  --bb-nav-width: 220px;
+  --bb-header-height: 52px;
+  --bb-tabband-height: 40px;
+  --bb-row-pitch: 46px;
+  --bb-axis-width: 2px;
 
 }

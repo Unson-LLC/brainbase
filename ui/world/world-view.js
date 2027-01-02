@@ -1411,7 +1411,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
     for (const label of labels) {
       projected.copy(label.position).project(camera);
       const onScreen = projected.z < 1 && projected.x > -1.05 && projected.x < 1.05 && projected.y > -1.05 && projected.y < 1.05;
-      const selectedAgent = label.agent && label.owner === selected;
+      const selectedAgent = selected && label.agent && label.owner === selected;
       const focused = selectedBusiness && label.business === selectedBusiness;
       const zoomOk = camera.zoom >= label.minZoom || (focused && label.priority === LABEL_PRIORITY.engagement && camera.zoom >= 1.8);
       if (!selectedAgent && (!onScreen || !zoomOk || label.hiddenByFocus)) {
@@ -1421,7 +1421,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
       label.screen = { x: ((projected.x + 1) / 2) * width, y: ((1 - projected.y) / 2) * height };
       label.depth = projected.z;
       const actionable = label.agent && WORLD_AGENT_LOOKS[label.agent.look].badge;
-      label.rank = label.owner === selected || (focused && label.priority === LABEL_PRIORITY.city) ? LABEL_PRIORITY.selected
+      label.rank = (selected && label.owner === selected) || (focused && label.priority === LABEL_PRIORITY.city) ? LABEL_PRIORITY.selected
         : actionable ? LABEL_PRIORITY.plaza : label.agent ? LABEL_PRIORITY.engagement : label.priority;
       if (label.agent) {
         const showName = Boolean(selectedAgent || actionable || camera.zoom >= AGENT_NAME_ZOOM);
@@ -1439,7 +1439,7 @@ function createScene({ doc, stage, labelsLayer, reducedMotion, onPick, onClear, 
       label.node.hidden = false;
       if (label.agent) {
         const depth = far > near ? (label.depth - near) / (far - near) : 0;
-        const emphasized = label.owner === selected || WORLD_AGENT_LOOKS[label.agent.look].badge;
+        const emphasized = (selected && label.owner === selected) || WORLD_AGENT_LOOKS[label.agent.look].badge;
         label.node.classList.toggle('is-depth-near', !emphasized && depth >= 0.25 && depth < 0.5);
         label.node.classList.toggle('is-depth-mid', !emphasized && depth >= 0.5 && depth < 0.75);
         label.node.classList.toggle('is-depth-far', !emphasized && depth >= 0.75);

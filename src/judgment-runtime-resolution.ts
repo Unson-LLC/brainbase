@@ -13,6 +13,7 @@
  * The implementation is kept behaviorally aligned with the former Unson
  * service so the Host can opt into it without changing live behavior.
  */
+import { CONSTRAINT_FRAME_CAPABILITY, JUDGMENT_FRAME_KINDS, LEGACY_JUDGMENT_FRAME_KINDS } from './judgment-frame-kinds.js';
 import {
     JudgmentResolutionError,
     canonicalJson,
@@ -1193,12 +1194,15 @@ export function classify(input: JudgmentRuntimeInput, manifest: JudgmentRuntimeM
 export function classify<Domain extends JudgmentRuntimeExtendedDomain = JudgmentRuntimeDomain>(input: JudgmentRuntimeInput<Domain>, manifest: JudgmentRuntimeManifest<Domain>): JudgmentRuntimeReconciliation<Domain> {
     const matchers = manifest.semantic_matchers;
     const request = positiveClassificationRequest(classificationRequest(input.request), manifest);
-    // A client that submits a read domain can consume the corresponding
-    // classification in the receipt. Keep the legacy matcher vocabulary for
-    // clients that only submit the original domains.
-    const requestedDomains = new Set(input.model_interpretation?.domains);
+    // A client that submits a read domain can consume read-domain
+    // classifications in the receipt, so the matcher may add any read domain
+    // for it (BB-130: an owner-criteria request whose interpretation carried
+    // personal_knowledge but not judgment_history). Keep the legacy matcher
+    // vocabulary for clients that only submit the original domains.
+    const readDomainClient = (input.model_interpretation?.domains ?? [])
+        .some((domain) => READ_DOMAINS.has(domain));
     const domainOrder = manifest.selectors.domain_order.filter((domain) =>
-        domain !== 'general' && (!READ_DOMAINS.has(domain) || requestedDomains.has(domain))
+        domain !== 'general' && (!READ_DOMAINS.has(domain) || readDomainClient)
     );
     const detectedDomains = matchingKeys(request, matchers.domains, domainOrder);
     const detectedSignals = matchingKeys(request, matchers.signals, manifest.selectors.signal_order);
@@ -1460,8 +1464,8 @@ export function topologicallySortNodes(nodes: string[], edges: Array<[string, st
     return ordered;
 }
 
-// ADR-014 F1: every resolved turn selects the philosophy, objectives, and
-// world models that bear on the response and records how each was used.
+// ADR-014 F1: every resolved turn selects the philosophy, objectives, world models,
+// and constraints that bear on the response and records how each was used.
 // Emitted only to clients that declared support, because older MCP receipt
 // validators reject unknown capabilities and would break every turn.
 export const JUDGMENT_FRAME_CAPABILITY = 'judgment.frame';
@@ -1499,7 +1503,10 @@ export function frameCapabilities<Domain extends JudgmentRuntimeExtendedDomain =
         capability: JUDGMENT_FRAME_CAPABILITY,
         status: 'required',
         input: {
-            kinds: ['philosophy', 'objective', 'model'],
+            // Legacy judgment.frame validators require exactly the original three kinds.
+            kinds: clientCapabilities.has(CONSTRAINT_FRAME_CAPABILITY)
+                ? [...JUDGMENT_FRAME_KINDS]
+                : [...LEGACY_JUDGMENT_FRAME_KINDS],
             project_code: input.project_code
         },
         receipt_required: true

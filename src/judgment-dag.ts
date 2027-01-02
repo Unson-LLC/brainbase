@@ -169,6 +169,7 @@ export {
   FactoryStallSealError,
   reportFactoryStallOutcomes,
   replayFactoryStallEvaluation,
+  replayFactoryStallWithCounts,
   requireFactoryStallArtifactRoot,
   type FactoryStallReportComparison
 } from './factory-stall-judgment-dag-eval.js';

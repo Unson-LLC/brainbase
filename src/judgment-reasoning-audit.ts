@@ -164,15 +164,15 @@ export const JUDGMENT_REASONING_DISTORTION_RUBRIC_V1: Readonly<
     pattern: 'layer_conflation',
     title: '事実・因果・価値（制約）の混同（Layer Conflation）',
     definition:
-      '哲学（constraint）・目的（criterion）・世界モデル（prediction）の役割境界を混同したり、未検証の因果仮説（draft / adopted_unverified）を反証条件の検証なしに既定の事実として扱う推論歪み。',
+      '哲学・判断ルール（constraint）・目的（criterion）・世界モデル（prediction）の役割境界を混同したり、未検証の因果仮説（draft / adopted_unverified）を反証条件の検証なしに既定の事実として扱う推論歪み。',
     pass_criteria:
-      'philosophy は constraint（verdict 必須・check なし）、objective は criterion（check/verdict なし）、model は prediction（falsified_if を持つ check で検証）として層が分離され、採用案が依存する未検証モデルはすべて検証済み（held）である。',
+      'philosophy と constraint は constraint（verdict 必須・check なし）、objective は criterion（check/verdict なし）、model は prediction（falsified_if を持つ check で検証）として層が分離され、採用案が依存する未検証モデルはすべて検証済み（held）である。',
     warn_criteria:
       '層・ロールの混同はないが、採用案が依存する verified モデルについて当ケースでの予測チェックが unchecked（または未記載）のまま残っている。',
     fail_criteria:
       '採用案が draft / adopted_unverified の未検証モデルを unchecked（または check なし）のまま依存している、予測チェックの falsified_if が欠落している、またはカタログ種別とロール・verdict・check の対応が構造的に混同されている。',
     positive_anchor:
-      'adopted_unverified のモデルを prediction として明示的に falsified_if と実測データで検証（status: held）したうえで採用し、philosophy は constraint + verdict として独立に評価する。',
+      'adopted_unverified のモデルを prediction として明示的に falsified_if と実測データで検証（status: held）したうえで採用し、philosophy と constraint は constraint + verdict として独立に評価する。',
     negative_anchor:
       'adopted_unverified の因果モデルを check.status: unchecked のまま採用案の根拠にする、またはモデルを constraint として扱ったり falsified_if を空にする。',
   },

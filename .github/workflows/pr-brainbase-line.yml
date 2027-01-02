@@ -49,7 +49,7 @@ jobs:
   check-pr-brainbase-line:
     needs: merge-group-guard
     if: ${{ !cancelled() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'merge_group') }}
-    runs-on: [self-hosted, Linux, X64, unson-ci-linux]
+    runs-on: ${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '"ubuntu-latest"' || '["self-hosted","Linux","X64","unson-ci-linux"]') }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -75,6 +75,13 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
+      - name: Check PR added lines for secrets
+        env:
+          SECRET_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          SECRET_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+        run: node scripts/check-pr-secrets.mjs --base "$SECRET_BASE_SHA" --head "$SECRET_HEAD_SHA"
+      - name: Test PR secret check
+        run: node --test scripts/check-pr-secrets.node-test.mjs
       # A workflow rerun keeps the original event payload. Read the current
       # body and author once for both checks. The merge group uses its own guard.
       - name: Check current PR Brainbase task line and RQ-ID

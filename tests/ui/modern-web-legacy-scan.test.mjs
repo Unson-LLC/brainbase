@@ -16,9 +16,9 @@ const supported = Number(process.versions.node.split('.')[0]) >= 22;
 // The generated Three.js bundle retains upstream behavior. Pin the three
 // reviewed findings to their rule, location and source line so new ones fail.
 const vendorFindings = [
-  'js/error-cause: ui/world/world-vendor.js:5 b3b908d3fc301f5fdcc1b5cc3a45df03624e0c07342e44bd25cf7d756e3c05fe',
-  'js/structured-clone: ui/world/world-vendor.js:1 1e8a5a2e48cc4dd1e156677ee4998b47853547c6d2f84b477b0feb5c73ff0779',
-  'js/structured-clone: ui/world/world-vendor.js:5 b3b908d3fc301f5fdcc1b5cc3a45df03624e0c07342e44bd25cf7d756e3c05fe',
+  'js/error-cause: ui/world/world-vendor.js:5 1eb83b4c5ccb352dc03509f25de0fa6cebeddf44741fc131b94afb4de0345a5a',
+  'js/structured-clone: ui/world/world-vendor.js:1 5cd7ec637ac9cd5f69f98ba673d59eae59f35641df7b1f476bf19a71b0b71b1a',
+  'js/structured-clone: ui/world/world-vendor.js:5 1eb83b4c5ccb352dc03509f25de0fa6cebeddf44741fc131b94afb4de0345a5a',
 ];
 
 function scanUi() {

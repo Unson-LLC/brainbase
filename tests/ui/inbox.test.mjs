@@ -86,7 +86,21 @@ const text = (root) => collectText(root);
 const sections = (root) => findAll(root, (node) => node.tagName === 'SECTION' && node.attributes?.['data-group']);
 const todaySections = (root) => findAll(root, (node) => node.tagName === 'SECTION' && node.attributes?.['data-section']);
 const rowsOf = (node) => findAll(node, (child) => child.attributes?.['data-inbox-item']);
-const buttonIn = (node, label) => findAll(node, (child) => child.tagName === 'BUTTON' && (child.attributes?.['aria-label'] === label || child.textContent === label || collectText(child) === label))[0];
+const isHidden = (node) => node.hidden === true
+  || Object.hasOwn(node.attributes ?? {}, 'hidden')
+  || node.attributes?.['aria-hidden'] === 'true';
+function findVisible(node, predicate, result = []) {
+  if (!node || isHidden(node)) return result;
+  if (predicate(node)) result.push(node);
+  for (const child of node.children ?? []) findVisible(child, predicate, result);
+  return result;
+}
+const accessibleText = (node) => {
+  if (!node || isHidden(node)) return '';
+  return `${node.textContent ?? ''}${(node.children ?? []).map(accessibleText).join('')}`;
+};
+const buttonIn = (node, label) => findVisible(node, (child) => child.tagName === 'BUTTON'
+  && (child.attributes?.['aria-label'] === label || (child.textContent ?? '').trim() === label))[0];
 const linkIn = (node) => findAll(node, (child) => child.tagName === 'A')[0];
 
 function fakeTimers() {
@@ -804,6 +818,38 @@ describe('createLocalInboxDispositions', () => {
     return { getItem: (key) => values.get(key) ?? null, setItem: (key, value) => values.set(key, String(value)), values };
   }
 
+  function readLegacy(raw) {
+    const storage = memoryStorage();
+    storage.setItem('brainbase.inbox.dispositions.v1', raw);
+    return createLocalInboxDispositions(storage, { now: () => NOW }).list();
+  }
+
+  it('applies an omitted revision only to an unversioned item', () => {
+    const dispositions = readLegacy(JSON.stringify([{ itemId: 'a', state: 'cleared', at: NOW }]));
+    for (const [revision, count] of [[null, 0], ['r1', 1]]) {
+      expect(countInboxWaiting(okResult({ items: [item('a', { revision })], dispositions }), NOW).count).toBe(count);
+    }
+  });
+
+  it('returns expired legacy holds to the waiting queue', () => {
+    const dispositions = readLegacy(JSON.stringify([{ itemId: 'a', state: 'later', until: '2026-10-17T03:00:00Z' }]));
+    expect(dispositions).toEqual([]);
+    expect(countInboxWaiting(okResult({ items: [item('a', { revision: null })], dispositions }), NOW).count).toBe(1);
+  });
+
+  it('keeps a 29-day-old clear and drops it at 30 days and beyond', () => {
+    const entries = [29, 30, 31].map(days => ({
+      itemId: String(days), state: 'cleared', at: new Date(NOW.getTime() - days * 86400000).toISOString(),
+    }));
+    expect(readLegacy(JSON.stringify(entries))).toEqual([entries[0]]);
+  });
+
+  it('ignores missing item ids and malformed JSON', () => {
+    const valid = { itemId: 'a', state: 'cleared', at: NOW.toISOString() };
+    expect(readLegacy(JSON.stringify([{ state: 'cleared', at: NOW }, valid]))).toEqual([valid]);
+    expect(readLegacy('{')).toEqual([]);
+  });
+
   it('人ごとの鍵に片付けた・あとでを残し、過ぎたあとでと30日を過ぎた片付けたを落とす', () => {
     const storage = memoryStorage();
     let clock = NOW;
@@ -1120,7 +1166,7 @@ describe('card filters follow kinds instead of work groups', () => {
     const port = fakePort({ readInbox: vi.fn(async () => okResult({ items: entries, sources: entries.map(row => ({ kind: row.kind, group: row.group, status: 'ok' })) })) });
     const { root } = await mount({ layout: 'cards', port });
     buttonIn(root, 'タスク').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['waiting']);
-    buttonIn(root, '会議振り分け').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['bulk']);
+    buttonIn(root, '会議の振り分け').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['bulk']);
     buttonIn(root, '記憶・取り込み').dispatch('click'); expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['memory']);
   });
   it('does not qualify a known notice count because another inbox source failed', async () => {
@@ -1133,6 +1179,34 @@ describe('card filters follow kinds instead of work groups', () => {
 });
 
 describe('cards preserve exceptional source states and focus', () => {
+  it('links both openers to a unique detail without changing the item key', async () => {
+    const ids = ['a b', 'a%20b', 'a\tb'];
+    const port = fakePort({ readInbox: async () => okResult({ items: ids.map(id => item(id)) }) });
+    const { root } = await mount({ layout: 'cards', port });
+    const details = rowsOf(root).map(row => {
+      const id = row.attributes['data-inbox-item'];
+      const detail = findAll(row, n => n.tagName === 'SECTION')[0].attributes.id;
+      expect(detail).not.toMatch(/\s/u);
+      expect(buttonIn(row, '題名 ' + id).attributes['aria-controls']).toBe(detail);
+      expect(buttonIn(row, '確認').attributes['aria-controls']).toBe(detail);
+      return detail;
+    });
+    expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(ids);
+    expect(new Set(details).size).toBe(ids.length);
+  });
+
+  it('excludes future groups from category results and counts even for a known kind', async () => {
+    const items = [item('known'), item('future', { group: 'future_group', units: 2 })];
+    const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: async () => okResult({ items }) }) });
+    expect(text(root)).toContain('その他');
+    buttonIn(root, 'タスク、1件').dispatch('click');
+    expect(text(root)).not.toContain('その他');
+    expect(rowsOf(root).map(row => row.attributes['data-inbox-item'])).toEqual(['known']);
+    expect(collectText(findAll(root, n => n.attributes?.role === 'tab')[0])).toBe('対応待ち3');
+    buttonIn(root, 'すべて').dispatch('click');
+    expect(rowsOf(root)).toHaveLength(2);
+  });
+
   it('renders a readable future group instead of silently dropping its card or count', async () => {
     const future = item('future', { kind: 'future_kind', group: 'future_group', units: 2 });
     const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [future], sources: [{ kind: 'future_kind', group: 'future_group', status: 'ok' }] })) }) });
@@ -1159,6 +1233,56 @@ describe('cards preserve exceptional source states and focus', () => {
     buttonIn(row(), '確認').dispatch('click');
     findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
     expect(document.activeElement.textContent).toBe('確認');
+  });
+  it('returns focus to the title when the detail opened from the title closes with Escape', async () => {
+    const document = new FakeDocument();
+    document.createElement = tag => { const node = new FakeElement(tag); node.focus = () => { document.activeElement = node; }; return node; };
+    const root = document.createElement('div');
+    const view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW });
+    await view.load();
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
+    const title = () => findAll(row(), n => `${n.className ?? ''} ${n.attributes?.class ?? ''}`.split(' ').includes('bb-inbox-card-title'))[0];
+    title().dispatch('click');
+    expect(findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].attributes).not.toHaveProperty('hidden');
+    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
+    expect(document.activeElement).toBe(title());
+  });
+  it('scrolls only to card controls, not to the sticky tabs and filters', async () => {
+    const document = new FakeDocument();
+    const scrolled = [];
+    document.createElement = tag => {
+      const node = new FakeElement(tag);
+      node.focus = () => { document.activeElement = node; };
+      node.scrollIntoView = () => { scrolled.push(node); };
+      return node;
+    };
+    const root = document.createElement('div');
+    let view;
+    view = createInboxUI({ root, document, layout: 'cards', port: fakePort(), now: () => NOW, onRouteChange: route => view.applyRoute(route) });
+    await view.load();
+    buttonIn(root, 'タスク').dispatch('click');
+    expect(document.activeElement.attributes['aria-label']).toMatch(/^タスク、/);
+    findAll(root, n => n.attributes?.role === 'tab')[2].dispatch('click');
+    expect(document.activeElement).toBe(findAll(root, n => n.attributes?.role === 'tab')[2]);
+    expect(scrolled).toEqual([]);
+    findAll(root, n => n.attributes?.role === 'tab')[0].dispatch('click');
+    const row = () => rowsOf(root).find(n => n.attributes['data-inbox-item'] === 'task-a');
+    scrolled.length = 0;
+    buttonIn(row(), '確認').dispatch('click');
+    expect(scrolled).toEqual([document.activeElement]);
+    findAll(row(), n => n.className === 'bb-inbox-card-detail')[0].dispatch('keydown', { key: 'Escape' });
+    expect(scrolled.at(-1)).toBe(buttonIn(row(), '確認'));
+  });
+  it('keeps one scroll margin for card content and none inside the sticky toolbar', () => {
+    const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8').replace(/\/\*[\s\S]*?\*\//gu, '');
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+      .filter(([, selector, declarations]) => /\.bb-inbox\.is-cards\b/u.test(selector) && /scroll-margin-top\s*:/u.test(declarations));
+    expect(rules).toHaveLength(1);
+    const selectors = rules[0][1].split(/,(?![^()]*\))/u).map(part => part.trim());
+    expect(selectors).toHaveLength(1);
+    expect(selectors[0]).toMatch(/:is\([^)]*\.bb-inbox-group[^)]*\.bb-inbox-card[^)]*\)/u);
+    expect(selectors[0].endsWith(':not(.bb-inbox-card-toolbar *)')).toBe(true);
+    expect(rules[0][2]).toContain('var(--bb-inbox-toolbar-height');
   });
 });
 
@@ -1192,7 +1316,7 @@ describe('cards retain keyboard position and unknown counts', () => {
 it('cards preserve a wholly unreadable inbox count as unknown', async () => {
   const result = { status: 'unavailable', reason: 'forbidden' };
   const { root, counts } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => result) }) });
-  for (const label of ['承認', '会議振り分け', '記憶・取り込み', 'タスク']) {
+  for (const label of ['承認', '会議の振り分け', '記憶・取り込み', 'タスク']) {
     expect(collectText(buttonIn(root, label))).not.toMatch(/\(0\)/);
     expect(buttonIn(root, label).attributes['aria-label']).toBe(label);
   }
@@ -1214,8 +1338,8 @@ describe('adopted card presentation', () => {
   });
   it('qualifies a filter count when that kind cannot be read', async () => {
     const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [], sources: [{ kind: 'meeting_triage', group: 'answer', label: '会議', status: 'unavailable' }] })) }) });
-    expect(collectText(buttonIn(root, '会議振り分け'))).toContain('(0+)');
-    expect(buttonIn(root, '会議振り分け').attributes['aria-label']).toBe('会議振り分け、0件以上、一部取得できません');
+    expect(collectText(buttonIn(root, '会議の振り分け'))).toContain('(0+)');
+    expect(buttonIn(root, '会議の振り分け').attributes['aria-label']).toBe('会議の振り分け、0件以上、一部取得できません');
     expect(collectText(buttonIn(root, 'タスク'))).not.toContain('+');
   });
 });
@@ -1231,19 +1355,66 @@ it('cards retain the kind in the urgent badge as well as the deadline warning', 
   const entry = item('urgent-request', { kind: 'agent_connection_requests', group: 'approve', dueAt: new Date(NOW.getTime() - 1000).toISOString() });
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
-  expect(badge.textContent).toBe('利用申請・期限切れ');
+  expect(collectText(badge)).toBe('利用申請・期限切れ');
 });
 
 it('cards name bulk publication when a meeting triage item offers publish-suggested', async () => {
   const entry = item('publish', { kind: 'meeting_triage', group: 'triage', actions: [{ id: 'publish-suggested', label: '公開', tone: 'primary' }] });
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })), runAction: vi.fn(async () => ({ status: 'ok' })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge')[0];
-  expect(badge.textContent).toBe('会議の一括公開');
+  expect(collectText(badge)).toBe('会議の一括公開');
 });
 
 it('cards mark a deadline within a day as urgent with the kind kept in the badge', async () => {
   const entry = item('soon-request', { kind: 'agent_connection_requests', group: 'approve', dueAt: new Date(NOW.getTime() + 5 * 3_600_000).toISOString() });
   const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
   const badge = findAll(rowsOf(root)[0], node => node.className === 'bb-inbox-card-badge is-urgent')[0];
-  expect(badge.textContent).toBe('利用申請・期限迫る');
+  expect(collectText(badge)).toBe('利用申請・期限迫る');
+});
+
+it('uses the same meeting label for the filter and the default card badge', async () => {
+  const { root } = await mount({ layout: 'cards' });
+  expect(buttonIn(root, '会議の振り分け')).toBeDefined();
+  const row = rowsOf(root).find(node => node.attributes['data-inbox-item'] === 'triage');
+  const badge = findAll(row, node => node.className === 'bb-inbox-card-badge')[0];
+  expect(collectText(badge)).toBe('会議の振り分け');
+});
+
+it('keeps the combined urgent badge visual but announces each deadline only once', async () => {
+  const cases = [
+    { dueAt: new Date(NOW.getTime() - 1000).toISOString(), badgeText: '利用申請・期限切れ', dueText: '期限切れ' },
+    { dueAt: new Date(NOW.getTime() + 5 * 3_600_000).toISOString(), badgeText: '利用申請・期限迫る', dueText: '期限まであと5時間' },
+  ];
+  for (const { dueAt, badgeText, dueText } of cases) {
+    const entry = item('urgent-card', { kind: 'agent_connection_requests', group: 'approve', dueAt });
+    const { root } = await mount({ layout: 'cards', port: fakePort({ readInbox: vi.fn(async () => okResult({ items: [entry], sources: [{ kind: entry.kind, group: entry.group, status: 'ok' }] })) }) });
+    const row = rowsOf(root)[0];
+    const badge = findAll(row, node => node.className === 'bb-inbox-card-badge is-urgent')[0];
+    expect(collectText(badge)).toBe(badgeText);
+    const hiddenSuffix = findAll(badge, node => node.attributes?.['aria-hidden'] === 'true')[0];
+    expect(collectText(hiddenSuffix)).toBe(`・${badgeText.split('・')[1]}`);
+    const due = findAll(row, node => String(node.className).startsWith('bb-inbox-due'))[0];
+    expect(collectText(due)).toBe(dueText);
+    expect(findVisible(row, node => node === due)).toHaveLength(1);
+    const spoken = accessibleText(row);
+    expect(spoken.match(new RegExp(dueText, 'gu'))).toHaveLength(1);
+    if (badgeText.endsWith('期限迫る')) expect(spoken).not.toContain('期限迫る');
+  }
+});
+
+it('keeps card action and filter buttons growable with min-height', () => {
+  const css = readFileSync(new URL('../../ui/inbox.css', import.meta.url), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//gu, '');
+  const declarationsFor = (selector) => [...css.matchAll(/([^{}]+)\{([^{}]*)\}/gu)]
+    .filter(([, found]) => found.trim() === selector)
+    .map(([, , declarations]) => declarations);
+  for (const [selector, token] of [
+    ['.bb-inbox-card .bb-ws-button', '--bb-control-compact-height'],
+    ['.bb-inbox-card-filters .bb-ws-button', '--bb-control-small-height'],
+  ]) {
+    const rules = declarationsFor(selector);
+    expect(rules, selector).toHaveLength(1);
+    expect(rules[0]).toMatch(new RegExp(`min-height\\s*:\\s*var\\(${token}\\)`, 'u'));
+    expect(rules[0]).not.toMatch(/(?:^|;)\s*height\s*:/u);
+  }
 });

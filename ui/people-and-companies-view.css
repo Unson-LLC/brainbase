@@ -207,6 +207,34 @@
   white-space: nowrap;
 }
 
+.bb-pc-person-cell {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.bb-pc-person-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bb-pc-person-copy strong {
+  overflow: hidden;
+  color: var(--bb-color-ink);
+  font-weight: var(--bb-font-weight-medium);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bb-pc-person-title {
+  overflow: hidden;
+  color: var(--bb-color-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .bb-pc-company-chips {
   display: flex;
   flex-wrap: wrap;
@@ -451,6 +479,7 @@
 .bb-pc-directory-row .bb-pc-mark { width: 28px; height: 28px; font-size: 12px; }
 .bb-pc-directory-copy { display: grid; gap: 2px; min-width: 0; }
 .bb-pc-directory-copy strong { overflow: hidden; color: var(--bb-color-ink); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.bb-pc-directory-title,
 .bb-pc-directory-note,
 .bb-pc-directory-term,
 .bb-pc-directory-cell { min-width: 0; color: var(--bb-color-muted); font-size: 12px; overflow-wrap: anywhere; }

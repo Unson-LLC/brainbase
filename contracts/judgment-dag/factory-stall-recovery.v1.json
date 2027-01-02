@@ -43,6 +43,21 @@
       ],
       "evaluation": {
         "criteria": ["output_delta_zero_for_prose_only", "trip_at_2_ticks_or_7200s"],
+        "irrelevant_source_errors": [
+          "factory_idle.consecutive_low_running_ticks_unavailable",
+          "factory_idle.consecutive_zero_delegated_ticks_unavailable",
+          "factory_idle.free_slots_unavailable",
+          "factory_idle.running_now_unavailable",
+          "fuel_shortage.eligible_todo_count_unavailable",
+          "worker_evidence_unavailable",
+          "github_unavailable",
+          "item_linked_pr_unavailable",
+          "short_term_stall.priority_prs_unavailable",
+          "shared_box_emergency.root_drop_gb_per_hour_unavailable",
+          "fuel_shortage.all_skipped_consecutive_ticks_unavailable",
+          "fuel_shortage.todo_total_count_unavailable",
+          "github_list_truncated"
+        ],
         "stall_thresholds_by_blocker": {
           "WATCHDOG_ORPHAN_OR_RATE_LIMITED_CHAT": { "ticks": 1, "seconds": 1800 },
           "SHARED_BOX_LOAD_OVERLOAD_UNABLE": { "ticks": 1, "seconds": 1800 },

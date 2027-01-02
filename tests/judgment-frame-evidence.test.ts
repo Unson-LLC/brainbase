@@ -169,3 +169,15 @@ describe('story-judgment-frame-evidence-common 会話内の一覧の使い回し
     });
   });
 });
+
+it('keeps read evidence and the verdict for a selected decision rule', () => {
+  const selections = [{ ...input.selections[0], kind: 'constraint' }];
+  const request = { ...input, selections, none: { ...input.none, philosophy: '不適用' } };
+  const recorded = { ...frame, selections };
+  expect(frameReadMetadata({ ...read, records: [{ ...read.records[0], kind: 'constraint' }] }, request)).toBeTruthy();
+  expect(frameApplicationMetadata(recorded, request)).toMatchObject({
+    application_complete: true, applications: [{ kind: 'constraint', role: 'constraint', verdict: 'satisfied' }],
+  });
+  const uses = [{ ...input.options[0]!.uses[0], verdict: undefined }];
+  expect(frameApplicationMetadata(recorded, { ...request, options: [{ label: 'A', uses }] }).application_complete).toBe(false);
+});
