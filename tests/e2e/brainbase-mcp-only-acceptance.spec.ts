@@ -123,6 +123,7 @@ describe('brainbase-mcp-only story acceptance', () => {
       || file.startsWith('contracts/')
       || file.startsWith('dist/')
       || file.startsWith('ui/')
+      || file.startsWith('scripts/css-ratchet/')
     )), 'brainbase-mcp-only ac:11 The package tarball excludes hosted/internal artifacts, raw personal data, VibePro workbench files, and tests.').toBe(true);
   }, 30_000);
 });

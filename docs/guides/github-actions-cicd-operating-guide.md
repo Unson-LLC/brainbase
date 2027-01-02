@@ -31,29 +31,25 @@
 
 | ジョブ名 | 目的 | ワークフロー | ランナー |
 | --- | --- | --- | --- |
-| Cloudflare Worker secret同期 | 対象account IDを固定確認し、`brainbase-tenant-runtime`の`BRAINBASE_SERVICE_JWT`を1件だけ更新する | `.github/workflows/docs-cloudflare-pages.yml` | `[self-hosted, Linux, X64, unson-ci-linux]` |
+| Cloudflare Worker secret同期 | 対象account IDを固定確認し、`brainbase-tenant-runtime`の`BRAINBASE_SERVICE_JWT`を1件だけ更新する | `.github/workflows/docs-cloudflare-pages.yml` | `ubuntu-latest` |
 
 ## ランナー
 
-CIの通常jobは、組織のself-hosted runnerである次のラベルだけで実行する。
+すべてのjobをGitHub-hosted runnerで実行する。待ち時間を減らし、環境をそろえるためである。
 
 ```yaml
-runs-on: [self-hosted, Linux, X64, unson-ci-linux]
+runs-on: ubuntu-latest
 ```
 
-`unson-ci-linux`は「CIの標準環境（Ubuntu 24.04、x64のNode 22、python3、PostgreSQL 16、共有の`~/.npm`）を入れ終えたLinuxランナー」を表す組織共通の目印で、特定の機械を指さない。EVO-X2のWSLのLinuxランナー12本に付いており、ほかの機械（Beelinkなど）は環境を確かめてから同じ目印を付けて加える。workflowで新しい目印を使う前に、必ずランナー側へ先に付ける。付いたランナーが1本もないと、jobは待ちのまま止まる。自前のランナーが止まったときや詰まったときは、変数`CI_RUNNER_BACKUP`を`on`にしてGitHub-hosted runner（`ubuntu-latest`）へ逃がす。
+npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish jobも、npmがGitHub-hosted runnerからしか受け付けないため同じである。`formal-release-validate-linux`は`contents: read`だけを持ち、Secrets・OIDC・npm公開・deploy権限を持たない。publish jobはpull requestのheadを読まず、`main`とvalidate jobが作ったartifactだけを使う。
 
-依存パッケージの導入・サービス・コンテナ・Secretsを使わない軽いjobは、`unson-ci-light`で実行する。対象は`adr-index.yml`の`adr-index`と、`vibepro-producer-contract.yml`の`producer-contract`の2つだけである。`unson-ci-linux`が埋まっているときも、軽い検査を待たせないためである。
+マージ用のwrapperは`develop`あてのpull requestに`verify-skill`のcommit statusを求め、このjobがそのstatusを付ける。コメントのときは既定ブランチのスクリプトだけを実行する。`pull_request`では、headがこのリポジトリ自身のときだけ動く。`develop`以外あてのpull requestにはstatusを付けない。判定は`.github/scripts/verify_skill_status.py`で、記録の形式と信頼の条件は社内のrunner-mergeの手順と同じにする。
 
-GitHub-hosted runner（`runs-on: ubuntu-latest`）を使う例外は次のとおり。npm provenance（sigstoreの来歴署名）を付けて公開する`npm-publish.yml`のpublish jobは、`runs-on: ubuntu-latest`で実行する。npmはprovenanceをGitHub-hosted runnerからしか受け付けず、self-hosted runnerでは`npm publish --provenance`が`E422 Unsupported GitHub Actions runner environment: "self-hosted"`で拒否される（2026-10-15、0.41.5のrun 38713407935）。`test.yml`（`build-and-test`と`formal-release-validate-linux`）は、公開リポジトリで自前ランナー依存を持たないため`runs-on: ubuntu-latest`で実行する（自前ランナー枠の圧迫とキュー待ちを回避）。`formal-release-validate-linux`は`contents: read`だけを持ち、Secrets・OIDC・npm公開・deploy権限を持たない。publish jobはpull requestのheadを読まず、`main`とvalidate jobが作ったartifactだけを使う。
+`test.yml`のテストは`--maxWorkers`と`--testTimeout=30000 --hookTimeout=30000`で並列数と上限時間を固定する。`scripts/npm-release.mjs`も並列数を固定する。
 
-`verify-skill.yml`もGitHub-hosted runnerで実行する。マージ用のwrapperは`develop`あてのpull requestに`verify-skill`のcommit statusを求め、このjobがそのstatusを付ける。PRコメントは誰でも書けるので、`issue_comment`で動くこのjobを組織のmachineに載せない。コメントのときは既定ブランチのスクリプトだけを実行する。`pull_request`では、headがこのリポジトリ自身のときだけ動く。`develop`以外あてのpull requestにはstatusを付けない。判定は`.github/scripts/verify_skill_status.py`で、記録の形式と信頼の条件は社内のrunner-mergeの手順と同じにする。
+`actions/setup-node`の`cache: npm`を使わない。`package.json`に`packageManager`を置くとsetup-nodeが自動でcacheするため、置かない。
 
-EVO-X2は1台の機械に複数のrunnerを載せている。Vitestは既定で機械のコア数に合わせて並列数を決めるため、複数のjobが同時に動くと機械が飽和し、変更と無関係なテストが5秒の上限で落ちる（2026-10-15、PR #786で3回続けて発生）。`test.yml`のテストは`--maxWorkers=6 --testTimeout=30000 --hookTimeout=30000`で並列数と上限時間を固定し、Vitestの`pool: 'threads'`、`/dev/shm`上の`TMPDIR`、LPT順スケジューリング、statelessテストでのモジュール再利用、およびビルド済みテストでの重複`npm run build`省略と組み合わせて高速かつ安定に実行する。手元で全テストを3本同時に走らせると、既定では各9〜10件が時間切れになり、4に固定すると全件合格した。`formal-release-validate-linux`が動かす`scripts/npm-release.mjs`も同じ値を使う。
-
-self-hosted runnerのjobは`actions/setup-node`の`cache: npm`を使わない。EVO-X2の15本のrunnerは同じユーザーの`~/.npm`を共有するため、Actions cacheへ保存されるのは全リポジトリが取得したpackageの総量になる。GitHub-hosted runnerのときは74MBだったcacheが、移行後は422MB・660MB・902MB・1087MBと増え、復元に約10分かかって認証が切れ、後処理の保存でjobが20分の上限を超えた（2026-10-15、PR #791で2回）。`~/.npm`はEVO-X2に残るので、Actions cacheを経由しなくても再取得は少ない。`package.json`に`packageManager`を置くとsetup-nodeが自動でcacheするため、置かない。
-
-このリポジトリは公開されている。forkのpull requestをself-hosted runnerで実行すると、未信頼のworkflowとコードが組織のマシンに載る。`pull_request`で動くjobは、headがこのリポジトリ自身のときだけ実行する。
+`pull_request`で動くjobは、headがこのリポジトリ自身のときだけ実行する。
 
 ```yaml
 if: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
@@ -75,7 +71,7 @@ if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.re
 
 各`uses`は、公式リポジトリのタグと一致する40文字のcommit SHAに固定し、行末にそのタグのコメントを付ける。
 
-`pull_request`のworkflow定義は、対象PRの内容が使われる。forkが`if`を消したworkflowを送った場合、GitHubが外部コラボレーターのworkflow承認を維持していることが残りの境界になる。承認後も、このリポジトリの既定workflowはfork headをself-hostedで実行しない。
+`pull_request`のworkflow定義は、対象PRの内容が使われる。forkが`if`を消したworkflowを送った場合、GitHubが外部コラボレーターのworkflow承認を維持していることが残りの境界になる。
 
 ## 必要なSecrets
 
