@@ -1749,7 +1749,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     expect(await readFile(hookStatePath, 'utf8')).toBe(persistedBefore);
   });
 
-  it('enforces kernel openat + O_NOFOLLOW per component under allowed root, rejects symlink/FIFO swaps without blocking, and fails closed when helper is unavailable', async () => {
+  it('enforces kernel openat + O_NOFOLLOW per component under allowed root, rejects symlink/FIFO swaps without blocking, and fails closed when helper is unavailable', { timeout: 60_000 }, async () => {
     const dir = await tempDir();
     const allowedRoot = join(dir, 'brain');
     const outsideDir = join(dir, 'outside-secret');
@@ -1824,17 +1824,28 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     renameSync(backupFile, insideTranscript);
 
     // Case 4d: Leaf file is swapped to a FIFO right before openat() -> O_NONBLOCK + fstat(S_ISREG) rejects immediately without blocking.
-    const fifoStart = Date.now();
+    // The wrapper records how the real helper ended. A helper that blocks on the FIFO is killed and leaves no record.
+    const python = ['/usr/bin/python3', '/usr/local/bin/python3', '/bin/python3'].find((path) => existsSync(path));
+    const helperExit = join(dir, 'helper-exit');
+    const recordingHelper = join(dir, 'recording-helper.sh');
+    await writeFile(recordingHelper, `#!/bin/sh\n"${python}" "$@"\ncode=$?\necho "$code" > "${helperExit}"\nexit "$code"\n`);
+    chmodSync(recordingHelper, 0o755);
+    const recorded = { openatHelperBinary: recordingHelper, helperTimeoutMs: 15_000 };
+    expect(__antigravityHookTestInternals.readTranscriptTailEntries(insideTranscript, readOpts, recorded)).toHaveLength(1);
+    expect((await readFile(helperExit, 'utf8')).trim()).toBe('0');
+    unlinkSync(helperExit);
+
     const entriesAfterFifoSwap = __antigravityHookTestInternals.readTranscriptTailEntries(insideTranscript, readOpts, {
+      ...recorded,
       onBeforeOpen: () => {
         renameSync(insideTranscript, backupFile);
         const mk = spawnSync('mkfifo', [insideTranscript]);
         if (mk.status !== 0) throw new Error('mkfifo failed');
       },
     });
-    const fifoElapsedMs = Date.now() - fifoStart;
     expect(entriesAfterFifoSwap).toEqual([]);
-    expect(fifoElapsedMs).toBeLessThan(1_000);
+    expect(existsSync(helperExit), 'the helper blocked on the FIFO instead of rejecting it').toBe(true);
+    expect((await readFile(helperExit, 'utf8')).trim()).toBe('1');
     unlinkSync(insideTranscript);
     renameSync(backupFile, insideTranscript);
 
@@ -1856,15 +1867,19 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
       openatHelperBinary: failingHelper,
     })).toEqual([]);
 
-    const slowHelper = join(dir, 'slow-helper.sh');
-    await writeFile(slowHelper, '#!/bin/sh\nsleep 2\n');
-    chmodSync(slowHelper, 0o755);
-    const timeoutStart = Date.now();
-    expect(__antigravityHookTestInternals.readTranscriptTailEntries(insideTranscript, readOpts, {
-      openatHelperBinary: slowHelper,
-      helperTimeoutMs: 80,
-    })).toEqual([]);
-    expect(Date.now() - timeoutStart).toBeLessThan(1_000);
+    // A slow helper answers with a valid entry, so the result alone tells whether the time limit cut it off.
+    const readWithSlowHelper = async (sleepSeconds: number, helperTimeoutMs: number) => {
+      const slowHelper = join(dir, `slow-helper-${sleepSeconds}.sh`);
+      await writeFile(slowHelper, `#!/bin/sh\nsleep ${sleepSeconds}\necho '{"step_index":0,"content":"late"}'\n`);
+      chmodSync(slowHelper, 0o755);
+      return __antigravityHookTestInternals.readTranscriptTailEntries(insideTranscript, readOpts, {
+        openatHelperBinary: slowHelper,
+        helperTimeoutMs,
+      });
+    };
+    expect(await readWithSlowHelper(15, 80)).toEqual([]);
+    // Longer than the 1.5s default: the answer arrives only when the configured limit is the one in use.
+    expect(await readWithSlowHelper(2, 30_000)).toEqual([{ step_index: 0, content: 'late' }]);
 
     // End-to-end hook fail-closed check when openat helper binary is unavailable.
     const { home, repo, configPath, env } = await setupConfig();
