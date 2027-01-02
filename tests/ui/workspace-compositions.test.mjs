@@ -182,6 +182,18 @@ describe('business-neutral workspace compositions',()=>{
     const doc=document();const root=doc.createElement('div');const row=workspaceCardRow(doc,{key:'a'});row.top=10;root.append(row);const motion=workspaceRowMotion(root);motion.capture();const replacement=workspaceCardRow(doc,{key:'a'});replacement.top=70;const animation={cancel:vi.fn()};replacement.animate=vi.fn(()=>animation);const added=workspaceCardRow(doc,{key:'b'});added.animate=vi.fn();root.children=[replacement,added];motion.play();expect(replacement.animate).toHaveBeenCalledWith([{transform:'translateY(-60px)'},{transform:'none'}],{duration:320,easing:'cubic-bezier(.2,.8,.2,1)'});expect(added.animate).not.toHaveBeenCalled();motion.destroy();expect(animation.cancel).toHaveBeenCalledOnce();
     const reducedDoc=document(true);const reducedRoot=reducedDoc.createElement('div');const reduced=workspaceCardRow(reducedDoc,{key:'a'});reduced.animate=vi.fn();reducedRoot.append(reduced);const controller=workspaceRowMotion(reducedRoot);controller.capture();reduced.top=90;controller.play();expect(reduced.animate).not.toHaveBeenCalled();
   });
+  it('reads every row position before starting any movement, and moves a nested row only by its own distance',()=>{
+    const doc=document();const root=doc.createElement('div');const order=[];
+    const row=(key,top)=>{const node=workspaceCardRow(doc,{key});node.top=top;node.getBoundingClientRect=()=>{order.push(`read ${key}`);return {top:node.top};};node.animate=vi.fn(()=>{order.push(`move ${key}`);return {cancel:vi.fn()};});return node;};
+    const outer=row('outer',10),inner=row('inner',20),last=row('last',90);outer.append(inner);root.append(outer,last);root.querySelectorAll=()=>[outer,inner,last];
+    const motion=workspaceRowMotion(root);motion.capture();order.length=0;
+    outer.top=60;inner.top=75;last.top=10;motion.play();
+    expect(order).toEqual(['read outer','read inner','read last','move outer','move inner','move last']);
+    expect(outer.animate.mock.calls[0][0][0]).toEqual({transform:'translateY(-50px)'});
+    expect(inner.animate.mock.calls[0][0][0]).toEqual({transform:'translateY(-5px)'});
+    expect(last.animate.mock.calls[0][0][0]).toEqual({transform:'translateY(80px)'});
+    inner.animate.mockClear();motion.capture();outer.top=80;inner.top=95;motion.play();expect(inner.animate).not.toHaveBeenCalled();
+  });
 });
 
 it('composes a frame while retaining the drawer dismissal and opener lifecycle',()=>{

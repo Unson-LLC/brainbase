@@ -52,7 +52,7 @@
 - tests/e2e/onboarding-routine-registration-acceptance.spec.ts (.ts)
 - tests/e2e/onboarding-skills-installer-acceptance.spec.ts (.ts)
 - tests/e2e/onboarding-source-import-extract-acceptance.spec.ts (.ts)
-- tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts (.ts)
+- tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts (.ts)
 - tests/e2e/source-diagnosis-candidates-onboarding-acceptance.spec.ts (.ts)
 - tests/e2e/story-brainbase-portable-ontology-kernel-acceptance.spec.ts (.ts)
 - tests/fixtures.ts (.ts)

@@ -1918,19 +1918,20 @@ export function workspaceRowMotion(root) {
       const amount = parseFloat(rawDuration);
       const duration = Number.isFinite(amount) && amount >= 0 ? amount * (rawDuration.endsWith('ms') ? 1 : 1000) : 320;
       const easing = style?.getPropertyValue('--bb-row-move-ease').trim() || 'cubic-bezier(.2,.8,.2,1)';
-      for (const node of root.querySelectorAll('[data-key]')) {
-        const old = previous.get(node.getAttribute('data-key'));
-        const dy = old === undefined ? 0 : old - node.getBoundingClientRect().top;
+      // Read every position before starting any movement: a started one makes the next read recompute the whole list.
+      const shifts = new Map(), moves = Array.from(root.querySelectorAll('[data-key]'), node => [node, previous.get(node.getAttribute('data-key')) - node.getBoundingClientRect().top]);
+      for (const [node, moved] of moves) {
+        let outer = node.parentNode; while (outer && outer !== root && !shifts.has(outer)) outer = outer.parentNode;
+        const dy = moved - (shifts.get(outer) ?? 0); // a row inside a moving row already travels with it; NaN for a new row
         if (!dy || !node.animate) continue;
         const animation = node.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration, easing });
-        animations.add(animation); animation.finished?.then(() => animations.delete(animation), () => animations.delete(animation));
+        shifts.set(node, moved); animations.add(animation); animation.finished?.then(() => animations.delete(animation), () => animations.delete(animation));
       }
       previous.clear();
     },
     destroy() { for (const animation of animations) animation.cancel(); animations.clear(); previous.clear(); },
   };
 }
-
 
 /** A section inside an input frame, with an optional in-place editing action. */
 export function workspaceSettingsSection(doc, { title, count, countAppearance, action, content, label = title } = {}) {
@@ -1947,7 +1948,6 @@ export function workspaceSettingsSection(doc, { title, count, countAppearance, a
   head.append(heading); if (action) head.append(action); root.append(head);
   appendContent(root, doc, content); return root;
 }
-
 
 /** A supplied category label with a decorative dot; it infers no record type. */
 export function workspaceDotPill(doc, { label, color } = {}) {
