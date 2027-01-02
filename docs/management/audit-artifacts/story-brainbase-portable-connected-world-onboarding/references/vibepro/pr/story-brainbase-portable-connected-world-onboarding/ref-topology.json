@@ -1070,7 +1070,7 @@
       }
     },
     {
-      "branch": "codex/fix-litware-canonical-path",
+      "branch": "codex/fix-salestailor-canonical-path",
       "local_sha": "4bd6f2bda094ddf2fe0e8d7a4d334daca848a576",
       "remotes": {
         "origin": "4bd6f2bda094ddf2fe0e8d7a4d334daca848a576",
@@ -1562,7 +1562,7 @@
       }
     },
     {
-      "branch": "codex/record-litware-env-restore-20260705",
+      "branch": "codex/record-salestailor-env-restore-20260705",
       "local_sha": "00deae5cf441406e03fc301e3a790aa8c921e021",
       "remotes": {
         "origin": "00deae5cf441406e03fc301e3a790aa8c921e021",
