@@ -1030,7 +1030,10 @@ ${scenario === 'timeout' ? 'exec sleep 60' : `export GIT_CONFIG_GLOBAL="$0.confi
 ${scenario === 'ownership' ? 'export GIT_TEST_ASSUME_DIFFERENT_OWNER=1' : ''}
 exec "$0.real" "$@"`}
 `;
-      await writeFile(join(bin, 'git'), gitScript, { mode: 0o755 });
+      // Write the wrapper from a child process. If this worker wrote it, another
+      // worker thread that forks at that moment inherits the open write handle,
+      // and running the wrapper then fails with ETXTBSY instead of reaching Git.
+      execFileSync('/bin/sh', ['-c', 'cat > "$1" && chmod 755 "$1"', 'sh', join(bin, 'git')], { input: gitScript });
       vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH}`);
       const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
       const request = buildJudgmentRequest({

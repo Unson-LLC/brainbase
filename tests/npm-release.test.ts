@@ -375,6 +375,7 @@ describe('npm release CLI', () => {
     await mkdir(path.join(cliRoot, 'scripts'));
     await copyFile(path.join(process.cwd(), 'scripts/npm-release.mjs'), path.join(cliRoot, 'scripts/npm-release.mjs'));
     await copyFile(path.join(process.cwd(), 'scripts/npm-consumer-smoke.mjs'), path.join(cliRoot, 'scripts/npm-consumer-smoke.mjs'));
+    await copyFile(path.join(process.cwd(), 'scripts/consumer-smoke-lock.mjs'), path.join(cliRoot, 'scripts/consumer-smoke-lock.mjs'));
     execFileSync('git', ['init', '-q'], { cwd: cliRoot });
     execFileSync('git', ['config', 'user.email', 'release-test@example.com'], { cwd: cliRoot });
     execFileSync('git', ['config', 'user.name', 'Release Test'], { cwd: cliRoot });
@@ -382,7 +383,7 @@ describe('npm release CLI', () => {
       name: '@unson/brainbase-mcp',
       version: '0.1.0'
     }));
-    execFileSync('git', ['add', 'package.json', 'scripts/npm-release.mjs', 'scripts/npm-consumer-smoke.mjs'], { cwd: cliRoot });
+    execFileSync('git', ['add', 'package.json', 'scripts/npm-release.mjs', 'scripts/npm-consumer-smoke.mjs', 'scripts/consumer-smoke-lock.mjs'], { cwd: cliRoot });
     execFileSync('git', ['commit', '-qm', 'base'], { cwd: cliRoot });
     const planBefore = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: cliRoot, encoding: 'utf8' }).trim();
     await writeFile(path.join(cliRoot, 'package.json'), JSON.stringify({
@@ -956,6 +957,7 @@ describe('npm release CLI', () => {
     await mkdir(path.join(cliRoot, 'scripts'));
     await copyFile(path.join(process.cwd(), 'scripts/npm-release.mjs'), path.join(cliRoot, 'scripts/npm-release.mjs'));
     await copyFile(path.join(process.cwd(), 'scripts/npm-consumer-smoke.mjs'), path.join(cliRoot, 'scripts/npm-consumer-smoke.mjs'));
+    await copyFile(path.join(process.cwd(), 'scripts/consumer-smoke-lock.mjs'), path.join(cliRoot, 'scripts/consumer-smoke-lock.mjs'));
     await writeFile(path.join(cliRoot, 'package.json'), JSON.stringify({
       name: '@unson/brainbase-mcp',
       version: '0.1.0'
@@ -963,7 +965,7 @@ describe('npm release CLI', () => {
     execFileSync('git', ['init', '-q'], { cwd: cliRoot });
     execFileSync('git', ['config', 'user.email', 'release-test@example.com'], { cwd: cliRoot });
     execFileSync('git', ['config', 'user.name', 'Release Test'], { cwd: cliRoot });
-    execFileSync('git', ['add', 'package.json', 'scripts/npm-release.mjs', 'scripts/npm-consumer-smoke.mjs'], { cwd: cliRoot });
+    execFileSync('git', ['add', 'package.json', 'scripts/npm-release.mjs', 'scripts/npm-consumer-smoke.mjs', 'scripts/consumer-smoke-lock.mjs'], { cwd: cliRoot });
     execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: cliRoot });
     const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: cliRoot, encoding: 'utf8' }).trim();
 

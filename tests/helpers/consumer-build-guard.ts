@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
 import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -101,4 +102,15 @@ export async function getConsumerReleaseArtifact(
 
   if (await waitForFile(metadataPath)) return loadShared();
   return createReleaseArtifact(root, artifactRoot, version, sha, execute);
+}
+
+/**
+ * Environment that makes a consumer smoke install the locked dependency versions from
+ * the npm cache `npm ci` filled, instead of asking the registry for about 270 files.
+ */
+export function lockedConsumerInstall(root: string): Record<string, string> {
+  return {
+    BRAINBASE_CONSUMER_SMOKE_LOCKFILE: path.join(root, 'package-lock.json'),
+    BRAINBASE_CONSUMER_SMOKE_NPM_CACHE: execFileSync('npm', ['config', 'get', 'cache'], { cwd: root, encoding: 'utf8' }).trim()
+  };
 }

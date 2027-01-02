@@ -5,6 +5,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareLockedInstall } from './consumer-smoke-lock.mjs';
 
 function run(command, args, cwd, environment) {
   const result = spawnSync(command, args, {
@@ -52,12 +53,13 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
   };
 }
 
-function installTarball(tarballPath, consumerRoot, environment) {
+function installTarball(tarballPath, consumerRoot, environment, locked) {
   const installEnvironment = {
     ...environment,
+    ...locked.environment,
     PATH: [process.env.PATH, environment.PATH].filter(Boolean).join(path.delimiter)
   };
-  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], consumerRoot, installEnvironment);
+  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...locked.args, tarballPath], consumerRoot, installEnvironment);
 }
 
 function harnessProbeSource() {
@@ -361,7 +363,8 @@ export async function runJudgmentHarnessConsumerSmoke(tarballPath, options = {})
       private: true,
       type: 'module'
     }, null, 2)}\n`);
-    installTarball(absoluteTarball, consumerRoot, environment);
+    const locked = await prepareLockedInstall(options.environment ?? process.env, consumerRoot);
+    installTarball(absoluteTarball, consumerRoot, environment, locked);
 
     const installedPackageRoot = path.join(consumerRoot, 'node_modules/@unson/brainbase-mcp');
     const manifest = JSON.parse(await readFile(path.join(installedPackageRoot, 'package.json'), 'utf8'));
