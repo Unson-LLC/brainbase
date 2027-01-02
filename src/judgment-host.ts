@@ -32,6 +32,10 @@ import {
 } from './judgment-event-adapter.js';
 import type { JudgmentKnowledgeEventSink } from './judgment-event-outbox.js';
 import { containsJudgmentFrameCredential } from './judgment-frame.js';
+import {
+  evaluateJudgmentFrameStop, judgmentFrameToolKind, recordJudgmentFrameToolUse, type JudgmentFramePort, type JudgmentFrameTurnJournal
+} from './judgment-frame-stop.js';
+export type { JudgmentFrameEvidenceEvent, JudgmentFramePort, JudgmentFrameStopContext } from './judgment-frame-stop.js';
 import { canonicalJson } from './judgment-resolution-contract.js';
 import { persistJudgmentTurnInput, resolveJudgmentJournalRoot } from './judgment-turn-input.js';
 import {
@@ -310,6 +314,8 @@ export interface JudgmentHostOptions {
   trustedConversationMessages?: ConversationMessage[];
   /** Optional adapter-owned queue. The default Host lifecycle remains unchanged. */
   knowledgeEventSink?: JudgmentKnowledgeEventSink;
+  /** Optional judgment frame check at Stop; see `judgment-frame-stop.ts`. */
+  judgmentFrame?: JudgmentFramePort;
 }
 
 /**
@@ -436,7 +442,7 @@ export interface JudgmentAutonomyReceipt {
 
 export interface JudgmentStopBlock {
   decision: 'block';
-  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record';
+  block_kind?: 'autonomy_continue' | 'audit_repair' | 'semantic_replan' | 'personal_kg_answer_record' | 'judgment_frame';
   reason: string;
 }
 
@@ -1965,19 +1971,7 @@ async function recordToolUse(
   const portableTool = portableKnowledgeTool(toolName);
   if (!portableTool && !resolverFailure) return null;
   return withTurnLock(paths.lock, async () => {
-    let episode: JudgmentEpisode;
-    try {
-      episode = readEpisode(paths.episode);
-      verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        throw new Error('judgment_orphan_post_tool_use');
-      }
-      throw error;
-    }
-    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) {
-      throw new Error('judgment_episode_binding_mismatch');
-    }
+    const episode = readOpenEpisode(paths, sessionRef, turnId, expectedHostBinding, 'judgment_orphan_post_tool_use');
     try {
       readFinal(paths.final);
       throw new Error('judgment_episode_already_finalized');
@@ -2071,19 +2065,7 @@ async function recordPersonalKgAnswer(
 ): Promise<void> {
   if (!answerRecordAccepted(payload.tool_response)) return;
   await withTurnLock(paths.lock, async () => {
-    let episode: JudgmentEpisode;
-    try {
-      episode = readEpisode(paths.episode);
-      verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        throw new Error('judgment_orphan_post_tool_use');
-      }
-      throw error;
-    }
-    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) {
-      throw new Error('judgment_episode_binding_mismatch');
-    }
+    const episode = readOpenEpisode(paths, sessionRef, turnId, expectedHostBinding, 'judgment_orphan_post_tool_use');
     const target = join(paths.answerRecords, `${sha256(toolUseId)}.json`);
     if (existsSync(journalPath(target))) return;
     writeImmutableJson(target, {
@@ -2137,6 +2119,34 @@ async function evaluatePersonalKgAnswerStop(
         + 'brainbase_personal_kg_answer_recordを呼び、読んだ記録が質問に直接答えているか（resolved / ambiguous / no_answer / conflicting / stale / unavailable）と参照したreference_idsを記録してから、回答を終えてください。'
     };
   });
+}
+
+/** The verified episode of an open turn; `orphanCode` when the turn has none. */
+function readOpenEpisode(paths: ReturnType<typeof journalPaths>, sessionRef: string, turnId: string, binding: JudgmentHostBinding, orphanCode: string): JudgmentEpisode {
+  let episode: JudgmentEpisode;
+  try {
+    episode = readEpisode(paths.episode);
+    verifyEpisodeAdoption(episode, paths.target, binding);
+  } catch (error) {
+    throw error instanceof Error && 'code' in error && error.code === 'ENOENT' ? new Error(orphanCode) : error;
+  }
+  if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) throw new Error('judgment_episode_binding_mismatch');
+  return episode;
+}
+
+function frameTurnJournal(payload: JudgmentHookPayload, env: Environment, binding: JudgmentHostBinding): JudgmentFrameTurnJournal {
+  const { sessionRef, turnId } = hookIdentity(payload);
+  const paths = journalPaths(sessionRef, turnId, env);
+  const turnRef = sha256(turnId);
+  return {
+    session_ref: sessionRef, turn_id: turnId, directory: paths.directory,
+    events: join(paths.directory, `${turnRef}.frame-evidence`), repair: join(paths.directory, `${turnRef}.frame-repair.json`),
+    lock: (run) => withTurnLock(paths.lock, run),
+    finalized: () => existsSync(journalPath(paths.final)),
+    episode: (orphanCode) => readOpenEpisode(paths, sessionRef, turnId, binding, orphanCode).adoption,
+    readJson: readJsonArtifact,
+    writeImmutable: writeImmutableJson
+  };
 }
 
 interface JudgmentAutonomyStopSnapshot {
@@ -2230,19 +2240,7 @@ async function autonomyStopSnapshot(
   const { sessionRef, turnId } = hookIdentity(payload);
   const paths = journalPaths(sessionRef, turnId, env);
   return withTurnLock(paths.lock, async () => {
-    let episode: JudgmentEpisode;
-    try {
-      episode = readEpisode(paths.episode);
-      verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        throw new Error('judgment_orphan_stop');
-      }
-      throw error;
-    }
-    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) {
-      throw new Error('judgment_episode_binding_mismatch');
-    }
+    const episode = readOpenEpisode(paths, sessionRef, turnId, expectedHostBinding, 'judgment_orphan_stop');
     try {
       readFinal(paths.final);
       return null;
@@ -2490,17 +2488,7 @@ async function finalizeEpisode(
     output: JudgmentFinalReceipt | JudgmentStopBlock;
     wmCandidate: SessionWorldModelFinalizeCandidate | null;
   }>(paths.lock, async () => {
-    let episode: JudgmentEpisode;
-    try {
-      episode = readEpisode(paths.episode);
-      verifyEpisodeAdoption(episode, paths.target, expectedHostBinding);
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') throw new Error('judgment_orphan_stop');
-      throw error;
-    }
-    if (episode.session_ref !== sessionRef || episode.turn_id !== turnId) {
-      throw new Error('judgment_episode_binding_mismatch');
-    }
+    const episode = readOpenEpisode(paths, sessionRef, turnId, expectedHostBinding, 'judgment_orphan_stop');
     const events = readEvents(paths.events);
     const eventSetDigest = sha256(canonicalJson(events));
     const expectedAuditLines = requiredAuditLines(episode, events);
@@ -2788,6 +2776,13 @@ async function processJudgmentHookInScope(
   if (eventName === 'PostToolUse' || eventName === 'PostToolUseFailure') {
     if (options.onDelegationEvent
       && await notifyDelegationEvent(payload, env, expectedHostBinding, eventName, options.onDelegationEvent)) return {};
+    if (options.judgmentFrame && judgmentFrameToolKind(payload.tool_name ?? payload.toolName)) {
+      await recordJudgmentFrameToolUse(frameTurnJournal(payload, env, expectedHostBinding), {
+        toolUseId: payload.tool_use_id, toolName: payload.tool_name ?? payload.toolName,
+        input: payload.tool_input ?? null, response: payload.tool_response ?? null, failed: eventName === 'PostToolUseFailure'
+      });
+      return {};
+    }
     const event = await recordToolUse(payload, env, expectedHostBinding);
     return event ? { systemMessage: event.display_line } : {};
   }
@@ -2813,6 +2808,9 @@ async function processJudgmentHookInScope(
     if (autonomyBlock) return autonomyBlock;
     const personalKgBlock = await evaluatePersonalKgAnswerStop(payload, env);
     if (personalKgBlock) return personalKgBlock;
+    const frameBlock = options.judgmentFrame
+      && await evaluateJudgmentFrameStop(frameTurnJournal(payload, env, expectedHostBinding), options.judgmentFrame, payload.stop_hook_active === true);
+    if (frameBlock) return frameBlock;
     const output = await finalizeEpisode(payload, env, options, expectedHostBinding);
     if ('decision' in output && output.decision === 'block' && payload.stop_hook_active === true) {
       throw new Error('judgment_stop_repair_exhausted');

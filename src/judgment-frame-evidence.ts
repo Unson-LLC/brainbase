@@ -202,3 +202,104 @@ export function sessionFrameCatalogDigests(sessionDirectory: string, currentEven
   }
   return [...digests].sort();
 }
+
+/** The kind of event a frame tool call becomes, or null for any other tool. */
+export type JudgmentFrameToolEventKind = 'frame_catalog' | 'frame_read' | 'frame';
+
+const FRAME_TOOL_KINDS: Readonly<Record<string, JudgmentFrameToolEventKind>> = Object.freeze({
+  brainbase_judgment_frame_catalog: 'frame_catalog',
+  brainbase_judgment_frame_read: 'frame_read',
+  brainbase_judgment_frame_record: 'frame',
+});
+
+/** `mcp__brainbase__brainbase_judgment_frame_read` and `brainbase_judgment_frame_read` name the same tool. */
+export function judgmentFrameToolKind(toolName: unknown): JudgmentFrameToolEventKind | null {
+  if (typeof toolName !== 'string') return null;
+  const name = toolName.split(/__|[/.]/u).filter(Boolean).at(-1) ?? '';
+  return Object.hasOwn(FRAME_TOOL_KINDS, name) ? FRAME_TOOL_KINDS[name] : null;
+}
+
+// A tool result reaches a Host as the value itself, as `{ status, data }`, as
+// MCP `structuredContent`, or as JSON in a text block. Every such wrapper is
+// opened, a few levels deep, and the candidates are returned in order.
+function resultCandidates(value: unknown): Loose[] {
+  const found: Loose[] = [];
+  const visit = (candidate: unknown, depth: number) => {
+    if (depth > 3 || !candidate || typeof candidate !== 'object' || Array.isArray(candidate)) return;
+    const item = candidate as Loose;
+    found.push(item);
+    if (item.status !== undefined && item.status !== 'ok') return;
+    visit(item.data, depth + 1);
+    visit(item.structuredContent, depth + 1);
+    if (Array.isArray(item.content)) {
+      for (const block of item.content) {
+        if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+        try {
+          visit(JSON.parse(block.text), depth + 1);
+        } catch {
+          // Text content is not required to be JSON.
+        }
+      }
+    }
+  };
+  visit(value, 0);
+  return found;
+}
+
+/** A frame tool call reduced to the digest-only shape `hasCompleteJudgmentFrame` reads. */
+export interface JudgmentFrameToolEvidence {
+  event_kind: JudgmentFrameToolEventKind;
+  success: boolean;
+  safe_metadata: Record<string, unknown>;
+}
+
+/**
+ * Evidence of one frame tool call, or null when the tool is not a frame tool.
+ * A failed call, or a result that does not answer the request, is kept with
+ * `success: false` and no metadata. Bodies, option labels and the reasons the
+ * model wrote are never kept; only references and digests are.
+ */
+export function judgmentFrameToolEvidence(
+  { toolName, input, response, failed = false }: { toolName: unknown; input: unknown; response: unknown; failed?: boolean },
+): JudgmentFrameToolEvidence | null {
+  const kind = judgmentFrameToolKind(toolName);
+  if (!kind) return null;
+  const rejected = { event_kind: kind, success: false, safe_metadata: {} };
+  if (failed || (response as Loose)?.isError === true) return rejected;
+  const candidates = resultCandidates(response);
+  if (kind === 'frame_catalog') {
+    const catalog = candidates.find((item) => item.schema_version === 'brainbase-judgment-frame-catalog-v1'
+      && validDigest(item.catalog_digest) && typeof item.catalog === 'string');
+    return catalog
+      ? { event_kind: kind, success: true, safe_metadata: { judgment_frame_catalog: { catalog_digest: catalog.catalog_digest } } }
+      : rejected;
+  }
+  if (kind === 'frame_read') {
+    const read = candidates.map((item) => frameReadMetadata(item, input)).find(Boolean);
+    return read ? { event_kind: kind, success: true, safe_metadata: { judgment_frame_read: read } } : rejected;
+  }
+  const request = input as Loose;
+  // Selections come from the model and are kept as references, so only a
+  // bounded list of known kinds with short references is accepted.
+  const selectionsValid = Array.isArray(request?.selections) && request.selections.length <= 24
+    && request.selections.every((item: Loose) => Object.hasOwn(roles, item?.kind)
+      && text(item.ref) && item.ref.length <= 200);
+  if (!selectionsValid) return rejected;
+  const recorded = candidates.find((item) => item.schema_version === 'brainbase-judgment-frame-v1'
+    && validDigest(item.catalog_digest) && item.catalog_digest === request?.catalog_digest
+    && Array.isArray(item.selections));
+  return recorded
+    ? {
+      event_kind: kind,
+      success: true,
+      safe_metadata: {
+        judgment_frame: { catalog_digest: recorded.catalog_digest, ...frameApplicationMetadata(recorded, input) },
+      },
+    }
+    : rejected;
+}
+
+/** Whether `value` is a list of `sha256:` digests. */
+export function isJudgmentFrameCatalogDigestList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length <= 1024 && value.every(validDigest);
+}
