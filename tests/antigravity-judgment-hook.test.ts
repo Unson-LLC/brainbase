@@ -56,6 +56,51 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
+/** CPU time of this thread, so busy neighbours and child processes do not count. Older Node falls back to the clock. */
+function threadCpuMs(): number {
+  const { threadCpuUsage } = process as unknown as { threadCpuUsage?: () => { user: number; system: number } };
+  if (!threadCpuUsage) return performance.now();
+  const { user, system } = threadCpuUsage.call(process);
+  return (user + system) / 1_000;
+}
+
+/**
+ * Checks growth instead of elapsed time, so the speed of the machine does not matter: for a 4x longer
+ * input, linear work costs up to 4x and quadratic work 16x. Some kernels only advance the CPU time of a
+ * thread on a timer tick (up to 10ms), so one short run can read as 0. Each sample therefore repeats the
+ * run until it has used several ticks of CPU time, and compares the time per run. Noise mostly adds time,
+ * so the smallest of up to three samples is compared, and more are taken only while the growth looks too steep.
+ */
+function expectLinearGrowth<T>(smallLength: number, prepare: (length: number) => { run: () => T; expected: T }): void {
+  const maxGrowth = 8;
+  const minSampleMs = 50;
+  const small = prepare(smallLength);
+  const large = prepare(smallLength * 4);
+  const runOnce = ({ run, expected }: { run: () => T; expected: T }) => {
+    expect(run() === expected, 'unexpected result for the adversarial input').toBe(true);
+  };
+  const msPerRun = (target: { run: () => T; expected: T }) => {
+    const startedAt = threadCpuMs();
+    let runs = 0;
+    let elapsed = 0;
+    while (elapsed < minSampleMs) {
+      runOnce(target);
+      runs += 1;
+      elapsed = threadCpuMs() - startedAt;
+    }
+    return elapsed / runs; // Always above 0, because the loop ends only after minSampleMs.
+  };
+  runOnce(small); // Warm up, so one-off compilation does not inflate the small sample.
+  let smallMs = Infinity;
+  let largeMs = Infinity;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    smallMs = Math.min(smallMs, msPerRun(small));
+    largeMs = Math.min(largeMs, msPerRun(large));
+    if (largeMs < smallMs * maxGrowth) return;
+  }
+  expect(largeMs / smallMs, `4x input: ${smallMs.toFixed(3)}ms -> ${largeMs.toFixed(3)}ms per run`).toBeLessThan(maxGrowth);
+}
+
 async function canonicalTranscriptPath(home: string, conversationId: string): Promise<string> {
   const filePath = join(
     home,
@@ -3456,72 +3501,43 @@ describe('transcript truncation recovery (transcript_full.jsonl & steps/<n>/outp
 
   it('evaluates truncation marker and file URL patterns in linear time without quadratic ReDoS backtracking', async () => {
     const dir = await tempDir();
-    const conversationId = 'conv-redos-regression';
-    const logsDir = join(dir, conversationId, '.system_generated', 'logs');
-    await mkdir(logsDir, { recursive: true });
-    const transcriptPath = join(logsDir, 'transcript.jsonl');
-    const fullTranscriptPath = join(logsDir, 'transcript_full.jsonl');
-
-    const adversarialSpaces = ' '.repeat(120_000);
-    const validJsonWithAdversarialMarker = JSON.stringify({
+    const validJsonWithMarker = (length: number) => JSON.stringify({
       ok: true,
-      note: `<truncated 1 bytes${adversarialSpaces}`,
+      note: `<truncated 1 bytes${' '.repeat(length)}`,
     });
-    const invalidTextWithAdversarialMarker = `not-json <truncated 1 bytes${adversarialSpaces}end`;
-    const adversarialUrlBanner = `The tool's output was truncated due to being too long. You can find the full output in a file at file:///${'.'.repeat(60_000)}a`;
+    const invalidTextWithMarker = (length: number) => `not-json <truncated 1 bytes${' '.repeat(length)}end`;
+    const urlBanner = (length: number) => `The tool's output was truncated due to being too long. You can find the full output in a file at file:///${'.'.repeat(length)}a`;
 
-    await writeFile(transcriptPath, [
-      JSON.stringify({
-        step_index: 1,
-        source: 'MODEL',
-        type: 'GENERIC',
-        content: 'Created At: 2026-11-27T01:00:00+09:00\n{"ok":true,\n<truncated 400 bytes>',
-        truncated_fields: ['content'],
+    const conversationFor = (length: number) => `conv-redos-regression-${length}`;
+    const transcriptFor = (length: number) => join(dir, conversationFor(length), '.system_generated', 'logs', 'transcript.jsonl');
+    const row = (stepIndex: number, content: string, truncated = false) => JSON.stringify({
+      step_index: stepIndex,
+      source: 'MODEL',
+      type: 'GENERIC',
+      content: `Created At: 2026-11-27T01:00:00+09:00\n${content}`,
+      ...(truncated ? { truncated_fields: ['content'] } : {}),
+    });
+    for (const length of [15_000, 60_000]) {
+      await mkdir(dirname(transcriptFor(length)), { recursive: true });
+      await writeFile(transcriptFor(length), `${[
+        row(1, '{"ok":true,\n<truncated 400 bytes>', true),
+        row(2, invalidTextWithMarker(length)),
+        row(3, urlBanner(length), true),
+      ].join('\n')}\n`);
+      await writeFile(join(dirname(transcriptFor(length)), 'transcript_full.jsonl'), `${row(1, validJsonWithMarker(length))}\n`);
+    }
+
+    const extractStep = (step: number, expectedFor: (length: number) => string | null) => (length: number) => ({
+      run: () => extractToolResultFromTranscript(transcriptFor(length), step, {
+        conversationId: conversationFor(length),
+        allowedTranscriptRoots: [dir],
       }),
-      JSON.stringify({
-        step_index: 2,
-        source: 'MODEL',
-        type: 'GENERIC',
-        content: `Created At: 2026-11-27T01:01:00+09:00\n${invalidTextWithAdversarialMarker}`,
-      }),
-      JSON.stringify({
-        step_index: 3,
-        source: 'MODEL',
-        type: 'GENERIC',
-        content: `Created At: 2026-11-27T01:02:00+09:00\n${adversarialUrlBanner}`,
-        truncated_fields: ['content'],
-      }),
-    ].join('\n') + '\n');
-
-    await writeFile(fullTranscriptPath, [
-      JSON.stringify({
-        step_index: 1,
-        source: 'MODEL',
-        type: 'GENERIC',
-        content: `Created At: 2026-11-27T01:00:00+09:00\n${validJsonWithAdversarialMarker}`,
-      }),
-    ].join('\n') + '\n');
-
-    const readOpts = { conversationId, allowedTranscriptRoots: [dir] };
-
-    const start1 = performance.now();
-    const recovered1 = extractToolResultFromTranscript(transcriptPath, 1, readOpts);
-    const elapsed1 = performance.now() - start1;
-    expect(recovered1).toBe(validJsonWithAdversarialMarker);
-    expect(elapsed1).toBeLessThan(500);
-
-    const start2 = performance.now();
-    const recovered2 = extractToolResultFromTranscript(transcriptPath, 2, readOpts);
-    const elapsed2 = performance.now() - start2;
-    expect(recovered2).toBe(invalidTextWithAdversarialMarker);
-    expect(elapsed2).toBeLessThan(500);
-
-    const start3 = performance.now();
-    const recovered3 = extractToolResultFromTranscript(transcriptPath, 3, readOpts);
-    const elapsed3 = performance.now() - start3;
-    expect(recovered3).toBeNull();
-    expect(elapsed3).toBeLessThan(500);
-  });
+      expected: expectedFor(length),
+    });
+    expectLinearGrowth(15_000, extractStep(1, validJsonWithMarker));
+    expectLinearGrowth(15_000, extractStep(2, invalidTextWithMarker));
+    expectLinearGrowth(15_000, extractStep(3, () => null));
+  }, 60_000); // Every repeated run starts a helper process, which takes wall-clock time but little CPU time.
 
   it('supports tool_call_id matching, no-URL stepIdx+1 fallback, and ignores non-banner file:// URLs in tool body', async () => {
     const dir = await tempDir();
@@ -5128,15 +5144,12 @@ describe('Phase 2 pre-rollout Antigravity hook fixes (PR-A1 Fix 1, Wave 2 Fix 2 
     expect(stripOrcaInjectedPreambles(soulOnlyPrompt).length).toBeGreaterThan(0);
 
     // Adversarial ReDoS regression: deeply repeated unclosed prefixes and unclosed fences finish in linear time and fail safe.
-    const adversarial = `${'[Orca: '.repeat(5000)}unclosed`;
-    const startedAt = Date.now();
-    expect(stripOrcaInjectedPreambles(adversarial)).toBe(adversarial);
-    expect(Date.now() - startedAt).toBeLessThan(200);
-
-    const adversarialUnclosedFences = `[Your SOUL.md was updated; ref]\n${'[Orca: your live work now, ref]\n<<<\n'.repeat(5000)}tail`;
-    const fenceStartedAt = Date.now();
-    expect(stripOrcaInjectedPreambles(adversarialUnclosedFences)).toBe(adversarialUnclosedFences);
-    expect(Date.now() - fenceStartedAt).toBeLessThan(200);
+    const untouched = (build: (length: number) => string) => (length: number) => {
+      const text = build(length);
+      return { run: () => stripOrcaInjectedPreambles(text), expected: text };
+    };
+    expectLinearGrowth(5_000, untouched((length) => `${'[Orca: '.repeat(length)}unclosed`));
+    expectLinearGrowth(5_000, untouched((length) => `[Your SOUL.md was updated; ref]\n${'[Orca: your live work now, ref]\n<<<\n'.repeat(length)}tail`));
   });
 
   it('Bug B Trap 2: restores trailing MCP owner-audit and connection_scope blocks from Markdown/JSON concatenated outputs while strictly rejecting mid-body and duplicate-trailer spoofing', async () => {
