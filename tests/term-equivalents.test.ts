@@ -20,4 +20,28 @@ describe('host-supplied term equivalents', () => {
       expect(() => readTermEquivalents(raw), raw).toThrowError('BRAINBASE_TERM_EQUIVALENTS');
     }
   });
+
+  it('rejects terms that are the same after normalization', () => {
+    for (const raw of [
+      '{"Foo":["a"],"foo":["b"]}',
+      '{"foo":["a"],"ｆｏｏ":["b"]}',
+      '{"le foo":["a"]," le  foo ":["b"]}',
+      '{"foo":["a"],"foo":["b"]}',
+      '{"foo":["a"],"\\u0066oo":["b"]}',
+    ]) {
+      expect(() => readTermEquivalents(raw), raw).toThrowError('more than once');
+    }
+  });
+
+  it('rejects an empty term', () => {
+    for (const raw of ['{"":["a"]}', '{"  ":["a"]}', '{"foo":["a"],"　":["b"]}']) {
+      expect(() => readTermEquivalents(raw), raw).toThrowError('empty term');
+    }
+  });
+
+  it('does not mistake text inside the values for a repeated term', () => {
+    const terms = readTermEquivalents('{"foo":["bar","a \\"foo\\": b"],"bar":["foo"]}');
+    expect([...terms.keys()]).toEqual(['foo', 'bar']);
+    expect(terms.get('foo')).toEqual(['bar', 'a "foo": b']);
+  });
 });

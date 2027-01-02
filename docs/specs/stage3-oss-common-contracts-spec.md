@@ -4,7 +4,8 @@
 
 `normalizeRunReceipt(payload)`は、`run_receipt.v1` envelopeを検証し、次を返す。
 
-- `source`: `mana`、`codex_automations`、`github_actions`、`salestailor`、`openryoko`、`openclaw`、`orca`のいずれか。
+- `source`: `mana`、`codex_automations`、`github_actions`、`openryoko`、`openclaw`、`orca`、またはホストが足した名前のいずれか。それ以外は`unsupported_source_type`で拒否する。
+  - ホストは環境変数`BRAINBASE_RUN_RECEIPT_SOURCE_TYPES`にカンマ区切りで名前を足せる（例: `sample_runner,other_runner`）。既定の名前は減らせない。各名前は小文字で始まる小文字・数字・`_`の1〜64文字とし、前後の空白と空の要素は無視する。形が正しくない時は受領の検証時に例外で止まる。値は`normalizeRunReceipt`を呼ぶたびに読む。
 - `run`: project、external run、status、evidence、timestamp、metrics、evidence refsを正規化する。本文、raw log、transcript、customer text、payloadは受け付けない。
 - `delivery`: canonical `idempotency_key`、attempt、sent_at。
 - `immutable`、`payload_digest`、`identity`、`projection`。

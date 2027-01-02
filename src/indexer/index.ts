@@ -88,7 +88,8 @@ export function containsFirstPersonReference(query: string): boolean {
 }
 /**
  * Spelling variants that the search treats as the same term. The package ships
- * none: a host passes its own as JSON, e.g. {"sampleco":["サンプル社"]}.
+ * none: a host passes its own as JSON, e.g. {"sampleco":["サンプル社"]}. Terms
+ * are compared after normalization, so an empty or repeated term is an error.
  */
 export function readTermEquivalents(raw: string | undefined): Map<string, string[]> {
   if (!raw?.trim()) return new Map();
@@ -101,6 +102,15 @@ export function readTermEquivalents(raw: string | undefined): Map<string, string
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
     || !Object.values(parsed).every((list) => Array.isArray(list) && list.every((item) => typeof item === 'string' && item.trim()))) {
     throw new Error('BRAINBASE_TERM_EQUIVALENTS must map each term to an array of non-empty strings');
+  }
+  // JSON.parse keeps only the last of two identical keys, so count them in the text.
+  const terms = [...raw.matchAll(/("(?:[^"\\]|\\.)*")(\s*:)?/g)]
+    .filter((match) => match[2])
+    .map((match) => normalizeResolverText(JSON.parse(match[1]!) as string));
+  if (terms.includes('')) throw new Error('BRAINBASE_TERM_EQUIVALENTS must not contain an empty term');
+  const repeated = terms.find((term, position) => terms.indexOf(term) !== position);
+  if (repeated !== undefined) {
+    throw new Error(`BRAINBASE_TERM_EQUIVALENTS lists the same term more than once: ${JSON.stringify(repeated)}`);
   }
   return new Map(Object.entries(parsed as Record<string, string[]>).map(([term, list]) => [normalizeResolverText(term), list]));
 }
