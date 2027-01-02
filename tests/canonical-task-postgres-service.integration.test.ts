@@ -62,7 +62,7 @@ const actor = (id: string, org: string, idempotencyKey: string): TestContext => 
   orgMemberships: [org],
 });
 
-const projectOrg = new Map<string, string>([['project-112', 'org-techknight']]);
+const projectOrg = new Map<string, string>([['project-112', 'org-northwind']]);
 const revokedPrincipals = new Set<string>();
 
 function forbidden(message: string): never {
@@ -144,7 +144,7 @@ async function restoreReadiness(): Promise<void> {
   expect(result.ready).toBe(true);
 }
 
-function createServiceContext(id: string, org = 'org-techknight', key = `key-${id}`): TestContext {
+function createServiceContext(id: string, org = 'org-northwind', key = `key-${id}`): TestContext {
   return actor(id, org, key);
 }
 
@@ -465,7 +465,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
   });
 
   it('persists Service CRUD and coordinated replay in real PostgreSQL with host authorization boundaries', async () => {
-    const owner = createServiceContext('person-a', 'org-techknight', 'create-project-1');
+    const owner = createServiceContext('person-a', 'org-northwind', 'create-project-1');
     const projectTask = await service.createTask({
       title: 'Project 112 task',
       assignee_person_id: 'person-a',
@@ -491,7 +491,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
     expect(auditCalls).toBe(2);
     expect(auditEntries.size).toBe(1);
 
-    const sameOrgReader = createServiceContext('person-b', 'org-techknight', 'read-project-1');
+    const sameOrgReader = createServiceContext('person-b', 'org-northwind', 'read-project-1');
     await expect(service.getTask(projectTask.id, sameOrgReader)).resolves.toMatchObject({ id: projectTask.id });
     const otherOrgReader = createServiceContext('person-c', 'org-other', 'read-project-2');
     await expect(service.getTask(projectTask.id, otherOrgReader)).rejects.toMatchObject({
@@ -503,7 +503,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       title: 'Assignee-only task',
       assignee_person_id: 'person-a',
       project_codes: [],
-    }, createServiceContext('person-a', 'org-techknight', 'create-unscoped-1'));
+    }, createServiceContext('person-a', 'org-northwind', 'create-unscoped-1'));
     await expect(service.getTask(unscopedTask.id, sameOrgReader)).rejects.toMatchObject({
       code: 'forbidden',
       status: 403,
@@ -513,14 +513,14 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       projectTask.id,
       { title: 'Project 112 task updated' },
       1,
-      createServiceContext('person-a', 'org-techknight', 'update-project-1'),
+      createServiceContext('person-a', 'org-northwind', 'update-project-1'),
     );
     expect(updated).toMatchObject({ id: projectTask.id, title: 'Project 112 task updated', version: 2 });
     const updateReplay = await service.updateTask(
       projectTask.id,
       { title: 'Project 112 task updated' },
       1,
-      createServiceContext('person-a', 'org-techknight', 'update-project-1'),
+      createServiceContext('person-a', 'org-northwind', 'update-project-1'),
     );
     expect(updateReplay).toMatchObject({ id: projectTask.id, version: 2 });
 
@@ -528,11 +528,11 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       projectTask.id,
       'in_progress',
       2,
-      createServiceContext('person-a', 'org-techknight', 'transition-project-1'),
+      createServiceContext('person-a', 'org-northwind', 'transition-project-1'),
     );
     expect(transitioned).toMatchObject({ id: projectTask.id, status: 'in_progress', version: 3 });
 
-    const deleteContext = createServiceContext('person-a', 'org-techknight', 'delete-project-1');
+    const deleteContext = createServiceContext('person-a', 'org-northwind', 'delete-project-1');
     const deleted = await service.deleteTask(projectTask.id, 3, deleteContext);
     expect(deleted).toEqual({ task_id: projectTask.id, deleted: true, version: 4 });
     await expect(pool.query(
@@ -639,7 +639,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       title: 'Atomic commit task',
       assignee_person_id: 'person-a',
       project_codes: ['project-112'],
-    }, createServiceContext('person-a', 'org-techknight', 'atomic-commit-1'));
+    }, createServiceContext('person-a', 'org-northwind', 'atomic-commit-1'));
     expect(clientSeen).not.toBeNull();
     const committed = await pool.query(
       'SELECT id FROM canonical_tasks WHERE idempotency_key LIKE $1',
@@ -663,7 +663,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       title: 'Atomic rollback task',
       assignee_person_id: 'person-a',
       project_codes: ['project-112'],
-    }, createServiceContext('person-a', 'org-techknight', 'atomic-rollback-1')))
+    }, createServiceContext('person-a', 'org-northwind', 'atomic-rollback-1')))
       .rejects.toMatchObject({ code: 'task_audit_unavailable', status: 503 });
 
     const rolledBack = await pool.query(
@@ -674,7 +674,7 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
   });
 
   it('fails closed for every Service mutation and replay when persisted readiness closes', async () => {
-    const owner = createServiceContext('person-a', 'org-techknight', 'readiness-create-1');
+    const owner = createServiceContext('person-a', 'org-northwind', 'readiness-create-1');
     const task = await service.createTask({
       title: 'Readiness boundary task',
       assignee_person_id: 'person-a',
@@ -684,8 +684,8 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       title: 'Readiness replay task',
       assignee_person_id: 'person-a',
       project_codes: ['project-112'],
-    }, createServiceContext('person-a', 'org-techknight', 'readiness-replay-1'));
-    const deleteContext = createServiceContext('person-a', 'org-techknight', 'readiness-delete-1');
+    }, createServiceContext('person-a', 'org-northwind', 'readiness-replay-1'));
+    const deleteContext = createServiceContext('person-a', 'org-northwind', 'readiness-delete-1');
     await service.deleteTask(replayTask.id, 1, deleteContext);
 
     await pool.query(
@@ -699,28 +699,28 @@ describe.skipIf(!postgresIntegrationEnabled)('Canonical Task PostgreSQL adapter 
       title: 'blocked create',
       assignee_person_id: 'person-a',
       project_codes: ['project-112'],
-    }, createServiceContext('person-a', 'org-techknight', 'readiness-blocked-create'))).rejects.toMatchObject(expected);
+    }, createServiceContext('person-a', 'org-northwind', 'readiness-blocked-create'))).rejects.toMatchObject(expected);
     await expect(service.createTask({
       title: 'Readiness replay task',
       assignee_person_id: 'person-a',
       project_codes: ['project-112'],
-    }, createServiceContext('person-a', 'org-techknight', 'readiness-replay-1'))).rejects.toMatchObject(expected);
+    }, createServiceContext('person-a', 'org-northwind', 'readiness-replay-1'))).rejects.toMatchObject(expected);
     await expect(service.updateTask(
       task.id,
       { title: 'blocked update' },
       1,
-      createServiceContext('person-a', 'org-techknight', 'readiness-blocked-update'),
+      createServiceContext('person-a', 'org-northwind', 'readiness-blocked-update'),
     )).rejects.toMatchObject(expected);
     await expect(service.transitionTask(
       task.id,
       'in_progress',
       1,
-      createServiceContext('person-a', 'org-techknight', 'readiness-blocked-transition'),
+      createServiceContext('person-a', 'org-northwind', 'readiness-blocked-transition'),
     )).rejects.toMatchObject(expected);
     await expect(service.deleteTask(
       task.id,
       1,
-      createServiceContext('person-a', 'org-techknight', 'readiness-blocked-delete'),
+      createServiceContext('person-a', 'org-northwind', 'readiness-blocked-delete'),
     )).rejects.toMatchObject(expected);
 
     await restoreReadiness();

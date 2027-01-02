@@ -104,11 +104,11 @@ describe('authenticated Graph retrieval', () => {
   });
 
   it('still intersects token and configured scopes when no request principal is present', async () => {
-    const d = scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'salestailor'] });
+    const d = scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'litware'] });
     const result = await handleGraphRetrievalToolCall('search', { query: 'q', types: ['decision'], inspect_relations: false }, d);
     expect(result).toMatchObject({ status: 'ok', scope: { project_codes: ['brainbase'] } });
     expect(projectHeader(d.fetch)).toBe('brainbase');
-    const denied = await handleGraphRetrievalToolCall('search', { query: 'q', project: 'unson', types: ['decision'] }, scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'salestailor'] }));
+    const denied = await handleGraphRetrievalToolCall('search', { query: 'q', project: 'unson', types: ['decision'] }, scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'litware'] }));
     expect(denied).toMatchObject({ status: 'error', error: { code: 'brainbase_project_not_accessible' }, scope: { project_codes: ['brainbase'] } });
   });
 
@@ -141,17 +141,17 @@ describe('authenticated Graph retrieval', () => {
   });
 
   it('retrieveGraphEntity still intersects token and configured scopes when no request principal is present', async () => {
-    const d = scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'salestailor'] });
+    const d = scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'litware'] });
     const result = await retrieveGraphEntity({ type: 'decision', id: 'dec_fixture' }, d);
     expect(result).toMatchObject({ status: 'ok', scope: { project_codes: ['brainbase'] } });
     expect(projectHeader(d.fetch)).toBe('brainbase');
-    const denied = await retrieveGraphEntity({ type: 'decision', id: 'dec_fixture', project: 'unson' }, scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'salestailor'] }));
+    const denied = await retrieveGraphEntity({ type: 'decision', id: 'dec_fixture', project: 'unson' }, scopedDeps({ claims: ['brainbase', 'unson'], configured: ['brainbase', 'litware'] }));
     expect(denied).toMatchObject({ status: 'error', error: { code: 'brainbase_project_not_accessible' }, scope: { project_codes: ['brainbase'] } });
   });
 });
 
 /**
- * Growin 3-C: RACI search. The Graph store keeps RACI rows as
+ * 3-C: RACI search. The Graph store keeps RACI rows as
  * `raci_assignment`, so the public `raci` type must be translated before it is
  * forwarded, and the reply must stay inside the requested types and the
  * caller's project scope. Synthetic fixture only.

@@ -546,7 +546,7 @@ describe('人と会社: writing (情報契約S3)', () => {
   it('shows the company text on a person whose company is not known as a note, not as a membership', async () => {
     await writeGraphV2(dataDir, {
       entities: [
-        ...Object.values(ENTITIES).map((entity) => entity.id === 'person-sato' ? { ...entity, metadata: { org: '雲孫 / BAAO' } }
+        ...Object.values(ENTITIES).map((entity) => entity.id === 'person-sato' ? { ...entity, metadata: { org: '雲孫 / Contoso' } }
           : entity.id === 'person-tanaka' ? { ...entity, metadata: { organization: 'Acme株式会社' } } : entity),
       ],
       edges: [...Object.values(EDGES), link('self', 'member_of', 'org-acme')],
@@ -554,13 +554,13 @@ describe('人と会社: writing (情報契約S3)', () => {
     const { root, rail, view } = await mountView();
     const unknown = visibleText(ledgerByLabel(root, '所属未確認の人'));
     expect(unknown).toContain('所属の記録なし');
-    expect(unknown).toContain('記録上のメモ: 雲孫 / BAAO（所属ではありません）');
+    expect(unknown).toContain('記録上のメモ: 雲孫 / Contoso（所属ではありません）');
     // Tanaka is internal through his membership; his text is not shown.
     expect(visibleText(ledgerByLabel(root, '社内の人'))).not.toContain('記録上のメモ');
     expect(view.state.list.payload.people.find((person) => person.id === 'person-sato').companyIds).toEqual([]);
     await view.openEntity('person-sato');
     await waitFor(() => view.state.detail?.state === 'ok');
-    expect(visibleText(rail)).toContain('記録上のメモ雲孫 / BAAO（人物の記録に文字で残っている会社名です。所属の記録ではありません）');
+    expect(visibleText(rail)).toContain('記録上のメモ雲孫 / Contoso（人物の記録に文字で残っている会社名です。所属の記録ではありません）');
     expect(visibleText(section(root, '所属（会社）'))).toContain('会社への所属の記録はありません。');
   });
 });

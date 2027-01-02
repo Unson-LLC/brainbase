@@ -211,7 +211,7 @@ describe('meeting source reader: Plaud', () => {
 
 describe('meeting source reader: Tactiq', () => {
   const entries = (page: number, count: number) => Array.from({ length: count }, (_, i) => ({
-    text: `page ${page} line ${i}`, speaker: i % 2 ? '佐藤圭吾' : 'Haruka Umeda', startSeconds: page * 100 + i, endSeconds: page * 100 + i,
+    text: `page ${page} line ${i}`, speaker: i % 2 ? '佐藤圭吾' : 'Haruka Kimura', startSeconds: page * 100 + i, endSeconds: page * 100 + i,
   }));
 
   it('reads transcript pages until hasMore is false (AC-03)', async () => {
@@ -223,8 +223,8 @@ describe('meeting source reader: Tactiq', () => {
     expect(calls.map((call) => call.args)).toEqual([{ meetingId: 'm-1', page: 1 }, { meetingId: 'm-1', page: 2 }]);
     expect(result).toMatchObject({ status: 'complete', pageCount: 2, segmentCount: 6 });
     if (result.status !== 'complete') return;
-    expect(result.segments[3]).toEqual({ speaker: 'Haruka Umeda', text: 'page 2 line 0', startMs: 200000, endMs: 200000 });
-    expect(result.text.split('\n')[0]).toBe('Haruka Umeda: page 1 line 0');
+    expect(result.segments[3]).toEqual({ speaker: 'Haruka Kimura', text: 'page 2 line 0', startMs: 200000, endMs: 200000 });
+    expect(result.text.split('\n')[0]).toBe('Haruka Kimura: page 1 line 0');
   });
 
   it('treats hasMore past totalPages as incomplete', async () => {

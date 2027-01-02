@@ -528,15 +528,15 @@ describe('GraphAPISource', () => {
         if (String(url).includes('/api/info/graph/edges')) return { ok: true, status: 200, json: async () => ({ records: [] }) };
         const type = new URL(url).searchParams.get('type');
         const entities = type === 'org' ? [{
-          entity_id: 'baao', entity_type: 'org', payload: { org_id: 'baao', name: 'BAAO', aliases: ['ビジネスAI推進機構'] }
+          entity_id: 'contoso', entity_type: 'org', payload: { org_id: 'contoso', name: 'Contoso', aliases: ['サンプル推進機構'] }
         }] : type === 'person' ? [{
           entity_id: 'per_canonical', entity_type: 'person', payload: { name: '青木 遥' }
         }] : type === 'org_alias' ? [{
-          entity_id: 'org_baao', entity_type: 'org_alias', payload: { canonical_entity_id: 'baao' },
+          entity_id: 'org_contoso', entity_type: 'org_alias', payload: { canonical_entity_id: 'contoso' },
         }, {
-          entity_id: 'org_baao_retired', entity_type: 'org_alias', lifecycle_status: 'retired', payload: { canonical_entity_id: 'baao' },
+          entity_id: 'org_contoso_retired', entity_type: 'org_alias', lifecycle_status: 'retired', payload: { canonical_entity_id: 'contoso' },
         }, {
-          entity_id: 'org_baao_superseded', entity_type: 'org_alias', lifecycle_state: 'superseded', payload: { canonical_entity_id: 'baao' },
+          entity_id: 'org_contoso_superseded', entity_type: 'org_alias', lifecycle_state: 'superseded', payload: { canonical_entity_id: 'contoso' },
         }] : type === 'person_alias' ? [{
           entity_id: 'per_legacy', entity_type: 'person_alias', payload: { canonical_entity_id: 'per_canonical' },
         }, {
@@ -554,7 +554,7 @@ describe('GraphAPISource', () => {
       const orgs = await source.getOrganizations();
       const people = await source.getPeople();
       assert.strictEqual(orgs.length, 1);
-      assert.deepStrictEqual(orgs[0].aliases, ['ビジネスAI推進機構', 'org_baao']);
+      assert.deepStrictEqual(orgs[0].aliases, ['サンプル推進機構', 'org_contoso']);
       assert.strictEqual(people.length, 1);
       assert.deepStrictEqual(people[0].aliases, ['per_legacy']);
     });
@@ -622,9 +622,9 @@ describe('GraphAPISource', () => {
           status: 200,
           json: async () => ({
             entities: type === 'brand' ? [{
-              entity_id: 'brand_baao',
+              entity_id: 'brand_contoso',
               entity_type: 'brand',
-              payload: { name: 'BAAO Brand Guide', aliases: ['BAAO'], markdown: 'BAAOの語り方と約束。' },
+              payload: { name: 'Contoso Brand Guide', aliases: ['Contoso'], markdown: 'Contosoの語り方と約束。' },
             }] : [],
           }),
         };
@@ -637,9 +637,9 @@ describe('GraphAPISource', () => {
 
       assert.strictEqual(brands.length, 1);
       assert.strictEqual(brands[0].type, 'brand');
-      assert.strictEqual(brands[0].name, 'BAAO Brand Guide');
-      assert.deepStrictEqual(brands[0].aliases, ['BAAO']);
-      assert.strictEqual(brands[0].content, 'BAAOの語り方と約束。');
+      assert.strictEqual(brands[0].name, 'Contoso Brand Guide');
+      assert.deepStrictEqual(brands[0].aliases, ['Contoso']);
+      assert.strictEqual(brands[0].content, 'Contosoの語り方と約束。');
     });
   });
 

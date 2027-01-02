@@ -15,7 +15,7 @@ const gmailRaw = [
     id: 'm1',
     threadId: 't1',
     from: { email: 'Adopter@Acme-Example.com', name: '山田太郎' },
-    to: [{ email: 'k.sato.unson@gmail.com', name: '佐藤圭吾' }],
+    to: [{ email: 'owner@example.com', name: '佐藤圭吾' }],
     subject: 'Re: brainbaseご提案',
     date: '2026-06-05',
     labelIds: ['INBOX'],
@@ -25,7 +25,7 @@ const gmailRaw = [
   {
     id: 'm2',
     from: '山田太郎 <adopter@acme-example.com>',
-    to: 'k.sato.unson@gmail.com',
+    to: 'owner@example.com',
     subject: '契約書の確認をお願いします',
     snippet: '確認ください'
   }
@@ -38,7 +38,7 @@ const calendarRaw = {
       summary: 'Acme Example 週次定例',
       start: { dateTime: '2026-06-06T10:00:00+09:00' },
       organizer: { email: 'adopter@acme-example.com', displayName: '山田太郎' },
-      attendees: [{ email: 'k.sato.unson@gmail.com' }],
+      attendees: [{ email: 'owner@example.com' }],
       description: 'PRIVATE NOTES'
     },
     {
@@ -103,7 +103,7 @@ describe('extractCandidates (INV-3 deterministic)', () => {
   ];
 
   it('ranks people by frequency and excludes self', () => {
-    const candidates = extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] });
+    const candidates = extractCandidates(records, { selfEmails: ['owner@example.com'] });
     const people = candidates.filter((candidate) => candidate.kind === 'person');
     expect(people).toHaveLength(1);
     expect(people[0].payload.email).toBe('adopter@acme-example.com');
@@ -111,26 +111,26 @@ describe('extractCandidates (INV-3 deterministic)', () => {
   });
 
   it('derives org candidates from non-consumer domains only', () => {
-    const candidates = extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] });
+    const candidates = extractCandidates(records, { selfEmails: ['owner@example.com'] });
     const orgs = candidates.filter((candidate) => candidate.kind === 'org');
     expect(orgs.map((org) => org.payload.domain)).toEqual(['acme-example.com']);
   });
 
   it('proposes a project from a recurring calendar title (S-4)', () => {
-    const candidates = extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] });
+    const candidates = extractCandidates(records, { selfEmails: ['owner@example.com'] });
     const projects = candidates.filter((candidate) => candidate.kind === 'project');
     expect(projects).toHaveLength(1);
     expect(projects[0].payload.name).toContain('Acme Example 週次定例');
   });
 
   it('produces byte-identical output for identical input', () => {
-    const a = extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] });
-    const b = extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] });
+    const a = extractCandidates(records, { selfEmails: ['owner@example.com'] });
+    const b = extractCandidates(records, { selfEmails: ['owner@example.com'] });
     expect(JSON.stringify(a)).toBe(JSON.stringify(b));
   });
 
   it('derives candidate ids from content, not time or randomness', () => {
-    const candidates = extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] });
+    const candidates = extractCandidates(records, { selfEmails: ['owner@example.com'] });
     for (const candidate of candidates) {
       expect(candidate.id).toMatch(/^(person|org|project|relationship|next_action)-[a-z0-9]+$/);
     }
@@ -140,7 +140,7 @@ describe('extractCandidates (INV-3 deterministic)', () => {
 describe('buildExtractedCandidateSet', () => {
   it('summarizes counts and never declares canonical writes', () => {
     const records = normalizeSource('gmail', gmailRaw);
-    const set = buildExtractedCandidateSet(extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] }), '/tmp/x');
+    const set = buildExtractedCandidateSet(extractCandidates(records, { selfEmails: ['owner@example.com'] }), '/tmp/x');
     expect(set.canonicalWrites).toBe(false);
     expect(set.counts.person).toBeGreaterThanOrEqual(1);
     expect(set.candidatePath).toContain('/tmp/x/candidates/extracted-');
@@ -152,7 +152,7 @@ describe('planApply (INV-4/INV-5 selection + dry-run)', () => {
     ...normalizeSource('gmail', gmailRaw),
     ...normalizeSource('calendar', calendarRaw)
   ];
-  const candidates = loadApplyCandidates({ candidates: extractCandidates(records, { selfEmails: ['k.sato.unson@gmail.com'] }) });
+  const candidates = loadApplyCandidates({ candidates: extractCandidates(records, { selfEmails: ['owner@example.com'] }) });
 
   it('does not invent a project edge for an extracted person without an explicit project id', () => {
     const personId = candidates.find((candidate) => candidate.kind === 'person')!.id;

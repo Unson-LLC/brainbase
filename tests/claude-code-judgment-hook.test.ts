@@ -64,7 +64,7 @@ function host(respond: (body: Record<string, unknown>) => { status: number; body
 
 async function setup(config: Partial<ClaudeCodeHookConfig> | null = {}) {
   const home = await tempDir();
-  const repo = await checkout(home, 'work-app', 'git@github.com:acme/growin-app.git');
+  const repo = await checkout(home, 'work-app', 'git@github.com:acme/fabrikam-app.git');
   if (config) {
     await mkdir(join(home, '.brainbase'), { recursive: true });
     await writeFile(join(home, '.brainbase', 'claude-code-judgment-hook.json'), JSON.stringify({
@@ -103,7 +103,7 @@ describe('handleClaudeCodeJudgmentHook', () => {
       'content-type': 'application/json',
       authorization: 'Bearer person-jwt',
       'x-brainbase-judgment-host': 'claude-code',
-      'x-brainbase-repository': 'github.com/acme/growin-app',
+      'x-brainbase-repository': 'github.com/acme/fabrikam-app',
     });
     expect(sent[0].body).toMatchObject({
       hook_event_name: 'UserPromptSubmit',
@@ -113,13 +113,13 @@ describe('handleClaudeCodeJudgmentHook', () => {
   });
 
   it('sends the configured project code', async () => {
-    const { repo, env } = await setup({ project_code: 'growin' });
+    const { repo, env } = await setup({ project_code: 'fabrikam' });
     const { fetchImpl, sent } = host();
     await handleClaudeCodeJudgmentHook(
       { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
       { env, fetch: fetchImpl, accessToken: token, registrationId: REG },
     );
-    expect(sent[0].headers['x-brainbase-project-code']).toBe('growin');
+    expect(sent[0].headers['x-brainbase-project-code']).toBe('fabrikam');
   });
 
   it('audits only the configured repositories', async () => {
@@ -138,7 +138,7 @@ describe('handleClaudeCodeJudgmentHook', () => {
   });
 
   it('does not audit a repository of the same name under another owner', async () => {
-    const { repo, env } = await setup({ repositories: ['github.com/someone-else/growin-app'] });
+    const { repo, env } = await setup({ repositories: ['github.com/someone-else/fabrikam-app'] });
     const { fetchImpl, sent } = host();
     await handleClaudeCodeJudgmentHook(
       { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
@@ -148,7 +148,7 @@ describe('handleClaudeCodeJudgmentHook', () => {
   });
 
   it('forwards nothing when the repository list holds a bare name, instead of auditing everything', async () => {
-    const { repo, env } = await setup({ repositories: ['growin-app'] });
+    const { repo, env } = await setup({ repositories: ['fabrikam-app'] });
     const { fetchImpl, sent } = host();
     await handleClaudeCodeJudgmentHook(
       { hook_event_name: 'UserPromptSubmit', session_id: 's1', prompt_id: 'p1', cwd: repo },
@@ -158,7 +158,7 @@ describe('handleClaudeCodeJudgmentHook', () => {
   });
 
   it('keeps later events in the repository the turn was opened in', async () => {
-    const { home, repo, env } = await setup({ repositories: ['github.com/acme/growin-app'] });
+    const { home, repo, env } = await setup({ repositories: ['github.com/acme/fabrikam-app'] });
     const elsewhere = await checkout(home, 'private', 'git@github.com:acme/private-notes.git');
     const { fetchImpl, sent } = host();
     const options = { env, fetch: fetchImpl, accessToken: token, registrationId: REG };
@@ -180,7 +180,7 @@ describe('handleClaudeCodeJudgmentHook', () => {
       options,
     );
     expect(sent).toHaveLength(2);
-    expect(sent[1].headers['x-brainbase-repository']).toBe('github.com/acme/growin-app');
+    expect(sent[1].headers['x-brainbase-repository']).toBe('github.com/acme/fabrikam-app');
   });
 
   it('reads the config file it is given instead of the default one', async () => {
@@ -540,7 +540,7 @@ describe('judgment:install --target claude-code', () => {
     const out = capture();
     expect(await runCli([
       'judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net/mcp', '--server', 'https://api.example.net',
-      '--repositories', 'github.com/Acme/growin-app,github.com/acme/growin-api', '--settings', settings, '--config', config,
+      '--repositories', 'github.com/Acme/fabrikam-app,github.com/acme/fabrikam-api', '--settings', settings, '--config', config,
     ], out.io)).toBe(0);
     expect(out.stdout()).toContain('Claude Codeを再起動してください。');
     const written = JSON.parse(await readFile(settings, 'utf8'));
@@ -549,7 +549,7 @@ describe('judgment:install --target claude-code', () => {
     const savedConfig = JSON.parse(await readFile(config, 'utf8'));
     expect(savedConfig).toEqual({
       schema_version: CLAUDE_CODE_HOOK_CONFIG_SCHEMA, origin: 'https://mcp.example.net', login_server: 'https://api.example.net',
-      repositories: ['github.com/acme/growin-app', 'github.com/acme/growin-api'],
+      repositories: ['github.com/acme/fabrikam-app', 'github.com/acme/fabrikam-api'],
       registration: { id: expect.stringMatching(/^[a-f0-9]{32}$/u), settings: await realpath(settings) },
     });
     expect(written.hooks.UserPromptSubmit[0].hooks[0].command).toContain(`'--registration' '${savedConfig.registration.id}'`);
@@ -680,7 +680,7 @@ describe('judgment:install --target claude-code', () => {
 
     const bare = capture();
     expect(await runCli(['judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net',
-      '--repositories', 'growin-app', '--settings', settings, '--config', join(dir, 'hook.json')], bare.io)).toBe(1);
+      '--repositories', 'fabrikam-app', '--settings', settings, '--config', join(dir, 'hook.json')], bare.io)).toBe(1);
     expect(bare.stderr()).toContain('host/owner/name');
   });
 
@@ -688,9 +688,9 @@ describe('judgment:install --target claude-code', () => {
     const dir = await tempDir();
     const settings = join(dir, 'settings.json');
     const out = capture();
-    expect(await runCli(['judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net', '--project', 'growin',
+    expect(await runCli(['judgment:install', '--target', 'claude-code', '--origin', 'https://mcp.example.net', '--server', 'https://api.example.net', '--project', 'fabrikam',
       '--settings', settings, '--config', join(dir, 'hook.json'), '--dry-run'], out.io)).toBe(0);
-    expect(JSON.parse(out.stdout()).config).toMatchObject({ origin: 'https://mcp.example.net', project_code: 'growin' });
+    expect(JSON.parse(out.stdout()).config).toMatchObject({ origin: 'https://mcp.example.net', project_code: 'fabrikam' });
     await expect(readFile(settings, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 
     const missing = capture();

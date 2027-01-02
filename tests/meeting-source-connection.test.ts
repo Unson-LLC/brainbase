@@ -586,7 +586,7 @@ describe('per-connection sync (AC-04, AC-05, AC-06, AC-08)', () => {
   it('suggests the same meeting across providers only within one tenant and owner, without merging', () => {
     const plaud = connection();
     const tactiq = connection({ provider: 'tactiq' });
-    const otherTenant = connection({ provider: 'tactiq', tenantId: 'tenant-techknight' });
+    const otherTenant = connection({ provider: 'tactiq', tenantId: 'tenant-northwind' });
     const meeting = (provider: 'plaud' | 'tactiq', id: string, startedAt: string, participants: string[]) => ({
       provider, externalId: id, title: null, startedAt, durationSeconds: 1800, participants, url: null,
     });
