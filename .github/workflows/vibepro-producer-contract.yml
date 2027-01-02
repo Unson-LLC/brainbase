@@ -12,8 +12,7 @@ permissions:
 jobs:
   producer-contract:
     name: Four public producer contract tests
-    # No dependency install, services, containers, or secrets: fits the light runners.
-    runs-on: [self-hosted, Linux, X64, unson-ci-light]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -33,7 +32,7 @@ jobs:
           git init "$RUNNER_TEMP/vibepro"
           cd "$RUNNER_TEMP/vibepro"
           git remote add origin https://github.com/Unson-LLC/vibepro.git
-          # Avoid downloading the consumer's docs and audit artifacts on shared runners.
+          # Avoid downloading the consumer's docs and audit artifacts.
           git config remote.origin.promisor true
           git config remote.origin.partialclonefilter blob:none
           git sparse-checkout set --cone src test

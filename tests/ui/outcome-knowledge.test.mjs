@@ -2393,3 +2393,84 @@ describe('saving a knowledge draft without scope or decision domain', () => {
     expect(collectText(reviewForm(root))).not.toContain('選べないため');
   });
 });
+
+describe('reopened draft save method default', () => {
+  function radios(root) {
+    const inputs = findAll(root, 'input').filter((input) => input.attributes.name === 'selection');
+    return { reuse: inputs.find((input) => input.attributes.value === 'reuse'), create: inputs.find((input) => input.attributes.value === 'create') };
+  }
+  function checkedSelection(root) {
+    const { reuse, create } = radios(root);
+    expect(reuse.checked && create.checked).toBe(false);
+    return reuse.checked ? 'reuse' : create.checked ? 'create' : null;
+  }
+  function reopenedDraft(selection, canonicalId) {
+    return {
+      state: 'candidate', proposal_applied: true, resumed: true, draft_id: 'draft-1', version: 'r1',
+      ...(selection === undefined ? {} : { selection }),
+      candidate: { type: 'decision', title: '判断', summary: '要旨', scope: 'project', ...(canonicalId ? { canonical_id: canonicalId } : {}) },
+    };
+  }
+
+  for (const [selection, canonicalId, expected] of [
+    ['create', 'k-1', 'create'],
+    ['create', null, 'create'],
+    ['reuse', 'k-1', 'reuse'],
+    ['reuse', null, 'reuse'],
+    [undefined, 'k-1', 'reuse'],
+    [undefined, null, 'create'],
+    ['', null, 'create'],
+    ['', 'k-1', 'reuse'],
+  ]) {
+    it(`selects ${expected} for selection=${JSON.stringify(selection)} and canonical_id=${canonicalId ?? 'none'}`, () => {
+      globalThis.document = new FakeDocument();
+      const root = new FakeElement('div');
+      renderCandidateReview(root, reopenedDraft(selection, canonicalId), {});
+      expect(checkedSelection(root)).toBe(expected);
+    });
+  }
+
+  it('keeps the unapplied AI proposal default unchanged', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    renderCandidateReview(root, { state: 'candidate', proposal_applied: false, draft_id: null, candidate: { type: 'decision', title: '提案', summary: '要旨', scope: 'project' } }, {});
+    expect(checkedSelection(root)).toBe('reuse');
+  });
+
+  it('keeps the new manual entry default unchanged', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    renderCandidateReview(root, { state: 'candidate', manual: true, proposal_applied: true, draft_id: null, candidate: { type: 'decision', title: '', summary: '', selection: 'create' } }, {});
+    expect(checkedSelection(root)).toBe('create');
+  });
+
+  it('keeps the stopped-save default unchanged', () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    renderCandidateReview(root, { ...reopenedDraft(undefined, 'k-1'), save_stopped: true, selection: 'create' }, {});
+    expect(checkedSelection(root)).toBe('create');
+  });
+
+  it('reopens a draft without save method as create, does not mutate on open, and saves the re-selected value', async () => {
+    globalThis.document = new FakeDocument();
+    const root = new FakeElement('div');
+    const mutations = [];
+    const controller = createKnowledgeOutcomeController({
+      root, project: { code: 'proj-1' }, autoLoad: false,
+      api: async () => ({ draft_id: 'draft-9', revision: 'r2', content: '元の入力', candidate: { type: 'decision', title: '保存済み判断', summary: '要旨', scope: 'project' } }),
+      apiMutation: async (path, init) => { mutations.push({ path, init }); return { draft_id: 'draft-9', revision: 'r3' }; },
+    });
+    await controller.resumeDraft('draft-9');
+    expect(mutations).toHaveLength(0);
+    expect(checkedSelection(root)).toBe('create');
+
+    const { reuse, create } = radios(root);
+    create.checked = false; reuse.checked = true;
+    const form = findAll(root, 'form').find((entry) => entry.className === 'knowledge-review-form');
+    form.dispatch('submit');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mutations).toHaveLength(1);
+    expect(mutations[0]).toMatchObject({ path: '/api/projects/proj-1/knowledge/drafts/draft-9', init: { method: 'PATCH' } });
+    expect(mutations[0].init.body.selection).toBe('reuse');
+  });
+});

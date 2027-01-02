@@ -949,6 +949,7 @@
     "dist",
     "contracts",
     "ui",
+    "scripts/css-ratchet",
     "docs/architecture/judgment-dag-core.md",
     "docs/management/judgment-dag-milestones.md",
     "README.md",

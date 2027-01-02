@@ -318,7 +318,7 @@ function mentionedPeople(description: string | null, people: ReturnType<typeof p
   }
   const ambiguous = new Map<string, WorldWorkAmbiguousMention>();
   for (const [key, { word, ids }] of owners) {
-    // A key inside a longer matched key (高木 in 高木幹太) is the same mention.
+    // A key inside a longer matched key (高橋 in 高橋太郎) is the same mention.
     if ([...owners.keys()].some((other) => other !== key && other.includes(key) && owners.get(other)!.ids.size === 1 && [...ids].some((id) => owners.get(other)!.ids.has(id)))) continue;
     if (ids.size === 1) {
       const id = [...ids][0]!;

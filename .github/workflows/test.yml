@@ -75,7 +75,7 @@ jobs:
         if: ${{ matrix.suite != 'complete' }}
         run: npm run build
 
-      # Runner slots share a host. Limit Vitest workers and run the isolated
+      # Limit Vitest workers and run the isolated
       # consumer build after the main suite so it cannot contend with the
       # transcript reader subprocesses and other time-sensitive tests.
       - name: Build and run complete package suite on Node 22

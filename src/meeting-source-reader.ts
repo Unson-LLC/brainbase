@@ -149,7 +149,7 @@ export function createTactiqTranscriptBudget(options: {
   };
 }
 
-/** Speaker-attributed text, normalized the same way as `brainbase-unson` `transcript_hash` input. */
+/** Speaker-attributed text, normalized the same way as the host `transcript_hash` input. */
 export function meetingTranscriptText(segments: readonly MeetingSourceSegment[]): string {
   const lines: string[] = [];
   for (const segment of segments) {

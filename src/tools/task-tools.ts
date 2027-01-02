@@ -55,6 +55,10 @@ export interface TaskToolResult {
   queue?: Record<string, unknown>;
   /** Human approval readback: the recorded (or replayed) approval body. */
   approval?: Record<string, unknown>;
+  /** Missing caller-input fields detected on create_task (requester_person_id, assignee). */
+  missing_fields?: string[];
+  /** Caller-supplied field names that were ignored because the tool does not use them. */
+  unused_fields?: string[];
   error?: { code: string; message: string; http_status?: number; details?: unknown };
 }
 
@@ -273,7 +277,7 @@ export const taskTools: Tool[] = [
   {
     name: 'update_task',
     description:
-      'Update fields (title, description, priority, assignee_person_id, due_at, project_codes, purpose_label) of an existing Canonical Task. '
+      'Update fields (title, description, priority, assignee_person_id, waiting_on_person_id, due_at, project_codes, purpose_label) of an existing Canonical Task. '
       + 'Requires expected_version for optimistic concurrency; a version conflict returns a structured error. '
       + 'Status changes must use transition_task instead.',
     inputSchema: {
@@ -287,6 +291,10 @@ export const taskTools: Tool[] = [
         assignee_person_id: {
           type: 'string',
           description: 'Canonical Graph Person ID. The task API verifies the person and normalizes the display name.',
+        },
+        waiting_on_person_id: {
+          anyOf: [{ type: 'string' }, { type: 'null' }],
+          description: 'Optional Graph person ID the task waits on. Pass null to clear it.',
         },
         due_at: { type: 'string', description: 'Due date-time in ISO 8601 format.' },
         project_codes: {
@@ -696,15 +704,7 @@ function optionalReplacementList(args: Record<string, unknown>, key: string): st
 function optionalSourceRefsAppend(args: Record<string, unknown>): Array<Record<string, unknown>> | undefined {
   const value = args.source_refs_append;
   if (value === undefined) return undefined;
-  if (
-    !Array.isArray(value)
-    || value.some((item) => (
-      !item
-      || typeof item !== 'object'
-      || Array.isArray(item)
-      || ![Object.prototype, null].includes(Object.getPrototypeOf(item))
-    ))
-  ) {
+  if (!Array.isArray(value) || value.some((item) => !isPlainObject(item))) {
     throw new Error('source_refs_append must be an array of plain objects');
   }
   return value as Array<Record<string, unknown>>;
@@ -727,15 +727,10 @@ function completionContractInput(
   if (!(key in args)) return undefined;
   const value = args[key];
   if (value === null) return null;
-  if (
-    !value
-    || typeof value !== 'object'
-    || Array.isArray(value)
-    || ![Object.prototype, null].includes(Object.getPrototypeOf(value))
-  ) {
+  if (!isPlainObject(value)) {
     throw new Error('completion_contract must be an object or null');
   }
-  const contract = value as Record<string, unknown>;
+  const contract = value;
   if (Object.keys(contract).some((field) => !['goal', 'criteria'].includes(field))) {
     throw new Error('completion_contract contains unsupported fields');
   }
@@ -747,15 +742,10 @@ function completionContractInput(
   }
   const ids = new Set<string>();
   for (const candidate of Array.from(contract.criteria)) {
-    if (
-      !candidate
-      || typeof candidate !== 'object'
-      || Array.isArray(candidate)
-      || ![Object.prototype, null].includes(Object.getPrototypeOf(candidate))
-    ) {
+    if (!isPlainObject(candidate)) {
       throw new Error('completion_contract.criteria entries must be objects');
     }
-    const criterion = candidate as Record<string, unknown>;
+    const criterion = candidate;
     if (Object.keys(criterion).some((field) => !['id', 'condition'].includes(field))) {
       throw new Error('completion_contract criterion contains unsupported fields');
     }
@@ -980,6 +970,35 @@ function optionalBoundedAssignee(args: Record<string, unknown>, key: string): st
   return assignee;
 }
 
+const CREATE_TASK_KEYS = new Set([
+  'title', 'description', 'priority', 'requester_person_id', 'assignee', 'due_at',
+  'source_refs', 'project_codes', 'purpose_label', 'execution_mode', 'completion_contract', 'idempotency_key',
+]);
+const UPDATE_TASK_KEYS = new Set([
+  'task_id', 'expected_version', 'title', 'description', 'priority', 'assignee_person_id',
+  'waiting_on_person_id', 'due_at', 'project_codes', 'purpose_label', 'execution_mode',
+  'completion_contract', 'source_refs_append', 'idempotency_key',
+]);
+
+function collectUnusedFields(args: Record<string, unknown>, allowed: ReadonlySet<string>): string[] {
+  return Object.keys(args).filter((key) => !allowed.has(key) && args[key] !== undefined);
+}
+
+function createMissingFields(args: Record<string, unknown>): string[] {
+  const missing: string[] = [];
+  if (args.requester_person_id === undefined) missing.push('requester_person_id');
+  if (args.assignee === undefined || args.assignee === null) missing.push('assignee');
+  return missing;
+}
+
+function nullableString(args: Record<string, unknown>, key: string): string | null | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`${key} must be a non-empty string or null`);
+  return value.trim();
+}
+
 function updateTaskRequest(args: Record<string, unknown>): TaskRequest {
   const taskId = requiredString(args, 'task_id');
   const expectedVersion = requiredVersion(args);
@@ -991,6 +1010,7 @@ function updateTaskRequest(args: Record<string, unknown>): TaskRequest {
   const description = optionalString(args, 'description');
   const priority = optionalEnum(args, 'priority', TASK_PRIORITIES);
   const assigneePersonId = optionalString(args, 'assignee_person_id');
+  const waitingOnPersonId = nullableString(args, 'waiting_on_person_id');
   const dueAt = optionalString(args, 'due_at');
   const projectCodes = optionalReplacementList(args, 'project_codes');
   const purposeLabel = optionalPurposeLabel(args);
@@ -998,11 +1018,12 @@ function updateTaskRequest(args: Record<string, unknown>): TaskRequest {
   const sourceRefsAppend = optionalSourceRefsAppend(args);
   const executionMode = optionalEnum(args, 'execution_mode', TASK_EXECUTION_MODES);
   if (
-    title === null && description === null && priority === null && assigneePersonId === null && dueAt === null
-    && projectCodes === null && purposeLabel === null && completionContract === undefined && sourceRefsAppend === undefined && executionMode === null
+    title === null && description === null && priority === null && assigneePersonId === null
+    && waitingOnPersonId === undefined && dueAt === null && projectCodes === null && purposeLabel === null
+    && completionContract === undefined && sourceRefsAppend === undefined && executionMode === null
   ) {
     throw new Error(
-      'update_task requires at least one of: title, description, priority, assignee_person_id, due_at, project_codes, purpose_label, execution_mode, completion_contract, source_refs_append',
+      'update_task requires at least one of: title, description, priority, assignee_person_id, waiting_on_person_id, due_at, project_codes, purpose_label, execution_mode, completion_contract, source_refs_append',
     );
   }
   return {
@@ -1014,6 +1035,7 @@ function updateTaskRequest(args: Record<string, unknown>): TaskRequest {
       ...(description !== null ? { description } : {}),
       ...(priority !== null ? { priority } : {}),
       ...(assigneePersonId !== null ? { assignee_person_id: assigneePersonId } : {}),
+      ...(waitingOnPersonId !== undefined ? { waiting_on_person_id: waitingOnPersonId } : {}),
       ...(dueAt !== null ? { due_at: dueAt } : {}),
       ...(projectCodes !== null ? { project_codes: projectCodes } : {}),
       ...(purposeLabel !== null ? { purpose_label: purposeLabel } : {}),
@@ -1189,31 +1211,37 @@ function recordApprovalRequest(args: Record<string, unknown>): TaskRequest {
   };
 }
 
+function taskError(
+  status: 'error' | 'unavailable',
+  code: string,
+  message: string,
+  extra?: { http_status?: number; details?: unknown },
+): TaskToolResult {
+  return { status, error: { code, message, ...extra } };
+}
+
+async function readTaskToken(
+  getToken: (() => Promise<string | null | undefined>) | undefined,
+  label: string,
+): Promise<{ token: string | null; error?: TaskToolResult }> {
+  if (typeof getToken !== 'function') return { token: null };
+  try {
+    return { token: ((await getToken()) ?? '').trim() || null };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { token: null, error: taskError('unavailable', 'task_auth_unavailable', `${label} is unavailable: ${detail}`) };
+  }
+}
+
 async function handleAgentQueueToolCall(
   name: string,
   args: Record<string, unknown>,
   dependencies: TaskToolDependencies,
 ): Promise<TaskToolResult> {
-  let agentToken: string | null = null;
-  if (typeof dependencies.getAgentTaskToken === 'function') {
-    try {
-      agentToken = ((await dependencies.getAgentTaskToken()) ?? '').trim() || null;
-    } catch (error) {
-      return {
-        status: 'unavailable',
-        error: {
-          code: 'task_auth_unavailable',
-          message: `Agent queue token is unavailable: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      };
-    }
-  }
-  if (!agentToken) {
-    return {
-      status: 'unavailable',
-      error: { code: 'task_auth_unavailable', message: 'Agent queue token is unavailable' },
-    };
-  }
+  const tokenResult = await readTaskToken(dependencies.getAgentTaskToken, 'Agent queue token');
+  if (tokenResult.error) return tokenResult.error;
+  const agentToken = tokenResult.token;
+  if (!agentToken) return taskError('unavailable', 'task_auth_unavailable', 'Agent queue token is unavailable');
 
   const readOnly = name === 'list_my_tasks';
   let request: TaskRequest;
@@ -1227,13 +1255,7 @@ async function handleAgentQueueToolCall(
     else if (name === 'update_status') request = updateStatusRequest(args);
     else request = attachEvidenceRequest(args);
   } catch (error) {
-    return {
-      status: 'error',
-      error: {
-        code: 'task_input_invalid',
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
+    return taskError('error', 'task_input_invalid', error instanceof Error ? error.message : String(error));
   }
 
   const url = `${dependencies.apiUrl.replace(/\/+$/, '')}${request.path}`;
@@ -1250,27 +1272,14 @@ async function handleAgentQueueToolCall(
       redirect: 'manual',
     });
   } catch (error) {
-    return {
-      status: 'unavailable',
-      error: {
-        code: 'task_api_unavailable',
-        message: error instanceof Error ? error.message : String(error),
-      },
-    };
+    return taskError('unavailable', 'task_api_unavailable', error instanceof Error ? error.message : String(error));
   }
 
   const redirect = (response.status >= 300 && response.status <= 399)
     || response.type === 'opaqueredirect'
     || response.status === 0;
   if (redirect) {
-    return {
-      status: 'error',
-      error: {
-        code: 'task_api_error',
-        message: `Agent queue request was redirected (${response.status})`,
-        http_status: response.status,
-      },
-    };
+    return taskError('error', 'task_api_error', `Agent queue request was redirected (${response.status})`, { http_status: response.status });
   }
 
   let payload: unknown = null;
@@ -1288,35 +1297,19 @@ async function handleAgentQueueToolCall(
     : `${response.status} ${response.statusText}`.trim();
 
   if (response.status >= 500) {
-    return {
-      status: 'unavailable',
-      error: {
-        code: 'task_api_unavailable',
-        message,
-        http_status: response.status,
-        details: { server_code: body.code ?? null, body: decodedBody },
-      },
-    };
+    return taskError('unavailable', 'task_api_unavailable', message, {
+      http_status: response.status,
+      details: { server_code: body.code ?? null, body: decodedBody },
+    });
   }
   if (!response.ok) {
     const serverCode = typeof body.code === 'string'
       ? body.code
       : typeof body.error === 'string' ? body.error : 'task_api_error';
-    return {
-      status: 'error',
-      error: {
-        code: serverCode,
-        message,
-        http_status: response.status,
-        details: decodedBody,
-      },
-    };
+    return taskError('error', serverCode, message, { http_status: response.status, details: decodedBody });
   }
   if (!isPlainObject(payload)) {
-    return {
-      status: 'error',
-      error: { code: 'task_contract_error', message: 'Expected an agent queue object response' },
-    };
+    return taskError('error', 'task_contract_error', 'Expected an agent queue object response');
   }
   return { status: 'ok', queue: payload };
 }
@@ -1333,73 +1326,30 @@ export async function handleTaskToolCall(
     return await handleAgentQueueToolCall(name, args, dependencies);
   }
   if (name === 'record_approval' && typeof dependencies.getAgentTaskToken === 'function') {
-    let agentToken: string | null = null;
-    try {
-      agentToken = ((await dependencies.getAgentTaskToken()) ?? '').trim() || null;
-    } catch {
-      agentToken = null;
-    }
-    if (agentToken) {
-      return {
-        status: 'error',
-        error: { code: 'agent_tool_denied', message: 'record_approval requires a CEO person session' },
-      };
-    }
+    const agentCheck = await readTaskToken(dependencies.getAgentTaskToken, 'Agent Task boundary token');
+    if (agentCheck.token) return taskError('error', 'agent_tool_denied', 'record_approval requires a CEO person session');
   }
   const actAsPerson = typeof dependencies.getPersonToken === 'function';
   if (isHumanDelegationTool && !actAsPerson) {
-    return {
-      status: 'unavailable',
-      error: {
-        code: 'task_auth_unavailable',
-        message: 'Human Task delegation requires a person connection session',
-      },
-    };
+    return taskError('unavailable', 'task_auth_unavailable', 'Human Task delegation requires a person connection session');
   }
   let token: string | undefined;
   if (actAsPerson) {
-    try {
-      token = (await dependencies.getPersonToken!())?.trim();
-    } catch (error) {
-      return {
-        status: 'unavailable',
-        error: {
-          code: 'task_auth_unavailable',
-          message: `Connection session token is unavailable: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      };
-    }
-    if (!token) {
-      return {
-        status: 'unavailable',
-        error: { code: 'task_auth_unavailable', message: 'Connection session token is unavailable' },
-      };
-    }
+    const personResult = await readTaskToken(dependencies.getPersonToken, 'Connection session token');
+    if (personResult.error) return personResult.error;
+    if (!personResult.token) return taskError('unavailable', 'task_auth_unavailable', 'Connection session token is unavailable');
+    token = personResult.token;
   } else {
     token = dependencies.token?.trim();
     if (!token) {
-      return {
-        status: 'unavailable',
-        error: {
-          code: 'task_store_not_configured',
-          message: 'Canonical Task API token is not configured (BRAINBASE_TASK_API_TOKEN)',
-        },
-      };
+      return taskError('unavailable', 'task_store_not_configured', 'Canonical Task API token is not configured (BRAINBASE_TASK_API_TOKEN)');
     }
   }
   let agentTaskToken: string | null = null;
-  if ((name === 'create_task' || name === 'get_task') && typeof dependencies.getAgentTaskToken === 'function') {
-    try {
-      agentTaskToken = ((await dependencies.getAgentTaskToken()) ?? '').trim() || null;
-    } catch (error) {
-      return {
-        status: 'unavailable',
-        error: {
-          code: 'task_auth_unavailable',
-          message: `Agent Task boundary token is unavailable: ${error instanceof Error ? error.message : String(error)}`,
-        },
-      };
-    }
+  if (name === 'create_task' || name === 'get_task') {
+    const agentResult = await readTaskToken(dependencies.getAgentTaskToken, 'Agent Task boundary token');
+    if (agentResult.error) return agentResult.error;
+    agentTaskToken = agentResult.token;
   }
   const agentCreate = name === 'create_task' && Boolean(agentTaskToken);
   const readOnly = TASK_READ_TOOL_NAMES.has(name) || HUMAN_TASK_DELEGATION_READ_TOOL_NAMES.has(name);
@@ -1407,6 +1357,8 @@ export async function handleTaskToolCall(
   let key: string | null = null;
   let outcomeIdentity: { taskId: string; projectCode: string } | null = null;
   let delegationIdentity: { taskId: string; projectCode: string } | null = null;
+  let missingFields: string[] = [];
+  let unusedFields: string[] = [];
   try {
     if (!readOnly) key = idempotencyKey(args, dependencies);
     if (name === 'get_task') request = agentTaskToken
@@ -1436,8 +1388,13 @@ export async function handleTaskToolCall(
     else if (name === 'list_tasks') request = listTasksRequest(args);
     else if (name === 'create_task') {
       request = agentCreate ? createAgentTaskRequest(args, key ?? '') : createTaskRequest(args);
+      missingFields = createMissingFields(args);
+      if (!agentCreate) unusedFields = collectUnusedFields(args, CREATE_TASK_KEYS);
     }
-    else if (name === 'update_task') request = updateTaskRequest(args);
+    else if (name === 'update_task') {
+      request = updateTaskRequest(args);
+      unusedFields = collectUnusedFields(args, UPDATE_TASK_KEYS);
+    }
     else if (name === 'transition_task') request = transitionTaskRequest(args);
     else if (name === 'record_approval') request = recordApprovalRequest(args);
     else request = deleteTaskRequest(args);
@@ -1522,6 +1479,7 @@ export async function handleTaskToolCall(
       task,
       ...(isPlainObject(body.actor) ? { actor: body.actor } : {}),
       ...(typeof body.operation_id === 'string' ? { operation_id: body.operation_id } : {}),
+      ...(missingFields.length ? { missing_fields: missingFields } : {}),
     };
   }
   if (name === 'list_tasks') return readListTasksResponse(body);
@@ -1601,7 +1559,12 @@ export async function handleTaskToolCall(
     }
     return { status: 'ok', task: { id: body.task_id, ...body } };
   }
-  return { status: 'ok', task: body };
+  return {
+    status: 'ok',
+    task: body,
+    ...(missingFields.length ? { missing_fields: missingFields } : {}),
+    ...(unusedFields.length ? { unused_fields: unusedFields } : {}),
+  };
 }
 
 export const mcpOAuthRegistrationTools: Tool[] = [

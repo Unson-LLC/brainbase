@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 // Keep the persisted schema identifier byte-for-byte compatible with the
-// existing Unson service.  The package export has its own version constant.
+// existing host service.  The package export has its own version constant.
 export const MEETING_MINUTES_CONTEXT_RECEIPT_VERSION = 'meeting_minutes_context_receipt.v1' as const;
 export const MEETING_MINUTES_CONTEXT_RECEIPT_MAX_BYTES = 128 * 1024;
 

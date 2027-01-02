@@ -1,4 +1,4 @@
-// Moved from brainbase-unson server/services/memory-scope-policy.js without changing behavior.
+// Moved from a host implementation without changing behavior.
 // Only type annotations were added; memory records stay open JSON objects as in the original.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
