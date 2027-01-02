@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -12,9 +12,8 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const cli = join(root, 'scripts/css-ratchet/check.mjs');
 const postcss = createRequire(cli)('postcss');
 const workspaceCss = 'ui/workspace-kit.css';
-const fixed = '3e3d619597194f3c3d7b2df7033d4af241890139';
-const recurrence = 'b2a887c67b0226ac1d0d9874c36521642ca37d82';
-const ownershipAnchor = 'de7d3293b9d6b672c398536575f6bb40633b214d';
+const tokens = 'ui/brainbase-tokens.css';
+const sample = (name) => readFileSync(join(root, 'tests/fixtures/css-ratchet', name), 'utf8');
 const git = (repo, ...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trimEnd();
 const approval = 'until=2099-01-01 approval=UNS-123';
 const reason = 'reason="Preserve legibility in the OS forced-color mode"';
@@ -226,25 +225,44 @@ test('copies and scope transitions are checked while a pure page rename can reta
   expect(run(repo, moved, changed), 1, /ui\/改名\.css":2: color:/);
 });
 
-test('canonical definitions require the OSS ancestry, path and top-level root block', (t) => {
+test('canonical definitions require the OSS token contract at the merge base, the path and the top-level root block', (t) => {
   const { repo, commit } = fixture(t);
-  const path = 'ui/brainbase-tokens.css';
+  const path = tokens;
+  const contract = '/*\n * Brainbase shared UI-token contract (fixture).\n */\n';
   const unrelated = commit({ [path]: ':root { --bb-color-legacy: red; }\n' });
   const spoof = commit({ [path]: ':root { --bb-color-legacy: blue; }\n' });
   expect(run(repo, unrelated, spoof), 1, /:1: color:/, /:1: token:/);
-  const objects = git(root, 'rev-parse', '--path-format=absolute', '--git-path', 'objects');
-  writeFileSync(join(repo, '.git/objects/info/alternates'), objects + '\n');
-  git(repo, 'checkout', '-q', '--detach', ownershipAnchor);
-  const good = commit({ [path]: ':root { --bb-color-test: #abc; --bb-font-sans: Georgia; }\n' });
-  expect(run(repo, ownershipAnchor, good), 0);
-  const bad = commit({ [path]: ':root { --bb-color-test: #abc; --bb-font-sans: Georgia; }\n.panel { --bb-color-test: #ddd; }\n' });
-  expect(run(repo, good, bad), 1, /:2: color:/, /:2: token:/);
-  const duplicateBlock = commit({ [path]: ':root { --bb-color-test: #abc; --bb-font-sans: Georgia; }\n:root { --bb-color-test: #ddd; }\n' });
-  expect(run(repo, bad, duplicateBlock), 1, /:2: token:/, /:2: color:/);
+  // Adding the comment in the same change does not grant the exemption.
+  const claimed = commit({ [path]: contract + ':root { --bb-color-legacy: blue; }\n' });
+  expect(run(repo, unrelated, claimed), 1, /:4: color:/, /:4: token:/);
+  // A comment that is not the opening one is not the contract.
+  const buried = commit({ [path]: ':root { --bb-color-legacy: blue; }\n' + contract });
+  expect(run(repo, buried, commit({ [path]: ':root { --bb-color-legacy: red; }\n' + contract })), 1, /:1: color:/, /:1: token:/);
+
+  const base = commit({ [path]: contract + ':root { --bb-color-test: #def; }\n' });
+  const good = commit({ [path]: contract + ':root { --bb-color-test: #abc; --bb-font-sans: Georgia; }\n' });
+  expect(run(repo, base, good), 0);
+  const bad = commit({ [path]: contract + ':root { --bb-color-test: #abc; --bb-font-sans: Georgia; }\n.panel { --bb-color-test: #ddd; }\n' });
+  expect(run(repo, good, bad), 1, /:5: color:/, /:5: token:/);
+  const duplicateBlock = commit({ [path]: contract + ':root { --bb-color-test: #abc; --bb-font-sans: Georgia; }\n:root { --bb-color-test: #ddd; }\n' });
+  expect(run(repo, bad, duplicateBlock), 1, /:5: token:/, /:5: color:/);
   const moved = 'ui/nested/brainbase-tokens.css';
   mkdirSync(join(repo, 'ui/nested'));
   renameSync(join(repo, path), join(repo, moved));
-  expect(run(repo, duplicateBlock, commit()), 1, /nested\/brainbase-tokens\.css":1: color:/);
+  const elsewhere = commit();
+  expect(run(repo, duplicateBlock, elsewhere), 1, /nested\/brainbase-tokens\.css":4: color:/);
+  // The comment alone does not exempt another path.
+  expect(run(repo, elsewhere, commit({ [moved]: contract + ':root { --bb-color-test: #123; }\n' })), 1,
+    /nested\/brainbase-tokens\.css":4: color:/, /nested\/brainbase-tokens\.css":4: token:/);
+});
+
+test('the shipped token file keeps the contract comment the checker relies on', (t) => {
+  const { repo, commit } = fixture(t);
+  const current = readFileSync(join(root, tokens), 'utf8');
+  const base = commit({ [tokens]: current });
+  const head = commit({ [tokens]: current.replace(':root {\n', ':root {\n  --bb-color-fixture: #abc;\n') });
+  assert.notEqual(base, head);
+  expect(run(repo, base, head), 0, /files=1, diagnostics=0/);
 });
 
 test('fails on Git or parser errors and uses merge-base instead of base tip', (t) => {
@@ -329,18 +347,32 @@ test('Unson scope scans public browser assets and host entry points, preserving 
   expect(run(repo, newUi, moved, 'unson'), 1, /public\/diagram\.html":1: inline:/);
 });
 
+// Excerpts of real changes: the #964 repair (workspace-kit.css) and the lines #1128 added.
 test('the real #964 repair passes and its reversed CSS fails; the real #1128 recurrence fails', (t) => {
-  const parent = git(root, 'rev-parse', `${fixed}^`);
-  const repaired = run(root, parent, fixed);
-  expect(repaired, 0, /files=1, diagnostics=0/);
-  t.diagnostic(repaired.output.trim());
   const { repo, commit } = fixture(t);
-  const base = commit({ [workspaceCss]: git(root, 'show', `${fixed}:${workspaceCss}`) + '\n' });
-  const head = commit({ [workspaceCss]: git(root, 'show', `${parent}:${workspaceCss}`) + '\n' });
-  const reversed = run(repo, base, head);
-  expect(reversed, 1, /workspace-kit\.css":671: color:/, /workspace-kit\.css":677: color:/, /diagnostics=2/);
-  t.diagnostic(reversed.output.trim());
-  const world = run(root, git(root, 'rev-parse', `${recurrence}^`), recurrence);
-  expect(world, 1, /world-canvas-ui\.css":405: color:/, /world-view\.css":1130: color:/);
-  t.diagnostic(world.output.split('\n').filter((line) => /CSS ratchet|:405: color:|:1130: color:/.test(line)).join('\n'));
+  const before = commit({ [workspaceCss]: sample('topbar-before.css') });
+  const after = commit({ [workspaceCss]: sample('topbar-after.css') });
+  expect(run(repo, before, after), 0, /files=1, diagnostics=0/);
+  const reversed = commit({ [workspaceCss]: sample('topbar-before.css') });
+  expect(run(repo, after, reversed), 1, /workspace-kit\.css":4: color:/, /workspace-kit\.css":10: color:/, /diagnostics=2/);
+
+  const legacy = '.base { gap: 0; }\n';
+  const texture = 'export function draw(ctx, entry, w, h) {\n  ctx.fillStyle = entry.color;\n  ctx.fillRect(0, 0, w, h);\n}\n';
+  const files = {
+    'ui/world/world-canvas-ui.css': [legacy, legacy + sample('world-canvas-ui-added.css')],
+    'ui/world/world-view.css': [legacy, legacy + sample('world-view-added.css')],
+    'ui/world/world-view.js': [texture, texture.replace('h);\n}', "h);\n  ctx.fillStyle = '#ffffff';\n}")],
+  };
+  const at = (index) => Object.fromEntries(Object.entries(files).map(([path, versions]) => [path, versions[index]]));
+  const world = run(repo, commit(at(0)), commit(at(1)));
+  expect(world, 1, /files=3, diagnostics=25/);
+  const found = world.output.split('\n').flatMap((line) => {
+    const match = /^"ui\/world\/(.+)":(\d+): color:/.exec(line);
+    return match ? [`${match[1]}:${match[2]}`] : [];
+  });
+  assert.deepEqual(found, [
+    ...[14, 16, 17, 22, 23].map((line) => `world-canvas-ui.css:${line}`),
+    ...[12, 13, 14, 15, 17, 18, 20, 21, 22, 36, 45, 46, 47, 48, 51, 54, 55, 57, 58].map((line) => `world-view.css:${line}`),
+    'world-view.js:4',
+  ]);
 });

@@ -46,6 +46,8 @@ Node 20 以降。両 SHA は完全な40桁のコミット ID を渡す。Git の
 
 OSS の `ui/` と `src/`、組織スコープの `apps/web/public/`、`apps/web/server.mjs`、Basecoat の入力 CSS を対象とする。Unson スコープは `public/`、`server.js`、`server/bootstrap/static-routes.js` を対象とする。Unson のルートのフォールバック HTML はこのルート実装にあり、デバイス認証画面は組織版パッケージが所有する。Unson の `vendor/` と `docs/` の生成物は対象外で、そこから `public/` にコピー・移動したソースは追加扱いになる。CSS、HTML、JS/TS/JSX/TSX を読み、HTML の `style` 属性と `<style>`、静的な HTML 文字列・テンプレート、`css` タグ付きテンプレート、JSX の style prop、DOM/CSSOM の直接代入と `setAttribute` / `setProperty`、静的な canvas の fill/stroke 色を検査する。OSS の二つの生成済み vendor JS と組織の生成済み Basecoat CSS は対象外。Basecoat は組織の再生成一致テストで確認する。docs、fixture、SVG、実行時データ・文字列連結・DOM API の別名経由で組み立てられる見た目はレビュー対象とする。ウェイトの役割、共通部品の適合、ローカルの動的 stylesheet 登録も実装を見て確認する。
 
+トークンの定義場所として色を直書きできるのは、OSS スコープの `ui/brainbase-tokens.css` だけである。merge-base の時点でこのファイルが `Brainbase shared UI-token contract` の冒頭コメントを持つことで原本と判断し、Git の履歴には依存しない。同じ変更の中でコメントを足しても例外にはならない。
+
 ### 例外
 
 CSS では対象の直前に `/* bb-css-allow important reason="OSの動き抑制を保つため既存ライブラリの指定に優先する" until=2027-01-15 approval=UNS-123 */` の形で置く。HTML は要素の直前に同内容の HTML コメント、JavaScript は対象文の直前に同内容のコメントを置く。新しいスタイルシートの `page-css` 例外は先頭コメントに置く。各コメントは一規則、一対象に適用する。理由には必要な振る舞いと共通部品で満たせない点を書き、期限の最終日は UTC で数える。承認は UNS または GitHub PR／レビューへの参照を記載し、レビュー時に人の承認と範囲を確認する。
