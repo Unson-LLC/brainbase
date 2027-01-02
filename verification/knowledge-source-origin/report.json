@@ -1,0 +1,44 @@
+[
+ {
+  "width": 1440,
+  "name": "1-origin",
+  "sourceText": "出典 種別 会議 本文 取得済み 参照先: https://example.test/synthetic-meeting-notes-synthetic-meeting-notes-synthetic-meeting-notes-synth",
+  "noHorizontalScroll": true,
+  "sectionFits": true
+ },
+ {
+  "width": 1440,
+  "name": "2-no-origin",
+  "sourceText": "出典 種別 graph_entity 本文 取得済み 参照先: brainbase://graph/ent_synthetic_ent_synthetic_ent_synthetic_ent_synthetic_ent_synthetic_",
+  "noHorizontalScroll": true,
+  "sectionFits": true
+ },
+ {
+  "width": 1440,
+  "name": "3-origin-no-kind",
+  "sourceText": "出典 種別 未確認 本文 取得済み 参照先: 架空の社内メモ/とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先と",
+  "noHorizontalScroll": true,
+  "sectionFits": true
+ },
+ {
+  "width": 390,
+  "name": "1-origin",
+  "sourceText": "出典 種別 会議 本文 取得済み 参照先: https://example.test/synthetic-meeting-notes-synthetic-meeting-notes-synthetic-meeting-notes-synth",
+  "noHorizontalScroll": true,
+  "sectionFits": true
+ },
+ {
+  "width": 390,
+  "name": "2-no-origin",
+  "sourceText": "出典 種別 graph_entity 本文 取得済み 参照先: brainbase://graph/ent_synthetic_ent_synthetic_ent_synthetic_ent_synthetic_ent_synthetic_",
+  "noHorizontalScroll": true,
+  "sectionFits": true
+ },
+ {
+  "width": 390,
+  "name": "3-origin-no-kind",
+  "sourceText": "出典 種別 未確認 本文 取得済み 参照先: 架空の社内メモ/とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先とても長い参照先と",
+  "noHorizontalScroll": true,
+  "sectionFits": true
+ }
+]

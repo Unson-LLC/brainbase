@@ -1,5 +1,5 @@
 import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
-import { compareDraftSources, draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
+import { compareDraftSources, draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, sourceOrigin, storedSourceSummary } from './knowledge-directory.js';
 import { defaultCandidateBody, draftKindsGiven, fillDraftKindSelect, initialSaveMethod, manualDraftCandidate, manualDraftLocked, normalizeDraftKinds, requiredFieldsCheck, PROPOSAL_UNAVAILABLE, PROPOSAL_UNAVAILABLE_MESSAGE, reviewWording } from './knowledge-draft-authoring.js';
 export { knowledgeItemProjectLabel, renderKnowledgeProjectFilter };
 
@@ -344,14 +344,14 @@ function sourcePointer(source) {
 }
 
 function normaliseSource(source) {
-  if (!source || typeof source !== 'object') return { state: 'unknown', kind: UNKNOWN, pointer: null, refs: null };
+  if (!source || typeof source !== 'object') return { state: 'unknown', kind: UNKNOWN, pointer: null, refs: null, origin: null };
   const refs = asArray(fieldValue(source, 'refs', 'references', 'evidence_refs', 'evidenceRefs'));
   return {
     state: sourceState(source),
     kind: sourceLabel(source),
     pointer: sourcePointer(source),
     refs,
-    excerpt: fieldValue(source, 'excerpt', 'quote', 'text'),
+    excerpt: fieldValue(source, 'excerpt', 'quote', 'text'), origin: sourceOrigin(source, sourcePointer),
   };
 }
 
@@ -755,12 +755,12 @@ function renderDefinitionList(parent, pairs) {
 function renderSource(parent, source) {
   const section = makeElement('section', { className: 'knowledge-subsection' });
   append(section, makeElement('h4', { text: '出典' }));
-  const pointer = safeHref(source?.pointer);
+  const shown = source?.origin?.pointer ? source.origin : source, pointer = safeHref(shown?.pointer); // the user's source; the body state stays on `source`
   const pointerNode = pointer
-    ? makeElement('a', { className: 'knowledge-source-link', text: source.pointer, attrs: { href: pointer, target: '_blank', rel: 'noopener noreferrer' } })
-    : makeElement('span', { className: 'knowledge-source-link', text: source?.pointer || UNKNOWN });
+    ? makeElement('a', { className: 'knowledge-source-link', text: shown.pointer, attrs: { href: pointer, target: '_blank', rel: 'noopener noreferrer' } })
+    : makeElement('span', { className: 'knowledge-source-link', text: shown?.pointer || UNKNOWN });
   append(section, renderDefinitionList(makeElement('div'), [
-    ['種別', sourceKindLabel(source?.kind)],
+    ['種別', sourceKindLabel(shown?.kind || UNKNOWN)],
     ['本文', source?.state === 'fetched' ? '取得済み' : source?.state === 'pointer_only' ? '参照先のみ（本文未取得）' : '本文取得状態未確認'],
   ]));
   const pointerRow = makeElement('p', { className: 'knowledge-source-pointer' });
