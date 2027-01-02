@@ -136,6 +136,25 @@ function show(root, ref, path) {
 }
 
 /**
+ * The commit this change starts from: where HEAD left the target branch. A
+ * merge of the target into the change must not decide it, because the first
+ * parent is then an older commit of the change and everything the target did
+ * since would count as this change. HEAD^1 is used when HEAD is already on the
+ * target (npm-publish.yml validates a release there) and when the target is
+ * not available. Returns undefined when neither exists.
+ */
+export function changeBase(root, targetRef) {
+  const read = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+    if (result.error) throw result.error;
+    return result.status === 0 ? result.stdout.trim() : '';
+  };
+  const fork = read('merge-base', 'HEAD', targetRef);
+  if (fork && fork !== read('rev-parse', 'HEAD')) return fork;
+  return read('rev-parse', '--verify', '--quiet', 'HEAD^1') || undefined;
+}
+
+/**
  * The package contents must match when the change sets a new version or touches
  * the evidence. Any other change keeps the evidence of the version it started
  * from: it does not publish, and the next version change needs a new run.

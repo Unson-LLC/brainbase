@@ -1,10 +1,10 @@
-import { execFile, execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { evidenceProblems } from '../scripts/lib/swap-evidence.mjs';
+import { changeBase, evidenceProblems } from '../scripts/lib/swap-evidence.mjs';
 
 // ADR-003 D1 consumer contract for the local MCP runtime and the judgment
 // harness. Needs a local brainbase-unson checkout (node_modules at the root and
@@ -42,14 +42,14 @@ describe('ADR-003 D1 runtime / harness consumer swap', () => {
     }
   });
 
-  // HEAD^1 is the target branch in a pull request's merge commit, and the
-  // previous release-branch commit when npm-publish.yml validates a release.
-  // Without it (a shallow clone) the contents are always compared. The build
-  // runs in a child process and a copy, so it cannot touch this checkout's dist.
+  // The base is the point where this change left main, or the previous main
+  // commit when npm-publish.yml validates a release. Without either (a shallow
+  // clone) the contents are always compared. The build runs in a child process
+  // and a copy, so it cannot touch this checkout's dist.
   it('recorded run belongs to the package at HEAD', async () => {
-    const parent = spawnSync('git', ['rev-parse', '--verify', '--quiet', 'HEAD^1'], { encoding: 'utf8' }).stdout.trim();
+    const base = changeBase(process.cwd(), `origin/${process.env.GITHUB_BASE_REF || 'main'}`);
     const { stdout } = await promisify(execFile)(
-      process.execPath, ['scripts/check-swap-evidence.mjs', ...(parent ? ['--base', parent] : [])], { encoding: 'utf8' }
+      process.execPath, ['scripts/check-swap-evidence.mjs', ...(base ? ['--base', base] : [])], { encoding: 'utf8' }
     );
     console.log(stdout.trim());
     expect(stdout).toContain('[swap-evidence] OK');

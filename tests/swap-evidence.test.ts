@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  checkSwapEvidence, contentsProblems, describeContents, EVIDENCE_PATH, EVIDENCE_SCHEMA, sealEvidence, tarballContents,
+  changeBase, checkSwapEvidence, contentsProblems, describeContents, EVIDENCE_PATH, EVIDENCE_SCHEMA, sealEvidence, tarballContents,
 } from '../scripts/lib/swap-evidence.mjs';
 
 type Json = Record<string, any>;
@@ -150,6 +150,66 @@ describe('consumer swap evidence', () => {
     change(evidence);
     commit(packageAt('1.0.1', 'two'), sealEvidence(evidence));
     expect((await check()).problems).toContain(problem);
+  });
+
+  describe('with the base taken from where the change left the target branch', () => {
+    const checkChange = () => check(changeBase(root, 'target'));
+    /** The target releases 1.0.1, then changes the package without a release. */
+    const moveTarget = () => {
+      git('checkout', '-q', 'target');
+      commit(packageAt('1.0.1', 'two'), recordedRun('1.0.1', packageAt('1.0.1', 'two'), '2026-01-02T00:00:00.000Z'));
+      const tip = commit(packageAt('1.0.1', 'three'));
+      git('checkout', '-q', 'change');
+      return tip;
+    };
+
+    beforeEach(() => {
+      git('branch', 'target');
+      git('checkout', '-qb', 'change');
+      commit({ 'notes.md': 'change' });
+    });
+
+    it('does not count a release merged in from the target as part of the change', async () => {
+      const tip = moveTarget();
+      git('merge', '-q', '--no-edit', 'target');
+      expect(changeBase(root, 'target')).toBe(tip);
+      expect(await checkChange()).toMatchObject({ contents: 'not_applicable', problems: [] });
+      // The first parent is the change before the merge, so it blames the release on the change.
+      expect(await check('HEAD^1')).toMatchObject({ contents: 'required', problems: ['dist/index.js: content differs from the tested package'] });
+    });
+
+    it('gives the same base in the merge commit of a pull request', async () => {
+      const tip = moveTarget();
+      git('checkout', '-q', '--detach', 'target');
+      git('merge', '-q', '--no-edit', 'change');
+      expect(changeBase(root, 'target')).toBe(tip);
+      expect(await checkChange()).toMatchObject({ contents: 'not_applicable', problems: [] });
+    });
+
+    it.each(['before', 'after'])('still fails contents the run did not test when the change releases %s the merge', async (order) => {
+      const release = () => commit(
+        packageAt('1.0.2', 'not tested'), recordedRun('1.0.2', packageAt('1.0.2', 'tested'), '2026-01-03T00:00:00.000Z'),
+      );
+      moveTarget();
+      if (order === 'before') release();
+      git('merge', '-q', '--no-edit', '-X', 'ours', 'target');
+      if (order === 'after') release();
+      commit({ 'notes.md': 'a later commit does not hide the release' });
+      expect(await checkChange()).toMatchObject({ contents: 'required', problems: ['dist/index.js: content differs from the tested package'] });
+    });
+
+    it('compares a release on the target with the previous target commit', async () => {
+      git('checkout', '-q', 'target');
+      commit(packageAt('1.0.1', 'not tested'), recordedRun('1.0.1', packageAt('1.0.1', 'tested'), '2026-01-02T00:00:00.000Z'));
+      expect(changeBase(root, 'target')).toBe(base);
+      expect(await checkChange()).toMatchObject({ contents: 'required', problems: ['dist/index.js: content differs from the tested package'] });
+    });
+
+    it('falls back to the first parent, then to no base', () => {
+      expect(changeBase(root, 'missing')).toBe(base);
+      git('checkout', '-q', '--detach', base);
+      expect(changeBase(root, 'missing')).toBeUndefined();
+    });
   });
 
   it('fails when the evidence is deleted', async () => {
