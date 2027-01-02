@@ -66,29 +66,39 @@ function threadCpuMs(): number {
 
 /**
  * Checks growth instead of elapsed time, so the speed of the machine does not matter: for a 4x longer
- * input, linear work costs up to 4x and quadratic work 16x. Noise only ever adds time, so the smallest
- * of up to three samples is compared, and more samples are taken only while the growth looks too steep.
+ * input, linear work costs up to 4x and quadratic work 16x. Some kernels only advance the CPU time of a
+ * thread on a timer tick (up to 10ms), so one short run can read as 0. Each sample therefore repeats the
+ * run until it has used several ticks of CPU time, and compares the time per run. Noise mostly adds time,
+ * so the smallest of up to three samples is compared, and more are taken only while the growth looks too steep.
  */
 function expectLinearGrowth<T>(smallLength: number, prepare: (length: number) => { run: () => T; expected: T }): void {
   const maxGrowth = 8;
+  const minSampleMs = 50;
   const small = prepare(smallLength);
   const large = prepare(smallLength * 4);
-  const sample = ({ run, expected }: { run: () => T; expected: T }) => {
-    const startedAt = threadCpuMs();
-    const result = run();
-    const elapsed = threadCpuMs() - startedAt;
-    expect(result === expected, 'unexpected result for the adversarial input').toBe(true);
-    return elapsed;
+  const runOnce = ({ run, expected }: { run: () => T; expected: T }) => {
+    expect(run() === expected, 'unexpected result for the adversarial input').toBe(true);
   };
-  sample(small); // Warm up, so one-off compilation does not inflate the small sample.
+  const msPerRun = (target: { run: () => T; expected: T }) => {
+    const startedAt = threadCpuMs();
+    let runs = 0;
+    let elapsed = 0;
+    while (elapsed < minSampleMs) {
+      runOnce(target);
+      runs += 1;
+      elapsed = threadCpuMs() - startedAt;
+    }
+    return elapsed / runs; // Always above 0, because the loop ends only after minSampleMs.
+  };
+  runOnce(small); // Warm up, so one-off compilation does not inflate the small sample.
   let smallMs = Infinity;
   let largeMs = Infinity;
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    smallMs = Math.min(smallMs, sample(small));
-    largeMs = Math.min(largeMs, sample(large));
+    smallMs = Math.min(smallMs, msPerRun(small));
+    largeMs = Math.min(largeMs, msPerRun(large));
     if (largeMs < smallMs * maxGrowth) return;
   }
-  expect(largeMs / smallMs, `4x input: ${smallMs.toFixed(2)}ms -> ${largeMs.toFixed(2)}ms`).toBeLessThan(maxGrowth);
+  expect(largeMs / smallMs, `4x input: ${smallMs.toFixed(3)}ms -> ${largeMs.toFixed(3)}ms per run`).toBeLessThan(maxGrowth);
 }
 
 async function canonicalTranscriptPath(home: string, conversationId: string): Promise<string> {
@@ -3512,7 +3522,7 @@ describe('transcript truncation recovery (transcript_full.jsonl & steps/<n>/outp
     expectLinearGrowth(15_000, extractStep(1, validJsonWithMarker));
     expectLinearGrowth(15_000, extractStep(2, invalidTextWithMarker));
     expectLinearGrowth(15_000, extractStep(3, () => null));
-  });
+  }, 60_000); // Every repeated run starts a helper process, which takes wall-clock time but little CPU time.
 
   it('supports tool_call_id matching, no-URL stepIdx+1 fallback, and ignores non-banner file:// URLs in tool body', async () => {
     const dir = await tempDir();
