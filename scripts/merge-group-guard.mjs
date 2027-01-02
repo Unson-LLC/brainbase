@@ -3,9 +3,9 @@
 //
 // The merge queue runs required checks on a temporary branch that combines the
 // base branch with every pull request queued ahead of the target. Pull request
-// runs skip fork heads on the self-hosted runner and read the PR body, but a
+// runs skip fork heads and read the PR body, but a
 // merge_group event has no pull_request object. This guard restores both rules
-// for the whole group before any self-hosted job continues:
+// for the whole group before any other job continues:
 //   - the event targets an allowed base and names a well-formed queue ref,
 //   - every pull request in the group comes from this repository,
 //   - optionally, every pull request body carries a valid Brainbase task line.
@@ -104,7 +104,7 @@ export function validateGroupEntries(entries, { repository, baseBranch, lastPull
     if (seen.has(pr.number)) fail(`Pull request #${pr.number} appears twice in the group.`);
     seen.add(pr.number);
     if (pr.isCrossRepository !== false || pr.headRepository?.nameWithOwner !== repository) {
-      errors.push(`#${pr.number}: the head is not in ${repository}; fork pull requests are not checked on the self-hosted runner.`);
+      errors.push(`#${pr.number}: the head is not in ${repository}; fork pull requests are not checked in a merge group.`);
     }
     if (pr.baseRefName !== baseBranch) errors.push(`#${pr.number}: the base is ${JSON.stringify(pr.baseRefName)}, not ${baseBranch}.`);
     if (checkBrainbaseLine) {

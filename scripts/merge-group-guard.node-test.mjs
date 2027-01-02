@@ -186,12 +186,12 @@ test('the guard never prints the token', () => withEvent(event(), async (file) =
 }));
 
 // Wiring checks: the four workflows that carry required or protective checks must
-// trigger on merge_group, gate self-hosted jobs on the guard, and keep PR triggers.
+// trigger on merge_group, gate those jobs on the guard, and keep PR triggers.
 const WORKFLOWS = {
   'test.yml': { jobs: ['build-and-test'], runner: 'ubuntu-latest', pr: /pull_request:\n    branches:\n      - develop\n      - main/ },
-  'vibepro-producer-contract.yml': { jobs: ['producer-contract'], runner: '[self-hosted, Linux, X64, unson-ci-light]', pr: /\n  pull_request:\n  push:\n    branches: \[develop, main\]\n  workflow_dispatch:/ },
-  'adr-index.yml': { jobs: ['adr-index'], runner: '[self-hosted, Linux, X64, unson-ci-light]', pr: /\n  pull_request:\n  push:\n    branches: \[main, develop\]/ },
-  'pr-brainbase-line.yml': { jobs: ['check-pr-brainbase-line'], runner: "${{ fromJSON(vars.CI_RUNNER_BACKUP == 'on' && '\"ubuntu-latest\"' || '[\"self-hosted\",\"Linux\",\"X64\",\"unson-ci-linux\"]') }}", pr: /pull_request:\n    branches: \[develop, main\]\n    types: \[opened, edited, synchronize, reopened\]/ },
+  'vibepro-producer-contract.yml': { jobs: ['producer-contract'], runner: 'ubuntu-latest', pr: /\n  pull_request:\n  push:\n    branches: \[develop, main\]\n  workflow_dispatch:/ },
+  'adr-index.yml': { jobs: ['adr-index'], runner: 'ubuntu-latest', pr: /\n  pull_request:\n  push:\n    branches: \[main, develop\]/ },
+  'pr-brainbase-line.yml': { jobs: ['check-pr-brainbase-line'], runner: 'ubuntu-latest', pr: /pull_request:\n    branches: \[develop, main\]\n    types: \[opened, edited, synchronize, reopened\]/ },
 };
 
 function jobBlock(text, job) {
@@ -209,7 +209,7 @@ for (const [name, spec] of Object.entries(WORKFLOWS)) {
     assert.match(text, /\n  merge_group:\n    types: \[checks_requested\]\n    # Only develop is in scope for the merge queue.\n    branches: \[develop\]\n/);
     const guard = jobBlock(text, 'merge-group-guard');
     assert.match(guard, /if: \$\{\{ github\.event_name == 'merge_group' \}\}/);
-    assert.match(guard, /runs-on: \[self-hosted, Linux, X64, unson-ci-light\]/);
+    assert.match(guard, /runs-on: ubuntu-latest/);
     // The guard only checks out the trusted base; the group's code never reaches it.
     assert.equal(guard.match(/actions\/checkout@/g).length, 1);
     assert.doesNotMatch(guard, /head_sha|head_ref|github\.sha/);
