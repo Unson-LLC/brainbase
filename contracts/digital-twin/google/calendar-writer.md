@@ -1,6 +1,6 @@
-# Growin Calendar writer の契約根拠
+# Calendar writer の契約根拠
 
-組織版 #2082 の固定リビジョン `d701c933247b226f6548dbdab0e12677aa1fec98` と OSS の `develop`（`08cad02d43d802f36d3249456ee394a6ac5b51d6`）、`main`（`c8adce439d26ab480b7689671c0834c66e54138a`）を突合した。両ブランチの対象スナップショットは同一だった。[組織版の検証記録](https://github.com/Unson-LLC/brainbase-organization/blob/d701c933247b226f6548dbdab0e12677aa1fec98/docs/verification/growin-digital-twin-phase1/README.md)
+組織版 #2082 の固定リビジョン `d701c933247b226f6548dbdab0e12677aa1fec98` と OSS の `develop`（`08cad02d43d802f36d3249456ee394a6ac5b51d6`）、`main`（`c8adce439d26ab480b7689671c0834c66e54138a`）を突合した。両ブランチの対象スナップショットは同一だった（組織版の検証記録）。
 
 `events.get` の 200 には、予定の編集可否、議事録リンクの重複確認、既存の説明・private プロパティの保持、予定へのリンク生成に caller が使う項目を収録する。fixture では private を文字列値のマップとして照合する。Google のリソース定義に基づく合成データで検証する。[Events resource](https://developers.google.com/workspace/calendar/api/v3/reference/events) · [組織版の実 caller](https://github.com/Unson-LLC/brainbase-organization/blob/d701c933247b226f6548dbdab0e12677aa1fec98/packages/server-parts/organization-service-connections/personal-meeting-calendar-writer.js)
 

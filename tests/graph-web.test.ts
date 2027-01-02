@@ -679,7 +679,7 @@ describe('local Graph people and companies', () => {
   it('returns the company text recorded on a person as a note only, never as a membership', async () => {
     await writeGraphV2(dataDir, {
       entities: [
-        ...Object.values(ENTITIES).map((entity) => entity.id === 'person-sato' ? { ...entity, metadata: { org: ' 雲孫 / BAAO ', organization: '別の会社' } }
+        ...Object.values(ENTITIES).map((entity) => entity.id === 'person-sato' ? { ...entity, metadata: { org: ' 雲孫 / Contoso ', organization: '別の会社' } }
           : entity.id === 'person-tanaka' ? { ...entity, metadata: { organization: 'Acme株式会社' } } : entity)
       ],
       edges: Object.values(EDGES)
@@ -687,7 +687,7 @@ describe('local Graph people and companies', () => {
     const result = await readGraphPeopleAndCompanies(dataDir, { now: FIXTURE_NOW });
     if (result.status !== 'ok') throw new Error('expected ok');
     const byId = new Map(result.people.map((person) => [person.id, person]));
-    expect(byId.get('person-sato')).toMatchObject({ orgNote: '雲孫 / BAAO', companyIds: [] });
+    expect(byId.get('person-sato')).toMatchObject({ orgNote: '雲孫 / Contoso', companyIds: [] });
     expect(byId.get('person-tanaka')).toMatchObject({ orgNote: 'Acme株式会社', companyIds: ['org-acme'] });
     expect(byId.get('self')).toMatchObject({ orgNote: null });
     // The note does not decide the own company.

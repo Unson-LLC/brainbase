@@ -69,7 +69,7 @@ describe('Onboarding routine registration acceptance', () => {
 
     // ac:5 personal-scoped, no Unson internal references
     const lowered = codexToml.toLowerCase();
-    for (const banned of ['slack', 'sns ledger', 'nocodb', 'unson', 'salestailor', 'techknight']) {
+    for (const banned of ['slack', 'sns ledger', 'nocodb', 'unson', 'salestailor']) {
       expect(lowered, `onboarding-routine-registration ac:5 routine prompts must not reference Unson internal operations (${banned}).`).not.toContain(banned);
     }
     expect(lowered, 'onboarding-routine-registration ac:5 routine prompts reference the local Brainbase MCP context.').toContain('brainbase mcp');

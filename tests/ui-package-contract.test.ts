@@ -112,7 +112,7 @@ describe('OSS共通UIの公開契約', () => {
     ].map((file) => readFile(new URL(`../ui/${file}`, import.meta.url), 'utf8')));
 
     for (const source of sources) {
-      expect(source).not.toMatch(/growin|unson\.jp|org_growin/i);
+      expect(source).not.toMatch(/unson\.jp|\borg_(?!(?:id|alias|unit_of)\b)/i);
     }
   });
 

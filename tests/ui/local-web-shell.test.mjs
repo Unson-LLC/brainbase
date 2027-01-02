@@ -141,8 +141,8 @@ describe('local Web shell', () => {
     expect(parseLocalWebTarget('#value-proofs?decision=decision_abc')).toEqual({ screenId: 'value-proofs', entityId: null, decisionId: 'decision_abc' });
     expect(parseLocalWebTarget('#graph?decision=decision_abc')).toEqual({ screenId: 'graph', entityId: null });
     expect(parseLocalWebTarget('#value-proofs?decision=')).toEqual({ screenId: 'value-proofs', entityId: null });
-    expect(parseLocalWebTarget('#projects?project=prj_baao')).toEqual({ screenId: 'projects', entityId: null, projectId: 'prj_baao' });
-    expect(parseLocalWebTarget('#value-proofs?project=prj_baao')).toEqual({ screenId: 'value-proofs', entityId: null });
+    expect(parseLocalWebTarget('#projects?project=prj_contoso')).toEqual({ screenId: 'projects', entityId: null, projectId: 'prj_contoso' });
+    expect(parseLocalWebTarget('#value-proofs?project=prj_contoso')).toEqual({ screenId: 'value-proofs', entityId: null });
   });
 
   it('forwards the retired 今日 links (#today) to 判断の履歴 with the same judgment', () => {

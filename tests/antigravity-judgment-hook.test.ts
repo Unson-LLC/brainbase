@@ -73,7 +73,7 @@ async function canonicalTranscriptPath(home: string, conversationId: string): Pr
   return filePath;
 }
 
-async function gitCheckout(root: string, name: string, origin = 'git@github.com:acme/growin-app.git'): Promise<string> {
+async function gitCheckout(root: string, name: string, origin = 'git@github.com:acme/fabrikam-app.git'): Promise<string> {
   const dir = join(root, name);
   await mkdir(join(dir, '.git', 'objects'), { recursive: true });
   await mkdir(join(dir, '.git', 'refs'), { recursive: true });
@@ -232,7 +232,7 @@ describe('handleAntigravityJudgmentHook lifecycle', () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].url).toBe('https://bb.unson.jp/runtime-mcp/host/judgment/hook');
     expect(sent[0].headers['x-brainbase-judgment-host']).toBe('antigravity');
-    expect(sent[0].headers['x-brainbase-repository']).toBe('github.com/acme/growin-app');
+    expect(sent[0].headers['x-brainbase-repository']).toBe('github.com/acme/fabrikam-app');
     expect(sent[0].body).toMatchObject({
       hook_event_name: 'UserPromptSubmit',
       session_id: antigravityNamespacedId('conv-1', { registration: REGISTRATION }),
@@ -5397,7 +5397,7 @@ describe('skipNotificationPrefixes opt-in for pure ORCA:ITEMS status notices (RF
   });
 
   it('short-circuits safe notices to out_of_scope with zero HTTP calls only when opted in', async () => {
-    const off = await setupConfig({ repositories: ['github.com/acme/growin-app'] });
+    const off = await setupConfig({ repositories: ['github.com/acme/fabrikam-app'] });
     const offHost = mockHost();
     const offOpts = { env: off.env, fetch: offHost.fetchImpl, accessToken: token, configPath: off.configPath, registrationId: REG };
     let n = 0;
@@ -5409,7 +5409,7 @@ describe('skipNotificationPrefixes opt-in for pure ORCA:ITEMS status notices (RF
     expect(offHost.sent).toHaveLength(safeNotices.length);
     expect(offHost.sent.every((req) => req.body.hook_event_name === 'UserPromptSubmit')).toBe(true);
 
-    const on = await setupConfig({ repositories: ['github.com/acme/growin-app'], skipNotificationPrefixes: true });
+    const on = await setupConfig({ repositories: ['github.com/acme/fabrikam-app'], skipNotificationPrefixes: true });
     const onHost = mockHost();
     const onOpts = { env: on.env, fetch: onHost.fetchImpl, accessToken: token, configPath: on.configPath, registrationId: REG };
     n = 0;

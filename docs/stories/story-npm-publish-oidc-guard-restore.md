@@ -21,6 +21,6 @@
 ## Acceptance Criteria
 
 - AC-1: publish ジョブだけが `id-token: write` を持ち、publish step に `NPM_CONFIG_PROVENANCE: 'false'` があり、`--provenance` はない。
-- AC-2: 両ジョブが `[self-hosted, Linux, X64, wsl-linux, nucbox-evo-x2]` で動き、`ubuntu-latest` がない。
+- AC-2: 両ジョブが `[self-hosted, Linux, X64, wsl-linux, shared-runner]` で動き、`ubuntu-latest` がない。
 - AC-3: `tests/npm-release-publish-guard.test.ts` が、workflow の publish step の環境変数とモックした OIDC で `assertSerializedPublicationContext()` を通し、OIDC 変数がないときは throw することを確かめる。
 - AC-4: 失敗時 step summary に「published with provenance」がなく、step 名「Install trusted-publishing npm CLI」が残っていない。

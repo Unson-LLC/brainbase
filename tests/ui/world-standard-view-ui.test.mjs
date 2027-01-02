@@ -1,5 +1,5 @@
 /*
- * Growin (UR) UI requests for the standard (non-canvas) World view:
+ * UI requests (UR) for the standard (non-canvas) World view:
  *   RQ-003 (UR-003): the permanent legend/explanation folds into a "？" disclosure.
  *   RQ-006 (UR-006): the sky switch becomes an icon button, auto/day/dusk/night.
  * Most assertions run with WebGL unavailable and check DOM behaviour, not browser

@@ -786,6 +786,6 @@ describe('shared two-stage consent UI primitives', () => {
 
     // Pure generic CSS: no legal text, privacy copy, company names, or Japanese domain copy.
     expect(consentSection).not.toMatch(/[\u3040-\u30ff\u4e00-\u9fff]/u);
-    expect(consentSection).not.toMatch(/\b(?:unson|growin|hubspot|terms of service|privacy policy|gdpr)\b/i);
+    expect(consentSection).not.toMatch(/\b(?:unson|hubspot|terms of service|privacy policy|gdpr)\b/i);
   });
 });

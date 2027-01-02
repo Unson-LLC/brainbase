@@ -737,10 +737,10 @@ describe('meeting minutes page review', () => {
         latestVersionCreatedAt: at(2026, 10, 12, 9, 30),
       }),
       entry({
-        id: 'umeda',
-        title: '梅田さん定例 議事録（下書き）',
+        id: 'kimura',
+        title: '木村さん定例 議事録（下書き）',
         scheduledAt: at(2026, 10, 14, 10, 0),
-        versions: [{ version_id: 'umeda-version-1', minutes_id: 'umeda-minutes-1', created_at: at(2026, 10, 14, 10, 5) }],
+        versions: [{ version_id: 'kimura-version-1', minutes_id: 'kimura-minutes-1', created_at: at(2026, 10, 14, 10, 5) }],
       }),
       entry({ id: 'new-import', title: '新しい取り込み', createdAt: at(2026, 10, 14, 18, 0) }),
     ];
@@ -752,7 +752,7 @@ describe('meeting minutes page review', () => {
       : child.textContent);
     expect(sequence).toEqual([
       '今日 10/14（水）',
-      '梅田さん定例 議事録（下書き）',
+      '木村さん定例 議事録（下書き）',
       '10/13（火）',
       '昨日の会議',
       '10/12（月）',
@@ -1605,9 +1605,9 @@ describe('editing and withdrawing minutes', () => {
   });
 
   it('does not repeat the meeting title when the body starts with the same heading', async () => {
-    const { root } = await open(detailWith({ title: '梅田さん定例 議事録(下書き)', body: '# 梅田さん定例 議事録（下書き）\n\n話し合った内容\n\n## 決めたこと' }));
+    const { root } = await open(detailWith({ title: '木村さん定例 議事録(下書き)', body: '# 木村さん定例 議事録（下書き）\n\n話し合った内容\n\n## 決めたこと' }));
     const content = findAll(root, (node) => node.className === 'bb-minutes-version-content')[0];
-    expect(collectText(content)).not.toContain('梅田さん定例');
+    expect(collectText(content)).not.toContain('木村さん定例');
     expect(collectText(content)).toContain('話し合った内容');
     expect(collectText(content)).toContain('決めたこと');
   });

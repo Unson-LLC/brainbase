@@ -58,7 +58,7 @@ const raw = (entities: Row[], observed = at): FactoryStallSnapshot => ({
 
 function staging(when = at, since = at - 48 * 3600) {
   return raw([
-    'pr:Unson-LLC/brainbase-organization#1796', 'item:1725', 'track:growin-3c',
+    'pr:Unson-LLC/brainbase-organization#1796', 'item:1725', 'track:fabrikam-3c',
   ].map((id, index) => row(id, STAGING, since, {
     // The spec includes primary verify observations for #1796 only.
     outcome_metric: index === 0 ? {

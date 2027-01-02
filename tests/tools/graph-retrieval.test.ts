@@ -151,7 +151,7 @@ describe('authenticated Graph retrieval', () => {
 });
 
 /**
- * Growin 3-C: RACI search. The Graph store keeps RACI rows as
+ * 3-C: RACI search. The Graph store keeps RACI rows as
  * `raci_assignment`, so the public `raci` type must be translated before it is
  * forwarded, and the reply must stay inside the requested types and the
  * caller's project scope. Synthetic fixture only.

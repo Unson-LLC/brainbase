@@ -18,14 +18,14 @@ depends_on: ["story-world-for-organization-web-v1"]
 
 - 世界は、事業を都市、案件を区画、仕事を通りの現場として描く、読み取り専用の画面である。リンクの有無は「通りへの道」で、読めないものは霧と「0件とは確認できません」で表している。
 - 今の世界から外へ出る口は、`projectHref`（プロジェクトの画面）と`taskHref`（仕事の画面）の2つだけで、どちらもホストの中の画面へ移る。事業で使う外の道具へ出る口は無い。
-- 組織版では、Tech Knightの社内基盤をBrainbaseへ寄せる検討で、組織版の最初の画面を世界にし、世界から既存の道具へ移れるようにすると佐藤さんが決めた（2026-10-09）。組織側の画面・台帳・権限は`brainbase-organization`の`story-organization-world-first-and-tool-exits-v1`で扱う。
+- 組織版では、社内基盤をBrainbaseへ寄せる検討で、組織版の最初の画面を世界にし、世界から既存の道具へ移れるようにすると佐藤さんが決めた（2026-10-09）。組織側の画面・台帳・権限は`brainbase-organization`の`story-organization-world-first-and-tool-exits-v1`で扱う。
 - 共通UIに組織固有の変更が要るときは、組織版で直さずOSSへオプションを足す（組織版`AGENTS.md`）。この部品は、組織・メンバー・役割・申請の概念を持たずに、一人の持ち主でも動くようにする（本リポジトリ`AGENTS.md`）。
 - 判断の基準：哲学`phi_visible_or_not_value`（見えなければ価値ではない。2026-10-09登録）。道具があっても、世界の中で見えず、たどり着けなければ価値にしない。
 
 ## 受入条件
 
 - [x] AC-01: `createWorldView`に任意の`businessExits(business)`を渡せる。戻り値（Promise可）は`{ status, read_at, exits }`で、`status`は`complete`・`partial`・`failed`・`not_connected`のどれか。`exits`の各要素は次を持つ。
-  - `id`・`label`（例：「Tech Knight HQ · 候補の審査」）
+  - `id`・`label`（例：「Northwind HQ · 候補の審査」）
   - `href`（`https:`と、ホスト内の相対リンク（`/`（`//`を除く）または`?`で始まるもの）だけ。`https:`は新しいタブ、相対リンクは同じタブで開く。ほかは描かずに捨て、捨てた件数を出す。`action.href`も同じ規則で、不正なら操作だけを捨てる）
   - `state`：`available`・`restricted`・`unknown`・`unavailable`
   - 任意の`note`（ログインの方式など、1行）

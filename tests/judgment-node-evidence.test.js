@@ -235,7 +235,7 @@ describe('judgment node evidence', () => {
         expect(result.ready).toBe(true);
     });
 
-    it.each(['brainbase', 'brainbase-unson', 'brainbase-techknight'])(
+    it.each(['brainbase', 'brainbase-unson', 'brainbase-northwind'])(
         'rejects %s admin reads as organization control-plane evidence',
         (server) => {
             const result = evaluateJudgmentNodeEvidence([
