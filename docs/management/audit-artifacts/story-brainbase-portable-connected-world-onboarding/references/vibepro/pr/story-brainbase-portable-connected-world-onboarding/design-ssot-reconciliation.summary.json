@@ -2,8 +2,8 @@
   "schema_version": "0.1.0",
   "kind": "artifact_summary",
   "source_artifact": "design-ssot-reconciliation.json",
-  "source_bytes": 18134,
-  "source_content_hash": "sha256:5ac1a7e8717e721b6185222978bb8f9c1baa0d4c4b28cecb0a5cf0fad4034260",
+  "source_bytes": 18137,
+  "source_content_hash": "sha256:75d246b03590b82013e7a34e55dd2d6a1a79679ad1c0045b722dc45ecc92ee70",
   "conclusion": {
     "status_fields": {
       "model": "vibepro-design-ssot-reconciliation-v1",

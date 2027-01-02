@@ -1126,49 +1126,49 @@
       {
         "relation": "imports_from",
         "confidence": "EXTRACTED",
-        "source_file": "tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts",
+        "source_file": "tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts",
         "source_location": "L3",
         "weight": 1,
-        "_src": "tests_e2e_otawara_gws_local_onboarding_acceptance_spec_ts",
+        "_src": "tests_e2e_customer_gws_local_onboarding_acceptance_spec_ts",
         "_tgt": "src_cli_ts",
-        "source": "tests_e2e_otawara_gws_local_onboarding_acceptance_spec_ts",
+        "source": "tests_e2e_customer_gws_local_onboarding_acceptance_spec_ts",
         "target": "src_cli_ts",
         "confidence_score": 1
       },
       {
         "relation": "contains",
         "confidence": "EXTRACTED",
-        "source_file": "tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts",
+        "source_file": "tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts",
         "source_location": "L5",
         "weight": 1,
-        "_src": "tests_e2e_otawara_gws_local_onboarding_acceptance_spec_ts",
-        "_tgt": "e2e_otawara_gws_local_onboarding_acceptance_spec_capture",
-        "source": "tests_e2e_otawara_gws_local_onboarding_acceptance_spec_ts",
-        "target": "e2e_otawara_gws_local_onboarding_acceptance_spec_capture",
+        "_src": "tests_e2e_customer_gws_local_onboarding_acceptance_spec_ts",
+        "_tgt": "e2e_customer_gws_local_onboarding_acceptance_spec_capture",
+        "source": "tests_e2e_customer_gws_local_onboarding_acceptance_spec_ts",
+        "target": "e2e_customer_gws_local_onboarding_acceptance_spec_capture",
         "confidence_score": 1
       },
       {
         "relation": "contains",
         "confidence": "EXTRACTED",
-        "source_file": "tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts",
+        "source_file": "tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts",
         "source_location": "L18",
         "weight": 1,
-        "_src": "tests_e2e_otawara_gws_local_onboarding_acceptance_spec_ts",
-        "_tgt": "e2e_otawara_gws_local_onboarding_acceptance_spec_cli",
-        "source": "tests_e2e_otawara_gws_local_onboarding_acceptance_spec_ts",
-        "target": "e2e_otawara_gws_local_onboarding_acceptance_spec_cli",
+        "_src": "tests_e2e_customer_gws_local_onboarding_acceptance_spec_ts",
+        "_tgt": "e2e_customer_gws_local_onboarding_acceptance_spec_cli",
+        "source": "tests_e2e_customer_gws_local_onboarding_acceptance_spec_ts",
+        "target": "e2e_customer_gws_local_onboarding_acceptance_spec_cli",
         "confidence_score": 1
       },
       {
         "relation": "calls",
         "confidence": "EXTRACTED",
-        "source_file": "tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts",
+        "source_file": "tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts",
         "source_location": "L19",
         "weight": 1,
-        "_src": "e2e_otawara_gws_local_onboarding_acceptance_spec_cli",
-        "_tgt": "e2e_otawara_gws_local_onboarding_acceptance_spec_capture",
-        "source": "e2e_otawara_gws_local_onboarding_acceptance_spec_capture",
-        "target": "e2e_otawara_gws_local_onboarding_acceptance_spec_cli",
+        "_src": "e2e_customer_gws_local_onboarding_acceptance_spec_cli",
+        "_tgt": "e2e_customer_gws_local_onboarding_acceptance_spec_capture",
+        "source": "e2e_customer_gws_local_onboarding_acceptance_spec_capture",
+        "target": "e2e_customer_gws_local_onboarding_acceptance_spec_cli",
         "confidence_score": 1
       },
       {
@@ -7249,12 +7249,12 @@
         "relation": "calls",
         "confidence": "INFERRED",
         "confidence_score": 0.8,
-        "source_file": "tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts",
+        "source_file": "tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts",
         "source_location": "L20",
         "weight": 1,
-        "_src": "e2e_otawara_gws_local_onboarding_acceptance_spec_cli",
+        "_src": "e2e_customer_gws_local_onboarding_acceptance_spec_cli",
         "_tgt": "src_cli_runcli",
-        "source": "e2e_otawara_gws_local_onboarding_acceptance_spec_cli",
+        "source": "e2e_customer_gws_local_onboarding_acceptance_spec_cli",
         "target": "src_cli_runcli"
       },
       {
@@ -8891,7 +8891,7 @@
         "extension": ".ts"
       },
       {
-        "file": "tests/e2e/otawara-gws-local-onboarding-acceptance.spec.ts",
+        "file": "tests/e2e/customer-gws-local-onboarding-acceptance.spec.ts",
         "extension": ".ts"
       },
       {
@@ -10502,11 +10502,11 @@
     "package": {
       "name": "vibepro",
       "version": "0.2.0-beta.2",
-      "root": "/Users/ksato/.local/share/vibepro-cli"
+      "root": "/Users/owner/.local/share/vibepro-cli"
     },
     "cli": {
-      "entrypoint": "/Users/ksato/.local/share/vibepro-cli/bin/vibepro.js",
-      "runtime_module": "/Users/ksato/.local/share/vibepro-cli/src/runtime-info.js"
+      "entrypoint": "/Users/owner/.local/share/vibepro-cli/bin/vibepro.js",
+      "runtime_module": "/Users/owner/.local/share/vibepro-cli/src/runtime-info.js"
     },
     "source_git": {
       "is_git_repo": true,
