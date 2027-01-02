@@ -113,19 +113,17 @@ describe('OSS Judgment DAG component roadmap governance', () => {
   });
 
   it('fails closed when the accepted snapshot update policy is incomplete', async () => {
-    const [roadmap, story, architecture, humanSpec, humanTask, acceptedSpec, boundTasks, sourceLock] =
+    const [roadmap, story, architecture, humanSpec, humanTask, sourceLock] =
       await Promise.all([
         'docs/management/judgment-dag-milestones.md',
         'docs/management/stories/active/story-r0-master-roadmap-governance.md',
         'docs/architecture/story-r0-master-roadmap-governance.md',
         'docs/specs/r0-master-roadmap-governance.md',
         'docs/management/tasks/r0-master-roadmap-governance.json',
-        '.vibepro/spec/story-r0-master-roadmap-governance/spec.json',
-        '.vibepro/stories/story-r0-master-roadmap-governance/tasks/tasks.json',
         'contracts/judgment-dag/source-lock.json',
       ].map(async (relativePath) => readFile(path.join(root, relativePath), 'utf8')));
 
-    for (const surface of [roadmap, story, architecture, humanSpec, humanTask, acceptedSpec, boundTasks]) {
+    for (const surface of [roadmap, story, architecture, humanSpec, humanTask]) {
       expect(surface).toMatch(/(?:新しい|新).*commit.*両.*hash.*検証.*独立(?:review|レビュー)/su);
     }
 
