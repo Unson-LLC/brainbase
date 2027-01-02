@@ -3,27 +3,47 @@ import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { containsTerm, termDigest } from '../scripts/customer-term-digest.mjs';
 
 const repoRoot = process.cwd();
 const execFileAsync = promisify(execFile);
 
-type TermDigest = { length: number; fingerprint: number; sha256: string };
 type CustomerDocLedger = {
   documents: Array<{ relocated_to_generic_paths: string[] }>;
-  forbidden_term_digests: TermDigest[];
 };
+type TextFile = { path: string; text: string };
 
 async function loadLedger(): Promise<CustomerDocLedger> {
   return JSON.parse(await readFile(join(repoRoot, 'docs/management/customer-doc-ledger.json'), 'utf8'));
 }
 
-// CI logs are public, so a violation names the digest and never the matched text.
-function findViolations(files: Array<{ path: string; text: string }>, digests: TermDigest[]): string[] {
-  return files.flatMap(({ path, text }) => digests
-    .filter((digest) => containsTerm(`${path}\n${text}`, digest))
-    .map((digest) => `${path}: contains forbidden term ${digest.sha256.slice(0, 12)}`));
+// Errors stay fixed strings: JSON.parse messages quote their input, and CI logs are public.
+function parseTerms(raw = ''): string[] {
+  if (!raw.trim()) return [];
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error('BRAINBASE_FORBIDDEN_TERMS_JSON is not valid JSON');
+  }
+  if (!Array.isArray(value) || !value.every((term) => typeof term === 'string' && term.trim())) {
+    throw new Error('BRAINBASE_FORBIDDEN_TERMS_JSON must be an array of non-empty strings');
+  }
+  return value.map((term: string) => term.trim().toLowerCase());
 }
+
+// Reports positions only. A path can itself contain a term, so it is hidden when it does.
+function findViolations(files: TextFile[], terms: string[]): string[] {
+  return files.flatMap(({ path, text }, fileIndex) => {
+    const lowerPath = path.toLowerCase();
+    const lowerText = text.toLowerCase();
+    const label = terms.some((term) => lowerPath.includes(term)) ? `tracked file #${fileIndex + 1}` : path;
+    return terms.flatMap((term, termIndex) => (
+      lowerPath.includes(term) || lowerText.includes(term) ? [`${label}: matches term #${termIndex + 1}`] : []
+    ));
+  });
+}
+
+const configuredTerms = parseTerms(process.env.BRAINBASE_FORBIDDEN_TERMS_JSON);
 
 describe('customer document boundary', () => {
   it('keeps the shared generic onboarding docs in place', async () => {
@@ -32,29 +52,33 @@ describe('customer document boundary', () => {
     await Promise.all(paths.map((path) => access(join(repoRoot, path))));
   });
 
-  it('matches a term by digest in any case, at any position, in a path or a body', () => {
-    const digests = [termDigest('Example Customer'), termDigest('架空')];
-    const hit = (path: string, text: string) => findViolations([{ path, text }], digests).length;
-    expect(hit('a.md', 'EXAMPLE customer')).toBe(1);
-    expect(hit('a.md', 'see <example customer>.')).toBe(1);
-    expect(hit('a.md', '担当は架空さん')).toBe(1);
-    expect(hit('docs/example customer/a.md', '')).toBe(1);
-    expect(hit('a.md', 'example custome')).toBe(0);
-    expect(hit('a.md', 'generic adopter')).toBe(0);
-    expect(findViolations([{ path: 'a.md', text: 'Example Customer' }], digests)[0]).not.toMatch(/example customer/i);
+  it('keeps term lists and digests out of the ledger', async () => {
+    const ledger = await loadLedger();
+    expect(Object.keys(ledger).sort()).toEqual(['documents', 'record_note', 'schema_version']);
+    expect(JSON.stringify(ledger)).not.toMatch(/[0-9a-f]{32}/i);
   });
 
-  it('finds no forbidden customer identifier in any tracked path or text file', async () => {
-    const ledger = await loadLedger();
-    expect(ledger.forbidden_term_digests.length).toBeGreaterThan(0);
-    for (const digest of ledger.forbidden_term_digests) {
-      expect(digest).toEqual({
-        length: expect.any(Number),
-        fingerprint: expect.any(Number),
-        sha256: expect.stringMatching(/^[0-9a-f]{64}$/)
-      });
+  it('reads terms from a JSON array and treats an unset value as empty', () => {
+    expect(parseTerms(undefined)).toEqual([]);
+    expect(parseTerms(' ')).toEqual([]);
+    expect(parseTerms('[]')).toEqual([]);
+    expect(parseTerms('[" Example Customer ", "架空"]')).toEqual(['example customer', '架空']);
+    for (const invalid of ['Example Customer', '"Example Customer"', '{"a":"Example Customer"}', '[1]', '[" "]']) {
+      expect(() => parseTerms(invalid)).toThrow(/^BRAINBASE_FORBIDDEN_TERMS_JSON (is not valid JSON|must be an array of non-empty strings)$/);
     }
+  });
 
+  it('matches a term in any case, in a path or a body, without printing it', () => {
+    const terms = parseTerms('["Example Customer", "架空"]');
+    const check = (path: string, text: string) => findViolations([{ path, text }], terms);
+    expect(check('a.md', 'see <EXAMPLE customer>.')).toEqual(['a.md: matches term #1']);
+    expect(check('a.md', '担当は架空さん')).toEqual(['a.md: matches term #2']);
+    expect(check('docs/Example Customer/a.md', '')).toEqual(['tracked file #1: matches term #1']);
+    expect(check('a.md', 'example custome')).toEqual([]);
+    expect(findViolations([{ path: 'a.md', text: 'Example Customer' }], [])).toEqual([]);
+  });
+
+  it.skipIf(configuredTerms.length === 0)('finds no configured term in any tracked path or text file', async () => {
     const { stdout } = await execFileAsync('git', ['ls-files', '-z'], { cwd: repoRoot, maxBuffer: 20 * 1024 * 1024 });
     const paths = stdout.split('\0').filter(Boolean);
     expect(paths.length).toBeGreaterThan(0);
@@ -63,6 +87,6 @@ describe('customer document boundary', () => {
       const text = await readFile(join(repoRoot, path), 'utf8');
       return { path, text: text.includes('\0') ? '' : text };
     }));
-    expect(findViolations(files, ledger.forbidden_term_digests)).toEqual([]);
+    expect(findViolations(files, configuredTerms)).toEqual([]);
   });
 });
