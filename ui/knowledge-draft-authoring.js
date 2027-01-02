@@ -116,6 +116,19 @@ export function manualDraftLocked(state, saveStopped) {
     || saveStopped;
 }
 
+// Initial save method of the review form. A stopped save and an AI proposal
+// keep their previous default. A reopened draft may come back without its
+// save method; reuse needs a canonical id, so choose reuse only when one is
+// known. Otherwise the draft would stop at commit until the user re-selects.
+export function initialSaveMethod(model, candidate, manual) {
+  if (model.save_stopped) return model.selection === 'create' ? 'create' : 'reuse';
+  const stored = manual ? [candidate.selection, model.selection] : model.resumed === true ? [model.selection, candidate.selection] : [model.selection];
+  const explicit = stored.find((value) => value === 'create' || value === 'reuse');
+  if (explicit) return explicit;
+  if (model.resumed !== true) return 'reuse';
+  return trimmed(candidate.canonical_id ?? model.canonical_id) ? 'reuse' : 'create';
+}
+
 /**
  * The candidate for a draft written by hand. A saved draft keeps its content,
  * identity and revision. Otherwise title and summary start empty so the typed

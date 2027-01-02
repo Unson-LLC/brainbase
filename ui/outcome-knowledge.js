@@ -1,6 +1,6 @@
 import { workspaceDetailDrawer, workspaceButton, workspaceHelp, workspaceSkeleton } from './workspace-kit.js?capability=workspace-skeleton-v1';
 import { compareDraftSources, draftSourcePointer, fieldValue, knowledgeDirectoryToolbar, knowledgeItemProjectLabel, knowledgeRegistrationChooser, optionalText, projectOptions, readDraftSources, renderKnowledgeProjectFilter, storedSourceSummary } from './knowledge-directory.js';
-import { defaultCandidateBody, draftKindsGiven, fillDraftKindSelect, manualDraftCandidate, manualDraftLocked, normalizeDraftKinds, requiredFieldsCheck, PROPOSAL_UNAVAILABLE, PROPOSAL_UNAVAILABLE_MESSAGE, reviewWording } from './knowledge-draft-authoring.js';
+import { defaultCandidateBody, draftKindsGiven, fillDraftKindSelect, initialSaveMethod, manualDraftCandidate, manualDraftLocked, normalizeDraftKinds, requiredFieldsCheck, PROPOSAL_UNAVAILABLE, PROPOSAL_UNAVAILABLE_MESSAGE, reviewWording } from './knowledge-draft-authoring.js';
 export { knowledgeItemProjectLabel, renderKnowledgeProjectFilter };
 
 /*
@@ -1145,8 +1145,8 @@ export function renderCandidateReview(root, model = {}, callbacks = {}) {
   );
   const reuseLabel = makeElement('label', { className: 'knowledge-choice' });
   const reuse = makeElement('input', { attrs: { type: 'radio', name: 'selection', value: 'reuse', checked: 'checked' } });
-  const selection = !model.save_stopped && manual ? candidate.selection ?? model.selection : model.selection;
-  reuse.checked = selection === 'create' ? false : true;
+  const selection = initialSaveMethod(model, candidate, manual);
+  reuse.checked = selection === 'reuse';
   reuseLabel.append(reuse, makeElement('span', { text: '既存の正本候補を再利用' }));
   const createLabel = makeElement('label', { className: 'knowledge-choice' });
   const create = makeElement('input', { attrs: { type: 'radio', name: 'selection', value: 'create' } });

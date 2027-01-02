@@ -402,6 +402,11 @@
 .knowledge-outcome .knowledge-choice-group { display: grid; gap: .35rem; margin: .7rem 0; border: 1px solid var(--knowledge-line); border-radius: .4rem; padding: .55rem; }
 .knowledge-outcome .knowledge-choice-group legend { color: var(--knowledge-muted); font-size: .72rem; font-weight: var(--bb-font-weight-medium); padding: 0 .2rem; }
 .knowledge-outcome .knowledge-choice { display: flex; gap: .4rem; align-items: center; color: var(--knowledge-ink); font-size: .78rem; }
+/* The shared input rule above stretches every input to full width. A radio
+   must keep its intrinsic size so it stays at the left edge and the label
+   follows it instead of being pushed to the right and wrapped. */
+.knowledge-outcome .knowledge-choice input[type="radio"] { flex: none; width: auto; margin: 0; padding: 0; }
+.knowledge-outcome .knowledge-choice span { min-width: 0; }
 .knowledge-outcome .knowledge-action-details { border: 1px solid var(--knowledge-line); border-radius: .4rem; padding: .58rem; }
 .knowledge-outcome .knowledge-action-details + .knowledge-action-details { margin-top: .5rem; }
 .knowledge-outcome .knowledge-action-details summary { cursor: pointer; font-size: .8rem; font-weight: var(--bb-font-weight-medium); }
