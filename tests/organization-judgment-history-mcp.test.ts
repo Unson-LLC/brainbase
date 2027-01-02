@@ -23,7 +23,7 @@ const record = {
   recorded_at: '2026-12-04T00:00:00.000Z',
   project_code: 'project-a',
   turn_ref: `${recordId}/${recordId}`,
-  judgment: { status: 'resolved', summary: 'Growin', reason: null, selected_references: null, alternatives: null },
+  judgment: { status: 'resolved', summary: 'Fabrikam', reason: null, selected_references: null, alternatives: null },
   execution: { status: 'completed', result_summary: null, outcome_status: 'unknown' },
   missing_fields: [],
 };
@@ -79,7 +79,7 @@ it('lists, searches and pages authorized history and reads detail through the Ge
     }
     const initial = payload(await client.callTool({ name: list, arguments: { limit: 1 } }));
     expect(initial.records).toHaveLength(1);
-    const args = { query: 'GROWIN', project_code: 'project-a', limit: 1 };
+    const args = { query: 'FABRIKAM', project_code: 'project-a', limit: 1 };
     const first = payload(await client.callTool({ name: list, arguments: args }));
     expect(first).toMatchObject({ records: [], coverage: { total: null }, pagination: { next_cursor: 'second+page', has_more: true } });
     const second = payload(await client.callTool({ name: list, arguments: { ...args, cursor: first.pagination.next_cursor } }));

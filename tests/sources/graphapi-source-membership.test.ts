@@ -370,7 +370,7 @@ describe('GraphAPISource member_of read', () => {
 });
 
 /**
- * Growin 3-C: MCP must agree with the organization Web "人と会社" rule on which
+ * 3-C: MCP must agree with the organization Web "人と会社" rule on which
  * memberships are current, and must keep "no edge" apart from "could not read
  * every org". Synthetic fixture only.
  */

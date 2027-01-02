@@ -83,7 +83,7 @@
     },
     {
       "id": "baseline-09-real-codex-ontology",
-      "sha256": "911ec8a272f9efec8e8b23faafde0272ec66a6cdbc225632a17ba149a79a293e",
+      "sha256": "276c6ef9834d6c3657005ae596900fb01f754e454c606ab628ecefd521a5b2df",
       "exit_code": 0,
       "timed_out": false,
       "duration_ms": 68115

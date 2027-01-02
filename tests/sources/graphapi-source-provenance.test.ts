@@ -1,5 +1,5 @@
 /**
- * Growin 3-C: MCP get_entity / resolve_entity carry each record's own source
+ * 3-C: MCP get_entity / resolve_entity carry each record's own source
  * reference, and a person's current member_of edges carry their body and
  * reference. All inputs are synthetic; no network, no real Graph data.
  * The person and membership payloads follow the organization contract

@@ -12,7 +12,7 @@ import type { GraphEdgeRecord, GraphEntity } from '../src/sources/graphapi-sourc
 
 const root = process.cwd();
 
-// Growin 3-C (#1224) added the source reference to two exported types. A consumer
+// 3-C (#1224) added the source reference to two exported types. A consumer
 // that builds the earlier shape must keep compiling: before this fix it failed with
 // TS2739 (EntityResolverCandidate.source_reference / source_status) and TS2741
 // (GraphPersonMembership.evidence), while b87ee375 compiled the same code.

@@ -14,7 +14,7 @@ import {
 const validCandidateInput = {
     task_candidates: [{
         title: '確認事項を整理する',
-        owner_hint: ' 梅田さん ',
+        owner_hint: ' 木村さん ',
         due_hint: '今週中',
         source_excerpt: '会議で合意した確認事項'
     }],
@@ -76,7 +76,7 @@ describe('meeting automation candidate contract', () => {
             status: 'candidate',
             source: 'external_meeting_runtime',
             case_scope: 'case-42',
-            owner_hint: '梅田さん',
+            owner_hint: '木村さん',
             due_hint: '今週中',
             source_excerpt: '会議で合意した確認事項',
             evidence_refs: evidenceRefs

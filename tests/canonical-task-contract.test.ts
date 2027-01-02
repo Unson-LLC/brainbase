@@ -29,8 +29,8 @@ describe('Canonical Task contract', () => {
   it('案件コードをCSVと配列から正規化して重複を除く', () => {
     expect(normalizeCanonicalTaskProjectCodes([' mana ', 'brainbase,mana']))
       .toEqual(['mana', 'brainbase']);
-    expect(normalizeCanonicalTaskProjectCodes('growin, brainbase'))
-      .toEqual(['growin', 'brainbase']);
+    expect(normalizeCanonicalTaskProjectCodes('fabrikam, brainbase'))
+      .toEqual(['fabrikam', 'brainbase']);
   });
 
   it('空値・非文字列・100文字超の案件コードを拒否対象にする', () => {

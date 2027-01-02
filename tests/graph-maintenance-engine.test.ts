@@ -174,25 +174,25 @@ describe('Graph maintenance Phase 0 contract', () => {
 
     it('同一組織external OrgへのApp所有関係だけを跨Projectで許可する', () => {
         const ownerSnapshot = {
-            project_code: 'aitel',
+            project_code: 'sampleapp',
             entities: [{
-                id: 'app_aitel', entity_type: 'app', project_code: 'aitel', payload: {},
+                id: 'app_sampleapp', entity_type: 'app', project_code: 'sampleapp', payload: {},
                 role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 1
             }],
             external_entities: [{
-                id: 'org_techknight', entity_type: 'org', project_code: 'techknight',
+                id: 'org_northwind', entity_type: 'org', project_code: 'northwind',
                 reference_scope: 'same_organization', role_min: 'member', sensitivity: 'internal',
                 lifecycle_status: 'active', version: 1
             }],
             edges: []
         };
         const ownerEdge = {
-            operation: 'upsert_edge', edge_id: 'edge_aitel_owner', from_id: 'app_aitel',
-            to_id: 'org_techknight', rel_type: 'owned_by', expected_version: 0
+            operation: 'upsert_edge', edge_id: 'edge_sampleapp_owner', from_id: 'app_sampleapp',
+            to_id: 'org_northwind', rel_type: 'owned_by', expected_version: 0
         };
-        const applied = applyGraphOperations(ownerSnapshot, [ownerEdge], { projectCode: 'aitel' });
+        const applied = applyGraphOperations(ownerSnapshot, [ownerEdge], { projectCode: 'sampleapp' });
         expect(applied.edges[0]).toMatchObject({
-            from_id: 'app_aitel', to_id: 'org_techknight', rel_type: 'owned_by', project_code: 'aitel'
+            from_id: 'app_sampleapp', to_id: 'org_northwind', rel_type: 'owned_by', project_code: 'sampleapp'
         });
         expect(validateGraphSnapshot(applied).valid).toBe(true);
 
@@ -200,7 +200,7 @@ describe('Graph maintenance Phase 0 contract', () => {
             { rel_type: 'related_to' },
             { to_id: 'missing' }
         ]) {
-            expect(() => applyGraphOperations(ownerSnapshot, [{ ...ownerEdge, ...changed }], { projectCode: 'aitel' })).toThrow();
+            expect(() => applyGraphOperations(ownerSnapshot, [{ ...ownerEdge, ...changed }], { projectCode: 'sampleapp' })).toThrow();
         }
         for (const changed of [
             { reference_scope: 'cross_tenant' },
@@ -209,7 +209,7 @@ describe('Graph maintenance Phase 0 contract', () => {
         ]) {
             const invalid = structuredClone(ownerSnapshot);
             Object.assign(invalid.external_entities[0], changed);
-            expect(() => applyGraphOperations(invalid, [ownerEdge], { projectCode: 'aitel' }))
+            expect(() => applyGraphOperations(invalid, [ownerEdge], { projectCode: 'sampleapp' }))
                 .toThrow('edge endpoint project scope mismatch');
         }
     });
@@ -532,21 +532,21 @@ describe('Graph maintenance Phase 0 contract', () => {
         const snapshot = {
             project_code: 'brainbase',
             entities: [{ id: 'decision', entity_type: 'decision', project_code: 'brainbase', payload: {}, role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 2 }],
-            external_entities: [{ id: 'product_aitle', entity_type: 'product', project_code: 'aitle', payload: {}, role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 4 }],
+            external_entities: [{ id: 'product_sampleapp', entity_type: 'product', project_code: 'sampleapp', payload: {}, role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 4 }],
             edges: []
         };
         const operation = {
             operation: 'link_decision_subject', decision_id: 'decision', decision_expected_version: 2,
-            subject_entity_id: 'product_aitle', subject_expected_version: 4, target_project_code: 'aitle',
+            subject_entity_id: 'product_sampleapp', subject_expected_version: 4, target_project_code: 'sampleapp',
             edge_id: 'edge_subject', expected_version: 0, human_gate_receipt: 'gate_1'
         };
         const after = applyGraphOperations(snapshot, [operation], { projectCode: 'brainbase' });
         expect(after.entities).toEqual(snapshot.entities);
         expect(after.external_entities).toEqual(snapshot.external_entities);
         expect(after.edges).toEqual([expect.objectContaining({
-            id: 'edge_subject', from_id: 'decision', to_id: 'product_aitle', rel_type: 'governs',
+            id: 'edge_subject', from_id: 'decision', to_id: 'product_sampleapp', rel_type: 'governs',
             project_code: 'brainbase', role_min: 'ceo', sensitivity: 'restricted', version: 1,
-            payload: { target_project_code: 'aitle', cross_tenant: true }
+            payload: { target_project_code: 'sampleapp', cross_tenant: true }
         })]);
         expect(validateGraphSnapshot(after).valid).toBe(true);
     });
@@ -555,12 +555,12 @@ describe('Graph maintenance Phase 0 contract', () => {
         const snapshot = {
             project_code: 'brainbase',
             entities: [{ id: 'decision', entity_type: 'decision', project_code: 'brainbase', payload: {}, role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 2 }],
-            external_entities: [{ id: 'product_aitle', entity_type: 'product', project_code: 'aitle', payload: {}, role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 4 }],
+            external_entities: [{ id: 'product_sampleapp', entity_type: 'product', project_code: 'sampleapp', payload: {}, role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 4 }],
             edges: []
         };
         const operation = {
             operation: 'link_decision_subject', decision_id: 'decision', decision_expected_version: 2,
-            subject_entity_id: 'product_aitle', subject_expected_version: 4, target_project_code: 'aitle',
+            subject_entity_id: 'product_sampleapp', subject_expected_version: 4, target_project_code: 'sampleapp',
             edge_id: 'edge_subject', expected_version: 0
         };
         expect(() => applyGraphOperations(snapshot, [operation], { projectCode: 'brainbase' })).toThrow('human_gate_receipt is required');
@@ -572,7 +572,7 @@ describe('Graph maintenance Phase 0 contract', () => {
 
         const malformed = structuredClone(snapshot);
         malformed.edges = [{
-            id: 'edge_malformed', from_id: 'decision', to_id: 'product_aitle', rel_type: 'related_to',
+            id: 'edge_malformed', from_id: 'decision', to_id: 'product_sampleapp', rel_type: 'related_to',
             project_code: 'brainbase', payload: { target_project_code: 'wrong' }, role_min: 'gm',
             sensitivity: 'internal', lifecycle_status: 'active', version: 1
         }];
@@ -594,13 +594,13 @@ describe('Graph maintenance Phase 0 contract', () => {
                 ...sourcePatch
             }],
             external_entities: [{
-                id: 'product_aitle', entity_type: 'product', project_code: 'aitle',
+                id: 'product_sampleapp', entity_type: 'product', project_code: 'sampleapp',
                 role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 1,
                 ...targetPatch
             }],
             edges: [{
-                id: 'edge_existing_canonical', from_id: 'decision', to_id: 'product_aitle', rel_type: 'governs',
-                project_code: 'brainbase', payload: { cross_tenant: true, target_project_code: 'aitle' },
+                id: 'edge_existing_canonical', from_id: 'decision', to_id: 'product_sampleapp', rel_type: 'governs',
+                project_code: 'brainbase', payload: { cross_tenant: true, target_project_code: 'sampleapp' },
                 role_min: 'ceo', sensitivity: 'restricted', lifecycle_status: 'active', version: 1
             }]
         };
@@ -618,16 +618,16 @@ describe('Graph maintenance Phase 0 contract', () => {
                 role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 1
             }],
             external_entities: [{
-                id: 'per_yajima_tsuyoshi', entity_type: 'person', project_code: 'techknight',
+                id: 'per_mori_makoto', entity_type: 'person', project_code: 'northwind',
                 reference_scope: 'same_organization', role_min: 'member', sensitivity: 'internal',
                 lifecycle_status: 'active', version: 3
             }],
             edges: [{
-                id: 'edge_yajima_member_of', from_id: 'per_yajima_tsuyoshi', to_id: 'project_brainbase',
+                id: 'edge_mori_member_of', from_id: 'per_mori_makoto', to_id: 'project_brainbase',
                 rel_type: 'member_of', project_code: 'brainbase', payload: {}, role_min: 'member',
                 sensitivity: 'internal', lifecycle_status: 'active', version: 1
             }, {
-                id: 'edge_brainbase_related_yajima', from_id: 'project_brainbase', to_id: 'per_yajima_tsuyoshi',
+                id: 'edge_brainbase_related_mori', from_id: 'project_brainbase', to_id: 'per_mori_makoto',
                 rel_type: 'related_to', project_code: 'brainbase', payload: {}, role_min: 'member',
                 sensitivity: 'internal', lifecycle_status: 'active', version: 1
             }]
@@ -647,13 +647,13 @@ describe('Graph maintenance Phase 0 contract', () => {
                 role_min: 'member', sensitivity: 'internal', lifecycle_status: 'active', version: 1
             }],
             edges: [{
-                id: 'edge_noncanonical', from_id: 'decision', to_id: 'product_aitle', rel_type: 'related_to',
+                id: 'edge_noncanonical', from_id: 'decision', to_id: 'product_sampleapp', rel_type: 'related_to',
                 project_code: 'brainbase', payload: {}, role_min: 'member', sensitivity: 'internal',
                 lifecycle_status: 'active', version: 1
             }]
         };
         const endpoint = {
-            id: 'product_aitle', entity_type: 'product', project_code: 'aitle', role_min: 'member',
+            id: 'product_sampleapp', entity_type: 'product', project_code: 'sampleapp', role_min: 'member',
             sensitivity: 'internal', lifecycle_status: 'active', version: 4
         };
 

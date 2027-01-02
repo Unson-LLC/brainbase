@@ -229,7 +229,7 @@ it('knowledge.retrieveはproject_codeなし・scope外をfetch前に拒否する
   }, dependencies);
   assert.equal(missing?.error?.code, 'brainbase_project_not_accessible');
   const denied = await handleKnowledgeResolutionToolCall('brainbase_knowledge_retrieve', {
-    project_code: 'salestailor', refs: [{ id: 'decision-1', version: '3' }],
+    project_code: 'litware', refs: [{ id: 'decision-1', version: '3' }],
   }, dependencies);
   assert.equal(denied?.error?.code, 'brainbase_project_not_accessible');
   assert.equal(fetched, false);
@@ -238,7 +238,7 @@ it('knowledge.retrieveはproject_codeなし・scope外をfetch前に拒否する
 it('scope外projectはfetch前に拒否する', async () => {
   let fetched = false;
   const result = await handleKnowledgeResolutionToolCall('brainbase_knowledge_resolve', {
-    project_code: 'salestailor', intent: 'x', audience: 'team', content_type: 'team_document',
+    project_code: 'litware', intent: 'x', audience: 'team', content_type: 'team_document',
   }, {
     apiUrl: 'http://brainbase.test', configuredProjectCodes: ['brainbase'],
     tokenManager: { getToken: async () => jwt({ projectCodes: ['brainbase'] }) },

@@ -21,7 +21,7 @@
 1. `selectedId: project-gone` で一覧を読み込むと、`selectedId` は `project-gone` のまま、詳細状態は `not_found` になり、`project-atlas` など別IDの詳細リクエストが発生しない。
 2. `project-atlas` を選択した状態で一覧から `project-atlas` が消えて再読込されると、選択IDは維持され、別プロジェクトへの `loadDetail` と `onSelect` は発生しない。
 3. 初期選択なしで一覧にプロジェクトがある場合、一覧の先頭が選択される既存テストが通る。
-4. `aitel` と `aitle` のような異なるIDの同一視は共通UIが行わず、ホストが渡したIDをそのまま扱う。
+4. `sampelapp` と `sampleapp` のような異なるIDの同一視は共通UIが行わず、ホストが渡したIDをそのまま扱う。
 5. 一覧から消えた後に先行する詳細読込が完了しても `not_found` を上書きせず、対象が一覧へ戻ると詳細を再取得する。
 
 ## 検証とレビュー

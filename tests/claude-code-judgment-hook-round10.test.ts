@@ -147,14 +147,14 @@ describe('a repository the Host cannot map to a project', () => {
   });
 
   it('is sent with the repository header when --project names the project', async () => {
-    const { repo, config, credentials, env } = await setup('https://git.example.com:8443/acme/app.git', { project_code: 'growin' });
+    const { repo, config, credentials, env } = await setup('https://git.example.com:8443/acme/app.git', { project_code: 'fabrikam' });
     const { fetchImpl, sent } = host();
     const options = { env, fetch: fetchImpl, configPath: config, registrationId: REG, credentials: { credentialsPath: credentials } };
     await saveLogin(credentials, 'a'.repeat(32), 'token-of-alice');
     const output = await handleClaudeCodeJudgmentHook(submit(repo), options);
     expect(output.systemMessage).toBeUndefined();
     expect(sent).toHaveLength(1);
-    expect(sent[0].headers['x-brainbase-project-code']).toBe('growin');
+    expect(sent[0].headers['x-brainbase-project-code']).toBe('fabrikam');
     expect(sent[0].headers['x-brainbase-repository']).toBe('git.example.com:8443/acme/app');
   });
 
@@ -164,6 +164,6 @@ describe('a repository the Host cannot map to a project', () => {
     expect(hostCanMapRepository('git.example.com:2222/acme/app', {})).toBe(false);
     expect(hostCanMapRepository('git.example.com/~acme/app', {})).toBe(false);
     expect(hostCanMapRepository(`github.com/acme/${'a'.repeat(200)}`, {})).toBe(false);
-    expect(hostCanMapRepository('git.example.com:2222/acme/app', { project_code: 'growin' })).toBe(true);
+    expect(hostCanMapRepository('git.example.com:2222/acme/app', { project_code: 'fabrikam' })).toBe(true);
   });
 });

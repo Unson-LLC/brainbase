@@ -156,7 +156,7 @@ describe('where the agents stand: never in the plaza (AC-03)', () => {
   const projection = normalizeWorldAgents(answer([
     agent('zeims-pdm', 'working', { zone: 'business', home_project_code: 'zeims' }),
     agent('pito', 'idle', { zone: 'business', home_project_code: 'brainbase-medical-project' }),
-    agent('growin', 'idle', { zone: 'business', home_project_code: 'growin-project' }),
+    agent('fabrikam', 'idle', { zone: 'business', home_project_code: 'fabrikam-project' }),
     agent('bot', 'needs_you'),
     agent('ci', 'blocked'),
   ]));
@@ -175,18 +175,18 @@ describe('where the agents stand: never in the plaza (AC-03)', () => {
   it('stands an agent of a sub-project at its parent city, by the same rule the card uses', () => {
     expect(worldAgentCityCode('brainbase-medical-project', cities)).toBe('brainbase');
     expect(worldAgentCityCode('zeims', cities)).toBe('zeims');
-    expect(worldAgentCityCode('growin-project', cities)).toBeNull();
+    expect(worldAgentCityCode('fabrikam-project', cities)).toBeNull();
     expect(worldAgentCityCode(null, cities)).toBeNull();
     expect(at('pito')).toMatchObject({ zone: 'business', city: 'brainbase', fallback: null });
   });
 
   it('falls back to the headquarters, saying why, when the business is not on the map', () => {
-    expect(at('growin')).toMatchObject({ zone: 'hq', fallback: 'business_not_on_map' });
+    expect(at('fabrikam')).toMatchObject({ zone: 'hq', fallback: 'business_not_on_map' });
   });
 
   it('puts the headquarters outside the ring of cities, far from the plaza, and grows the land to it', () => {
     const plazaRadius = 7;
-    for (const slug of ['bot', 'ci', 'growin']) expect(Math.hypot(at(slug).x, at(slug).z)).toBeGreaterThan(plazaRadius + 20);
+    for (const slug of ['bot', 'ci', 'fabrikam']) expect(Math.hypot(at(slug).x, at(slug).z)).toBeGreaterThan(plazaRadius + 20);
     for (const place of places.placed) expect(Math.hypot(place.x, place.z)).toBeGreaterThan(plazaRadius + 1);
     for (const city of layout.cities) expect(Math.hypot(places.hq.x - city.x, places.hq.z - city.z)).toBeGreaterThan(city.size * 0.75 + Math.max(places.hq.width, places.hq.depth) / 2);
     expect(places.extent).toBeGreaterThan(layout.extent);
@@ -427,9 +427,9 @@ describe('the world view with and without the agents (AC-02, AC-08, AC-10)', () 
   });
 
   it('lists every agent with its place in the list fallback', async () => {
-    const app = await mountView({ worldAgents: async () => answer([agent('zeims-pdm', 'idle', { zone: 'business', home_project_code: 'zeims' }), agent('growin', 'idle', { zone: 'business', home_project_code: 'growin-project' })]) });
+    const app = await mountView({ worldAgents: async () => answer([agent('zeims-pdm', 'idle', { zone: 'business', home_project_code: 'zeims' }), agent('fabrikam', 'idle', { zone: 'business', home_project_code: 'fabrikam-project' })]) });
     const list = app.root.querySelector('.bb-world-agent-fallback');
     expect(list.textContent).toContain('zeims-pdm｜役割（Zeims）');
-    expect(list.textContent).toContain('growin｜役割（共通本部）');
+    expect(list.textContent).toContain('fabrikam｜役割（共通本部）');
   });
 });
