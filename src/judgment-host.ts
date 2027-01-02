@@ -37,6 +37,8 @@ import {
 } from './judgment-frame-stop.js';
 export type { JudgmentFrameEvidenceEvent, JudgmentFramePort, JudgmentFrameStopContext } from './judgment-frame-stop.js';
 import { canonicalJson } from './judgment-resolution-contract.js';
+import { DEFAULT_HOST_BINDING, isAcceptedRuntime, normalizeExpectedHostBinding, type JudgmentHostBinding } from './judgment-host-binding.js';
+export type { JudgmentAcceptedRuntime, JudgmentHostBinding } from './judgment-host-binding.js';
 import { persistJudgmentTurnInput, resolveJudgmentJournalRoot } from './judgment-turn-input.js';
 import {
   AUDIT_LINE_STRIP_PREFIX,
@@ -178,24 +180,6 @@ export interface JudgmentNodeDefinition {
   kind: 'common' | 'judgment' | 'constraint' | 'clarification';
   instruction: string;
 }
-
-/**
- * The resolver adapter binding accepted by the Host. The adapter identity is
- * supplied by the Host configuration and is never inferred from a receipt.
- */
-export interface JudgmentHostBinding {
-  adapter_id: string;
-  adapter_version: string;
-  status: 'managed';
-  enforcement_level: 'host_contract';
-}
-
-const DEFAULT_HOST_BINDING: JudgmentHostBinding = Object.freeze({
-  adapter_id: 'brainbase-local',
-  adapter_version: '1',
-  status: 'managed',
-  enforcement_level: 'host_contract'
-});
 
 export interface JudgmentReceipt {
   resolution_id: string;
@@ -522,25 +506,6 @@ function sha256(value: string | Buffer): string {
 
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-function normalizeExpectedHostBinding(value: JudgmentHostBinding | undefined): JudgmentHostBinding {
-  const candidate = value === undefined ? DEFAULT_HOST_BINDING : record(value);
-  if (!candidate
-    || typeof candidate.adapter_id !== 'string'
-    || candidate.adapter_id.trim().length === 0
-    || typeof candidate.adapter_version !== 'string'
-    || candidate.adapter_version.trim().length === 0
-    || candidate.status !== 'managed'
-    || candidate.enforcement_level !== 'host_contract') {
-    throw new Error('judgment_host_binding_config_invalid');
-  }
-  return {
-    adapter_id: candidate.adapter_id,
-    adapter_version: candidate.adapter_version,
-    status: 'managed',
-    enforcement_level: 'host_contract'
-  };
 }
 
 function contentText(content: unknown): string {
@@ -1141,7 +1106,7 @@ function verifyReceipt(
   if (!record(receipt) || receipt.turn_id !== request.turn_id) throw new Error('judgment_receipt_turn_mismatch');
   if (receipt.request_digest !== sha256(canonicalJson(request))) throw new Error('judgment_receipt_request_mismatch');
   if (receipt.context_digest !== sha256(canonicalJson(request.conversation_context))) throw new Error('judgment_receipt_context_mismatch');
-  if (receipt.runtime_version !== RUNTIME_VERSION || receipt.manifest_digest !== MANIFEST_DIGEST) {
+  if (!isAcceptedRuntime(receipt, expectedBinding, { runtime_version: RUNTIME_VERSION, manifest_digest: MANIFEST_DIGEST })) {
     throw new Error('judgment_receipt_runtime_mismatch');
   }
   if (receipt.host_binding?.adapter_id !== expectedBinding.adapter_id
