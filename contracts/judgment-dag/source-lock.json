@@ -72,12 +72,12 @@
     {
       "kind": "architecture",
       "path": "docs/architecture/judgment-dag-core.md",
-      "sha256": "c3d9c9020fc3013ea1018f89a9d4d5d04b7066e1b871a7a27b7ca624b43efc6f"
+      "sha256": "08dc90d20193f439d9541ef12e2ba4f3d163214789f2ecb58aafe1e1b912ab5d"
     },
     {
       "kind": "milestones",
       "path": "docs/management/judgment-dag-milestones.md",
-      "sha256": "e028f084708aa4ef2dea9437b81d3c2de15cb62b2c9448f2c7fa7d9d32b1e6b2"
+      "sha256": "0b7e02fbf4b6171b4a90f292114cb7e29d6aad051603b094f78c4dd3332e20b9"
     }
   ],
   "notes": [

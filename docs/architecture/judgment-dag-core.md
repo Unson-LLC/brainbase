@@ -232,9 +232,9 @@ machine-readable code `scope_boundary_violation`. A structurally valid DAG is
 not evidence of execution authority, approval, or promotion. Those governance
 boundaries remain later-scope work.
 
-## Runtime principles inherited from FX / keiba DAG work
+## Runtime principles inherited from earlier DAG work
 
-Brainbase adopts the architecture lessons proven in the `sintariran/FX` and `sintariran/keiba` DAG systems:
+Brainbase adopts the architecture lessons proven in two earlier DAG systems:
 
 1. **Layer ownership is explicit.** A downstream layer must not reimplement an upstream decision.
 2. **Inputs and outputs cross typed contracts.** No hidden state side channels.
@@ -275,7 +275,7 @@ Organization/Enterprise adds operational concerns rather than a different brain 
 
 Brainbase owns **what the judgment graph is, what it depends on, who/what can run it, what it produced, and how it evaluated**. It is also the canonical home of the review promise for each world-model hypothesis and prediction: one metric, an acceptable deviation, a review date (check even without a deviation), and the action agreed in advance if it deviates.
 
-The human sets that promise when placing the hypothesis. The AI does not invent or change review conditions when results arrive. Grok Bot routines are the current intended watcher: read the promise and actuals on the review date, then produce the agreed replanning proposal or return the decision to Sato. Enterprise Claude (Duet) should be able to read the same promise. Brainbase does not depend on a particular watcher.
+The human sets that promise when placing the hypothesis. The AI does not invent or change review conditions when results arrive. Grok Bot routines are the current intended watcher: read the promise and actuals on the review date, then produce the agreed replanning proposal or return the decision to the owner. Enterprise Claude (Duet) should be able to read the same promise. Brainbase does not depend on a particular watcher.
 
 ADR-014 F5's return to a human when relying on a refuted world model remains one of these agreed actions; the promise does not grant additional execution or adoption authority. Recording the promise version, observations, check, and resulting action must allow later inspection of whether the agent followed the agreement.
 

@@ -3,8 +3,15 @@
 import { createHash } from 'node:crypto';
 
 const CONTRACT_VERSION = 'run_receipt.v1';
-const SOURCE_TYPE_VALUES = ['mana', 'codex_automations', 'github_actions', 'salestailor', 'openryoko', 'openclaw', 'orca'] as const;
-const SOURCE_TYPES = new Set(SOURCE_TYPE_VALUES);
+const SOURCE_TYPE_VALUES = ['mana', 'codex_automations', 'github_actions', 'openryoko', 'openclaw', 'orca'] as const;
+/** A host adds its own source names, comma separated, e.g. "sample_runner". */
+export function readSourceTypes(extra = process.env.BRAINBASE_RUN_RECEIPT_SOURCE_TYPES): Set<string> {
+    const added = (extra ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+    if (!added.every((name) => /^[a-z][a-z0-9_]{0,63}$/.test(name))) {
+        throw new Error('BRAINBASE_RUN_RECEIPT_SOURCE_TYPES must be comma-separated lowercase names');
+    }
+    return new Set([...SOURCE_TYPE_VALUES, ...added]);
+}
 const RUN_STATUSES = new Set(['success', 'failed', 'blocked', 'waiting_human', 'cancelled']);
 const EVIDENCE_STATES = new Set(['confirmed', 'unconfirmed', 'no_data']);
 const OBSERVATION_KINDS = new Set(['source_run', 'connector_observation']);
@@ -109,7 +116,7 @@ const RFC3339_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]
 const CONTROL_OR_NEWLINE_PATTERN = /[\u0000-\u001f\u007f]/;
 const METRIC_CONTENT_PATTERN = /(?:^|[_-])(content|body|raw|log|transcript|customer)(?:$|[_-])/i;
 
-export type RunReceiptSourceType = typeof SOURCE_TYPE_VALUES[number];
+export type RunReceiptSourceType = typeof SOURCE_TYPE_VALUES[number] | (string & {});
 export type RunReceiptStatus = 'success' | 'failed' | 'blocked' | 'waiting_human' | 'cancelled';
 export type RunReceiptEvidenceState = 'confirmed' | 'unconfirmed' | 'no_data';
 export type RunReceiptObservationKind = 'source_run' | 'connector_observation';
@@ -652,7 +659,7 @@ export function normalizeRunReceipt(payload: unknown): NormalizedRunReceipt {
     rejectUnknownKeys(deliveryValue, DELIVERY_KEYS, 'delivery');
 
     const source = {
-        type: requireEnum(sourceValue.type, 'source.type', SOURCE_TYPES, 'unsupported_source_type'),
+        type: requireEnum(sourceValue.type, 'source.type', readSourceTypes(), 'unsupported_source_type'),
         workflow_id: requireString(sourceValue.workflow_id, 'source.workflow_id'),
         ...(optionalString(sourceValue.name, 'source.name', 120) ? { name: sourceValue.name } : {}),
         ...(optionalString(sourceValue.runtime_target, 'source.runtime_target', 120)
