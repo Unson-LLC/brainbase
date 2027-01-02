@@ -2,7 +2,7 @@
 
 > story_id: `story-rq-113-entity-full-index-oss`
 >
-> このファイルは Spec の人が読む正本です。CLI 互換の入力は `.vibepro/spec/story-rq-113-entity-full-index-oss/draft.json` に併置しており、orchestrator が本修正後に `vibepro spec write --draft`（`draft.json` を入力）で書き込みます。VibePro CLI が使えないのは本サンドボックス内のみで、一般に利用不能という訳ではありません。開発判断の適用可否は既に VibePro CLI で記録済みです（`applicable: true`、`.vibepro/reviews/story-rq-113-entity-full-index-oss/development-judgment/applicability/current.json`）。
+> このファイルは Spec の人が読む正本です。
 >
 > 実シンボル名は brainbase-unson `mcp/brainbase/src/`（`indexer/index.ts`, `indexer/types.ts`, `indexer/ontology.ts`, `sources/entity-source.ts`, `retrieval/evidence.ts`, `server.ts`）で確認済み。
 

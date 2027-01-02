@@ -4,10 +4,6 @@ coverage/
 .DS_Store
 *.tgz
 .brainbase-test/
-.vibepro/*
-!.vibepro/config.json
-!.vibepro/pr/
-!.vibepro/pr/**
+.vibepro/
 .vibepro-store/
 .worktrees/vibepro/
-!.vibepro/reviews/
