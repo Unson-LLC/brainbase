@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 
 export const KNOWLEDGE_PROMOTION_CONTRACT_VERSION = 'knowledge_promotion.v1' as const;
-/** Kept byte-compatible with brainbase-unson so stored hashes and receipts still verify. */
+/** Kept byte-compatible with the host so stored hashes and receipts still verify. */
 export const NORMALIZED_PROMOTION_SCHEMA_VERSION = 'personal_knowledge_normalized.v1' as const;
 
 export type PromotionApprovalKind = 'personal_share' | 'organization_candidate';
@@ -53,7 +53,7 @@ export class KnowledgePromotionError extends Error {
 }
 
 // ---------------------------------------------------------------------------
-// Normalization (same rules as brainbase-unson personal-knowledge-normalization.js)
+// Normalization (same rules as the host)
 // ---------------------------------------------------------------------------
 
 const ALLOWED_KINDS = new Set(['decision', 'entity', 'relation']);
@@ -294,7 +294,7 @@ function isoTimestamp(value: unknown): string {
   return value instanceof Date ? value.toISOString() : String(value);
 }
 
-/** Owner consent receipt, identical to brainbase-unson's `pkoc_` receipt. */
+/** Owner consent receipt, identical to the host's `pkoc_` receipt. */
 export function ownerConsentReceipt(request: {
   request_id: string;
   owner_person_id: string | null;
@@ -314,7 +314,7 @@ export function ownerConsentReceipt(request: {
   }).slice(0, 24)}`;
 }
 
-/** Organization review receipt of a personal share, identical to brainbase-unson's `pkor_` receipt. */
+/** Organization review receipt of a personal share, identical to the host's `pkor_` receipt. */
 export function organizationReviewReceipt(
   request: { request_id: string },
   normalizedPayloadHash: string,

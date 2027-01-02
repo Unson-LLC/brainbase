@@ -1,4 +1,4 @@
-// Moved from brainbase-unson server/services/graph-maintenance-engine.js without changing behavior.
+// Moved from a host implementation without changing behavior.
 // Only type annotations were added; graph records stay open JSON objects as in the original.
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { createHash } from 'node:crypto';
