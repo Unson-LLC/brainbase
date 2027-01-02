@@ -5,6 +5,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareLockedInstall } from './consumer-smoke-lock.mjs';
 
 const CONTRACT_ARTIFACT_NAMES = ['schema', 'fixture', 'sourceLock', 'digest'];
 
@@ -763,12 +764,12 @@ function resolveNpmEntrypoint(environment) {
   return npmEntrypoint;
 }
 
-function installTarball(tarballPath, consumerRoot, environment) {
+function installTarball(tarballPath, consumerRoot, environment, locked) {
   const npmEntrypoint = resolveNpmEntrypoint(environment);
   run(process.execPath, [
     npmEntrypoint,
-    'install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath
-  ], consumerRoot, environment);
+    'install', '--ignore-scripts', '--no-audit', '--no-fund', ...locked.args, tarballPath
+  ], consumerRoot, { ...environment, ...locked.environment });
 }
 
 export async function runConsumerSmoke(tarballPath, options = {}) {
@@ -787,7 +788,8 @@ export async function runConsumerSmoke(tarballPath, options = {}) {
       private: true,
       type: 'module'
     }, null, 2)}\n`);
-    installTarball(absoluteTarball, consumerRoot, environment);
+    const locked = await prepareLockedInstall(options.environment ?? process.env, consumerRoot);
+    installTarball(absoluteTarball, consumerRoot, environment, locked);
 
     const installedPackageRoot = path.join(consumerRoot, 'node_modules/@unson/brainbase-mcp');
     const manifest = JSON.parse(await readFile(path.join(installedPackageRoot, 'package.json'), 'utf8'));

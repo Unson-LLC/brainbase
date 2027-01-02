@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { prepareLockedInstall } from './consumer-smoke-lock.mjs';
 
 function run(command, args, cwd, environment) {
   const result = spawnSync(command, args, {
@@ -50,12 +51,13 @@ function isolatedConsumerEnvironment(environment, consumerRoot) {
   };
 }
 
-function installTarball(tarballPath, consumerRoot, environment) {
+function installTarball(tarballPath, consumerRoot, environment, locked) {
   const installEnvironment = {
     ...environment,
+    ...locked.environment,
     PATH: [process.env.PATH, environment.PATH].filter(Boolean).join(path.delimiter)
   };
-  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', tarballPath], consumerRoot, installEnvironment);
+  run('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...locked.args, tarballPath], consumerRoot, installEnvironment);
 }
 
 // The consumer adapter is intentionally independent (overlay-style).
@@ -148,7 +150,8 @@ export async function runQueueTaskToolsConsumerSmoke(tarballPath) {
   for(const f of ['user-npmrc','global-npmrc']) await writeFile(path.join(consumerRoot,f),'');
   await writeFile(path.join(consumerRoot,'package.json'),JSON.stringify({name:'queue-consumer',version:'1.0.0',private:true,type:'module'}));
   const environment=isolatedConsumerEnvironment(process.env,consumerRoot);
-  installTarball(path.resolve(tarballPath),consumerRoot,environment);
+  const locked=await prepareLockedInstall(process.env,consumerRoot);
+  installTarball(path.resolve(tarballPath),consumerRoot,environment,locked);
   await writeFile(path.join(consumerRoot,'adapter.mjs'),consumerAdapterSource);
   await writeFile(path.join(consumerRoot,'probe.mjs'),probeSource);
   return JSON.parse(run(process.execPath,[path.join(consumerRoot,'probe.mjs')],consumerRoot,environment));
