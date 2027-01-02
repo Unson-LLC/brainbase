@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { test, vi } from 'vitest';
+import { afterEach, test, vi } from 'vitest';
 import assert from 'node:assert/strict';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -23,6 +23,8 @@ import {
 } from '../src/stdio-facade.js';
 import type { BackendClient, BackendProcessParameters } from '../src/stdio-facade.js';
 import { createServer } from '../src/server.js';
+
+afterEach(() => { vi.useRealTimers(); });
 
 class FakeTransport implements Transport {
   closeCalls = 0;
@@ -411,10 +413,14 @@ test('closing while startup is pending closes captured dependencies without wait
     transportFactory: () => transport,
     clientFactory: () => backendClient,
   });
+  // The timers never fire, so neither the startup timeout nor the close timeout can end the wait.
+  vi.useFakeTimers({ toFake: ['setTimeout'] });
   session.kickoff();
-  const startedAt = Date.now();
-  await session.close();
-  assert.ok(Date.now() - startedAt < 500);
+  let closed = false;
+  void session.close().then(() => { closed = true; });
+  // Everything that needs no timer and no connection has settled by the next turn of the event loop.
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(closed, true);
   assert.equal(state.closeCalls, 1);
   assert.equal(transport.closeCalls, 1);
   release();
@@ -498,17 +504,27 @@ test('retired search calls do not wait for or call the facade backend', async ()
 for (const ready of [true, false]) {
   test(`initial wait ${ready ? 'forwards once when ready' : 'is bounded without forwarding'}`, async () => {
     let calls = 0;
-    const start = Date.now();
+    let start = 0;
     const backend = { ensureReady: async () => {
       if (!ready || Date.now() - start < 40) throw new BackendReadinessError('starting');
       return { callTool: async () => { calls++; return {content: [{type: 'text', text: 'ok'}]}; }} as unknown as BackendClient;
     }};
-    const facade = await connectFacade(backend, undefined, ready ? 500 : 80);
+    const waitMs = ready ? 500 : 80;
+    const facade = await connectFacade(backend, undefined, waitMs);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
-      const result = await facade.client.callTool({name: 'get_entity', arguments: {}});
+      start = Date.now();
+      let result: Awaited<ReturnType<Client['callTool']>> | undefined;
+      const call = facade.client.callTool({name: 'get_entity', arguments: {}}).then((value) => { result = value; });
+      // Still waiting just before the backend is ready, or just before the configured limit.
+      await vi.advanceTimersByTimeAsync(ready ? 39 : waitMs - 1);
+      assert.equal(result, undefined);
+      assert.equal(calls, 0);
+      await vi.advanceTimersByTimeAsync(ready ? waitMs - 39 : 1);
+      assert.ok(result, `no answer within the configured ${waitMs}ms`);
+      await call;
       assert.equal(Boolean(result.isError), !ready);
       assert.equal(calls, ready ? 1 : 0);
-      assert.ok(Date.now() - start < 1500);
     } finally { await closeFacade(facade.client, facade.server); }
   });
 }

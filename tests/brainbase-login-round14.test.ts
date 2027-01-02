@@ -159,8 +159,13 @@ describe('a read without the lock while a login is being replaced', () => {
 
   it('finds no login at once when no save is running', async () => {
     const dir = await root();
-    const started = Date.now();
-    expect(await readCredentials(join(dir, 'credentials.json'))).toBeNull();
-    expect(Date.now() - started).toBeLessThan(500);
+    // Waiting for a save is done with timers, so "at once" means that none was set.
+    const setTimer = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      expect(await readCredentials(join(dir, 'credentials.json'))).toBeNull();
+      expect(setTimer).not.toHaveBeenCalled();
+    } finally {
+      setTimer.mockRestore();
+    }
   });
 });

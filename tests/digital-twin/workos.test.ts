@@ -1,5 +1,5 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   PRINCIPALS, ROLE_PERMISSIONS, TENANTS, TwinEgressError, WORKOS_TWIN_CLIENT, WorkosControlError, multitenantSeed, startDigitalTwin,
 } from '../../src/testing/digital-twin/index.js';
@@ -310,6 +310,8 @@ describe('device code states', () => {
 });
 
 describe('workos fault rules', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   const faults = [
     [{ status: 401 }, 401, 'unauthorized'],
     [{ status: 403, code: 'organization_request_scope_unsupported' }, 403, 'organization_request_scope_unsupported'],
@@ -344,9 +346,12 @@ describe('workos fault rules', () => {
 
   it('tells an immediate disconnect apart from a token that really expired', () => withTwin(async twin => {
     twin.inject({ provider: 'workos', match: 'users.get', respond: { timeout: true } });
-    const started = performance.now();
-    await expect(get(twin, `/user_management/users/${PRINCIPALS['gamma.member'].id}`)).rejects.toThrow();
-    expect(performance.now() - started).toBeLessThan(2_000);
+    // Timers never fire here, so a disconnect that waits for one would hang instead of passing late.
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const failure = await get(twin, `/user_management/users/${PRINCIPALS['gamma.member'].id}`).then(() => undefined, (reason: unknown) => reason);
+    vi.useRealTimers();
+    // The peer closed the connection; a client-side timeout has another code.
+    expect((failure as { cause?: { code?: string } } | undefined)?.cause?.code).toMatch(/^(?:UND_ERR_SOCKET|ECONNRESET)$/u);
     expect((await get(twin, `/user_management/users/${PRINCIPALS['gamma.member'].id}`)).status).toBe(200);
 
     const session = await (await exchange(twin, await signInCode(twin, PRINCIPALS['gamma.member'].id))).json() as { access_token: string };
