@@ -1,5 +1,5 @@
 {
-  "schema_version": "3",
+  "schema_version": "4",
   "documents": [
     {
       "id": "customer-specific-onboarding",
@@ -12,27 +12,6 @@
       "note": "The customer-specific copies belong in that customer's own private repository. The generic paths are shared design docs."
     }
   ],
-  "forbidden_term_digests": [
-    {
-      "length": 3,
-      "fingerprint": 3618108718,
-      "sha256": "9d0811c113f944de348840f63d1c434b0e3785caf2b982710a2b89c61652d452"
-    },
-    {
-      "length": 2,
-      "fingerprint": 1672047441,
-      "sha256": "07c9c728f38a111ee6cf763c15ba2b9bdf7ec4a2030a005a69960744696f5334"
-    },
-    {
-      "length": 7,
-      "fingerprint": 3825556545,
-      "sha256": "100875d3fa2a0f40eadfb526a903cd6f4d4506b0ea328c206fc66e8947c48ba5"
-    },
-    {
-      "length": 10,
-      "fingerprint": 4208114614,
-      "sha256": "54cb1614b8c7077423a1fc13dfc695da5fe8b25f3f2e016ddc336f805cdae403"
-    }
-  ],
-  "record_note": "Audit records under docs/management/audit-artifacts/ and docs/management/roi-ledger/ stay unchanged, with one exception approved by the owner on 2027-01-02: names and home paths were replaced with generic words."
+  "term_check_note": "The list of terms to check is kept outside this repository. To run the check, pass it as a JSON array of strings in BRAINBASE_FORBIDDEN_TERMS_JSON; without it the scan is skipped.",
+  "record_note": "Audit records under docs/management/audit-artifacts/ and docs/management/roi-ledger/ stay unchanged, with one exception approved by the owner on 2027-01-02: wording was made generic."
 }
